@@ -10,8 +10,11 @@
  *  v3 (W6-M, owner's depth tests): new default prompt, default model GPT Image 2.6 Sunburst at quality low, `gen.maxLong`
  *  (longest output side) and `gen.styleRef` (optional style-example depth map). A v2 save whose prompt is still the OLD
  *  default gets the new one; if its whole gen block was untouched (old prompt + Flare 2.6 + medium) it also gets the new
- *  model and quality. Anything the GM edited stays as it is. */
-export const DEPTH_SCHEMA = 3;
+ *  model and quality. Anything the GM edited stays as it is.
+ *  v4 (2026-11-24, user decision after a measured test): default model GPT Image 2.5 Sunburst at quality low (it has the
+ *  Batch API: $0.0067 a map in a batch, as well aligned as 2.6 Sunburst sync at $0.0236). A save whose gen block is the
+ *  untouched v3 default (2.6 Sunburst + low + the v3 default prompt) moves to the new model; anything else stays. */
+export const DEPTH_SCHEMA = 4;
 
 /** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call). */
 export const ENGINES = Object.freeze(["browser", "comfyui", "generative"]);
@@ -40,6 +43,8 @@ Do not add, remove or modify objects.`;
 export const GEN_PROMPT_DEFAULT_V2 = "Convert this image into a depth map. Output only the depth map: a smooth grayscale image where white is nearest to the camera and black is farthest. Keep exactly the same framing, composition, proportions and outlines as the input image, pixel-aligned. No colour, no text, no labels, no borders, no lighting or shading changes, no added or removed objects, no stylisation.";
 /** The W6-I default model / quality (schema v2): an untouched v2 gen block moves to the v3 defaults. */
 export const GEN_V2_DEFAULTS = Object.freeze({ provider: "openai", model: "gpt-image-2.6-flare", quality: "medium" });
+/** The W6-M default model / quality (schema v3): an untouched v3 gen block moves to the v4 defaults. */
+export const GEN_V3_DEFAULTS = Object.freeze({ provider: "openai", model: "gpt-image-2.6-sunburst", quality: "low" });
 /** Put before the prompt when a style example is sent as the second image (owner's wording). */
 export const GEN_STYLE_PREFIX = "Generate a depth map in the style of image 2 (the style example) for the picture in image 1 (the source). Image 2 only shows the desired look of the depth map; do not copy its content or shape.";
 export const GEN_PROMPT_MAX = 2000;
@@ -144,7 +149,7 @@ export function depthDefaults({ webgpu = true } = {}) {
     post: { normalize: true, lowPct: 1, highPct: 99, flyingPixels: true, guided: true, edgeSnap: 1, dilatePx: 3, smoothPx: 3, gamma: 0.8 },
     output: { format: "png16", maskChannel: true },
     // W6-M: Sunburst 2.6 sync at low was the best in the owner's tests (medium/high gave no gain); others stay selectable
-    gen: { provider: "openai", model: "gpt-image-2.6-sunburst", quality: "low", imageSize: "1K", prompt: GEN_PROMPT_DEFAULT, maxLong: 1280, styleRef: "" },
+    gen: { provider: "openai", model: "gpt-image-2.5-sunburst", quality: "low", imageSize: "1K", prompt: GEN_PROMPT_DEFAULT, maxLong: 1280, styleRef: "" },
     parallax: { strength: 0.5, sway: 0.3, light: true, rim: true, dust: false }
   };
 }
@@ -207,6 +212,10 @@ export function normalizeDepth(raw, env = {}) {
     if (gprovider === GEN_V2_DEFAULTS.provider && g.model === GEN_V2_DEFAULTS.model && g.quality === GEN_V2_DEFAULTS.quality) {
       gmodel = d.gen.model; gquality = d.gen.quality;
     }
+  } else if (Number(r.v) === 3 && gprompt === GEN_PROMPT_DEFAULT && gprovider === GEN_V3_DEFAULTS.provider
+    && g.model === GEN_V3_DEFAULTS.model && g.quality === GEN_V3_DEFAULTS.quality) {
+    // v3 -> v4: the untouched v3 default (2.6 Sunburst low) moves to 2.5 Sunburst low (batch-capable, same quality)
+    gmodel = d.gen.model; gquality = d.gen.quality;
   }
   const post = {
     normalize: bool(p.normalize, d.post.normalize),

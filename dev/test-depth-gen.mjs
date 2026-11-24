@@ -54,8 +54,8 @@ await test("config: provider/model from cfg.depth.gen, source aspect kept inside
   assert.ok(Math.abs(c.width / c.height - 2 / 3) < 0.02, `${c.width}x${c.height}`);
   assert.ok(c.width * c.height >= 655360);
   assert.deepEqual([c.transparent, c.refs.length, c.refPurpose, c.defaultMode], [false, 0, GEN_REF_PURPOSE, "fast"]);
-  // unknown model -> the depth default (W6-M: Sunburst 2.6); Gemini gets an aspect it supports and a valid size tier
-  assert.equal(genDepthConfig(normalizeDepth({ gen: { provider: "openai", model: "nope" } }), { width: 10, height: 10 }).model, "gpt-image-2.6-sunburst");
+  // unknown model -> the depth default (v4: Sunburst 2.5); Gemini gets an aspect it supports and a valid size tier
+  assert.equal(genDepthConfig(normalizeDepth({ gen: { provider: "openai", model: "nope" } }), { width: 10, height: 10 }).model, "gpt-image-2.5-sunburst");
   const g = genDepthConfig(normalizeDepth({ gen: { provider: "gemini", model: "gemini-3.1-flash-lite-image", imageSize: "4K" } }), { width: 1024, height: 1536 });
   assert.equal(g.provider, "gemini"); assert.equal(g.imageSize, "1K", "lite only has 1K");
   assert.equal(g.width * 3, g.height * 2, "2:3");
@@ -123,7 +123,7 @@ await test("the confirmation sees the estimate before the call; one request, cou
   assert.equal(calls[0].url, "https://api.openai.com/v1/images/edits");
   const form = calls[0].init.body;
   assert.ok(form instanceof FormData);
-  assert.equal(form.get("model"), "gpt-image-2.6-sunburst");
+  assert.equal(form.get("model"), "gpt-image-2.5-sunburst");
   assert.equal(form.get("prompt"), "make depth");
   assert.equal(form.get("size"), `${a.cfg.width}x${a.cfg.height}`);
   assert.equal(form.get("quality"), "low");

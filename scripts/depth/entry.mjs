@@ -57,6 +57,15 @@ export function registerDepth() {
           }
         });
       },
+      /**
+       * Generative depth maps through the provider's Batch API (half price, later; see gen-batch.mjs). Nothing is asked
+       * here: the CALLER shows the cost and gets the GM's yes first. Results go to the handler registered under `apply`.
+       */
+      submitBatch: async ({ depth, typeKey = "", ...o } = {}) => {
+        const [{ submitGenerativeDepthBatch }, { normalizeDepth }] = await Promise.all([import("./gen-batch.mjs"), import("../depth-settings.mjs")]);
+        const d = normalizeDepth(depth ?? (typeKey ? getConfig(typeKey).depth : {}), { webgpu: !!navigator.gpu });
+        return submitGenerativeDepthBatch({ ...o, depth: d, typeKey });
+      },
       probeWebGPU: () => import("./engine.mjs").then((m) => m.probeWebGPU()),
       release: () => import("./engine.mjs").then((m) => m.releaseAll())
     };

@@ -60,16 +60,16 @@ await test("default prompt is the owner's prompt verbatim (LF line breaks, no st
   assert.ok(/GEN_PROMPT_DEFAULT = `Create a grayscale depth map/.test(readFileSync(new URL("../scripts/depth-settings.mjs", import.meta.url), "utf8")));
 });
 
-await test("default model / quality: GPT Image 2.6 Sunburst, low, sync; other models and qualities stay selectable", () => {
+await test("default model / quality: GPT Image 2.5 Sunburst (v4), low, sync; other models and qualities stay selectable", () => {
   const d = depthDefaults().gen;
-  assert.deepEqual([d.provider, d.model, d.quality, d.maxLong, d.styleRef], ["openai", "gpt-image-2.6-sunburst", "low", 1280, ""]);
+  assert.deepEqual([d.provider, d.model, d.quality, d.maxLong, d.styleRef], ["openai", "gpt-image-2.5-sunburst", "low", 1280, ""]);
   assert.equal(GEN_MAX_LONG, 1280);
   const c = genDepthConfig(normalizeDepth({ engine: "generative" }), { width: 1024, height: 1024 });
-  assert.deepEqual([c.provider, c.model, c.quality, c.defaultMode, c.defaultCount], ["openai", "gpt-image-2.6-sunburst", "low", "fast", 1]);
+  assert.deepEqual([c.provider, c.model, c.quality, c.defaultMode, c.defaultCount], ["openai", "gpt-image-2.5-sunburst", "low", "fast", 1]);
   // unknown quality -> low (the depth default), not the model's image default
   assert.equal(genDepthConfig({ gen: { provider: "openai", model: "gpt-image-2.6-sunburst", quality: "bogus" } }, { width: 8, height: 8 }).quality, "low");
   // the others are still accepted as chosen
-  for (const [model, quality] of [["gpt-image-2.6-flare", "medium"], ["gpt-image-2.5-flare", "high"], ["gpt-image-2.5-sunburst", "low"]]) {
+  for (const [model, quality] of [["gpt-image-2.6-flare", "medium"], ["gpt-image-2.5-flare", "high"], ["gpt-image-2.6-sunburst", "low"], ["gpt-image-2.5-sunburst", "medium"]]) {
     const x = genDepthConfig(normalizeDepth({ gen: { provider: "openai", model, quality } }), { width: 1024, height: 1024 });
     assert.deepEqual([x.model, x.quality], [model, quality]);
   }
@@ -80,13 +80,13 @@ await test("default model / quality: GPT Image 2.6 Sunburst, low, sync; other mo
 });
 
 // ---------- migration ----------
-await test("migration v2 -> v3: an untouched old default prompt is replaced; untouched Flare/medium moves to Sunburst/low", () => {
-  assert.equal(DEPTH_SCHEMA, 3);
+await test("migration v2 -> v4: an untouched old default prompt is replaced; untouched Flare/medium moves to Sunburst 2.5/low", () => {
+  assert.equal(DEPTH_SCHEMA, 4);
   const v2 = { v: 2, engine: "generative", gen: { provider: "openai", model: "gpt-image-2.6-flare", quality: "medium", imageSize: "1K", prompt: GEN_PROMPT_DEFAULT_V2 } };
   const n = normalizeDepth(v2);
-  assert.equal(n.v, 3);
+  assert.equal(n.v, 4);
   assert.equal(n.gen.prompt, OWNER_PROMPT);
-  assert.deepEqual([n.gen.model, n.gen.quality, n.gen.maxLong, n.gen.styleRef], ["gpt-image-2.6-sunburst", "low", 1280, ""]);
+  assert.deepEqual([n.gen.model, n.gen.quality, n.gen.maxLong, n.gen.styleRef], ["gpt-image-2.5-sunburst", "low", 1280, ""]);
   assert.deepEqual(normalizeDepth(n), n, "idempotent after the migration");
   // a save without `v` counts as old
   assert.equal(normalizeDepth({ gen: { prompt: GEN_PROMPT_DEFAULT_V2 } }).gen.prompt, OWNER_PROMPT);
@@ -110,7 +110,7 @@ await test("migration never touches what the GM chose: own prompt, own model/qua
   assert.deepEqual([v3.gen.prompt, v3.gen.model, v3.gen.quality], [GEN_PROMPT_DEFAULT_V2, "gpt-image-2.6-flare", "medium"]);
   // a v1 save (no gen) just gets the new defaults; its other values stay
   const v1 = normalizeDepth({ v: 1, enabled: true, model: "da2-small", post: { gamma: 0.75 } });
-  assert.deepEqual([v1.enabled, v1.model, v1.post.gamma, v1.gen.model, v1.gen.prompt], [true, "da2-small", 0.75, "gpt-image-2.6-sunburst", OWNER_PROMPT]);
+  assert.deepEqual([v1.enabled, v1.model, v1.post.gamma, v1.gen.model, v1.gen.prompt], [true, "da2-small", 0.75, "gpt-image-2.5-sunburst", OWNER_PROMPT]);
 });
 
 // ---------- output size ----------
@@ -234,7 +234,7 @@ await test("style example wiring: second reference after the source, prefix in t
   const form = calls[0].init.body;
   assert.equal(calls[0].url, "https://api.openai.com/v1/images/edits");
   assert.equal(form.getAll("image[]").length, 2);
-  assert.equal(form.get("model"), "gpt-image-2.6-sunburst");
+  assert.equal(form.get("model"), "gpt-image-2.5-sunburst");
   assert.equal(form.get("quality"), "low");
   assert.equal(form.get("size"), "720x1280");
   assert.equal(form.get("prompt"), a.prompt);

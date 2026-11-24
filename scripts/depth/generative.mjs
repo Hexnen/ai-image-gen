@@ -4,7 +4,9 @@
 // The returned picture is then treated like a model's depth output (post.mjs). Image models do not give geometrically
 // consistent depth: proportions may drift and relative depth may be wrong, so the UI marks it experimental.
 //
-// Every call is paid: the caller ALWAYS gets an estimate and must confirm (deps.confirm) before the request; never batch.
+// Every call is paid: the caller ALWAYS gets an estimate and must confirm (deps.confirm) before the request. The same
+// request can also go through the provider's Batch API (half price, later): depth/gen-batch.mjs builds its lines from
+// genDepthConfig / genPrompt here; this sync path is unchanged.
 // Pure except for the injected deps, so dev/test-depth-gen.mjs runs it in Node with stubs (no network, no key).
 import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGeminiThinking } from "../providers/models.mjs";
 import { planRef, openaiInputTokens, rulesFor, outputFamily, outputTokens, estimateRequest, DEFAULTS as EST } from "../image-cost.mjs";
@@ -54,7 +56,7 @@ export function genDepthConfig(depth, src) {
   const g = depth?.gen ?? {};
   const provider = MODELS[g.provider] ? g.provider : "openai";
   const list = genModelsFor(provider);
-  // W6-M: an unknown model falls back to the depth default (Sunburst 2.6) when the provider has it, else the provider's first
+  // an unknown model falls back to the depth default (GPT Image 2.5 Sunburst since schema v4) when the provider has it, else the provider's first
   const dflt = depthDefaults().gen;
   const fallback = provider === dflt.provider && list.some((m) => m.id === dflt.model) ? dflt.model : list[0]?.id;
   const model = list.some((m) => m.id === g.model) ? g.model : fallback;
