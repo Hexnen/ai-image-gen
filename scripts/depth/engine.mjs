@@ -53,6 +53,13 @@ export async function isCached(repo, dtype) {
 const loaded = new Map();
 const keyOf = (s) => `${s.repo}|${s.device}|${s.dtype}`;
 
+/**
+ * Is this model already loaded in this page (a run needs no download even when the browser cache did not keep the file)?
+ * Measured 2026-11-24 in the app's browser pane: Cache Storage refuses one 669 MB entry ("Unexpected internal error"),
+ * so V2 Large is never in "transformers-cache" there and only the loaded pipeline saves a second download.
+ */
+export const isLoaded = (repo, dtype, device = "webgpu", task = "depth-estimation") => loaded.has(`${task}|${repo}|${device}|${dtype}`);
+
 /** Load (or reuse) a pipeline. `onProgress({file, loaded, total})` during the download. @returns {{pipe, ms:number, cached:boolean}} */
 async function getPipe(task, s, onProgress) {
   const k = `${task}|${keyOf(s)}`;

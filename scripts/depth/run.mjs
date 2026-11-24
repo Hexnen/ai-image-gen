@@ -148,7 +148,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const steps = engine === "browser" ? [plan.primary, plan.mask].filter(Boolean) : [plan.mask].filter(Boolean);
   if (engine === "browser" && plan.error) throw Object.assign(new Error(plan.error), { code: plan.error });
   const missing = [];
-  for (const s of steps) if (!(await E.isCached(s.repo, s.dtype))) missing.push(s);
+  for (const s of steps) if (!(await E.isCached(s.repo, s.dtype)) && !E.isLoaded?.(s.repo, s.dtype, s.device, s === plan.mask ? "background-removal" : "depth-estimation")) missing.push(s);
   if (missing.length && !(await ui.confirmDownload?.(missing))) throw cancelled();
   if (aborted()) throw cancelled();
 
