@@ -84,8 +84,8 @@ async function retryLocked(batchId, rec, key, apply) {
         const blob = b64ToBlob(row.b64, row.mime || "image/png");
         // `path`: plik zapisany w poprzedniej próbie (zawiodło tylko podpięcie) -> nie wgrywamy drugi raz
         const r = apply || cur.pick
-          ? await applyBatchItem(item, blob, cur, f.path)
-          : await applyBatchItem(item, blob, { ...cur, pick: true, id: `${cur.id}-recovered` }, f.path);
+          ? await applyBatchItem(item, blob, cur, f.path, { cost: f.cost ?? row.cost ?? 0 })
+          : await applyBatchItem(item, blob, { ...cur, pick: true, id: `${cur.id}-recovered` }, f.path, { cost: f.cost ?? row.cost ?? 0 });
         if (!r.ok) { failed.push({ id: row.id, error: r.error, reason: r.reason, path: r.path, final: !!r.permanent }); continue; }
         saved.push(row.id);
         paths[row.id] = r.path;

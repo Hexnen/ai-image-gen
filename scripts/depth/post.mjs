@@ -329,10 +329,13 @@ const paeth = (a, b, c) => { const p = a + b - c, pa = Math.abs(p - a), pb = Mat
 
 /**
  * Minimal PNG writer. `raw` = unfiltered pixel bytes (big-endian for 16 bit), rows top to bottom. Every row uses the Paeth
- * filter. colorType 0 = grey, 2 = RGB. @returns {Promise<Uint8Array>}
+ * filter. colorType 0 = grey, 2 = RGB, 4 = grey + alpha, 6 = RGBA (straight, not premultiplied: a pixel with alpha 0
+ * keeps its RGB, which canvas 2D cannot promise; used by Talking Heads for lossless cutouts). @returns {Promise<Uint8Array>}
  */
+export const PNG_CHANNELS = Object.freeze({ 0: 1, 2: 3, 4: 2, 6: 4 });
 export async function encodePng({ width, height, colorType, bitDepth, raw }, deflate = deflateZlib) {
-  const ch = colorType === 2 ? 3 : 1;
+  const ch = PNG_CHANNELS[colorType];
+  if (!ch) throw new Error(`PNG: colour type ${colorType} is not supported`);
   const bpp = ch * (bitDepth / 8);
   const stride = width * bpp;
   if (raw.length !== stride * height) throw new Error(`PNG: ${raw.length} bytes for ${width}×${height}×${bpp}`);

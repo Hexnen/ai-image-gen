@@ -142,29 +142,58 @@ export async function ensureDir(path) {
   }
 }
 
+/** A caller-chosen file stem (saveTo.exactName): letters, digits, `.`, `_`, `-`; no leading dot, no `..`. */
+export const EXACT_NAME_RE = /^(?!\.)(?!.*\.\.)[A-Za-z0-9._-]{1,120}$/;
+
+/**
+ * File name for `exactName` saves: the caller's stem exactly (no slug, no time/random suffix) + the extension of the
+ * real image type (sniffed from the bytes). Throws for a stem that is not a safe single file name.
+ */
+export function exactFileName(name, type) {
+  const stem = String(name ?? "");
+  if (!EXACT_NAME_RE.test(stem)) throw new Error(`exactName: "${stem.slice(0, 60)}" is not a safe file name (letters, digits, . _ - only).`);
+  return `${stem}.${EXT[type] ?? "png"}`;
+}
+
+/** Does `dir` already hold a file called `filename`? (socket browse, no HTTP 404 noise; false when the folder cannot be read) */
+async function fileInDir(dir, filename) {
+  try {
+    const res = await FP().browse("data", dir);
+    return (res?.files ?? []).some((f) => decodeURIComponent(String(f).split("/").pop() ?? "") === filename);
+  } catch { return false; }
+}
+
 /**
  * Upload a blob to `ai-image-gen/<system>/<docType>/` in the user Data folder (or to `dir` when given).
  * With `optimize` ({maxEdge, quality, format}) the image is shrunk/re-encoded first (see optimize.mjs; skipped when
  * the world setting "Optimize AI images" is off, then the old plain WebP re-encode applies). `preOptimized` is an
  * earlier optimizeForSave result for this same blob (the picker measures candidates up front).
+ * `passthrough: true` saves the provider's bytes as they are (no resize, no re-encode, no WebP: OpenAI's PNG stays a
+ * lossless PNG) and still marks the upload `optimized` so local-media-optimizer leaves it alone.
+ * `exactName: true` uses `name` as the file stem exactly (see exactFileName); an existing file of that name is an error
+ * (Foundry would overwrite it), unless `ifExists: "reuse"` (a resumed batch save whose earlier upload landed).
  * @returns {Promise<{path:string, stats:object}>} stored path and the optimization stats (bytes before/after, via)
  */
-export async function saveImageBlobEx(blob, { system = "core", docType = "Document", name = "image", webp = true, dir: dirOverride, optimize, preOptimized } = {}) {
+export async function saveImageBlobEx(blob, { system = "core", docType = "Document", name = "image", webp = true, dir: dirOverride, optimize, preOptimized, passthrough = false, exactName = false, ifExists = "error" } = {}) {
   let data, stats = null;
-  if (preOptimized && preOptimized.via !== "error") { stats = preOptimized; data = stats.blob; }
+  if (passthrough) data = blob;
+  else if (preOptimized && preOptimized.via !== "error") { stats = preOptimized; data = stats.blob; }
   else if (optimize && optimizeEnabled()) { stats = await optimizeForSave(blob, optimize); data = stats.blob; }
   else data = webp ? await blobToWebp(blob) : blob;
   const type = (await sniffBlob(data)) ?? (data.type || "image/png");
   const dir = dirOverride ?? `${DATA_ROOT}/${slug(system, "core")}/${slug(docType, "doc")}`;
+  const filename = exactName ? exactFileName(name, type)
+    : `${slug(name)}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}.${EXT[type] ?? "png"}`;
   await ensureDir(dir);
-  const filename = `${slug(name)}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}.${EXT[type] ?? "png"}`;
+  const statsOut = () => stats ?? { changed: data !== blob, bytesBefore: blob.size, bytesAfter: data.size, via: passthrough ? "passthrough" : "off", blob: data };
+  if (exactName && (await fileInDir(dir, filename))) {
+    if (ifExists === "reuse") return { path: `${dir}/${filename}`, stats: statsOut(), reused: true };
+    throw new Error(`exactName: ${dir}/${filename} already exists (it would be overwritten).`);
+  }
   const file = new File([data], filename, { type });
   // `optimized: true` tells local-media-optimizer's upload hook not to encode the file a second time.
-  const res = await uploadOrThrow(dir, file, stats && stats.via !== "error" ? { optimized: true } : {});
-  return {
-    path: res.path,
-    stats: stats ?? { changed: data !== blob, bytesBefore: blob.size, bytesAfter: data.size, via: "off", blob: data }
-  };
+  const res = await uploadOrThrow(dir, file, passthrough || (stats && stats.via !== "error") ? { optimized: true } : {});
+  return { path: res.path, stats: statsOut() };
 }
 
 /** Like saveImageBlobEx, path only (older call sites). */

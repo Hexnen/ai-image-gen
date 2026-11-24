@@ -79,7 +79,7 @@ async function handleRow(rec, st, item, row) {
   }
   // W6-K: odstęp między próbami (nie trzy próby w 30 s); obraz czeka u dostawcy
   if ((st.nextTry[id] ?? 0) > Date.now()) { st.incomplete = true; return true; }
-  const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id]);
+  const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id], { cost: row.cost ?? 0 });
   if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) st.saved[id] = r.path;
   const n = (st.attempts[id] ?? 0) + 1;

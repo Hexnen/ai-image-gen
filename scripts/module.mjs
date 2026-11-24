@@ -19,7 +19,8 @@ import { runMigrations } from "./migrate.mjs";
 import { migrateFromAiImageGen } from "./migrate-id.mjs";
 import { initVault, listenVault } from "./key-vault.mjs";
 import { syncOptimizerProfile } from "./optimize.mjs";
-import { generateImage, estimateGeneration } from "./api.mjs";
+import { generateImage, estimateGeneration, submitImageBatch } from "./api.mjs";
+import { registerBatchApply } from "./batch/external.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
@@ -101,6 +102,9 @@ Hooks.once("ready", async () => {
       listImageTypes: () => imageTypes.detectImageTypes(),
       estimateGeneration,
       generateImage,
+      // batch for other modules: results are saved and handed to the handler registered under `apply`
+      submitImageBatch,
+      registerBatchApply,
       // W6-K: re-download + save paid batch results whose save failed (read-only at the provider, no new generation)
       retryBatchSave: (batchId, opts) => batch.retryBatchSave(batchId, opts),
       batch, callLog

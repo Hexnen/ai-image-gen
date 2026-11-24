@@ -23,15 +23,31 @@ Modules that should also work with the old id look it up as
   configuration: `promptTemplate`, `width`, `height`, `refs`, `quality`, `provider`, `model` and
   `output: { maxEdge, format, quality }`. Registrations live in memory: register again at every start.
   `unregisterImageType(key)` removes it, `listImageTypes()` lists everything.
-- `estimateGeneration({ typeKey, count?, refsCount?, width?, height?, aspectRatio? })`: estimated cost, model, size,
-  whether a key is set, whether the type needs a reference. No network call.
-- `generateImage({ typeKey, description?, name?, refs?, width?, height?, aspectRatio?, count?, pick?, saveTo?, output?, caller?, signal?, title? })`
+- `estimateGeneration({ typeKey, count?, refsCount?, width?, height?, aspectRatio?, provider?, model?, quality?, mode? })`:
+  estimated cost, model, size, whether a key is set, whether the type needs a reference, and `canBatch` /
+  `noBatchReason` for that model. `mode: "batch"` estimates at batch rates. No network call.
+- `generateImage({ typeKey, description?, name?, refs?, editImage?, width?, height?, aspectRatio?, provider?, model?, quality?, count?, pick?, saveTo?, output?, caller?, signal?, title? })`
   → `{ paths, path, cost, candidates, failed, prompt, picked }`. It uses the same core as "Now" mode (budget
   reservation and limits, the call log with a `caller` column, optimization on save, `optimized: true` uploads) and
   never touches a document. `refs` are extra reference images for this call (Blobs or Data paths) on top of the type's own.
   `saveTo: { dir, name }` chooses the folder inside Data and the file name stem; `output: { maxEdge, quality, format }`
   overrides the saved-file settings. With `pick: true` the picker window opens and the promise resolves with the chosen
   version (rejects with `Error("cancelled")` if the window is closed without choosing).
+  Lossless saves for modules that post-process the picture (Talking Heads expressions): `saveTo.exactName: true` names the
+  file exactly `<name>.<ext>` (no time/random suffix; letters, digits, `. _ -`; an existing file of that name is an error,
+  since Foundry would overwrite it; only with `count` 1 and no `pick`), and `output.passthrough: true` saves the
+  provider's bytes untouched (OpenAI returns PNG: no resize, no WebP re-encode; still uploaded `optimized: true`).
+  `provider` / `model` / `quality` override the type's own for this call. `editImage` (Blob or Data path) is the picture
+  to edit: sent first and at full size (`refs` are shrunk to save tokens).
+- `submitImageBatch({ typeKey, apply, items, provider?, model?, quality?, caller? })` → the batch record. Batch for other
+  modules (half price; OpenAI gpt-image-2.5 and Gemini, not gpt-image-2.6). Each item is
+  `{ id, description, name?, refs?, editImage?, width?, height?, quality?, saveTo: { dir, name }, payload? }`; nothing is
+  applied to a document: each result is saved losslessly under `saveTo` (exact name, provider bytes) and handed to the
+  handler registered with `registerBatchApply(apply, fn)` as `{ path, payload, cost, item, batch }`. Register the
+  handler at every start (`aiImageGen.ready`). A handler that throws (or is missing because its module is off) keeps the
+  saved file and the item is retried at the next checks, then listed as "retry available"; an error with
+  `permanent: true` is not retried. `payload` is kept in the batch record (a world setting): small JSON, no secrets.
+  Results are collected by the batch poller (every 5 min; `api.batch.checkBatches({ force: true })` checks at once).
 
 ## AI Tile (change a part of the map)
 

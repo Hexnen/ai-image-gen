@@ -9,7 +9,9 @@ import { getKey } from "./settings.mjs";
 import { getVirtualType } from "./image-types.mjs";
 import { getConfig, fitConfig, renderPrompt, isConfigured } from "./config-store.mjs";
 import * as providers from "./providers/index.mjs";
-import { executeGeneration, estimateInfo, loadRefs, normalizeRef, maxRefsFor, MAX_VERSIONS } from "./generate-flow.mjs";
+import { executeGeneration, estimateInfo, loadRefs, normalizeRef, maxRefsFor, MAX_VERSIONS, sendableRefs } from "./generate-flow.mjs";
+import { submitBatch } from "./batch/index.mjs";
+import { batchApplyHandler } from "./batch/external.mjs";
 import { saveImageBlobEx, slug } from "./save-image.mjs";
 import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
 import { updateCall } from "./call-log.mjs";
@@ -28,9 +30,23 @@ export function parseAspect(a) {
   return n > 0 && Number.isFinite(n) ? n : null;
 }
 
-/** Configuration of a type with the caller's size wishes applied (explicit width/height win over an aspect ratio). */
-function configFor(typeKey, { width, height, aspectRatio, transparent } = {}) {
-  const cfg = getConfig(typeKey);
+/**
+ * Configuration of a type with the caller's size wishes applied (explicit width/height win over an aspect ratio).
+ * `provider` / `model` / `quality` override the type's own for this one call (Talking Heads lets the GM pick them per
+ * run); an unknown model is an error, not a silent fallback.
+ */
+function configFor(typeKey, { width, height, aspectRatio, transparent, provider, model, quality } = {}) {
+  const cfg = { ...getConfig(typeKey) };
+  if (provider !== undefined && provider !== cfg.provider) {
+    if (!providers.PROVIDERS[provider]) throw new Error(`Unknown provider "${provider}".`);
+    cfg.provider = provider;
+    if (model === undefined) cfg.model = providers.defaultModelId(provider);
+  }
+  if (model !== undefined) {
+    if (!providers.listModels(cfg.provider).some((m) => m.id === model)) throw new Error(`Unknown model "${model}" for ${cfg.provider}.`);
+    cfg.model = model;
+  }
+  if (quality !== undefined) cfg.quality = quality;
   let w = Number(width), h = Number(height);
   if (!(w > 0 && h > 0)) {
     const ar = parseAspect(aspectRatio);
@@ -55,13 +71,20 @@ const cancelled = () => Object.assign(new Error("cancelled"), { name: "AbortErro
  * @returns {{cost:number, perImage:number, source:"learned"|"table", samples:number, provider:string, providerLabel:string, model:string, modelLabel:string,
  *   width:number, height:number, hasKey:boolean, configured:boolean, requiresRef:boolean, maxRefs:number, estimated:true}}
  */
-export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, height, aspectRatio } = {}) {
+export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, height, aspectRatio, provider, model, quality, mode = "sync" } = {}) {
   assertGM();
-  const cfg = configFor(typeKey, { width, height, aspectRatio });
-  const info = estimateInfo(cfg, (cfg.refs?.length ?? 0) + Math.max(0, Number(refsCount) || 0), "sync");
+  const cfg = configFor(typeKey, { width, height, aspectRatio, provider, model, quality });
+  const batchMode = mode === "batch";
+  const info = estimateInfo(cfg, (cfg.refs?.length ?? 0) + Math.max(0, Number(refsCount) || 0), batchMode ? "batch" : "sync");
   const perImage = info.display;
+  // batch: one item per image, so `count` is not capped by the versions limit of one Now call
+  const n = batchMode ? Math.max(1, Math.floor(Number(count)) || 1) : Math.max(1, Math.min(MAX_VERSIONS, Math.floor(Number(count)) || 1));
   return {
-    cost: perImage * Math.max(1, Math.min(MAX_VERSIONS, Math.floor(Number(count)) || 1)),
+    cost: perImage * n,
+    mode: batchMode ? "batch" : "sync",
+    quality: cfg.quality,
+    canBatch: providers.supportsBatchFor(cfg.provider, cfg.model),   // gpt-image-2.6 has no Batch API
+    noBatchReason: providers.noBatchReason(cfg.provider, cfg.model),
     perImage,
     source: info.source,   // "learned" (median of real costs from the log) or "table"
     samples: info.n,
@@ -100,8 +123,14 @@ async function toBlobs(refs) {
  * @param {boolean} [o.transparent]   transparent background (only models that support it; others ignore it)
  * @param {number} [o.count=1]        versions, 1–8
  * @param {boolean} [o.pick=false]    open the picker window and resolve with the chosen one (rejects "cancelled" if closed)
- * @param {{dir?:string, name?:string, source?:"data"}} [o.saveTo]  folder (inside Data) and file name stem
- * @param {{maxEdge?:number, quality?:number, format?:string}} [o.output]  saved-file settings, over the type's own
+ * @param {{dir?:string, name?:string, source?:"data", exactName?:boolean}} [o.saveTo]  folder (inside Data) and file name
+ *   stem; `exactName: true` = the file is called exactly `<name>.<ext>` (no time/random suffix; an existing file of that
+ *   name is an error: pick a unique name), only with count 1 and without `pick`
+ * @param {{maxEdge?:number, quality?:number, format?:string, passthrough?:boolean}} [o.output]  saved-file settings, over
+ *   the type's own; `passthrough: true` = save the provider's bytes untouched (OpenAI: lossless PNG; no resize/re-encode)
+ * @param {string} [o.provider] [o.model] [o.quality]  override the type's provider / model / quality for this call
+ * @param {Blob|string} [o.editImage]  the picture to EDIT (Blob or Data path): sent first and at full size (references
+ *   in `refs` are shrunk to save tokens; an edit source must keep its detail)
  * @param {string} [o.caller]         shown in the call log
  * @param {AbortSignal} [o.signal]
  * @returns {Promise<{paths:string[], path:string, cost:number, candidates:{index:number, path?:string, cost:number}[],
@@ -112,11 +141,13 @@ export async function generateImage(o = {}) {
   const { typeKey, description = "", name = "", refs = [], count = 1, pick = false, saveTo, output, signal } = o;
   if (!typeKey) throw new Error("typeKey is required.");
   if (saveTo?.source && saveTo.source !== "data") throw new Error('saveTo.source can only be "data".');
+  if (saveTo?.exactName && (pick || Number(count) > 1)) throw new Error("saveTo.exactName needs count 1 and no pick (one file, one name).");
   const virtual = getVirtualType(typeKey);
   const caller = o.caller ?? virtual?.owner ?? "api";
   const cfg = configFor(typeKey, o);
   const extra = await toBlobs(refs);
-  if (virtual?.requiresRef && !cfg.refs.length && !extra.length) {
+  const editImage = o.editImage ? (await toBlobs([o.editImage]))[0] : undefined;
+  if (virtual?.requiresRef && !cfg.refs.length && !extra.length && !editImage) {
     throw new Error(`"${virtual.label}" needs a reference image.`);
   }
   const prompt = renderPrompt(cfg.promptTemplate, {
@@ -125,7 +156,7 @@ export async function generateImage(o = {}) {
   const owner = slug(virtual?.owner || caller, "module");
   const meta = { system: owner, docType: typeKey, name: name || "image", typeKey, description: String(description).trim() };
   const doc = { name: name || typeKey, type: typeKey, documentName: "", uuid: undefined };
-  const run = (n) => executeGeneration({ doc, description: String(description), key: typeKey, cfg, prompt, meta, count: n, extraRefs: extra, signal, runKind: "fast", caller });
+  const run = (n) => executeGeneration({ doc, description: String(description), key: typeKey, cfg, prompt, meta, count: n, extraRefs: extra, signal, runKind: "fast", caller, editImage });
 
   const res = await run(count);
   let cost = res.cost;
@@ -134,7 +165,10 @@ export async function generateImage(o = {}) {
   const outOpts = { ...outputOptsFromConfig(cfg) };
   for (const k of ["maxEdge", "quality", "format"]) if (output?.[k] !== undefined) outOpts[k] = output[k];
   const commit = async (cand) => {
-    const { path, stats } = await saveImageBlobEx(cand.blob, { dir, name: saveTo?.name ?? name ?? "image", optimize: outOpts, preOptimized: cand.opt });
+    const { path, stats } = await saveImageBlobEx(cand.blob, {
+      dir, name: saveTo?.name ?? name ?? "image", optimize: outOpts, preOptimized: cand.opt,
+      passthrough: !!output?.passthrough, exactName: !!saveTo?.exactName
+    });
     cand.saved = stats;
     cand.path = path;
     if (cand.logId) await updateCall(cand.logId, statsPatch(stats));
@@ -186,4 +220,65 @@ export async function generateImage(o = {}) {
       onCancel: () => reject(cancelled())
     });
   });
+}
+
+/**
+ * Batch for other modules (half price, up to 24 h; OpenAI gpt-image-2.5 and Gemini; gpt-image-2.6 has no Batch API).
+ * Nothing is applied to a document: each result is saved (provider bytes untouched, `saveTo` names exactly) and handed
+ * to the caller's handler registered with `registerBatchApply(apply, fn)`. Handlers live in memory: register them at
+ * every start (results that arrive while no handler is registered stay saved and are retried / retryable).
+ * @param {object} o
+ * @param {string} o.typeKey                      image type (prompt template, refs, size rules)
+ * @param {string} o.apply                        id of a registered handler (e.g. "my-module.thing")
+ * @param {{id:string, description?:string, name?:string, refs?:(Blob|string)[], editImage?:(Blob|string), width?:number,
+ *   height?:number, quality?:string, saveTo?:{dir:string, name:string}, payload?:object}[]} o.items
+ *   id: [A-Za-z0-9_-]{1,64}, unique; editImage: the picture to edit, sent first at full size (refs are shrunk);
+ *   payload: small JSON for the handler (kept in the batch record, a world setting: no secrets)
+ * @param {string} [o.provider] [o.model] [o.quality]  overrides for all items
+ * @param {string} [o.caller]
+ * @returns {Promise<object>} the batch record ({id, status: "pending", estimatedCost, ...})
+ */
+export async function submitImageBatch(o = {}) {
+  assertGM();
+  const { typeKey, apply, items = [], provider, model, quality } = o;
+  if (!typeKey) throw new Error("typeKey is required.");
+  if (!apply || !batchApplyHandler(apply)) throw new Error(`No batch handler "${apply}" is registered (registerBatchApply).`);
+  if (!items.length) throw new Error("No items.");
+  const virtual = getVirtualType(typeKey);
+  const caller = o.caller ?? virtual?.owner ?? "api";
+  // the same reference (Blob identity or path) is converted once, so the batch uploads it once (uniqueRefs)
+  const ids = new WeakMap(); let nextId = 0;
+  const idOf = (r) => { if (typeof r === "string") return `p:${r}`; if (!ids.has(r)) ids.set(r, `b:${nextId++}`); return ids.get(r); };
+  const prepared = new Map();
+  const out = [];
+  let cfg0 = null;
+  for (const it of items) {
+    const cfg = configFor(typeKey, { width: it.width, height: it.height, provider, model, quality: it.quality ?? quality });
+    if (cfg0 && (cfg.provider !== cfg0.provider || cfg.model !== cfg0.model)) throw new Error("All items of a batch must use one provider and model.");
+    cfg0 ??= cfg;
+    const refs = it.refs ?? [];
+    const key = [it.editImage ? `e:${idOf(it.editImage)}` : "", ...refs.map(idOf)].join("|");
+    if (!prepared.has(key)) {
+      const extra = await toBlobs(refs);
+      const conv = (await sendableRefs(cfg, await loadRefs(cfg.refs), extra)).refs;
+      prepared.set(key, it.editImage ? [(await toBlobs([it.editImage]))[0], ...conv] : conv);
+    }
+    const sendRefs = prepared.get(key);
+    if (virtual?.requiresRef && !sendRefs.length) throw new Error(`"${virtual.label}" needs a reference image.`);
+    const prompt = renderPrompt(cfg.promptTemplate, {
+      description: String(it.description ?? "").trim(), name: it.name ?? "", type: virtual?.label ?? typeKey.split(".").slice(1).join(".")
+    }).trim();
+    if (!prompt) throw new Error("Empty prompt.");
+    out.push({
+      id: String(it.id), prompt, refs: sendRefs, width: cfg.width, height: cfg.height, quality: cfg.quality,
+      transparent: !!cfg.transparent, imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel,
+      target: {},
+      meta: {
+        typeKey, name: it.name || it.id, description: String(it.description ?? "").trim().slice(0, 2000), apply, caller,
+        ...(it.saveTo ? { saveTo: { dir: String(it.saveTo.dir ?? ""), name: String(it.saveTo.name ?? "") } } : {}),
+        ...(it.payload ? { payload: it.payload } : {})
+      }
+    });
+  }
+  return submitBatch({ provider: cfg0.provider, model: cfg0.model, items: out });
 }
