@@ -10,12 +10,32 @@ import { normalizeError } from "../providers/util.mjs";
 import { putBatch, patchBatch, removeBatch } from "./record.mjs";
 import { submitOpenAI, cancelOpenAI } from "./openai.mjs";
 import { submitGemini, cancelGemini } from "./gemini.mjs";
-import { logCall } from "../call-log.mjs";
+import { logCall, settleBatchLog, readLog } from "../call-log.mjs";
+import { getBatch as getOne } from "./record.mjs";
 
 export { listBatches, getBatch, removeBatch, isActive, pruneBatches } from "./record.mjs";
-export { checkBatches, startPoller, stopPoller, cancelBatch, abandonBatch, CHECK_EVERY_MS } from "./poller.mjs";
+export { checkBatches, startPoller, stopPoller, cancelBatch, abandonBatch, CHECK_EVERY_MS, pollState } from "./poller.mjs";
+export { outcomeOf, attentionList, timingOf, describeItem, groupItems, subjectOf } from "./outcome.mjs";
 export { estimateBatchCost } from "./cost.mjs";
 export { retryBatchSave, retryableItems, isRetryableFailure } from "./retry.mjs";
+
+let settling = false;
+/**
+ * N5: settle the call-log rows of every batch when its record is finished (local hook from record.mjs: only the client
+ * that wrote the change), plus once at start-up for submit rows still "pending" whose record already finished.
+ */
+export async function startSettler() {
+  if (settling || !game.user?.isGM) return;
+  settling = true;
+  Hooks.on("aiImageGen.batchSettled", (rec) => { settleBatchLog(rec).catch(() => {}); });
+  try {
+    const ids = new Set((await readLog()).filter((e) => e.kind === "batch-submit" && e.status === "pending" && e.batchId).map((e) => e.batchId));
+    for (const id of ids) {
+      const rec = getOne(id);
+      if (rec && ["done", "error", "cancelled", "awaiting-pick"].includes(rec.status)) await settleBatchLog(rec);
+    }
+  } catch (e) { console.warn("moinens-ai-gen | settling batch log rows", e); }
+}
 
 const SUBMIT = { openai: submitOpenAI, gemini: submitGemini };
 const CANCEL = { openai: cancelOpenAI, gemini: cancelGemini };
@@ -49,7 +69,7 @@ export async function submitBatch({ provider, model, items, pick = false }) {
     imageSize: provider === "gemini" ? i.imageSize : undefined,
     thinkingLevel: provider === "gemini" ? i.thinkingLevel : undefined,
     refsCount: i.refs?.length ?? 0,
-    docUuid: i.target?.uuid, docName: i.meta?.name, typeKey: i.meta?.typeKey, itemId: i.id,
+    docUuid: i.target?.uuid ?? i.meta?.payload?.actorUuid, docName: i.meta?.name, typeKey: i.meta?.typeKey, itemId: i.id,
     cost: perItemCost, costKind: "estimated", ...extra
   })));
   // Rezerwacja budżetu na czas wysyłki: równoległe wysyłki widzą się nawzajem. Zwalniana po zapisie rekordu

@@ -34,12 +34,12 @@
     <p class="aiimg-warn" data-role="testEmpty" {{#unless test.empty}}hidden{{/unless}}><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Test.Empty"}}</p>
 
     {{#unless test.hasKey}}
-    <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Test.NoKey"}} <button type="button" class="link" data-action="openSettings">{{localize "AIIMG.Test.OpenSettings"}}</button></p>
+    <p class="aiimg-warn" role="status"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Test.NoKey"}} <button type="button" class="link" data-action="openSettings">{{localize "AIIMG.Test.OpenSettings"}}</button></p>
     {{/unless}}
 
     <div class="aiimg-test-actions">
       <span class="hint" data-role="testEstimate">{{test.estimate}}</span>
-      <button type="button" data-action="runTest" {{#unless test.hasKey}}disabled{{/unless}} {{#if test.busy}}disabled{{/if}}>
+      <button type="button" class="aiimg-test-run" data-action="runTest" {{#if test.why}}disabled data-tooltip-text="{{test.why}}"{{/if}} {{#if test.busy}}disabled{{/if}}>
         {{#if test.running}}<i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Test.Running"}}{{else}}<i class="fa-solid fa-flask"></i> {{localize "AIIMG.Test.Generate"}}{{/if}}
       </button>
     </div>

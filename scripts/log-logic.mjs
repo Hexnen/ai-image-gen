@@ -1,0 +1,20 @@
+// Call-log summary rules that do not need Foundry (F20). Testable in Node.
+
+/**
+ * Spend chips "Dziś $X / $Y", "Miesiąc $X / $Y": booked spend (the counters the limits check) against each limit.
+ * `committed` (batches in flight) is part of what the limit check adds, so `left` subtracts it too.
+ * A limit of 0 means "no limit" (then pct/left are null).
+ * @returns {{key:"day"|"month", spent:number, limit:number, committed:number, left:number|null, pct:number, level:"ok"|"near"|"over"|"none"}[]}
+ */
+export function budgetChips({ day = 0, month = 0, committed = 0, dailyLimit = 0, monthlyLimit = 0 } = {}) {
+  const chip = (key, spent, limit) => {
+    const s = Math.max(0, Number(spent) || 0);
+    const c = Math.max(0, Number(committed) || 0);
+    const l = Math.max(0, Number(limit) || 0);
+    if (!l) return { key, spent: s, limit: 0, committed: c, left: null, pct: 0, level: "none" };
+    const used = s + c;
+    const pct = Math.min(100, Math.round((used / l) * 100));
+    return { key, spent: s, limit: l, committed: c, left: l - used, pct, level: used >= l ? "over" : used >= 0.8 * l ? "near" : "ok" };
+  };
+  return [chip("day", day, dailyLimit), chip("month", month, monthlyLimit)];
+}

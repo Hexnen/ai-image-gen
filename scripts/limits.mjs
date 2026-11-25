@@ -1,6 +1,7 @@
 import { MODULE_ID } from "./constants.mjs";
 import { getLimit } from "./settings.mjs";
 import { listBatches, isActive } from "./batch/record.mjs";
+import { LIMIT_ORDER, capOf, evaluateLimits, fmtMoney } from "./gen-rules.mjs";
 
 // Doba i miesiąc liczone w czasie LOKALNYM (nie UTC), żeby "dzienny" limit resetował się o północy użytkownika.
 const p2 = (n) => String(n).padStart(2, "0");
@@ -38,18 +39,83 @@ export function pendingBatchCost() {
   return sum;
 }
 
-function check(estimatedCost, { count = 1, batch = false, perRequest } = {}) {
-  const est = Number.isFinite(Number(estimatedCost)) && estimatedCost > 0 ? Number(estimatedCost) : 0;
-  const lim = (k) => getLimit(k) || Infinity; // 0 = bez limitu
+/** Raw limit settings (0 = no limit). */
+function limitSettings() {
+  const out = {};
+  for (const k of LIMIT_ORDER) {
+    try { out[k] = getLimit(k); } catch { out[k] = 0; }
+  }
+  return out;
+}
+
+/** Estimates not booked yet: requests in flight in this client + batches still running. */
+export const committedCost = () => inflightTotal() + pendingBatchCost();
+
+/**
+ * Would this run break a limit? Same rules as the check before a paid call, without throwing.
+ * `perRequest` (optional) = cost of ONE image; by default est / count, on every provider.
+ * @returns {null|object} see evaluateLimits (gen-rules.mjs)
+ */
+export function limitStatus(estimatedCost = 0, { count = 1, batch = false, perRequest } = {}) {
+  return evaluateLimits({
+    est: estimatedCost, count, batch, perImage: perRequest,
+    usage: getUsage(), committed: committedCost(), limits: limitSettings()
+  });
+}
+
+/** Today / this month against the limits, for the dialog's budget line. */
+export function budgetSnapshot() {
   const { day, month } = getUsage();
-  const committed = inflightTotal() + pendingBatchCost();
-  // perRequest dotyczy jednego żądania do API: przy N osobnych żądaniach (Gemini/OpenRouter) caller podaje szacunek jednego.
-  const one = Number.isFinite(Number(perRequest)) && perRequest > 0 ? Number(perRequest) : est;
-  if (one > lim("perRequest")) throw new Error(game.i18n.format("AIIMG.Limits.PerRequest", { limit: lim("perRequest") }));
-  if (batch && count > lim("batchSize")) throw new Error(game.i18n.format("AIIMG.Limits.BatchSize", { limit: lim("batchSize") }));
-  if (day + committed + est > lim("daily")) throw new Error(game.i18n.format("AIIMG.Limits.Daily", { limit: lim("daily") }));
-  if (month + committed + est > lim("monthly")) throw new Error(game.i18n.format("AIIMG.Limits.Monthly", { limit: lim("monthly") }));
+  const l = limitSettings();
+  return { day, month, committed: committedCost(), dailyCap: capOf(l.daily), monthlyCap: capOf(l.monthly) };
+}
+
+/** Message of a limit refusal: which limit, spent, remaining and what this run may cost. */
+export function limitMessage(info) {
+  const F = (k, d) => game.i18n.format(k, d);
+  const m = fmtMoney;
+  if (info.which === "perRequest") return F("AIIMG.Limits.PerImage", { cap: m(info.cap), one: m(info.perImage) });
+  if (info.which === "batchSize") return F("AIIMG.Limits.BatchSizeV2", { cap: info.cap, count: info.count });
+  return F(info.which === "daily" ? "AIIMG.Limits.DailyV2" : "AIIMG.Limits.MonthlyV2", {
+    cap: m(info.cap), spent: m(info.spent), remaining: m(info.remaining), est: m(info.est),
+    pending: info.committed > 0 ? F("AIIMG.Limits.Pending", { c: m(info.committed) }) : ""
+  });
+}
+
+/** Thrown when a run would break a limit; `info` carries the numbers (see evaluateLimits). */
+export class LimitError extends Error {
+  constructor(info) {
+    super(limitMessage(info));
+    this.name = "LimitError";
+    this.aiimgLimit = true;
+    this.info = info;
+  }
+}
+
+function check(estimatedCost, opts = {}) {
+  const est = Number.isFinite(Number(estimatedCost)) && estimatedCost > 0 ? Number(estimatedCost) : 0;
+  const info = limitStatus(est, opts);
+  if (info) throw new LimitError(info);
   return est;
+}
+
+/**
+ * Open Foundry's settings on this module's tab (the limits live there). GM only (the limits are restricted).
+ * @returns {Promise<boolean>} false when not allowed or the window could not open
+ */
+export async function openLimitSettings() {
+  if (!game.user?.isGM) return false;
+  try {
+    const Cls = foundry.applications?.settings?.SettingsConfig;
+    const app = (Cls && foundry.applications.instances.get("settings-config")) ?? (Cls ? new Cls() : game.settings.sheet);
+    await app.render({ force: true });
+    try { app.changeTab?.(MODULE_ID, "categories"); } catch { /* tab id differs: the window is still open */ }
+    app.element?.querySelector?.(`[name^="${MODULE_ID}.limit."]`)?.scrollIntoView?.({ block: "center" });
+    return true;
+  } catch (e) {
+    console.warn(`${MODULE_ID} | could not open the limits`, e);
+    return false;
+  }
 }
 
 /** Rzuca, gdy żądanie o szacowanym koszcie złamałoby limit (wlicza żądania w locie i batche w toku). Nie rezerwuje. */

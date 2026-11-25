@@ -10,6 +10,7 @@
 import { MODULE_ID, PROVIDER_IDS } from "./constants.mjs";
 import { checkApiKey } from "./key-check.mjs";
 import { vaultKey, vaultStatus, saveVault, reloadVault } from "./key-vault.mjs";
+import { probeKey, canProbe } from "./key-probe.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -32,7 +33,7 @@ export class ApiKeysApp extends HandlebarsApplicationMixin(ApplicationV2) {
     window: { title: "AIIMG.Keys.Title", icon: "fa-solid fa-key", contentClasses: ["standard-form"] },
     position: { width: 520, height: "auto" },
     form: { handler: ApiKeysApp.#onSubmit, closeOnSubmit: true },
-    actions: { reveal: ApiKeysApp.#onReveal }
+    actions: { reveal: ApiKeysApp.#onReveal, check: ApiKeysApp.#onCheck }
   };
 
   static PARTS = {
@@ -63,6 +64,8 @@ export class ApiKeysApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const cfg = game.settings.settings.get(`${MODULE_ID}.${key}`);
       return {
         name: key,
+        provider: providerOf(key),
+        canCheck: canProbe(providerOf(key)),
         id: `${this.id}-${key.replace(/\W/g, "-")}`,
         label: game.i18n.localize(cfg?.name ?? key),
         hint: cfg?.hint && cfg.hint !== "AIIMG.Settings.ApiKey.Hint" ? game.i18n.localize(cfg.hint) : "",
@@ -84,6 +87,8 @@ export class ApiKeysApp extends HandlebarsApplicationMixin(ApplicationV2) {
       : status.migration === "failed" ? game.i18n.localize("AIIMG.KeyStore.MigrateFailed") : "";
     return Object.assign(ctx, {
       keys, prewarm, show, storeNote,
+      checkLabel: game.i18n.localize("AIIMG.Keys.Check"),
+      checkTip: game.i18n.localize("AIIMG.Keys.CheckTip"),
       badText: game.i18n.localize("AIIMG.Keys.NonAscii"),
       conflictText: game.i18n.localize("AIIMG.KeyStore.Conflict")
     });
@@ -98,6 +103,29 @@ export class ApiKeysApp extends HandlebarsApplicationMixin(ApplicationV2) {
     target.setAttribute("aria-pressed", String(reveal));
     target.classList.toggle("fa-eye", !reveal);
     target.classList.toggle("fa-eye-slash", reveal);
+  }
+
+  /**
+   * UX F5: free key check. Checks the value in the field now (saved or not) with one free listing GET (models list /
+   * key info), never a generation. The result goes next to the field; the key is never shown or logged.
+   */
+  static async #onCheck(event, target) {
+    const name = target.dataset.target ?? "";
+    const provider = providerOf(name);
+    const input = this.element.querySelector(`input[name="${CSS.escape(name)}"]`);
+    const out = this.element.querySelector(`[data-role="check-${CSS.escape(provider)}"]`);
+    if (!input || !out || target.disabled) return;
+    target.disabled = true;
+    out.hidden = false;
+    out.dataset.state = "busy";
+    out.textContent = game.i18n.localize("AIIMG.Keys.Checking");
+    let res;
+    try { res = await probeKey(provider, input.value); }
+    catch { res = { state: "unknown" }; }
+    finally { target.disabled = false; }
+    const label = game.i18n.localize(game.settings.settings.get(`${MODULE_ID}.${name}`)?.name ?? name);
+    out.dataset.state = res.state;
+    out.textContent = game.i18n.format(`AIIMG.Keys.Probe.${res.state}`, { status: res.status ?? "", key: label });
   }
 
   static async #onSubmit(event, form, formData) {

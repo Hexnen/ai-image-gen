@@ -1,7 +1,4 @@
 <section class="aiimg-gen">
-  {{#unless hasKey}}
-  <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.NoKey"}} ({{providerLabel}})</p>
-  {{/unless}}
   {{#unless configured}}
   <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.NotConfigured"}}
     <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Gen.OpenConfig"}}</button></p>
@@ -48,7 +45,6 @@
     <label class="aiimg-saveref"><input type="checkbox" name="saveRef" {{#if saveRef}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.SaveRef"}}</label>
     {{/if}}
     <p class="notes">{{localize "AIIMG.Gen.ExtraRefsHint" mb=maxMb}}</p>
-    {{#if refsOver}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{localize "AIIMG.Gen.TooManyRefs" total=refsTotal max=maxRefs}}</p>{{/if}}
   </div>
 
   <div class="aiimg-versions">
@@ -78,24 +74,47 @@
     <dt>{{localize "AIIMG.Config.Refs"}}</dt><dd>{{refsTotal}} / {{maxRefs}}</dd>
     <dt>{{localize "AIIMG.Gen.SavedAs"}}</dt><dd>{{outputSummary}}</dd>
     <dt>{{localize "AIIMG.Gen.Estimate"}}</dt>
-    <dd>{{localize "AIIMG.Fast"}} {{estFast}}{{#if estFastTag}} ({{estFastTag}}){{/if}}{{#if estBatch}} · {{localize "AIIMG.BatchShort"}} {{estBatch}}{{#if estBatchTag}} ({{estBatchTag}}){{/if}}{{/if}}{{#if estTag}} · {{estTag}}{{/if}}</dd>
+    <dd>{{localize "AIIMG.Fast"}} {{estFast}}{{#if estFastTag}} ({{estFastTag}}){{/if}}{{#if estBatch}} · {{localize "AIIMG.BatchShort"}} {{estBatch}}{{#if estBatchTag}} ({{estBatchTag}}){{/if}}{{/if}}{{#if estTag}} · {{estTag}}{{/if}}
+      <small class="aiimg-est-note">{{localize "AIIMG.Gen.EstNote"}}</small></dd>
+    <dt>{{localize "AIIMG.Gen.Budget"}}</dt><dd>{{budget}}</dd>
     {{#if breakdown}}
     <dt>{{localize "AIIMG.Est.Tokens"}}</dt>
-    <dd class="aiimg-est-detail"><span class="aiimg-est-tag">{{localize "AIIMG.Est.Tag"}}</span> {{#each breakdown.lines}}{{#unless @first}} · {{/unless}}{{this}}{{/each}}
+    <dd class="aiimg-est-detail">{{tokensLine}}
       {{#if breakdown.hint}}<span class="aiimg-est-hint"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i> {{breakdown.hint}}</span>{{/if}}
       <small class="aiimg-est-src">{{localize "AIIMG.Est.Source"}}</small></dd>
     {{/if}}
   </dl>
 
-  {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{error}}</p>{{/if}}
+  {{#if error}}
+  <div class="aiimg-errbox aiimg-errbox-{{error.kind}}" role="alert">
+    <p class="aiimg-errbox-title"><i class="fa-solid {{#if (eq error.kind 'cancelled')}}fa-circle-info{{else}}fa-circle-xmark{{/if}}" aria-hidden="true"></i> {{error.title}}</p>
+    {{#if error.hint}}<p class="aiimg-errbox-hint">{{error.hint}}</p>{{/if}}
+    {{#if error.actionLabel}}<button type="button" data-action="errorAction">{{error.actionLabel}}</button>{{/if}}
+    {{#if error.detail}}<details class="aiimg-errbox-detail"><summary>{{localize "AIIMG.Err.Details"}}</summary><pre>{{error.detail}}</pre></details>{{/if}}
+  </div>
+  {{/if}}
 
-  <footer class="aiimg-footer">
-    <button type="button" data-action="runFast" class="{{#if fastDefault}}primary{{/if}}" {{#if busy}}disabled{{/if}}>
-      <i class="fa-solid {{#if busyFast}}fa-spinner fa-spin{{else}}fa-bolt{{/if}}"></i> {{localize "AIIMG.Fast"}}
-    </button>
-    <span {{#unless canBatch}}data-tooltip="{{noBatchTip}}"{{/unless}}>
-      <button type="button" data-action="runBatch" class="{{#if batchDefault}}primary{{/if}}" {{#if batchDisabled}}disabled{{/if}}>
-        <i class="fa-solid {{#if busyBatch}}fa-spinner fa-spin{{else}}fa-layer-group{{/if}}"></i> {{localize "AIIMG.Batch"}}
+  <div class="aiimg-block" data-role="block" role="status" aria-live="polite" hidden></div>
+
+  {{#if busyFast}}
+  <div class="aiimg-running">
+    <span class="aiimg-running-time" data-role="elapsed" role="timer"></span>
+    <button type="button" data-action="cancelRun" {{#if cancelling}}disabled{{/if}}><i class="fa-solid fa-xmark" aria-hidden="true"></i> {{#if cancelling}}{{localize "AIIMG.Gen.Cancelling"}}{{else}}{{localize "AIIMG.Gen.Cancel"}}{{/if}}</button>
+    <p class="aiimg-running-note">{{localize "AIIMG.Gen.RunningNote"}}</p>
+  </div>
+  {{/if}}
+
+  <footer class="aiimg-footer aiimg-run-footer">
+    <span class="aiimg-btnwrap" data-role="btnwrap">
+      <button type="button" data-action="runFast" class="aiimg-run-btn {{#if fastDefault}}primary{{/if}}" {{#if busy}}disabled{{/if}}>
+        <span class="aiimg-run-main"><i class="fa-solid {{#if busyFast}}fa-spinner fa-spin{{else}}fa-bolt{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.Fast"}} · {{estFast}}</span>
+        <span class="aiimg-run-sub">{{fastOutcome}}</span>
+      </button>
+    </span>
+    <span class="aiimg-btnwrap" data-role="btnwrap" {{#unless canBatch}}data-tooltip="{{noBatchTip}}"{{/unless}}>
+      <button type="button" data-action="runBatch" class="aiimg-run-btn {{#if batchDefault}}primary{{/if}}" {{#if batchDisabled}}disabled{{/if}}>
+        <span class="aiimg-run-main"><i class="fa-solid {{#if busyBatch}}fa-spinner fa-spin{{else}}fa-layer-group{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.BatchShort"}}{{#if estBatch}} · {{estBatch}}{{/if}}</span>
+        <span class="aiimg-run-sub">{{batchOutcome}}</span>
       </button>
     </span>
   </footer>

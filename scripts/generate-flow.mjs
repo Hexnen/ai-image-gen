@@ -13,6 +13,17 @@ import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
 import { prepareRefs, purposeOverride, estimateSettings } from "./ref-convert.mjs";
 import { outputFamily, outputTokens } from "./image-cost.mjs";
 
+/** Localized text (English fallback when Foundry's i18n is not there, e.g. in Node tests). */
+const tr = (key, data, fallback) => {
+  try {
+    const i = globalThis.game?.i18n;
+    if (i?.has?.(key)) return data ? i.format(key, data) : i.localize(key);
+  } catch { /* i18n not ready */ }
+  return fallback;
+};
+/** A pre-flight error with a stable `code` (the dialog classifies it; nothing is logged). */
+const preflight = (code, key, data, fallback) => Object.assign(new Error(tr(key, data, fallback)), { code });
+
 const FIELD = "img";
 
 export const MAX_VERSIONS = 8;
@@ -57,7 +68,8 @@ export async function normalizeRef(blob, label) {
   try {
     return await convertToPng(blob);
   } catch {
-    throw new Error(`Reference image ${label}: unsupported format (${sniffed === "other" ? "not PNG/JPEG/WebP" : blob.type || "unknown"}). Use PNG, JPEG or WebP.`);
+    const fmt = sniffed === "other" ? "not PNG/JPEG/WebP" : blob.type || "unknown";
+    throw preflight("ref-format", "AIIMG.Err.RefFormat", { label, fmt }, `Reference image ${label}: unsupported format (${fmt}). Use PNG, JPEG or WebP.`);
   }
 }
 
@@ -95,9 +107,9 @@ export async function sendableRefs(cfg, typeRefs, extraRefs, extraPurposes = [])
  * brak UUID (niezapisany), brak uprawnienia do edycji, dokument w zablokowanym kompendium (także embedded).
  */
 export function assertCanApply(doc) {
-  if (!doc?.uuid) throw new Error("Save the document first: it has no UUID, so the image could not be applied.");
-  if (doc.canUserModify && !doc.canUserModify(game.user, "update")) throw new Error("You do not have permission to modify this document.");
-  if (doc.compendium?.locked ?? doc.parent?.compendium?.locked) throw new Error("This document is in a locked compendium.");
+  if (!doc?.uuid) throw preflight("unsaved", "AIIMG.Gen.Unsaved", null, "Save the document first: it has no UUID, so the image could not be applied.");
+  if (doc.canUserModify && !doc.canUserModify(game.user, "update")) throw preflight("no-permission", "AIIMG.Err.NoPermission", null, "You do not have permission to modify this document.");
+  if (doc.compendium?.locked ?? doc.parent?.compendium?.locked) throw preflight("locked", "AIIMG.Err.Locked", null, "This document is in a locked compendium.");
 }
 
 /** Maks. liczba obrazów referencyjnych dla modelu (OpenAI edits 16, Gemini wg katalogu, reszta 14). */
@@ -182,14 +194,20 @@ export function estimateFast(cfg, refCount) {
   return estimateInfo(cfg, refCount, "sync").limit;
 }
 
-/** Cost for the UI: Fast ×count, or Batch ×count at batch rates. @returns {{cost:number, source:string, n:number}} */
-export function estimateTotalInfo(document, { count = 1, extraRefs = 0, mode = "fast" } = {}) {
+/**
+ * Cost of a run for the UI: Fast ×count, or Batch ×count at batch rates. ONE price everywhere (N4/F8): this is the
+ * same number the budget limits check (`estimateInfo().limit`: the learned median with a margin, or the table), so
+ * what the dialog and its buttons show is exactly what the limit compares. `perImage` feeds the per-image limit.
+ * `cfg` (optional): the effective config of this run (one-off overrides applied); default the type's saved config.
+ * @returns {{cost:number, perImage:number, source:string, n:number}}
+ */
+export function estimateTotalInfo(document, { count = 1, extraRefs = 0, mode = "fast", cfg } = {}) {
   const key = resolveTypeKey(document);
-  if (!key) return { cost: 0, source: "table", n: 0 };
-  const cfg = getConfig(key);
-  const refs = (cfg.refs?.length ?? 0) + extraRefs;
-  const i = estimateInfo(cfg, refs, mode === "batch" ? "batch" : "sync");
-  return { cost: i.display * count, source: i.source, n: i.n };
+  if (!key) return { cost: 0, perImage: 0, source: "table", n: 0 };
+  const c = cfg ?? getConfig(key);
+  const refs = (c.refs?.length ?? 0) + extraRefs;
+  const i = estimateInfo(c, refs, mode === "batch" ? "batch" : "sync");
+  return { cost: i.limit * count, perImage: i.limit, source: i.source, n: i.n };
 }
 
 /** Same, as a plain number (kept for callers that only need the amount). */
@@ -200,15 +218,16 @@ export function estimateTotal(document, opts = {}) {
 /** Walidacja liczby wersji i referencji (rzuca czytelny błąd). @returns {number} łączna liczba referencji */
 export function validateRun(cfg, count, extraRefs) {
   if (!Number.isInteger(count) || count < 1 || count > MAX_VERSIONS) {
-    throw new Error(`Versions must be between 1 and ${MAX_VERSIONS}.`);
+    throw preflight("versions", "AIIMG.Err.Versions", { max: MAX_VERSIONS }, `Versions must be between 1 and ${MAX_VERSIONS}.`);
   }
   const total = (cfg.refs?.length ?? 0) + extraRefs.length;
   const max = maxRefsFor(cfg.provider, cfg.model);
-  if (total > max) throw new Error(`Too many reference images: ${total} (max ${max} for this model).`);
+  if (total > max) throw preflight("too-many-refs", "AIIMG.Gen.TooManyRefs", { total, max }, `Too many reference images: ${total} (max ${max} for this model).`);
   for (const b of extraRefs) {
-    if (!/^image\//.test(b.type || "")) throw new Error("Extra references must be images.");
-    if (!REF_TYPES.includes(b.type)) throw new Error(`Unsupported reference format (${b.type.replace("image/", "")}). Use PNG, JPEG or WebP.`);
-    if (b.size > MAX_EXTRA_REF_BYTES) throw new Error(`A reference image is larger than ${MAX_EXTRA_REF_BYTES / 1048576} MB.`);
+    const fmt = String(b.type || "").replace("image/", "");
+    if (!/^image\//.test(b.type || "")) throw preflight("ref-format", "AIIMG.Err.RefNotImage", null, "Extra references must be images.");
+    if (!REF_TYPES.includes(b.type)) throw preflight("ref-format", "AIIMG.Err.RefFormat", { label: "", fmt }, `Unsupported reference format (${fmt}). Use PNG, JPEG or WebP.`);
+    if (b.size > MAX_EXTRA_REF_BYTES) throw preflight("ref-size", "AIIMG.Err.RefSize", { mb: MAX_EXTRA_REF_BYTES / 1048576 }, `A reference image is larger than ${MAX_EXTRA_REF_BYTES / 1048576} MB.`);
   }
   return total;
 }
@@ -256,7 +275,11 @@ function failure(e, startMs, estShare) {
   let cost = Number(e?.cost) || 0;
   let costKind = "actual";
   if (!cost && (e?.name === "TimeoutError" || e?.name === "AbortError")) { cost = estShare; costKind = "estimated"; }
-  return { ok: false, error: e?.message ?? String(e), cost, costKind, durationMs: performance.now() - startMs, cancelled: e?.name === "AbortError" };
+  // name/status travel with the failure so the final error can still be classified (UX F11: network, timeout, key…)
+  return {
+    ok: false, error: e?.message ?? String(e), cost, costKind, durationMs: performance.now() - startMs, cancelled: e?.name === "AbortError",
+    errName: e?.name, status: e?.status
+  };
 }
 
 /**
@@ -287,19 +310,20 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
     e.aiimgLogged = true;
     return e;
   };
-  if (!prompt.trim()) throw await preFail(new Error("Empty prompt."));
+  // F32/F24: pre-flight refusals (empty prompt, no key, bad versions/refs) are not provider calls: thrown with a `code`,
+  // never logged (the dialog disables its buttons for them up front). Limit blocks are still logged below.
+  if (!prompt.trim()) throw preflight("empty-prompt", "AIIMG.Err.EmptyPrompt", null, "Empty prompt.");
   const apiKey = getKey(cfg.provider);
-  if (!apiKey) throw await preFail(new Error(`No API key for ${providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider}.`));
-  try {
-    refsTotal = validateRun(cfg, count, extraRefs) + (editImage ? 1 : 0);
-  } catch (e) { throw await preFail(e); }
+  const provLabel = providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider;
+  if (!apiKey) throw preflight("no-key", "AIIMG.Err.NoKeyFor", { provider: provLabel }, `No API key for ${provLabel}.`);
+  refsTotal = validateRun(cfg, count, extraRefs) + (editImage ? 1 : 0);
   const one = estimateFast(cfg, refsTotal);
   const est = one * count;
   // Rezerwacja: równoległe wywołania (inne okno, szuflada testu, regenerate) widzą ten szacunek, zanim koszt zostanie zaksięgowany.
-  // OpenAI to JEDNO żądanie z `n` (limit na żądanie dotyczy całości); Gemini/OpenRouter to `count` osobnych żądań.
+  // Limit na żądanie znaczy to samo u każdego dostawcy: szacunek JEDNEGO obrazu (OpenAI wysyła n obrazów w jednym żądaniu).
   let release;
   try {
-    release = reserveBudget(est, { count, perRequest: cfg.provider === "openai" ? est : one });
+    release = reserveBudget(est, { count, perRequest: one });
   } catch (e) { throw await preFail(e, "limit-blocked", "blocked", est, "estimated"); }
   try {
     return await runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, signal, ts, base, est, apiKey, editImage, mask });
@@ -388,6 +412,9 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
   if (!candidates.length) {
     const e = new Error(failed[0]?.error ?? "Generation failed.");
     e.aiimgLogged = true;
+    const f0 = results.find((r) => !r.ok && !r.skipped);
+    if (f0?.status) e.status = f0.status;
+    if (f0?.errName && f0.errName !== "Error") e.name = f0.errName;
     if (results.every((r) => r.skipped || r.cancelled)) e.name = "AbortError";
     throw e;
   }
@@ -408,10 +435,10 @@ export function fitTestConfig(draft) {
   return fitConfig({ ...DEFAULT_CONFIG, ...draft, refs: [...(draft?.refs ?? [])] });
 }
 
-/** Cost of a test run (Fast ×count) for the UI, with where the number comes from. */
+/** Cost of a test run (Fast ×count) for the UI, with where the number comes from: the same number the limits check. */
 export function estimateTestInfo(cfg, count = 1) {
   const i = estimateInfo(cfg, cfg.refs?.length ?? 0, "sync");
-  return { cost: i.display * count, source: i.source, n: i.n };
+  return { cost: i.limit * count, source: i.source, n: i.n };
 }
 
 /** Same, as a plain number. */
@@ -457,7 +484,7 @@ export async function runFast(document, description, { signal, extraRefs = [], e
     try {
       const { PickApp } = await import("./pick-app.mjs"); // dynamicznie: pick-app importuje ten plik
       PickApp.open({ document, candidates: [cand], meta: res.meta, source: "memory" });
-      e.message += " The generated image was kept in the picker window: save it from there.";
+      e.message += ` ${tr("AIIMG.Err.KeptInPicker", null, "The generated image was kept in the picker window: save it from there.")}`;
     } catch { /* okno niedostępne: zostaje oryginalny błąd */ }
     throw e;
   }
@@ -471,7 +498,7 @@ export async function runFast(document, description, { signal, extraRefs = [], e
 export async function runBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], overrides } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
   const { cfg, prompt, meta } = describe(document, description, overrides);
-  if (!prompt.trim()) throw new Error("Empty prompt.");
+  if (!prompt.trim()) throw preflight("empty-prompt", "AIIMG.Err.EmptyPrompt", null, "Empty prompt.");
   validateRun(cfg, count, extraRefs);
   const extra = [];
   for (const [i, b] of extraRefs.entries()) extra.push(await normalizeRef(b, `#${i + 1}`));

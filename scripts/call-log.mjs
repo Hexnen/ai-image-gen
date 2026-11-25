@@ -6,6 +6,7 @@
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
 import { redact } from "./redact.mjs";
 import { ensureDir, uploadOrThrow } from "./save-image.mjs";
+import { settlePlan, isPreflightRefusal } from "./batch/settle.mjs";
 
 export { redact };
 
@@ -191,6 +192,8 @@ export function flushLog() {
 export async function logCall(entry) {
   try {
     if (!game.user?.isGM) return null;
+    // F32: "Empty prompt." / "No API key …" never reached a provider: not a call, not a log row
+    if (isPreflightRefusal(entry)) return null;
     await initLog();
     const e = clean(entry);
     const key = monthOf(e.ts);
@@ -254,8 +257,8 @@ export function findSubmitEntry(batchId, itemId) {
   return null;
 }
 
-/** Wpis „batch-result" dla jednego itemu (sukces albo błąd). */
-export function logBatchResult(rec, itemId, { ok, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia } = {}) {
+/** Wpis „batch-result" dla jednego itemu (sukces albo błąd; `status` nadpisuje, np. "cancelled"). */
+export function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia } = {}) {
   // wznowiony ingest / ponowne czytanie pliku błędów nie dubluje wpisów
   for (const arr of months.values()) {
     if (arr.some((x) => x.kind === "batch-result" && x.batchId === rec.id && x.itemId === itemId)) return Promise.resolve(null);
@@ -264,7 +267,7 @@ export function logBatchResult(rec, itemId, { ok, error, cost = 0, tokens = null
   const sub = findSubmitEntry(rec.id, itemId);
   return logCall({
     kind: "batch-result",
-    status: ok ? "ok" : "error",
+    status: status ?? (ok ? "ok" : "error"),
     provider: rec.provider,
     model: rec.model,
     route: rec.endpoint,
@@ -277,12 +280,63 @@ export function logBatchResult(rec, itemId, { ok, error, cost = 0, tokens = null
     bytesBefore, bytesAfter, optimizedVia,
     // czas oczekiwania na wynik (od wysyłki), nie czas jednego żądania
     durationMs: rec.createdAt ? Date.now() - rec.createdAt : undefined,
-    docUuid: item?.target?.uuid,
+    docUuid: item?.target?.uuid ?? item?.meta?.payload?.actorUuid,
     docName: item?.meta?.name ?? sub?.docName,
     typeKey: item?.meta?.typeKey ?? sub?.typeKey,
     batchId: rec.id, itemId,
     error
   });
+}
+
+/**
+ * N5: the batch record is settled (done / error / cancelled / awaiting-pick): write a result row for every item that has
+ * none (failed, expired, cancelled and abandoned batches used to write nothing) and give the still "pending" submit
+ * rows the item's outcome, so the queued total goes down. Idempotent (a second call finds nothing to do).
+ * @returns {Promise<{added:number, updated:number}>}
+ */
+export async function settleBatchLog(rec) {
+  if (!isGM() || !rec?.id) return { added: 0, updated: 0 };
+  try {
+    await initLog();
+    const all = [...months.values()].flat();
+    const plan = settlePlan(rec, all);
+    for (const u of plan.updates) {
+      for (const [key, arr] of months) {
+        const e = arr.find((x) => x.id === u.id);
+        if (!e) continue;
+        e.status = u.status;
+        dirty.add(key);
+        break;
+      }
+    }
+    const now = new Date().toISOString();
+    for (const r of plan.results) {
+      const item = rec.items?.find((i) => i.id === r.itemId);
+      const sub = findSubmitEntry(rec.id, r.itemId);
+      const e = clean({
+        kind: "batch-result", status: r.status, ts: now,
+        provider: rec.provider, model: rec.model, route: rec.endpoint,
+        prompt: sub?.prompt, description: sub?.description ?? item?.meta?.description,
+        size: sub?.size, quality: sub?.quality, imageSize: sub?.imageSize, thinkingLevel: sub?.thinkingLevel, refsCount: sub?.refsCount,
+        cost: 0, costKind: "actual",
+        durationMs: rec.createdAt ? Date.now() - rec.createdAt : undefined,
+        docUuid: item?.target?.uuid ?? item?.meta?.payload?.actorUuid, docName: item?.meta?.name ?? sub?.docName,
+        typeKey: item?.meta?.typeKey ?? sub?.typeKey, caller: item?.meta?.caller ?? sub?.caller,
+        batchId: rec.id, itemId: r.itemId, error: r.error || undefined
+      });
+      const key = monthOf(e.ts);
+      if (!months.has(key)) months.set(key, []);
+      months.get(key).push(e);
+      dirty.add(key);
+    }
+    if (!plan.updates.length && !plan.results.length) return { added: 0, updated: 0 };
+    Hooks.callAll("aiImageGen.logUpdate", null);
+    await flushLog();
+    return { added: plan.results.length, updated: plan.updates.length };
+  } catch (err) {
+    console.warn(`${MODULE_ID} | log: settleBatchLog failed`, err);
+    return { added: 0, updated: 0 };
+  }
 }
 
 // ---------- export ----------

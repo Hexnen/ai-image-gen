@@ -1,0 +1,187 @@
+// F4 + F25 + I-2: every batch outcome is announced (done, failed, cancelled, retry available, expiring, ready to pick).
+// - Live, while the GM is here: ONE short toast per wave of changes (not one permanent toast per batch).
+// - "Gdy cię nie było…": ONE digest toast at load and when the tab comes back after a while, replacing the previous one.
+// - A count badge on the toolbar (category button + Batches tool): action states until resolved, other outcomes until
+//   the Batches window has been opened (seen). Seen states live in this browser only (localStorage).
+import { MODULE_ID } from "./constants.mjs";
+import { listBatches } from "./batch/record.mjs";
+import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, STATE_ORDER } from "./batch/outcome.mjs";
+import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "./batch-ui.mjs";
+
+const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
+const AWAY_MS = 5 * 60_000;           // a tab hidden at least this long gets a digest on return
+const REEVALUATE_MS = 10 * 60_000;    // "expiring" depends on the clock, not only on record changes
+const LIVE_DEBOUNCE_MS = 1500;
+
+let started = false;
+let last = {};                // batchId -> state already announced in this session
+let digestNote = null;        // the one digest toast on screen
+let liveQueue = new Map();    // batchId -> {rec, state}
+let liveTimer = null;
+let hiddenAt = 0;
+let awayQueue = new Map();    // changes that happened while the tab was hidden
+
+// ---------- seen (per browser, per world and user) ----------
+const seenKey = () => `${MODULE_ID}.batchSeen.${game.world?.id ?? ""}.${game.user?.id ?? ""}`;
+function readSeen() {
+  try { return JSON.parse(localStorage.getItem(seenKey()) ?? "{}") ?? {}; } catch { return {}; }
+}
+function writeSeen(v) {
+  try { localStorage.setItem(seenKey(), JSON.stringify(v)); } catch { /* storage blocked: badge just stays */ }
+}
+
+/** The Batches window was opened: informational outcomes count as seen; the digest goes away. */
+export function markBatchesSeen() {
+  writeSeen(markSeen(listBatches(), readSeen()));
+  if (digestNote) { try { ui.notifications.remove(digestNote); } catch { /* gone */ } digestNote = null; }
+  clearLive();
+  paintBadge();
+}
+
+export function attention() {
+  return attentionList(listBatches(), readSeen());
+}
+
+// ---------- texts ----------
+const stateLabel = (state, n) => tfmt(`AIIMG.Notify.State.${state}`, { n }, `${n} ${state}`);
+
+/** "2 gotowe, 1 do wyboru, 1 błąd" */
+function countsText(counts) {
+  return STATE_ORDER.filter((s) => counts[s]).map((s) => stateLabel(s, counts[s])).join(", ");
+}
+
+/** One line for one record: "Miny · Mina: Uśmiech ×2: błąd (Dostawca odrzucił opis)". */
+function lineFor(rec, state, h) {
+  const what = subject(rec, h);
+  const o = outcomeOf(rec);
+  let tail = "";
+  if (state === "error" || state === "partial" || state === "cancelled") tail = recordReason(rec).text;
+  if (state === "retry") tail = tfmt("AIIMG.Notify.RetryTail", { n: o.retryable }, "");
+  if (state === "expiring" && o.deadline) {
+    tail = tfmt(o.deadline.kind === "gemini" ? "AIIMG.Notify.ExpiresGemini" : "AIIMG.Notify.ExpiresLocal",
+      { time: new Date(o.deadline.at).toLocaleString() }, "");
+  }
+  const st = tloc(`AIIMG.Notify.One.${state}`, state);
+  return `<b>${esc(what)}</b>: ${esc(st)}${tail ? ` (${esc(tail)})` : ""}`;
+}
+
+const TYPE = { error: "error", retry: "warning", expiring: "warning", partial: "warning", cancelled: "info", pick: "info", done: "success" };
+const typeFor = (list) => {
+  const states = new Set(list.map((x) => x.state));
+  if (states.has("error")) return "error";
+  if (states.has("retry") || states.has("expiring") || states.has("partial")) return "warning";
+  return TYPE[list[0]?.state] ?? "info";
+};
+
+async function openFor(list) {
+  const { BatchesApp } = await import("./batch-app.mjs");
+  // exactly one batch that waits for a pick: straight to the pick window; anything else: the batches window
+  if (list.length === 1 && list[0].state === "pick") {
+    const { openPickForBatch } = await import("./pick-app.mjs");
+    return openPickForBatch(list[0].rec.id);
+  }
+  return BatchesApp.open({ focus: list.length === 1 ? list[0].rec.id : null });
+}
+
+function showToast(list, { title = "", permanent = false } = {}) {
+  if (!list.length) return null;
+  const h = itemHelpers();
+  const lines = list.slice(0, 4).map(({ rec, state }) => lineFor(rec, state, h));
+  if (list.length > 4) lines.push(esc(tfmt("AIIMG.Notify.More", { n: list.length - 4 }, `+${list.length - 4}`)));
+  const head = title ? `<b>${esc(title)}</b> ` : "";
+  const html = `${head}${list.length > 1 ? `${esc(countsText(countStates(list).counts))}:<br>` : ""}${lines.join("<br>")}`;
+  const action = list.length === 1 && list[0].state === "pick" ? tloc("AIIMG.Notify.OpenPick", "Pick a version") : tloc("AIIMG.Notify.OpenBatches", "Open batches");
+  return clickableToast(typeFor(list), html, () => openFor(list), { permanent, action: esc(action) });
+}
+
+/** "Gdy cię nie było…": everything that needs attention now (or just the given list), as ONE toast. */
+export function showDigest(list = attention()) {
+  if (digestNote) { try { ui.notifications.remove(digestNote); } catch { /* gone */ } digestNote = null; }
+  if (!list.length) return null;
+  digestNote = showToast(list, { title: tloc("AIIMG.Notify.WhileAway", "While you were away:"), permanent: true });
+  return digestNote;
+}
+
+// ---------- live ----------
+// The ONE live toast: a new wave replaces it and keeps what it still showed (never a stack of toasts). It stays on
+// screen while it holds something the GM has to act on or a failure; "done" / "cancelled" fade like any toast.
+let liveNote = null;
+let liveShown = new Map();
+const dropNote = (n) => { if (n) { try { ui.notifications.remove(n); } catch { /* gone */ } } };
+function clearLive() { dropNote(liveNote); liveNote = null; liveShown = new Map(); }
+
+function flushLive() {
+  liveTimer = null;
+  const keep = liveNote && ui.notifications.has?.(liveNote) ? liveShown : new Map();
+  for (const [id, c] of liveQueue) keep.set(id, c);
+  liveQueue = new Map();
+  dropNote(liveNote);
+  const list = [...keep.values()].sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state));
+  const sticky = list.some((x) => x.state !== "done" && x.state !== "cancelled");
+  liveShown = keep;
+  liveNote = showToast(list, { permanent: sticky });
+}
+
+const batchesOpen = () => !!foundry.applications.instances.get(`${MODULE_ID}-batches`)?.rendered;
+
+function evaluate() {
+  const old = last;
+  const d = diffOutcomes(listBatches(), old);
+  last = d.last;
+  const open = batchesOpen() && !document.hidden;
+  for (const c of d.changed) {
+    if (old[c.rec.id] === "pick" && c.state === "done") continue;   // the GM's own pick (or discard): nothing to tell
+    if (open) continue;                                             // the GM is looking at the list right now
+    if (document.hidden) awayQueue.set(c.rec.id, c);
+    else liveQueue.set(c.rec.id, c);
+  }
+  if (open && d.changed.length) markBatchesSeen();
+  if (liveQueue.size && !liveTimer) liveTimer = setTimeout(flushLive, LIVE_DEBOUNCE_MS);
+  paintBadge();
+}
+
+function onVisibility() {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const away = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+  const queued = [...awayQueue.values()];
+  awayQueue = new Map();
+  if (!queued.length && away < AWAY_MS) return;
+  // the digest covers what changed meanwhile plus what still waits for the GM
+  const now = attention();
+  const ids = new Set(now.map((x) => x.rec.id));
+  const merged = [...now, ...queued.filter((x) => !ids.has(x.rec.id))];
+  if (merged.length) showDigest(merged);
+}
+
+// ---------- badge ----------
+export function paintBadge() {
+  const n = (() => { try { return attention().length; } catch { return 0; } })();
+  const root = ui.controls?.element;
+  if (!root) return;
+  const title = n ? tfmt("AIIMG.Notify.Badge", { n }, `${n}`) : "";
+  for (const sel of [`button[data-control="${MODULE_ID}"]`, `button[data-tool="${MODULE_ID}-batches"]`]) {
+    const btn = root.querySelector(sel);
+    if (!btn) continue;
+    btn.classList.add("aiimg-badge-host");
+    let b = btn.querySelector(".aiimg-badge");
+    if (!n) { b?.remove(); btn.removeAttribute("data-aiimg-count"); continue; }
+    if (!b) { b = document.createElement("span"); b.className = "aiimg-badge"; btn.append(b); }
+    b.textContent = n > 99 ? "99+" : String(n);
+    b.setAttribute("aria-label", title);
+    btn.dataset.aiimgCount = String(n);
+  }
+}
+
+/** GM only, once at ready: seed the session state, show the load digest, then follow every change. */
+export function startBatchNotify() {
+  if (started || !game.user?.isGM) return;
+  started = true;
+  last = diffOutcomes(listBatches(), {}).last;   // existing outcomes are covered by the digest, not by live toasts
+  showDigest();
+  Hooks.on("aiImageGen.batchUpdate", () => evaluate());
+  Hooks.on("renderSceneControls", () => paintBadge());
+  document.addEventListener("visibilitychange", onVisibility);
+  setInterval(evaluate, REEVALUATE_MS);
+  paintBadge();
+}

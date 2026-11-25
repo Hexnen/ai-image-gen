@@ -1,49 +1,67 @@
 <section class="aiimg-batches-body">
   <header class="aiimg-batches-head">
-    <button type="button" data-action="refresh"><i class="fa-solid fa-arrows-rotate"></i> {{localize "AIIMG.Batches.Refresh"}}</button>
+    <span class="aiimg-batch-poll">{{#if anyActive}}{{pollLine}}{{/if}}</span>
+    <button type="button" data-action="refresh" {{#if checking}}disabled{{/if}} data-tooltip="AIIMG.Batches.RefreshTip"><i class="fa-solid {{#if checking}}fa-spinner fa-spin{{else}}fa-arrows-rotate{{/if}}"></i> {{localize "AIIMG.Batches.Refresh"}}</button>
   </header>
   {{#if empty}}
   <p class="notes">{{localize "AIIMG.Batches.Empty"}}</p>
   {{else}}
-  <table class="aiimg-batch-table">
-    <thead>
-      <tr>
-        <th>{{localize "AIIMG.Batches.Created"}}</th>
-        <th>{{localize "AIIMG.Config.Provider"}}</th>
-        <th>{{localize "AIIMG.Batches.Items"}}</th>
-        <th>{{localize "AIIMG.Batches.StatusColumn"}}</th>
-        <th>{{localize "AIIMG.Batches.Cost"}}</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {{#each batches}}
-      <tr>
-        <td>{{created}}</td>
-        <td>{{provider}}<br><small>{{model}}</small></td>
-        <td>{{count}}{{#if names}}<br><small>{{names}}</small>{{/if}}</td>
-        <td class="aiimg-status aiimg-status-{{status}}">{{statusLabel}}{{#if error}}<br><small class="aiimg-error" {{#if failDetail}}data-tooltip="{{failDetail}}"{{/if}}>{{error}}</small>{{/if}}{{#if retryNote}}<br><small class="aiimg-retry-note">{{retryNote}}</small>{{/if}}</td>
-        <td data-tooltip="{{#if costReal}}AIIMG.Batches.CostReal{{else}}AIIMG.Batches.CostEstimate{{/if}}">{{cost}}</td>
-        <td class="aiimg-batch-actions">
-          {{#if awaitingPick}}
-          <button type="button" class="primary" data-action="pick" data-id="{{id}}" aria-label="{{localize 'AIIMG.Pick.Open'}}" data-tooltip="AIIMG.Pick.Open"><i class="fa-solid fa-images"></i></button>
-          {{/if}}
-          {{#if retryable}}
-          <button type="button" class="primary" data-action="retrySave" data-id="{{id}}" {{#if retrying}}disabled{{/if}} aria-label="{{retryLabel}}" data-tooltip="{{retryLabel}}"><i class="fa-solid fa-rotate-right"></i></button>
-          {{/if}}
-          {{#if active}}
-          <button type="button" data-action="cancel" data-id="{{id}}" {{#if cancelling}}disabled{{/if}} aria-label="{{localize 'AIIMG.Batches.Cancel'}}" data-tooltip="AIIMG.Batches.Cancel"><i class="fa-solid fa-ban"></i></button>
-          {{/if}}
-          {{#if abandonable}}
-          <button type="button" data-action="abandon" data-id="{{id}}" aria-label="{{localize 'AIIMG.Batches.Abandon'}}" data-tooltip="AIIMG.Batches.Abandon"><i class="fa-solid fa-link-slash"></i></button>
-          {{/if}}
-          {{#unless active}}
-          <button type="button" data-action="remove" data-id="{{id}}" aria-label="{{localize 'AIIMG.Batches.Remove'}}" data-tooltip="AIIMG.Batches.Remove"><i class="fa-solid fa-trash"></i></button>
-          {{/unless}}
-        </td>
-      </tr>
-      {{/each}}
-    </tbody>
-  </table>
+  <ol class="aiimg-batch-list">
+    {{#each batches}}
+    <li class="aiimg-batch aiimg-batch-{{state}}" data-batch="{{id}}">
+      <div class="aiimg-batch-what">
+        {{#if caller}}<span class="aiimg-batch-caller">{{caller}}</span>{{/if}}
+        <ul class="aiimg-batch-items">
+          {{#each items}}
+          <li>
+            {{#if canOpen}}<a class="aiimg-batch-doc" data-action="openItem" data-id="{{../id}}" data-item="{{itemId}}" data-tooltip="{{openLabel}}">{{name}}</a>{{else}}<span class="aiimg-batch-doc">{{name}}</span>{{/if}}
+            {{#if kind}}<span class="aiimg-batch-kind">{{kind}}</span>{{/if}}
+            {{#if count}}<span class="aiimg-batch-count">×{{count}}</span>{{/if}}
+          </li>
+          {{/each}}
+        </ul>
+      </div>
+      <div class="aiimg-batch-state">
+        <span class="aiimg-status aiimg-status-{{status}}">{{statusLabel}}</span>
+        {{#if timing}}<span class="aiimg-batch-timing">{{timing}}</span>{{/if}}
+        {{#if deadline}}<span class="aiimg-batch-deadline {{#if expiring}}aiimg-warn{{/if}}">{{#if expiring}}<i class="fa-solid fa-hourglass-end"></i> {{/if}}{{deadline}}</span>{{/if}}
+      </div>
+      <div class="aiimg-batch-meta">
+        <span data-tooltip="{{#if costReal}}AIIMG.Batches.CostReal{{else}}AIIMG.Batches.CostEstimate{{/if}}">{{cost}}</span>
+        <span>{{provider}} · {{model}}</span>
+      </div>
+      {{#if reason}}
+      <div class="aiimg-batch-reason">
+        <p class="aiimg-error"><i class="fa-solid fa-circle-exclamation"></i> {{reason}}{{#if failedNote}} ({{failedNote}}){{/if}}</p>
+        {{#if reasonRaw}}<details><summary>{{localize "AIIMG.Batches.Details"}}</summary><code>{{reasonRaw}}</code></details>{{/if}}
+      </div>
+      {{/if}}
+      {{#if itemReasons.length}}
+      <details class="aiimg-batch-reason">
+        <summary class="aiimg-error"><i class="fa-solid fa-circle-exclamation"></i> {{failedNote}}</summary>
+        <ul>{{#each itemReasons}}<li><b>{{who}}</b>: {{text}}{{#if raw}} <code>{{raw}}</code>{{/if}}</li>{{/each}}</ul>
+      </details>
+      {{/if}}
+      {{#if retryNote}}<p class="aiimg-retry-note"><i class="fa-solid fa-triangle-exclamation"></i> {{retryNote}}</p>{{/if}}
+      <div class="aiimg-batch-actions">
+        {{#if awaitingPick}}
+        <button type="button" class="primary" data-action="pick" data-id="{{id}}" data-tooltip="AIIMG.Batches.PickTip"><i class="fa-solid fa-images"></i> {{localize "AIIMG.Pick.Open"}}</button>
+        {{/if}}
+        {{#if retryable}}
+        <button type="button" class="primary" data-action="retrySave" data-id="{{id}}" {{#if retrying}}disabled{{/if}} data-tooltip="AIIMG.Batches.RetrySave"><i class="fa-solid fa-rotate-right"></i> {{localize "AIIMG.Batches.RetrySaveShort"}}</button>
+        {{/if}}
+        {{#if active}}
+        <button type="button" data-action="cancel" data-id="{{id}}" {{#if cancelling}}disabled{{/if}} data-tooltip="AIIMG.Batches.CancelTip"><i class="fa-solid fa-ban"></i> {{localize "AIIMG.Batches.CancelShort"}}</button>
+        {{/if}}
+        {{#if abandonable}}
+        <button type="button" data-action="abandon" data-id="{{id}}" data-tooltip="AIIMG.Batches.Abandon"><i class="fa-solid fa-link-slash"></i> {{localize "AIIMG.Batches.AbandonShort"}}</button>
+        {{/if}}
+        {{#if removable}}
+        <button type="button" data-action="remove" data-id="{{id}}" data-tooltip="AIIMG.Batches.RemoveTip"><i class="fa-solid fa-trash"></i> {{localize "AIIMG.Batches.Remove"}}</button>
+        {{/if}}
+      </div>
+    </li>
+    {{/each}}
+  </ol>
   {{/if}}
 </section>

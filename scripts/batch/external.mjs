@@ -11,11 +11,31 @@ export const APPLY_ID_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
  * keeps the saved file and the item is retried at the next check (`permanent: true` on the error = do not retry).
  * @returns {() => void} unregister
  */
-export function registerBatchApply(id, fn) {
+export function registerBatchApply(id, fn, ui = null) {
   if (!APPLY_ID_RE.test(String(id ?? ""))) throw new Error(`registerBatchApply: bad id "${id}".`);
   if (typeof fn !== "function") throw new Error("registerBatchApply: the handler must be a function.");
   handlers.set(id, fn);
-  return () => { if (handlers.get(id) === fn) handlers.delete(id); };
+  if (ui) registerBatchUi(id, ui);
+  return () => { if (handlers.get(id) === fn) { handlers.delete(id); uis.delete(id); } };
 }
 
 export const batchApplyHandler = (id) => handlers.get(id) ?? null;
+
+/**
+ * Optional UI hooks of a module's batch items (TH #6), used by the batches window and the batch notifications:
+ *  - describe(item) -> {name?, kind?}            what the item is for people ("Miny", "Mina: uśmiech")
+ *  - open({batch, item}) -> void                 open the place that can act on it (e.g. the module's workshop)
+ *  - openLabel: string                           button text / tooltip for `open` (already localized)
+ * Without them the window shows the actor/document name from `payload.actorUuid` or `target.uuid` and opens its sheet.
+ */
+const uis = new Map();
+export function registerBatchUi(id, { describe, open, openLabel } = {}) {
+  if (!APPLY_ID_RE.test(String(id ?? ""))) throw new Error(`registerBatchUi: bad id "${id}".`);
+  uis.set(id, {
+    describe: typeof describe === "function" ? describe : null,
+    open: typeof open === "function" ? open : null,
+    openLabel: typeof openLabel === "string" ? openLabel : ""
+  });
+  return () => uis.delete(id);
+}
+export const batchUi = (id) => uis.get(id) ?? null;

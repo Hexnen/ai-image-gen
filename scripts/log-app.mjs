@@ -2,13 +2,19 @@ import { MODULE_ID } from "./constants.mjs";
 import { fmtBytes } from "./optimize.mjs";
 import { PROVIDERS } from "./providers/index.mjs";
 import { readLog, clearLog, toCSV, toJSON } from "./call-log.mjs";
+import { getUsage, pendingBatchCost } from "./limits.mjs";
+import { getLimit } from "./settings.mjs";
+import { getBatch } from "./batch/record.mjs";
+import { isStalePending } from "./batch/settle.mjs";
+import { budgetChips } from "./log-logic.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
 const MAX_ROWS = 500;
 const KINDS = ["fast", "test", "batch-submit", "batch-result", "limit-blocked", "build", "build-prewarm"];   // build*: AI builder harness (harness.mjs)
-const STATUSES = ["ok", "error", "blocked", "pending"];
+const STATUSES = ["ok", "error", "blocked", "pending", "cancelled"];
 
+const liveName = (uuid) => { if (!uuid) return ""; try { return fromUuidSync(uuid)?.name ?? ""; } catch { return ""; } };
 const loc = (key) => (game.i18n.has(key) ? game.i18n.localize(key) : key.split(".").pop());
 const money = (n, estimated = false) => (n == null ? "" : `${estimated ? "~" : ""}$${Number(n).toFixed(Number(n) >= 1 ? 2 : 4)}`);
 const dur = (ms) => (ms == null ? "" : ms < 1000 ? `${Math.round(ms)} ms` : ms < 120000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min`);
@@ -28,7 +34,8 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       exportJson: LogApp.#onExportJson,
       clear: LogApp.#onClear,
       refresh: LogApp.#onRefresh,
-      resetFilters: LogApp.#onResetFilters
+      resetFilters: LogApp.#onResetFilters,
+      preset: LogApp.#onPreset
     }
   };
 
@@ -122,12 +129,23 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const rows = this.#filtered();
       const spentRows = rows.filter((e) => e.costKind === "actual" && e.status !== "blocked");
       const fast = rows.filter((e) => e.kind === "fast" && e.status === "ok" && e.durationMs != null);
+      // N5: a submit row counts as queued only while its batch is really in flight (old rows of finished/removed
+      // batches that still say "pending" are shown as "untracked" and left out)
+      const stale = new Set(rows.filter((e) => isStalePending(e, getBatch)).map((e) => e.id));
       context.summary = {
         count: rows.length,
         spent: money(spentRows.reduce((s, e) => s + (e.cost ?? 0), 0)),
-        queued: money(rows.filter((e) => e.kind === "batch-submit" && e.status === "pending").reduce((s, e) => s + (e.cost ?? 0), 0), true),
+        queued: money(rows.filter((e) => e.kind === "batch-submit" && e.status === "pending" && !stale.has(e.id)).reduce((s, e) => s + (e.cost ?? 0), 0), true),
         avg: fast.length ? dur(fast.reduce((s, e) => s + e.durationMs, 0) / fast.length) : "—"
       };
+      // F20: spent today / this month against the limits (the booked counters the limits check, + batches in flight)
+      try {
+        const u = getUsage();
+        context.budget = budgetChips({ day: u.day, month: u.month, committed: pendingBatchCost(),
+          dailyLimit: Number(getLimit("daily")) || 0, monthlyLimit: Number(getLimit("monthly")) || 0 })
+          .map((c) => ({ ...c, label: loc(`AIIMG.Log.Budget.${c.key}`), text: c.limit ? `${money(c.spent)} / ${money(c.limit)}` : `${money(c.spent)} · ${loc("AIIMG.Log.Budget.NoLimit")}`,
+            tip: game.i18n.format("AIIMG.Log.Budget.Tip", { committed: money(c.committed), left: c.limit ? money(Math.max(0, c.left)) : "∞" }) }));
+      } catch { context.budget = []; }
       context.capped = rows.length > MAX_ROWS ? game.i18n.format("AIIMG.Log.Capped", { n: MAX_ROWS, total: rows.length }) : "";
       context.empty = rows.length === 0;
       context.rows = rows.slice(0, MAX_ROWS).map((e) => ({
@@ -135,12 +153,14 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
         open: this.#open.has(e.id),
         time: new Date(e.ts).toLocaleString(),
         kind: e.kind, kindLabel: loc(`AIIMG.Log.Kind.${e.kind}`),
-        status: e.status, statusLabel: loc(`AIIMG.Log.Status.${e.status}`),
+        status: stale.has(e.id) ? "untracked" : e.status,
+        statusLabel: stale.has(e.id) ? loc("AIIMG.Log.Status.untracked") : loc(`AIIMG.Log.Status.${e.status}`),
         provider: PROVIDERS[e.provider]?.label ?? e.provider ?? "",
         model: e.model ?? "",
         duration: dur(e.durationMs),
         cost: money(e.cost, e.costKind === "estimated"),
-        doc: e.docName ?? "",
+        // TH #6: the live actor/document name (batch items of other modules are named like "smile.p0a8de_raw")
+        doc: liveName(e.docUuid) || (e.docName ?? ""),
         prompt: e.prompt ?? "",
         short: (e.prompt ?? e.error ?? "").replace(/\s+/g, " ").slice(0, 110),
         error: e.error ?? "",
@@ -210,6 +230,17 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async #onRefresh() {
     this.#all = await readLog();
+    this.render({ parts: ["filters", "table"] });
+  }
+
+  /** F20: date presets (today / this month) for the money question. */
+  static #onPreset(event, target) {
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, "0");
+    const today = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    if (target.dataset.preset === "today") Object.assign(this.#f, { from: today, to: today });
+    else if (target.dataset.preset === "month") Object.assign(this.#f, { from: `${today.slice(0, 7)}-01`, to: today });
+    else Object.assign(this.#f, { from: "", to: "" });
     this.render({ parts: ["filters", "table"] });
   }
 

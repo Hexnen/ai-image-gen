@@ -121,14 +121,29 @@ export function patchBatch(id, patch, { onlyActive = false, onlyStatus = null, l
     if (onlyActive && !isActive(cur)) return cur;
     if (onlyStatus && cur.status !== onlyStatus) return cur;
     if (leaseOwner && cur.lease && cur.lease.owner !== leaseOwner && cur.lease.until > Date.now()) return null;
+    const before = cur.status;
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) delete cur[k];
       else cur[k] = v;
     }
     sanitize(cur);
     await writeSlot(i, cur);
+    if (isSettling(before, cur.status)) announceSettled(cur, before);
     return cur;
   });
+}
+
+/** The record left the in-flight states for good (finished, failed, cancelled, or waiting for a pick). */
+export const isSettling = (before, after) => !SETTLED.includes(before) && SETTLED.includes(after);
+const SETTLED = [...TERMINAL, "awaiting-pick"];
+
+/**
+ * LOCAL hook (only on the client that wrote the change, unlike "aiImageGen.batchUpdate" which every client gets from
+ * the setting's onChange): the call log settles the batch's rows exactly once (batch/index.mjs).
+ */
+function announceSettled(rec, before) {
+  const copy = structuredClone(rec);
+  setTimeout(() => { try { Hooks.callAll("aiImageGen.batchSettled", copy, before); } catch (e) { console.warn(`${MODULE_ID} | batchSettled`, e); } }, 0);
 }
 
 /**

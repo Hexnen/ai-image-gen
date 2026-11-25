@@ -11,6 +11,11 @@
   <label>{{localize "AIIMG.Log.KindLabel"}}
     <select data-f="kind">{{#each kinds}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select>
   </label>
+  <span class="aiimg-log-presets" role="group" aria-label="{{localize 'AIIMG.Log.Presets'}}">
+    <button type="button" data-action="preset" data-preset="today">{{localize "AIIMG.Log.PresetToday"}}</button>
+    <button type="button" data-action="preset" data-preset="month">{{localize "AIIMG.Log.PresetMonth"}}</button>
+    <button type="button" data-action="preset" data-preset="all">{{localize "AIIMG.Log.PresetAll"}}</button>
+  </span>
   <label>{{localize "AIIMG.Log.From"}} <input type="date" data-f="from" value="{{f.from}}"></label>
   <label>{{localize "AIIMG.Log.To"}} <input type="date" data-f="to" value="{{f.to}}"></label>
   <label class="grow">{{localize "AIIMG.Log.Search"}} <input type="search" data-f="q" value="{{f.q}}" placeholder="{{localize 'AIIMG.Log.SearchHint'}}"></label>

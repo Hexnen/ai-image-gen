@@ -20,6 +20,8 @@ import { createEnhanceStore, mountEnhance, resetEnhance, cancelEnhance } from ".
 import { generatedSize, outputPreview, edgeIsNoop } from "./output-preview.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { PURPOSE_IDS, REF_PURPOSES, REF_TIERS, usd, outputFamily, outputTokens } from "./image-cost.mjs";
+import { draftSignature, refSendEdge } from "./config-ui-model.mjs";
+import { ApiKeysApp } from "./keys-app.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -60,7 +62,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       depthTry: ImageConfigApp.#onDepthTry,
       depthStyleRef: ImageConfigApp.#onDepthStyleRef,
       depthStyleClear: ImageConfigApp.#onDepthStyleClear,
-      depthPromptDefault: ImageConfigApp.#onDepthPromptDefault
+      depthPromptDefault: ImageConfigApp.#onDepthPromptDefault,
+      openKeys: ImageConfigApp.#onOpenKeys
     }
   };
 
@@ -70,11 +73,22 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static #instance;
 
-  /** Open (or focus) the single config window. */
-  static open() {
+  /**
+   * Open (or focus) the single config window. UX F13: `typeKey` opens it on that type (e.g. the Generate dialog's
+   * document type). A window that is already open switches through its own type button, so it behaves exactly like a
+   * click on the type in the list (unsaved edits are handled there).
+   */
+  static open({ typeKey } = {}) {
     this.#instance ??= new this();
-    this.#instance.render({ force: true });
-    return this.#instance;
+    const app = this.#instance;
+    if (typeKey && typeKey !== app.selectedKey && !app.rendered) { app.selectedKey = typeKey; app.draft = null; }
+    const shown = app.render({ force: true });
+    if (typeKey && app.rendered && typeKey !== app.selectedKey) {
+      Promise.resolve(shown).then(() => {
+        if (app.selectedKey !== typeKey) app.element?.querySelector(`[data-action="selectType"][data-key="${CSS.escape(typeKey)}"]`)?.click();
+      });
+    }
+    return app;
   }
 
   selectedKey = null;
@@ -89,6 +103,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   draft = null;
   /** W6-G: open editor tab; kept across type switches and while this page lives (the window is a singleton). */
   activeTab = "image";
+  /** N6: the Depth tab's "advanced" section is open (kept across re-renders and type switches). */
+  depthAdvanced = false;
   /** W6-G: a tab had keyboard focus before the re-render (its id), so focus returns to it afterwards. */
   #tabFocus = null;
   /** W6-G: name of a depth control to re-focus after a re-render (engine / model radio groups). */
@@ -99,6 +115,18 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * touches a document or the disk until the user saves an example.
    */
   test = { open: false, key: null, description: "", name: "", type: "", count: 1, running: false, confirming: false, runs: [], shown: null };
+  /**
+   * UX F23: paid test results per type key ({runs, shown}). They survive a type switch and closing the window (the
+   * window is a singleton), so a result that arrives after the GM moved on is kept, not thrown away. Lost on reload only.
+   */
+  #testRuns = new Map();
+
+  /** UX F7: signature of the draft as it was when opened (after the first form read), and which draft it belongs to. */
+  #baseline = null;
+  #baselineDraft = null;
+  /** an unsaved-changes question is open (a second close / switch waits for it instead of stacking dialogs) */
+  #asking = null;
+  #dirtyFrame = 0;
 
   /** The side panel docked to this window (GM only). */
   #drawer = null;
@@ -111,10 +139,19 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Różdżka (Claude) przy przykładowym opisie w szufladzie testu; cofnięcie czyści się przy zmianie typu. */
   #enhanceTest = createEnhanceStore();
 
-  /** Closing without Save discards the draft (the window is a singleton and would otherwise keep it). */
+  /**
+   * UX F7: closing with unsaved edits asks first (Zapisz / Odrzuć / Anuluj). `options.discard` skips the question
+   * (the caller already decided). The draft is dropped after the window closes (_onClose).
+   */
+  async close(options = {}) {
+    if (this.rendered && !options.discard && !(await this.#confirmLeave())) return this;
+    return super.close(options);
+  }
+
+  /** Closing drops the draft (the window is a singleton and would otherwise keep it). Test results stay (F23). */
   _onClose(options) {
     this.draft = null;
-    this.#clearRuns();
+    this.#baseline = this.#baselineDraft = null;
     resetEnhance(this.#enhanceTest);
     this.test.key = null; // an in-flight test keeps `running` until it settles, so a reopened window cannot start a second one
     this.#drawer?.close();
@@ -132,20 +169,29 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#drawer?.dock();
   }
 
-  #clearRuns() {
-    for (const r of this.test.runs) for (const it of r.items) URL.revokeObjectURL(it.url);
-    this.test.runs = [];
-    this.test.shown = null;
+  /** F23: the remembered test results of one type ({runs, shown}), created on first use. */
+  #runsOf(key) {
+    let e = this.#testRuns.get(key);
+    if (!e) this.#testRuns.set(key, (e = { runs: [], shown: null }));
+    return e;
+  }
+
+  /** Show one run of the selected type in the drawer (and remember it for that type). */
+  #showRun(id) {
+    this.test.shown = id;
+    this.#runsOf(this.selectedKey).shown = id;
   }
 
   #storeKey() {
     return `${MODULE_ID}.test.${this.selectedKey}`;
   }
 
-  /** Switch the drawer to the selected type: restore the remembered inputs, drop the previous type's runs. */
+  /** Switch the drawer to the selected type: restore the remembered inputs and that type's results (F23: kept). */
   #syncTestKey(selected) {
     if (this.test.key === this.selectedKey) return;
-    this.#clearRuns();
+    const kept = this.#runsOf(this.selectedKey);
+    this.test.runs = kept.runs;
+    this.test.shown = kept.shown;
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(this.#storeKey()) ?? "{}") ?? {}; } catch { /* no storage */ }
     this.test.key = this.selectedKey;
@@ -196,6 +242,22 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     set("testRefs", game.i18n.format("AIIMG.Test.Refs", { n: cfg.refs.length }));
     set("testEstimate", this.#testEstimate(cfg));
     el.querySelector("[data-role=testEmpty]")?.toggleAttribute("hidden", !!prompt.trim());
+    // N10: the run button says why it cannot run (no key / empty prompt / busy), live while typing
+    const why = this.#testBlocked(cfg, prompt);
+    const btn = el.querySelector("button[data-action=runTest]");
+    if (btn) {
+      btn.disabled = !!why || this.test.confirming;
+      if (why) btn.dataset.tooltipText = why; else delete btn.dataset.tooltipText;
+    }
+  }
+
+  /** N10: why the test cannot run now ("" = it can): busy, no API key for the provider, or an empty prompt. */
+  #testBlocked(cfg, prompt) {
+    const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
+    if (this.test.running) return L("AIIMG.Test.Running");
+    if (!getKey(cfg.provider)) return L("AIIMG.Test.WhyNoKey", { provider: providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider });
+    if (!String(prompt ?? "").trim()) return L("AIIMG.Test.Empty");
+    return "";
   }
 
   #testContext(cfg, selected) {
@@ -219,6 +281,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       hasKey: !!getKey(fitted.provider),
       running: t.running,
       busy: t.running || t.confirming,
+      why: this.#testBlocked(fitted, prompt),
       results: (run?.items ?? []).map((it, index) => ({ index, url: it.url, cost: game.i18n.format("AIIMG.Test.Cost", { cost: fmt(it.cost) }) })),
       history: t.runs.map((r) => ({
         id: r.id,
@@ -268,7 +331,14 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const L = (k) => game.i18n.localize(k);
     const ro = refOptsFor(cfg);
     const { inPrice } = estimateSettings();
-    const purposeLabel = (id) => `${L(`AIIMG.RefPurpose.${id}`)} · ${REF_PURPOSES[id]} px`;
+    // N7: chips and per-image options show the size really sent (purpose size, cut by the type's limit when lower)
+    const purposeLabel = (id) => `${L(`AIIMG.RefPurpose.${id}`)} · ${refSendEdge(REF_PURPOSES[id], ro.maxEdge).px} px`;
+    const capTip = (id) => (refSendEdge(REF_PURPOSES[id], ro.maxEdge).capped
+      ? game.i18n.format("AIIMG.RefSize.CappedTip", { from: REF_PURPOSES[id], px: ro.maxEdge }) : "");
+    const send = refSendEdge(REF_PURPOSES[ro.purpose], ro.maxEdge);
+    const sendLine = send.capped
+      ? game.i18n.format("AIIMG.RefSize.SendCapped", { px: send.px, purpose: L(`AIIMG.RefPurpose.${ro.purpose}`), from: REF_PURPOSES[ro.purpose] })
+      : game.i18n.format("AIIMG.RefSize.SendLine", { px: send.px, purpose: L(`AIIMG.RefPurpose.${ro.purpose}`) });
     const rows = await Promise.all(cfg.refs.map(async (path, index) => {
       const override = purposeOverride(cfg, path);
       const m = await measureRef(path, { ...ro, purpose: override || ro.purpose });
@@ -286,8 +356,13 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return {
       rows,
       tiles,
-      purposes: PURPOSE_IDS.map((id) => ({ id, label: purposeLabel(id), selected: id === ro.purpose, hint: L(`AIIMG.RefPurpose.${id}Hint`) })),
+      purposes: PURPOSE_IDS.map((id) => ({
+        id, label: purposeLabel(id), selected: id === ro.purpose, capped: !!capTip(id),
+        hint: [L(`AIIMG.RefPurpose.${id}Hint`), capTip(id)].filter(Boolean).join(" ")
+      })),
       purposeHint: L(`AIIMG.RefPurpose.${ro.purpose}Hint`),
+      sendLine,
+      sendCapped: send.capped,
       maxEdges: REF_TIERS.map((v) => ({ value: v, label: `${v} px`, selected: v === ro.maxEdge })),
       total: tiles && rows.length
         ? game.i18n.format("AIIMG.RefSize.Total", { n: rows.length, tok: sum, usd: fmtUsd(usd(sum, inPrice)) }) + (known.length < rows.length ? ` ${L("AIIMG.Est.RefsPartial")}` : "")
@@ -497,6 +572,10 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       breakdown: this.#breakdown(cfg),
       usage: { day: usage.day.toFixed(2), month: usage.month.toFixed(2) },
       isGM: game.user.isGM,
+      // F5: keys reachable from this window; the selected provider without a key is named next to the button
+      keyMissing: game.user.isGM && !getKey(cfg.provider)
+        ? game.i18n.format("AIIMG.Config.KeyMissing", { provider: providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider }) : "",
+      depthAdvanced: this.depthAdvanced,
       // W6-G: tabs + depth settings
       tabs: TABS.map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
@@ -729,6 +808,67 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         this.#readFormExceptSize();
         this.render();
       }));
+    // N6: the Depth tab's advanced section remembers whether it is open
+    el.querySelector("details.aiimg-advanced")?.addEventListener("toggle", (ev) => { this.depthAdvanced = ev.target.open; });
+    // F7: baseline of a freshly opened draft (after the first form read, so normalisation is not an "edit"),
+    // then a live dirty marker on the type in the list and on Save
+    if (this.draft && this.#baselineDraft !== this.draft && game.user.isGM) {
+      this.#readForm();
+      this.#baseline = draftSignature(this.draft);
+      this.#baselineDraft = this.draft;
+    }
+    const form = el.querySelector("form.aiimg-form");
+    for (const ev of ["input", "change"]) form?.addEventListener(ev, () => this.#queueDirtyMarks());
+    this.#updateDirtyMarks();
+  }
+
+  /** F7: the draft differs from what was opened (GM only; a player cannot save anyway). Reads the form first. */
+  isDirty() {
+    if (!game.user.isGM || !this.draft || this.#baselineDraft !== this.draft) return false;
+    this.#readForm();
+    return draftSignature(this.draft) !== this.#baseline;
+  }
+
+  #queueDirtyMarks() {
+    if (this.#dirtyFrame) return;
+    this.#dirtyFrame = requestAnimationFrame(() => { this.#dirtyFrame = 0; this.#updateDirtyMarks(); });
+  }
+
+  /** F7: "niezapisane" marker on the selected type in the list and on the Save button (no re-render). */
+  #updateDirtyMarks() {
+    const el = this.element;
+    if (!el) return;
+    const dirty = this.isDirty();
+    el.querySelector(`.aiimg-types button[data-action=selectType][data-key="${CSS.escape(this.selectedKey ?? "")}"]`)?.classList.toggle("is-dirty", dirty);
+    const save = el.querySelector("button[data-action=save]");
+    if (save) save.classList.toggle("is-dirty", dirty);
+    const note = el.querySelector("[data-role=dirtyNote]");
+    if (note) note.hidden = !dirty;
+  }
+
+  /**
+   * F7: before the draft is dropped (type switch, filter, close): ask Zapisz / Odrzuć / Anuluj when it has unsaved
+   * edits. @returns {Promise<boolean>} true = go on (saved or discarded), false = stay.
+   */
+  async #confirmLeave() {
+    if (this.#asking) return this.#asking;
+    if (!this.isDirty()) return true;
+    const label = detectImageTypes().find((t) => t.key === this.selectedKey)?.label ?? this.selectedKey;
+    this.#asking = (async () => {
+      const choice = await DialogV2.wait({
+        window: { title: game.i18n.localize("AIIMG.Config.UnsavedTitle"), icon: "fa-solid fa-floppy-disk" },
+        content: `<p>${game.i18n.format("AIIMG.Config.UnsavedBody", { type: esc(label) })}</p>`,
+        buttons: [
+          { action: "save", label: game.i18n.localize("AIIMG.Config.Save"), icon: "fa-solid fa-floppy-disk", default: true },
+          { action: "discard", label: game.i18n.localize("AIIMG.Config.Discard"), icon: "fa-solid fa-trash-can" },
+          { action: "cancel", label: game.i18n.localize("AIIMG.Config.Cancel"), icon: "fa-solid fa-xmark" }
+        ],
+        rejectClose: false
+      });
+      if (choice === "save") return this.#save();
+      return choice === "discard";
+    })();
+    try { return await this.#asking; } finally { this.#asking = null; }
   }
 
   /** Typing in the template or the sample inputs updates the drawer preview without a re-render. */
@@ -923,24 +1063,35 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.draft.height = height;
   }
 
-  static #onSelectType(event, target) {
+  static async #onSelectType(event, target) {
+    const key = target.dataset.key;
+    if (key === this.selectedKey) return;
     this.#readForm();
     this.#readTest();
-    this.selectedKey = target.dataset.key;
+    if (!(await this.#confirmLeave())) return; // F7: unsaved edits: Zapisz / Odrzuć / Anuluj
+    this.selectedKey = key;
     this.draft = null;
     this.render();
   }
 
-  static #onFilter(event, target) {
-    this.groupFilter = target.dataset.group;
+  static async #onFilter(event, target) {
+    const group = target.dataset.group;
     // Keep the editor in step with the list: if the open type is filtered out, open the first visible one.
-    const visible = detectImageTypes().filter((t) => this.groupFilter === "all" || t.group === this.groupFilter);
-    if (visible.length && !visible.some((t) => t.key === this.selectedKey)) {
+    const visible = detectImageTypes().filter((t) => group === "all" || t.group === group);
+    const leaves = visible.length && !visible.some((t) => t.key === this.selectedKey);
+    if (leaves && !(await this.#confirmLeave())) return; // F7: only when the filter closes the edited type
+    this.groupFilter = group;
+    if (leaves) {
       this.selectedKey = visible[0].key;
       this.draft = null;
       this.sizeNote = null;
-    }
+    } else this.#readForm();
     this.render();
+  }
+
+  /** F5: the API keys window, reachable from this window too. */
+  static #onOpenKeys() {
+    ApiKeysApp.open();
   }
 
   static #onAddRef() {
@@ -1036,17 +1187,19 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       const res = await generateTest(draft, key, { ...input, count });
       const items = res.candidates.map((c) => ({ blob: c.blob, cost: c.cost, url: URL.createObjectURL(c.blob) }));
-      if (!this.rendered || this.selectedKey !== key) {
-        // Window closed or type switched while the call was in flight: the results are gone, but they were paid for.
-        for (const it of items) URL.revokeObjectURL(it.url);
-        if (items.length) ui.notifications.warn(game.i18n.format("AIIMG.Test.Discarded", { n: items.length }));
-      } else {
-        const run = { id: foundry.utils.randomID(), ...input, prompt: res.prompt, cost: res.cost, durationMs: performance.now() - t0, items };
-        t.runs.unshift(run);
-        for (const old of t.runs.splice(MAX_RUNS)) for (const it of old.items) URL.revokeObjectURL(it.url);
-        t.shown = run.id;
-        if (res.failed.length) ui.notifications.warn(game.i18n.format("AIIMG.Test.PartFailed", { n: res.failed.length, count }));
+      // F23: the paid results always go to the type they were made for, even when the window was closed or another
+      // type was opened while the call ran; they wait there until the page is reloaded.
+      const run = { id: foundry.utils.randomID(), ...input, prompt: res.prompt, cost: res.cost, durationMs: performance.now() - t0, items };
+      const kept = this.#runsOf(key);
+      kept.runs.unshift(run);
+      for (const old of kept.runs.splice(MAX_RUNS)) for (const it of old.items) URL.revokeObjectURL(it.url);
+      kept.shown = run.id;
+      if (this.rendered && this.selectedKey === key) this.test.shown = run.id;
+      else if (items.length) {
+        const label = detectImageTypes().find((x) => x.key === key)?.label ?? key;
+        ui.notifications.info(game.i18n.format("AIIMG.Test.KeptElsewhere", { n: items.length, type: esc(label) }));
       }
+      if (res.failed.length) ui.notifications.warn(game.i18n.format("AIIMG.Test.PartFailed", { n: res.failed.length, count }));
     } catch (e) {
       ui.notifications.error(game.i18n.format("AIIMG.Test.Failed", { error: safeMessage(e.message) }));
     } finally {
@@ -1081,21 +1234,29 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!run) return;
     this.#readForm();
     resetEnhance(this.#enhanceTest); // wczytany opis z historii: stare cofnięcie nie dotyczy nowego tekstu
-    Object.assign(this.test, { description: run.description, name: run.name, type: run.type, shown: run.id, open: true });
+    Object.assign(this.test, { description: run.description, name: run.name, type: run.type, open: true });
+    this.#showRun(run.id);
     this.#persistTest();
     this.#drawer?.render();
   }
 
   static async #onSave() {
+    await this.#save();
+    this.render();
+  }
+
+  /** Save the draft of the selected type. @returns {Promise<boolean>} false = failed (the unsaved edits stay). */
+  async #save() {
     this.#readForm();
     try {
       await setConfig(this.selectedKey, this.draft);
       ui.notifications.info(game.i18n.localize("AIIMG.Config.Saved"));
       this.draft = null; // only after success: a failed save keeps the unsaved edits
+      return true;
     } catch (e) {
       ui.notifications.error(safeMessage(e.message));
+      return false;
     }
-    this.render();
   }
 
   /** W6-I: open "Dodaj głębię" with this type's settings as they are in the editor now (unsaved edits included). */
@@ -1106,6 +1267,18 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static async #onReset() {
+    // F7: Reset wipes the saved type (prompt template, references, output, depth): say what is lost and ask first
+    this.#readForm();
+    const label = detectImageTypes().find((t) => t.key === this.selectedKey)?.label ?? this.selectedKey;
+    const saved = getConfig(this.selectedKey);
+    const ok = await DialogV2.confirm({
+      window: { title: game.i18n.localize("AIIMG.Config.ResetTitle"), icon: "fa-solid fa-rotate-left" },
+      content: `<p>${game.i18n.format("AIIMG.Config.ResetBody", { type: esc(label), n: saved.refs?.length ?? 0 })}</p>`,
+      yes: { label: game.i18n.localize("AIIMG.Config.Reset"), icon: "fa-solid fa-rotate-left", default: false },
+      no: { label: game.i18n.localize("AIIMG.Config.Cancel"), default: true },
+      rejectClose: false
+    });
+    if (!ok) return;
     try {
       await resetConfig(this.selectedKey);
     } catch (e) {

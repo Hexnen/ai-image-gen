@@ -6,12 +6,15 @@ import { requireUsableKey } from "../key-check.mjs";
 import { listBatches, getBatch, patchBatch, isActive, pruneBatches } from "./record.mjs";
 import { checkOpenAI, cancelOpenAI } from "./openai.mjs";
 import { checkGemini, cancelGemini } from "./gemini.mjs";
+import { LOCAL_ABANDON_MS } from "./outcome.mjs";
 
 export const CHECK_EVERY_MS = 5 * 60 * 1000;
 /** Rekord aktywny dłużej niż to jest porzucany (OpenAI wygasza batch po 24 h, pliki Gemini po 48 h). */
-export const MAX_AGE_MS = 72 * 60 * 60 * 1000;
+export const MAX_AGE_MS = LOCAL_ABANDON_MS;
 let timer = null;
 let running = false;
+/** This client's last finished check and the next timer tick (shown in the batches window; nothing is stored). */
+export const pollState = { lastCheckAt: 0, nextCheckAt: 0 };
 const warnedNoKey = new Set();
 
 const IMPL = {
@@ -52,6 +55,7 @@ export async function checkBatches({ force = false } = {}) {
     }
   } finally {
     running = false;
+    pollState.lastCheckAt = Date.now();
   }
 }
 
@@ -68,7 +72,8 @@ export function startPoller() {
   if (timer || !game.user?.isGM) return;
   pruneBatches().catch((e) => console.warn("moinens-ai-gen | prune failed", e));
   checkBatches();
-  timer = setInterval(() => checkBatches(), CHECK_EVERY_MS);
+  pollState.nextCheckAt = Date.now() + CHECK_EVERY_MS;
+  timer = setInterval(() => { pollState.nextCheckAt = Date.now() + CHECK_EVERY_MS; checkBatches(); }, CHECK_EVERY_MS);
 }
 
 export function stopPoller() {

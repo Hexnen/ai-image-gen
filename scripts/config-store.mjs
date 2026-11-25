@@ -5,6 +5,7 @@ import { defaultEdgeForKey } from "./output-preview.mjs";
 import { virtualDefaults } from "./image-types.mjs";
 import { DEFAULTS as EST, fitPurpose, clampMaxEdge, PURPOSE_IDS } from "./image-cost.mjs";
 import { normalizeDepth } from "./depth-settings.mjs";
+import { fillPromptTemplate } from "./config-ui-model.mjs";
 
 // The default model is the provider's first catalogue entry (W6-F: gpt-image-2.6-flare). It only fills types with no
 // saved model: setConfig always stores the chosen model, so existing saves keep theirs (no migration needed).
@@ -240,8 +241,11 @@ export async function resetConfig(key) {
   await game.settings.set(MODULE_ID, "imageTypes", next);
 }
 
-/** Fill the placeholders of a prompt template. */
+/**
+ * Fill the placeholders of a prompt template. UX N10: an EMPTY value also takes its separator with it, so
+ * "styl X: {description}, bez Y" with no description gives "styl X, bez Y" (not "styl X: , bez Y"). Filled values
+ * leave the template untouched.
+ */
 export function renderPrompt(template, { description = "", name = "", type = "" } = {}) {
-  const vars = { description, name, type };
-  return String(template).replace(/\{(description|name|type)\}/g, (_, k) => vars[k]);
+  return fillPromptTemplate(template, { description, name, type });
 }

@@ -5,6 +5,7 @@ import { getBatch, patchBatch } from "./batch/record.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
 import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
+import { regenEstimate, paidOf, money, closeButtons } from "./pick-logic.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const t = (k, d) => game.i18n.format(k, d ?? {});
@@ -41,12 +42,14 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * @param {"memory"|"disk"} [p.source]
    * @param {string} [p.batchId]         rekord batcha (source "disk")
    * @param {() => Promise<{candidates:object[]}>} [p.regenerate]  dogenerowanie kolejnych wersji (Fast)
+   * @param {{count?:number, cost?:number}} [p.regenerateInfo]  F10: how many versions "Generate more" makes and their
+   *   estimated cost (shown on the button and in its confirmation); default: as many as the first run, at its cost
    */
-  static open({ document, candidates, meta, source = "memory", batchId, regenerate, commit, onPicked, onCancel, outOpts, title }) {
+  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title }) {
     const id = `${MODULE_ID}-pick-${batchId ?? foundry.utils.randomID()}`;
     const existing = foundry.applications.instances.get(id);
     if (existing) { existing.bringToFront?.(); return existing; }
-    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, commit, onPicked, onCancel, outOpts, title });
+    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title });
     app.render({ force: true });
     return app;
   }
@@ -60,7 +63,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #error = "";
   #closed = false;
 
-  constructor({ document, candidates, meta, source, batchId, regenerate, commit, onPicked, onCancel, outOpts, title, ...options }) {
+  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, ...options }) {
     super(options);
     this.outOpts = outOpts ?? null; // saved-file settings of the caller (handoff mode); measured and used at commit
     this.customTitle = title ?? "";
@@ -75,7 +78,12 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.regenerate = regenerate;
     this.cands = [];
     this.#add(candidates);
+    // F10: what one more round costs (the first run's count and cost unless the caller knows better)
+    this.regen = regenEstimate(candidates, regenerateInfo);
   }
+
+  /** Cost already paid for the versions on screen (0 = unknown). */
+  get paid() { return paidOf(this.cands); }
 
   #add(list) {
     if (this.#closed) return; // closed while a regeneration was running: no object URLs nobody can release
@@ -100,11 +108,16 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       memory: this.source === "memory",
       handoff: !!this.commitFn, // another module asked for the image: no document is involved
       canRegenerate: this.source === "memory" && !!this.regenerate,
+      regenLabel: PickApp.#regenLabel(this.regen),
       keep: this.#keep,
       busy: this.#busy,
       error: this.#error,
       folder: this.batchId ? `${DATA_ROOT}/_candidates/${this.batchId}` : ""
     };
+  }
+
+  static #regenLabel({ count, cost }) {
+    return cost > 0 ? t("AIIMG.Pick.RegenerateCost", { n: count, cost: money(cost) }) : t("AIIMG.Pick.RegenerateN", { n: count });
   }
 
   /** Rozmiar pliku: oryginał, a po zmierzeniu optymalizacji „przed → po” (tak zapisze się wybrany obraz). */
@@ -150,11 +163,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.source === "memory" && !this.#decided && this.cands.length && !options.force) {
       // Handoff (another module asked for ONE image): saving "all" makes no sense, only discard or keep choosing.
       const handoff = !!this.commitFn;
-      const buttons = [
-        ...(handoff ? [] : [{ action: "save", label: t("AIIMG.Pick.SaveAll"), icon: "fa-solid fa-floppy-disk" }]),
-        { action: "discard", label: t("AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash", default: true },
-        { action: "cancel", label: t("AIIMG.Pick.Cancel"), icon: "fa-solid fa-xmark" }
-      ];
+      // F10: Enter / the default button keeps the window open (paid images); discarding is never the default
+      const buttons = closeButtons({ handoff, label: t });
       const choice = await DialogV2.wait({
         window: { title: t("AIIMG.Pick.CloseTitle"), icon: "fa-solid fa-floppy-disk" },
         content: `<p>${t(handoff ? "AIIMG.Pick.CloseBodyHandoff" : "AIIMG.Pick.CloseBody", { n: this.cands.length })}</p>`,
@@ -236,6 +246,17 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async #onDiscard() {
     if (this.#busy) return;
+    // F10: paid images: say how many and what they cost, and make "keep choosing" the default
+    const paid = this.paid;
+    const ok = await DialogV2.confirm({
+      window: { title: t("AIIMG.Pick.DiscardTitle"), icon: "fa-solid fa-trash" },
+      content: `<p>${t(paid > 0 ? "AIIMG.Pick.DiscardBodyCost" : "AIIMG.Pick.DiscardBody", { n: this.cands.length, cost: money(paid) })}</p>`
+        + `<p class="notes">${t(this.source === "disk" ? "AIIMG.Pick.DiscardDiskNote" : "AIIMG.Pick.DiscardMemoryNote")}</p>`,
+      yes: { label: t("AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash", default: false },
+      no: { label: t("AIIMG.Pick.KeepChoosing"), icon: "fa-solid fa-arrow-left", default: true },
+      rejectClose: false
+    });
+    if (ok !== true) return;
     if (this.source === "disk") {
       if (!(await this.#stillAwaiting())) return;
       await this.#finishBatch({ status: "done", picked: null, discarded: true });
@@ -247,7 +268,23 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async #onRegenerate() {
     if (this.#busy || !this.regenerate) return;
+    // F10/F12: a paid action gets the same confirmation as the other paid runs (count + estimate, "No" by default).
+    // Lock BEFORE the dialog opens so a second click cannot stack another confirmation (and another paid call).
     this.#busy = true;
+    const { count, cost } = this.regen;
+    let ok = false;
+    try {
+      ok = await DialogV2.confirm({
+        window: { title: t("AIIMG.Pick.RegenTitle"), icon: "fa-solid fa-rotate" },
+        content: `<p>${t(cost > 0 ? "AIIMG.Pick.RegenBodyCost" : "AIIMG.Pick.RegenBody", { n: count, cost: money(cost) })}</p>`,
+        yes: { default: false },
+        no: { default: true },
+        rejectClose: false
+      });
+    } finally {
+      if (ok !== true) this.#busy = false;
+    }
+    if (ok !== true) return;
     this.#error = "";
     await this.render();
     try {

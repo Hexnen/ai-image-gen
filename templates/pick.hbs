@@ -27,7 +27,7 @@
     {{/if}}
     {{#if canRegenerate}}
     <button type="button" data-action="regenerate" {{#if busy}}disabled{{/if}}>
-      <i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}fa-rotate{{/if}}"></i> {{localize "AIIMG.Pick.Regenerate"}}
+      <i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}fa-rotate{{/if}}"></i> {{regenLabel}}
     </button>
     {{/if}}
     <button type="button" data-action="discardAll" {{#if busy}}disabled{{/if}}>

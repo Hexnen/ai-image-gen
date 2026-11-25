@@ -20,7 +20,8 @@ import { migrateFromAiImageGen } from "./migrate-id.mjs";
 import { initVault, listenVault } from "./key-vault.mjs";
 import { syncOptimizerProfile } from "./optimize.mjs";
 import { generateImage, estimateGeneration, submitImageBatch } from "./api.mjs";
-import { registerBatchApply } from "./batch/external.mjs";
+import { registerBatchApply, registerBatchUi } from "./batch/external.mjs";
+import { startBatchNotify } from "./batch-notify.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
@@ -39,27 +40,6 @@ import { installTileLayer } from "./tile/tile-layer.mjs";
 export const runningUnderOldId = () => !game.modules.get(MODULE_ID)?.active;
 const oldModuleActive = () => !runningUnderOldId() && !!game.modules.get(OLD_MODULE_ID)?.active;
 const dormant = () => runningUnderOldId() || oldModuleActive();
-
-/** GM-owe powiadomienie: batch z wieloma wersjami czeka na wybór (klik w powiadomienie otwiera okno). */
-function notifyPick(rec) {
-  // Nazwę dokumentu może zmienić gracz-właściciel: do powiadomienia (HTML) tylko po escape.
-  const name = foundry.utils.escapeHTML(String(rec.items?.[0]?.meta?.name ?? ""));
-  const n = ui.notifications.info(game.i18n.format("AIIMG.Pick.Ready", { name }), { permanent: true, console: false });
-  try {
-    // v14 renders the element only when the notification is shown: with 5 already on screen it waits in the queue and
-    // `element` is still undefined, so the click would never open the pick window. Foundry keeps an element set before
-    // that (`element ??=`), so build it here the way Notifications#render does (message is already cleaned by notify).
-    if (n && !n.element) {
-      const li = document.createElement("li");
-      li.classList.add("notification", n.type ?? "info");
-      if (n.permanent) li.classList.add("permanent");
-      li.dataset.id = String(n.id);
-      li.innerHTML = `<p>${n.message}</p> <span class="pct"></span>`;
-      n.element = li;
-    }
-    n?.element?.addEventListener?.("click", () => openPickForBatch(rec.id));
-  } catch { /* best effort */ }
-}
 
 Hooks.once("init", () => {
   if (runningUnderOldId()) return;   // nothing under the new namespace until the server knows the new id
@@ -105,6 +85,8 @@ Hooks.once("ready", async () => {
       // batch for other modules: results are saved and handed to the handler registered under `apply`
       submitImageBatch,
       registerBatchApply,
+      // TH #6: optional describe/open callbacks for a module's batch items (batches window + notifications)
+      registerBatchUi,
       // W6-K: re-download + save paid batch results whose save failed (read-only at the provider, no new generation)
       retryBatchSave: (batchId, opts) => batch.retryBatchSave(batchId, opts),
       batch, callLog
@@ -153,14 +135,10 @@ Hooks.once("ready", async () => {
     callLog.initLog();
     initCostLearning(); // estimates learn from real costs in the log
     batch.startPoller();
-    const seen = new Set();
-    const announce = (rec) => {
-      if (rec?.status !== "awaiting-pick" || !rec.candidates?.length || seen.has(rec.id)) return;
-      seen.add(rec.id);
-      notifyPick(rec);
-    };
-    batch.listBatches().forEach(announce); // po restarcie: przypomnij o czekających wyborach
-    Hooks.on("aiImageGen.batchUpdate", announce);
+    // N5: finished batches settle their call-log rows (result row for every item, submit rows leave "pending")
+    batch.startSettler();
+    // F4/F25/I-2: one digest at load and on return, one toast per wave of changes, a count badge on the toolbar
+    startBatchNotify();
   }
   console.log(`${MODULE_ID} | ready`);
 });

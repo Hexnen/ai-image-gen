@@ -1,4 +1,5 @@
 import { MODULE_ID } from "./constants.mjs";
+import { dockDrawer } from "./config-ui-model.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -6,6 +7,14 @@ const TAB_W = 32;
 const PANEL_W = 430;
 const MIN_PANEL_W = 280;
 const HEADER_H = 38;
+
+/** Right edge of Foundry's scene controls column (left UI), 0 when it is not on screen. */
+function sceneControlsRight() {
+  const sc = document.getElementById("scene-controls");
+  if (!sc || !sc.isConnected) return 0;
+  const b = sc.getBoundingClientRect();
+  return b.width > 0 && b.height > 0 && b.left < window.innerWidth / 2 ? Math.ceil(b.right) + 4 : 0;
+}
 
 /**
  * Test drawer: a frameless side panel docked to the right edge of the config window (outside it, because
@@ -79,27 +88,19 @@ export class TestDrawerApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (hidden) return;
     const open = !!this.owner.test.open;
     const r = cfg.getBoundingClientRect();
-    const roomR = window.innerWidth - r.right;
-    const roomL = r.left;
-    // Prefer the right edge, then the left; with no room on either side shrink the panel (min MIN_PANEL_W) and,
-    // as a last resort, let it overlap the window rather than leave the screen.
-    let flip = false;
-    let panelW = PANEL_W;
-    if (open && roomR < TAB_W + PANEL_W) {
-      if (roomL >= TAB_W + PANEL_W) flip = true;
-      else {
-        flip = roomL > roomR;
-        panelW = Math.max(MIN_PANEL_W, Math.min(PANEL_W, Math.max(roomL, roomR) - TAB_W));
-      }
-    } else if (!open && roomR < TAB_W && roomL >= TAB_W) flip = true;
-    const width = open ? TAB_W + panelW : TAB_W;
-    let left = flip ? r.left - width : r.right;
-    left = Math.max(0, Math.min(left, window.innerWidth - width));
+    // Prefer the right edge, then the left; then a narrower panel on the roomier side. UX N10: never over the scene
+    // controls on the left: with no room outside the window, the drawer overlays the window's own right edge.
+    const { left, width, flip, overlay } = dockDrawer({
+      win: r, viewportW: window.innerWidth, open, safeLeft: sceneControlsRight(), tab: TAB_W, panel: PANEL_W, minPanel: MIN_PANEL_W
+    });
     el.classList.toggle("open", open);
     el.classList.toggle("flip", flip);
+    el.classList.toggle("overlay", overlay);
     el.style.width = `${width}px`;
     el.style.top = `${r.top + HEADER_H}px`;
-    el.style.height = `${Math.max(120, r.height - HEADER_H)}px`;
+    // N6: an overlay must not cover the window's Save / Reset footer, so it stops above it
+    const footerH = overlay ? Math.ceil(cfg.querySelector(".aiimg-footer")?.getBoundingClientRect().height ?? 0) : 0;
+    el.style.height = `${Math.max(120, r.height - HEADER_H - footerH)}px`;
     el.style.left = `${left}px`;
     el.style.zIndex = cfg.style.zIndex || "";
   }

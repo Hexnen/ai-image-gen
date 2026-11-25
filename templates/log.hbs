@@ -1,4 +1,11 @@
 <section class="aiimg-log-body">
+  {{#if budget.length}}
+  <div class="aiimg-log-budget">
+    {{#each budget}}
+    <span class="aiimg-budget-chip aiimg-budget-{{level}}" data-tooltip="{{tip}}">{{label}}: <b>{{text}}</b>{{#if limit}}<span class="aiimg-budget-bar"><span style="width: {{pct}}%"></span></span>{{/if}}</span>
+    {{/each}}
+  </div>
+  {{/if}}
   <div class="aiimg-log-summary">
     <span><b>{{summary.count}}</b> {{localize "AIIMG.Log.Calls"}}</span>
     <span data-tooltip="AIIMG.Log.SpentTip">{{localize "AIIMG.Log.Spent"}}: <b>{{summary.spent}}</b></span>
