@@ -13,7 +13,7 @@ import { statusPillHTML, costChipHTML, moneyMeterHTML, plural, esc } from "../ui
 import { liveWallet } from "../ui-kit/live.mjs";
 import { fmtMoney } from "../gen-rules.mjs";
 import { KIT_OF, GAP_STATES, cellStatus, labelOf } from "./registry.mjs";
-import { cleanSpec, orderPlan, cellKey, splitCell, gapCells, rangeCells, toggleCells, selectable, priceRange } from "./plan.mjs";
+import { cleanSpec, orderPlan, cellKey, splitCell, gapCells, rangeCells, toggleCells, selectable, priceRange, jobLabel, planTextKeys } from "./plan.mjs";
 import { recipeFor, getRecipe, wants } from "./recipes.mjs";
 import { collapseRows, sortRows, sheetDescription } from "./rows.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
@@ -333,7 +333,7 @@ export class ReadinessApp extends ApplicationV2 {
       const tier = j.tier !== "type" ? L(`AIIMG.GenUi.Tier.${j.tier}`) : L("AIIMG.GenUi.Tier.type");
       return `<li class="aiimg-rd-job${j.blocked.length ? " is-blocked" : j.runnable ? " is-now" : ""}">
         <span class="aiimg-rd-jwho">${esc(j.actorName)}</span>
-        <span class="aiimg-rd-jwhat">${esc(colLabel(j.column))}${j.label ? ` · ${esc(j.label)}` : ""} <small>${esc(tier)} · ${esc(L(`AIIMG.GenUi.Mode.${j.mode}`))}</small></span>
+        <span class="aiimg-rd-jwhat">${esc(colLabel(j.column))}${jobLabel(j, game.i18n) ? ` · ${esc(jobLabel(j, game.i18n))}` : ""} <small>${esc(tier)} · ${esc(L(`AIIMG.GenUi.Mode.${j.mode}`))}</small></span>
         <span class="aiimg-rd-jnote">${statusPillHTML(j.blocked.length ? "warn" : j.runnable ? "ok" : "running", { label: note })}</span>
         <span class="aiimg-rd-jcost">${j.est.cost > 0 ? esc(L("AIIMG.Kit.UpTo", { usd: money(j.est.cost) })) : esc(L("AIIMG.Ready.Free"))}</span></li>`;
     };
@@ -406,7 +406,7 @@ export class ReadinessApp extends ApplicationV2 {
   #resultHTML() {
     const r = this.result;
     if (!r) return "";
-    if (r.started) return `<div class="aiimg-rd-result" role="status"><p>${esc(plural("AIIMG.Plan.Started", r.started, { one: "Plan started: {n} job, stage by stage.", other: "Plan started: {n} jobs, stage by stage." }))}</p></div>`;
+    if (r.started) return `<div class="aiimg-rd-result" role="status"><p>${esc(plural(planTextKeys(r.stages).started, r.started, { one: "Plan started: {n} job.", other: "Plan started: {n} jobs." }))}</p></div>`;
     const parts = [];
     if (r.sent) parts.push(plural("AIIMG.Ready.Result.sent", r.sent, { one: "{n} job sent", other: "{n} jobs sent" }));
     if (r.waiting && r.sent) parts.push(plural("AIIMG.Ready.Result.waiting", r.waiting, { one: "{n} waits for the next stage: press the button again when this one is done", other: "{n} wait for the next stage: press the button again when this one is done" }));
@@ -603,7 +603,7 @@ export class ReadinessApp extends ApplicationV2 {
       : L("AIIMG.Plan.Confirm.SlotsWait", { total: sv.total, peak: sv.peak, free: sv.free });
     const ok = await DialogV2.confirm({
       window: { title: L("AIIMG.Plan.Confirm.Title") },
-      content: `<p>${esc(plural("AIIMG.Plan.Confirm.Text", jobs.length, { one: "The plan makes {n} thing, stage by stage. Each stage starts by itself when the one before it is ready (this browser tab must stay open).", other: "The plan makes {n} things, stage by stage. Each stage starts by itself when the one before it is ready (this browser tab must stay open)." }))}</p>
+      content: `<p>${esc(plural(planTextKeys(stages.size).confirm, jobs.length, { one: "The plan makes {n} thing (this browser tab must stay open).", other: "The plan makes {n} things (this browser tab must stay open)." }))}</p>
         ${stageHTML}
         <p><strong>${esc(rg.same ? L("AIIMG.Plan.Confirm.CeilingSame", { price: money(ceiling) }) : L("AIIMG.Plan.Confirm.Ceiling", { price: money(ceiling), range: price }))}</strong></p>
         ${stages.size > 1 ? `<p class="hint">${esc(L("AIIMG.Plan.Confirm.Pause"))}</p>` : ""}
@@ -622,8 +622,8 @@ export class ReadinessApp extends ApplicationV2 {
       for (const j of jobs) { const r = this.rows.find((x) => x.actorUuid === j.actorUuid)?.recipe; if (r) recipes[j.actorUuid] = r; }
       await startPlan({ jobs, ceiling, recipes });
       for (const j of jobs) this.selected.delete(cellKey(j.actorUuid, j.column));
-      this.result = { started: jobs.length, failed: [] };
-      ui.notifications.info(plural("AIIMG.Plan.Started", jobs.length, { one: "Plan started: {n} job, stage by stage.", other: "Plan started: {n} jobs, stage by stage." }));
+      this.result = { started: jobs.length, stages: stages.size, failed: [] };
+      ui.notifications.info(plural(planTextKeys(stages.size).started, jobs.length, { one: "Plan started: {n} job.", other: "Plan started: {n} jobs." }));
     } catch (e) {
       console.error(`${MODULE_ID} | readiness plan`, e);
       this.result = { sent: 0, failed: [{ label: L("AIIMG.Plan.Group"), error: String(e?.message ?? e) }], waiting: 0 };

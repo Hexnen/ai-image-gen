@@ -21,7 +21,7 @@ import {
 import { estimateInfo } from "./generate-flow.mjs";
 import {
   HUB_TABS, MAIN_LIMIT, EXTRA_LIMITS, groupHubSettings, cleanTab, limitTarget, tierOverridesFromForm, startSteps,
-  cleanLimitInput
+  cleanLimitInput, syncedLimitText
 } from "./hub-model.mjs";
 import { stableStringify } from "./config-ui-model.mjs";
 
@@ -84,6 +84,8 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
   tierProvider = null;
   /** R-9: the form as it was after the last render (unsaved-changes guard on close). */
   #baseline = null;
+  /** bugfix L-2: input name -> the limit value the field showed when it was last filled by the hub. */
+  #shownLimits = new Map();
   #asking = null;
 
   /**
@@ -256,14 +258,22 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
           const isChanged = !!(ov.model || ov.quality || ov.imageSize);
           if (isChanged) changed++;
           const dModel = tier === "good" ? L("AIIMG.Tiers.TypeModel") : modelLabel(p, d.model);
+          const dQLabel = dq ? HubApp.#qLabel(dq) : L("AIIMG.Tiers.TypeQuality");
+          // bugfix L-1: the closed select says only "Default" (a full "Default: <model>" was cut off in a ~170 px cell);
+          // the line under the selects names what the cell really uses, in full, and wraps
+          const whatModel = ov.model ? modelLabel(p, ov.model) : dModel;
+          const whatQ = qf.field ? (ov.quality ?? ov.imageSize ? HubApp.#qLabel(ov.quality ?? ov.imageSize) : dQLabel) : "";
           return {
             tier, kind, price,
             name: `tier.${p}.${kind}.${tier}`,
             changed: isChanged,
             // "good" keeps the type's model: its price is shown for the provider's first model (said in the tooltip)
             defaultModelId: d.model, defaultQ: dq, typeModel: tier === "good",
+            defaultShort: L("AIIMG.Tiers.DefaultShort"),
             defaultModel: F("AIIMG.Tiers.Default", { v: dModel }),
-            defaultQuality: qf.field ? F("AIIMG.Tiers.Default", { v: dq ? HubApp.#qLabel(dq) : L("AIIMG.Tiers.TypeQuality") }) : "",
+            defaultQuality: qf.field ? F("AIIMG.Tiers.Default", { v: dQLabel }) : "",
+            defaultModelLabel: dModel, defaultQLabel: qf.field ? dQLabel : "",
+            what: [whatModel, whatQ].filter(Boolean).join(" · "),
             models: models.map((m) => ({ value: m.id, label: m.label ?? m.id, selected: m.id === ov.model })),
             qField: qf.field,
             qualities: qf.options.map((q) => ({ id: q, label: HubApp.#qLabel(q), selected: q === (ov.quality ?? ov.imageSize) })),
@@ -327,6 +337,8 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.#updateMeter(c.ok ? c.value : NaN);
     });
     this.#wireTierTable(el);
+    // bugfix L-2: each limit field's value as rendered, to tell a field the GM has not touched from one being typed in
+    this.#shownLimits = new Map([...el.querySelectorAll(`input[name^="${settingId("limit.")}"]`)].map((i) => [i.name, i.value]));
     // R-9: what the form holds now, to tell unsaved edits on close
     this.#baseline = this.#formSignature();
     this.#focusField();
@@ -378,6 +390,16 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (s) s.textContent = v > 0 ? F("AIIMG.Gen.UpTo", { usd: fmtMoney(v) }) : "?";
         const sel = cell.querySelectorAll("select");
         cell.classList.toggle("changed", [...sel].some((x) => !!x.value));
+        // bugfix L-1: the full name of what the cell uses (the closed select only says "Default")
+        const what = cell.querySelector("[data-role=what]");
+        if (what) {
+          const picked = (part, fallback) => {
+            const x = cell.querySelector(`select[data-part=${part}]`);
+            return x?.value ? x.selectedOptions[0]?.textContent?.trim() ?? x.value : fallback;
+          };
+          const q = cell.querySelector("select[data-part=q]") ? picked("q", cell.dataset.defaultQLabel ?? "") : "";
+          what.textContent = [picked("model", cell.dataset.defaultModelLabel ?? ""), q].filter(Boolean).join(" · ");
+        }
       }
       const w = row.querySelector("[data-role=tierWarn]");
       if (w) { w.textContent = HubApp.#orderWarning(tierPriceOrder(out)); w.hidden = !w.textContent; }
@@ -412,6 +434,35 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const wasDirty = this.isDirty();
     input.value = String(cap);
     if (!wasDirty) this.#baseline = this.#formSignature();
+  }
+
+  /**
+   * bugfix L-2: a limit (or the spend) changed elsewhere while the hub is open (another window, another GM, a macro).
+   * An untouched limit field shows the new value, so a later Save cannot write the old one back; a field the GM is
+   * typing in is left as typed. The meter follows the main limit field and the new spend either way.
+   * @param {string} key  the setting key without the module prefix ("limit.monthly", "usage")
+   */
+  syncLimit(key) {
+    const el = this.element;
+    if (!this.rendered || !el) return;
+    const mainName = settingId(`limit.${MAIN_LIMIT}`);
+    if (key.startsWith("limit.")) {
+      const name = settingId(key);
+      const input = el.querySelector(`input[name="${CSS.escape(name)}"]`);
+      const next = safeGet(MODULE_ID, key);
+      const text = input && next !== undefined ? syncedLimitText({ typed: input.value, shown: this.#shownLimits.get(name), next }) : null;
+      if (text !== null) {
+        const wasDirty = this.isDirty();
+        input.value = text;
+        this.#shownLimits.set(name, text);
+        if (!wasDirty) this.#baseline = this.#formSignature();
+      }
+    }
+    if (key.startsWith("limit.") || key === "usage") {
+      const main = el.querySelector(`input[name="${CSS.escape(mainName)}"]`);
+      const c = main ? cleanLimitInput(main.value) : { ok: true, value: Number(safeGet(MODULE_ID, `limit.${MAIN_LIMIT}`)) || 0 };
+      this.#updateMeter(c.ok ? c.value : NaN);
+    }
   }
 
   /** R-9: unsaved edits in any section? */
@@ -555,6 +606,18 @@ Hooks.on("clientSettingChanged", (key, value) => {
   const app = foundry.applications.instances.get(APP_ID);
   if (app?.rendered) app.syncThCap(value);
 });
+
+// bugfix L-2: a limit or the spend changed (this browser or another): an open hub follows it without a re-render
+const onLimitSetting = (setting) => {
+  const k = String(setting?.key ?? "");
+  if (!k.startsWith(`${MODULE_ID}.`)) return;
+  const key = k.slice(MODULE_ID.length + 1);
+  if (!key.startsWith("limit.") && key !== "usage") return;
+  const app = foundry.applications.instances.get(APP_ID);
+  if (app?.rendered) app.syncLimit(key);
+};
+Hooks.on("updateSetting", onLimitSetting);
+Hooks.on("createSetting", onLimitSetting);
 
 // API (GM): other modules and macros open the hub with game.modules.get("moinens-ai-gen").api.openHub({tab})
 Hooks.on("aiImageGen.ready", (api) => {

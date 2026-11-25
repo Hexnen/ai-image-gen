@@ -23,7 +23,7 @@ import { listBatches, SLOTS } from "../batch/record.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
 import { plural } from "../ui-kit/index.mjs";
 import { cellStatus, labelOf } from "./registry.mjs";
-import { cleanSpec } from "./plan.mjs";
+import { cleanSpec, jobLabel } from "./plan.mjs";
 import { readinessRegistry } from "./index.mjs";
 import { descriptionOf } from "./descriptions.mjs";
 import * as R from "./runner.mjs";
@@ -498,7 +498,8 @@ function planRows() {
     }
     for (const j of plan.jobs) {
       const base = { caller: MODULE_ID, uuid: j.actorUuid, name: j.actorName, at: j.failedAt ?? j.sentAt ?? plan.updatedAt, mode: j.mode === "fast" ? "now" : "batch", cost: j.est.cost };
-      const what = `${colLabel(j.column)}${j.label ? ` · ${j.label}` : ""}`;
+      const lbl = jobLabel(j, game.i18n);
+      const what = `${colLabel(j.column)}${lbl ? ` · ${lbl}` : ""}`;
       if (j.state === "approval") {
         rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: "approve", what, attention: true, primary: true,
           detail: j.why === "limit" ? L("AIIMG.Plan.Approve.limit", { message: j.message }) : L("AIIMG.Plan.Approve.ceiling", { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(R.needNow(plan, j)) }),

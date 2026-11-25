@@ -83,4 +83,12 @@ await test("costBreakdown: OpenAI lines + cheaper-frame hint; Gemini none", asyn
   assert.equal(costBreakdown({ provider: "gemini", model: "gemini-3-pro-image", width: 1024, height: 1024 }), null);
 });
 
+await test("bugfix L-6: no cheaper-frame tip when the target keeps its frame (a square token)", async () => {
+  const cfg = { provider: "openai", model: "gpt-image-2.5-flare", quality: "medium", width: 1024, height: 1024 };
+  assert.match(costBreakdown(cfg).hint, /1536×1024/, "a square portrait may still be told about 3:2");
+  const t = costBreakdown(cfg, { keepAspect: true });
+  assert.equal(t.hint, "");
+  assert.equal(t.lines.length, 3, "the estimate lines stay");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

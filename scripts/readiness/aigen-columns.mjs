@@ -103,6 +103,7 @@ function imageColumn({ key: column, order, target, icon }) {
       const spec = {
         column, actorUuid: actor.uuid, actorName: actor.name, count: 1, mode: p.mode, tier: p.tier, deps,
         label: L("AIIMG.Ready.Plan.one", { what: L(`AIIMG.Ready.Col.${column}`) }), est: p.est,
+        labelKey: "AIIMG.Ready.Plan.one", labelData: { what: { i18n: `AIIMG.Ready.Col.${column}` } },
         params: { typeKey: key, target, description, pick: pickOf(recipe) }
       };
       if (!description) spec.needs = "description";
@@ -242,7 +243,8 @@ function depthColumn({ key: column, order, icon, ofToken }) {
       const pr = depthPrice(key);
       return [{
         column, actorUuid: actor.uuid, actorName: actor.name, count: pr.count, mode: "fast", tier: "type", deps: [ofToken ? "token" : "portrait"],
-        label: L(pr.count ? "AIIMG.Ready.Plan.depthPaid" : "AIIMG.Ready.Plan.depthFree"), est: pr.est, params: { typeKey: key, ofToken: !!ofToken }
+        label: L(pr.count ? "AIIMG.Ready.Plan.depthPaid" : "AIIMG.Ready.Plan.depthFree"), labelKey: pr.count ? "AIIMG.Ready.Plan.depthPaid" : "AIIMG.Ready.Plan.depthFree",
+        est: pr.est, params: { typeKey: key, ofToken: !!ofToken }
       }];
     },
     async run(specs) {

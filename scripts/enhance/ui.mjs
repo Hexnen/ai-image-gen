@@ -75,9 +75,16 @@ function replaceText(textarea, text, { focus = true } = {}) {
   textarea.setSelectionRange(text.length, text.length);
 }
 
-/** Okno kluczy API (W5-F: klucze nie są już w Configure Settings); zapas: ustawienia Foundry na kategorii tego modułu. */
-async function openModuleSettings() {
-  try { if (game.modules.get(MODULE_ID)?.api?.openKeys?.()) return; } catch { /* fall back to the settings window */ }
+/**
+ * The hub where the error is fixed: the keys (Start) or, for a wrong model id (bugfix L-3), Zaawansowane on the
+ * enhance model field. Fallback: Foundry's settings on this module's category.
+ */
+async function openModuleSettings(where = "keys") {
+  try {
+    const api = game.modules.get(MODULE_ID)?.api;
+    if (where === "advanced" && api?.openHub?.({ tab: "advanced", focus: `${MODULE_ID}.enhance.model` })) return;
+    if (api?.openKeys?.()) return;
+  } catch { /* fall back to the settings window */ }
   const sheet = game.settings.sheet;
   try {
     await sheet.render({ force: true });
@@ -136,8 +143,9 @@ function paint(store) {
         const link = document.createElement("button");
         link.type = "button";
         link.className = "link";
-        link.textContent = L("OpenSettings");
-        link.addEventListener("click", () => openModuleSettings());
+        const where = s.openSettings === "advanced" ? "advanced" : "keys";
+        link.textContent = L(where === "advanced" ? "OpenAdvanced" : "OpenSettings");
+        link.addEventListener("click", () => openModuleSettings(where));
         statusEl.append(" ", link);
       }
     }
@@ -193,7 +201,7 @@ async function run(store, getContext) {
     if (e?.kind !== "cancelled") console.warn(`${MODULE_ID} | enhance failed:`, redact(e?.message ?? String(e)));
     store.status = e?.kind === "cancelled"
       ? null
-      : { type: "error", text: enhanceErrorText(e), openSettings: e?.kind === "no-key" || e?.kind === "bad-key" || e?.kind === "auth" || e?.kind === "model" };
+      : { type: "error", text: enhanceErrorText(e), openSettings: e?.kind === "model" ? "advanced" : e?.kind === "no-key" || e?.kind === "bad-key" || e?.kind === "auth" };
   } finally {
     if (!store.controller) paint(store);
   }

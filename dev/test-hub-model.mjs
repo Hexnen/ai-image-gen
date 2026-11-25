@@ -3,7 +3,7 @@
 // Run from the module folder: node dev/test-hub-model.mjs
 import assert from "node:assert/strict";
 import {
-  HUB_TABS, groupHubSettings, hubGroupOf, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps, cleanLimitInput
+  HUB_TABS, groupHubSettings, hubGroupOf, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps, cleanLimitInput, syncedLimitText
 } from "../scripts/hub-model.mjs";
 import { fmtMoney, moneyDecimals } from "../scripts/gen-rules.mjs";
 import {
@@ -174,6 +174,14 @@ await test("starters: one per document kind, recommended first, apply keeps mode
   assert.deepEqual(d.refs, cfgA.refs);
   assert.deepEqual(d.depth, cfgA.depth);
   assert.deepEqual(applyStarter(cfgA, "nope"), cfgA);
+});
+
+await test("bugfix L-2: a limit changed elsewhere refreshes an untouched hub field, never one being typed in", () => {
+  assert.equal(syncedLimitText({ typed: "50", shown: "50", next: 80 }), "80");
+  assert.equal(syncedLimitText({ typed: "50", shown: "50", next: 0 }), "0", "turned off elsewhere");
+  assert.equal(syncedLimitText({ typed: "", shown: "", next: 12.5 }), "12.5");
+  assert.equal(syncedLimitText({ typed: "65", shown: "50", next: 80 }), null, "the GM is typing: left as typed");
+  assert.equal(syncedLimitText({ typed: "50", shown: undefined, next: 80 }), null, "not a field the hub filled");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

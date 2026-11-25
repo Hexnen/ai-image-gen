@@ -171,9 +171,10 @@ export function refLine(m, inPrice) {
 
 /**
  * Szacunek wyjścia + referencji dla UI. `refTokens` = tokeny poszczególnych referencji (null = nieznane / nie OpenAI).
+ * `keepAspect` = the target needs this frame (a token is square): no "cheaper frame" tip.
  * @returns {null | {lines:string[], hint:string}}  null = brak tabeli dla tego modelu (np. Gemini)
  */
-export function costBreakdown(cfg, { refTokens = [], count = 1, mode = "fast" } = {}) {
+export function costBreakdown(cfg, { refTokens = [], count = 1, mode = "fast", keepAspect = false } = {}) {
   const fam = outputFamily(cfg.provider, cfg.model);
   if (!fam) return null;
   const L = game.i18n;
@@ -190,7 +191,8 @@ export function costBreakdown(cfg, { refTokens = [], count = 1, mode = "fast" } 
     L.format("AIIMG.Est.Refs", { n: refTokens.length, tok: r.refTokens, usd: fmtUsd(r.refUSD) }) + (known.length < refTokens.length ? ` ${L.localize("AIIMG.Est.RefsPartial")}` : ""),
     L.format("AIIMG.Est.PerImage", { usd: fmtUsd(r.perImage) }) + (r.count > 1 ? ` · ${L.format("AIIMG.Est.Total", { n: r.count, usd: fmtUsd(r.total) })}` : "")
   ];
-  const c = cheaperSize(fam, cfg.quality, cfg.width, cfg.height, { outPrice: s.outPrice, tables: s.tables });
+  // bugfix L-6: the tip swaps a square frame for 3:2 / 2:3; never offered when the target needs its frame (a token)
+  const c = keepAspect ? null : cheaperSize(fam, cfg.quality, cfg.width, cfg.height, { outPrice: s.outPrice, tables: s.tables });
   const hint = c ? L.format("AIIMG.Est.Cheaper", { size: `${c.width}×${c.height}`, pct: c.pct, usd: fmtUsd(c.savingUSD * (mode === "batch" ? 0.5 : 1)) }) : "";
   return { lines, hint, outTokens: out, refTokens: r.refTokens };
 }

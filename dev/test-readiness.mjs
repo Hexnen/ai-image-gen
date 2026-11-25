@@ -2,7 +2,8 @@
 // scripts/readiness/*). Node, no Foundry. Run from the module folder: node dev/test-readiness.mjs
 import assert from "node:assert/strict";
 import { createRegistry, cellStatus, cleanStatus, cleanEntry, isStale, GAP_STATES, KIT_OF, STATES } from "../scripts/readiness/registry.mjs";
-import { cleanSpec, orderPlan, gapCells, selectable, rangeCells, toggleCells, priceRange, cellKey, splitCell } from "../scripts/readiness/plan.mjs";
+import { cleanSpec, orderPlan, gapCells, selectable, rangeCells, toggleCells, priceRange, cellKey, splitCell, jobLabel, labelRef, planTextKeys } from "../scripts/readiness/plan.mjs";
+import * as R from "../scripts/readiness/runner.mjs";
 import {
   normalizeStore, normalizeRecipe, recipeFor, upsertRecipe, removeRecipe, setDefault, mergeCustom, getRecipe, wants, tierOf, optionsOf,
   newRecipeId, STARTERS, CUSTOM_ID, TH_ID
@@ -287,6 +288,37 @@ await test("recipes migration: Własny from TH keeps the GM's ai-gen part, gets 
   assert.equal(c2.assets.token.on, false);
   assert.equal(c2.options[TH_ID].keyColor, "green");
   assert.equal(getRecipe(removeRecipe(s, CUSTOM_ID), CUSTOM_ID)?.id, CUSTOM_ID);
+});
+
+await test("bugfix L-4: a stored job label is rendered in the browser's language (key + data), falls back to the text", () => {
+  const dicts = {
+    en: { "MTH.Ready.Plan.anchor": "quality {q}", "AIIMG.Quality.medium": "Medium", "AIIMG.Ready.Plan.one": "1 picture" },
+    pl: { "MTH.Ready.Plan.anchor": "jakość {q}", "AIIMG.Quality.medium": "Średnia", "AIIMG.Ready.Plan.one": "1 obraz" }
+  };
+  const i18n = (d) => ({ has: (k) => k in d, localize: (k) => d[k] ?? k, format: (k, data) => String(d[k] ?? k).replace(/\{(\w+)\}/g, (_, x) => String(data[x])) });
+  // planned in Polish, stored, read back in English
+  const spec = cleanSpec({ column: "anchor", actorUuid: "A", label: "jakość średnia", labelKey: "MTH.Ready.Plan.anchor",
+    labelData: { q: { i18n: "AIIMG.Quality.medium", raw: "medium", lower: true }, bad: () => 1 } });
+  assert.deepEqual(spec.labelData, { q: { i18n: "AIIMG.Quality.medium", raw: "medium", lower: true } }, "only JSON-safe data");
+  const plan = JSON.parse(JSON.stringify(R.newPlan({ id: "p", jobs: orderPlan([spec], () => "missing").jobs })));
+  const job = plan.jobs[0];
+  assert.equal(job.label, "jakość średnia");
+  assert.equal(jobLabel(job, i18n(dicts.en)), "quality medium");
+  assert.equal(jobLabel(job, i18n(dicts.pl)), "jakość średnia");
+  // an unknown quality word shows its raw id; an unknown label key keeps the stored text; no key = stored text
+  assert.equal(jobLabel({ ...job, labelData: { q: { i18n: "AIIMG.Quality.zzz", raw: "zzz", lower: true } } }, i18n(dicts.en)), "quality zzz");
+  assert.equal(jobLabel({ ...job, labelKey: "X.Missing" }, i18n(dicts.en)), "jakość średnia");
+  assert.equal(jobLabel({ label: "old plan" }, i18n(dicts.en)), "old plan");
+  assert.deepEqual(labelRef({ labelKey: "  " }), {});
+  // markSent with the owner's fresh spec keeps the key
+  R.markSent(plan, job.id, { cost: 0.1, spec: { label: "x", labelKey: "AIIMG.Ready.Plan.one", labelData: {} } });
+  assert.equal(jobLabel(plan.jobs[0], i18n(dicts.pl)), "1 obraz");
+});
+
+await test("bugfix L-5: a one-stage plan is not announced as 'stage by stage'", () => {
+  assert.deepEqual(planTextKeys(1), { confirm: "AIIMG.Plan.Confirm.TextOne", started: "AIIMG.Plan.StartedOne" });
+  assert.deepEqual(planTextKeys(0), { confirm: "AIIMG.Plan.Confirm.TextOne", started: "AIIMG.Plan.StartedOne" });
+  assert.deepEqual(planTextKeys(2), { confirm: "AIIMG.Plan.Confirm.Text", started: "AIIMG.Plan.Started" });
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

@@ -116,17 +116,18 @@
             <div class="aiimg-hub-tierrow" role="row" data-kind="{{kind}}">
               <span role="rowheader">{{label}}</span>
               {{#each cells}}
-              <span role="cell" class="aiimg-hub-tiercell{{#if changed}} changed{{/if}}" data-tier="{{tier}}" data-provider="{{../../id}}" data-default-model="{{defaultModelId}}" data-default-q="{{defaultQ}}">
+              <span role="cell" class="aiimg-hub-tiercell{{#if changed}} changed{{/if}}" data-tier="{{tier}}" data-provider="{{../../id}}" data-default-model="{{defaultModelId}}" data-default-q="{{defaultQ}}" data-default-model-label="{{defaultModelLabel}}" data-default-q-label="{{defaultQLabel}}">
                 <select name="{{name}}.model" data-part="model" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{localize 'AIIMG.Config.Model'}}">
-                  <option value="">{{defaultModel}}</option>
+                  <option value="" title="{{defaultModel}}">{{defaultShort}}</option>
                   {{#each models}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
                 </select>
                 {{#if qField}}
                 <select name="{{name}}.{{qField}}" data-part="q" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{../../qHead}}">
-                  <option value="">{{defaultQuality}}</option>
+                  <option value="" title="{{defaultQuality}}">{{defaultShort}}</option>
                   {{#each qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
                 </select>
                 {{/if}}
+                <small class="aiimg-hub-tierwhat" data-role="what">{{what}}</small>
                 <small class="aiimg-hub-tierprice" data-role="price" data-tooltip="{{priceTip}}">{{priceText}}</small>
               </span>
               {{/each}}

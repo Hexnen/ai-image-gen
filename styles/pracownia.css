@@ -17,7 +17,7 @@
 .aiimg-prac .aiimg-prac-view.is-active { background: color-mix(in srgb, currentColor 14%, transparent); border-color: color-mix(in srgb, currentColor 45%, transparent); font-weight: 700; }
 .aiimg-prac-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, currentColor 16%, transparent); font-size: var(--font-size-11, 11px); font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .aiimg-prac-view[data-tone="error"] .aiimg-prac-count { background: var(--color-level-error, #c0392b); color: #fff; }
-.aiimg-prac-view[data-tone="accent"] .aiimg-prac-count { background: var(--prac-accent); color: #fff; }
+.aiimg-prac-view[data-tone="accent"] .aiimg-prac-count { background: var(--aiimg-fill); color: #fff; }
 .aiimg-prac-wallet { min-width: 0; }
 
 /* ---- tools: search + check ---- */
@@ -56,7 +56,7 @@
 .aiimg-prac-meta { font-size: var(--font-size-12, 12px); opacity: .82; }
 .aiimg-prac-elapsed { font-variant-numeric: tabular-nums; }
 .aiimg-prac-reason { font-size: var(--font-size-12, 12px); color: var(--prac-error); }
-.theme-light .aiimg-prac, .aiimg-prac.theme-light { --prac-error: #a3201b; }
+.theme-light .aiimg-prac, .aiimg-prac.theme-light { --prac-error: #8a1a16; }
 /* outside Błędy the note is a plain status word ("wycina…"), not a failure */
 .aiimg-prac-row:not([data-tone="errors"]) .aiimg-prac-reason { color: inherit; opacity: .8; }
 .aiimg-prac-reason details { display: inline; color: var(--color-text-primary, inherit); }
@@ -67,7 +67,7 @@
 .aiimg-prac-cost.is-none { font-size: var(--font-size-12, 12px); font-style: italic; opacity: .82; }
 .aiimg-prac-acts { display: flex; gap: 4px; justify-content: flex-end; }
 .aiimg-prac .aiimg-prac-act { width: auto; height: 28px; padding: 0 10px; white-space: nowrap; }
-.aiimg-prac .aiimg-prac-act.is-primary { background: var(--prac-accent); border-color: var(--prac-accent); color: #fff; font-weight: 700; }
+.aiimg-prac .aiimg-prac-act.is-primary { background: var(--aiimg-fill); border-color: var(--aiimg-fill); color: #fff; font-weight: 700; }
 .aiimg-prac .aiimg-prac-act.is-primary:hover { filter: brightness(1.08); }
 .aiimg-prac .aiimg-prac-more { width: 28px; height: 28px; padding: 0; }
 .aiimg-prac-row[data-tone="history"] .aiimg-prac-title { font-weight: 500; }

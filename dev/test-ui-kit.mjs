@@ -169,4 +169,20 @@ await test("moneyMeterHTML line: one row, legend folded into the bar tooltip, no
   assert.match(html, /left after this order/);
 });
 
+await test("bugfix L-7: order.requests: per-image / batch-size per request, daily / monthly on the whole order", () => {
+  const order = { cost: 0.5, count: 9, requests: [{ cost: 0.1, count: 1 }, { cost: 0.4, count: 8, batch: true }] };
+  const st = (limits) => walletState({ usage: { day: 0, month: 0 }, limits: { monthly: 100, ...limits }, order });
+  assert.equal(st({ perRequest: 0.09 }).block?.which, "perRequest", "the $0.10 Teraz request is over $0.09");
+  assert.equal(st({ perRequest: 0.1 }).block, null, "partia image = 0.40 / 8 = 0.05; the other is exactly at the cap");
+  assert.equal(st({ batchSize: 7 }).block?.which, "batchSize");
+  assert.equal(st({ batchSize: 8 }).block, null);
+  assert.equal(st({ daily: 0.45 }).block?.which, "daily");
+  assert.equal(st({ monthly: 0.49 }).block?.which, "monthly");
+  // without requests: the old single check (order.perImage / mode) is unchanged
+  const old = walletState({ usage: {}, limits: { perRequest: 0.09 }, order: { cost: 0.5, count: 9, perImage: 0.1 } });
+  assert.equal(old.block?.which, "perRequest");
+  assert.deepEqual(kit.normalizeOrder({ cost: 1, requests: [null, { cost: -1, count: 0 }] }).requests, [{ cost: 0, count: 1, batch: false }]);
+  assert.deepEqual(kit.normalizeOrder(2).requests, []);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

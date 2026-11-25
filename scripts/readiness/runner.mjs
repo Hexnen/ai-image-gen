@@ -21,6 +21,8 @@
 // Money: `used` = the estimates of every attempt sent (what the plan may have spent); a job may start when
 // used + its estimate <= ceiling. A submit that failed outright gives its reservation back (nothing was paid).
 
+import { labelRef } from "./plan.mjs";
+
 export const PLAN_SETTING = "plans";
 export const PLAN_V = 1;
 export const JOB_STATES = Object.freeze(["waiting", "approval", "sent", "pick", "done", "skipped", "failed", "cancelled"]);
@@ -51,6 +53,7 @@ export function newPlan({ id, now = Date.now(), by = "", jobs = [], ceiling, rec
     deps: [...(j.deps ?? [])].map(String), waitsFor: [...(j.waitsFor ?? [])].map(String).filter((w) => ids.has(w)), stage: Math.max(1, num(j.stage) || 1),
     est: { cost: r6(j.est?.cost), low: r6(j.est?.low ?? j.est?.cost), source: j.est?.source === "learned" ? "learned" : "table" },
     params: j.params && typeof j.params === "object" ? j.params : {},
+    ...labelRef(j),
     state: "waiting", reserved: 0, attempts: 0
   }));
   const top = r6(list.reduce((a, j) => a + j.est.cost, 0));
@@ -180,7 +183,7 @@ export function markSent(plan, id, { cost = 0, now = Date.now(), spec = null, by
   const j = jobOf(plan, id);
   if (!j || j.state !== "waiting") return false;
   if (by) j.sentBy = String(by).slice(0, 80);
-  if (spec) { j.label = spec.label ?? j.label; j.count = spec.count ?? j.count; j.est = spec.est ?? j.est; j.params = spec.params ?? j.params; j.mode = spec.mode ?? j.mode; }
+  if (spec) { j.label = spec.label ?? j.label; Object.assign(j, labelRef(spec)); j.count = spec.count ?? j.count; j.est = spec.est ?? j.est; j.params = spec.params ?? j.params; j.mode = spec.mode ?? j.mode; }
   j.state = "sent"; j.reserved = r6(cost); j.attempts++; j.sentAt = now; j.seen = false;
   delete j.note; delete j.error; delete j.why; delete j.need; delete j.message; delete j.code; delete j.pick;
   plan.used = r6(plan.used + j.reserved);

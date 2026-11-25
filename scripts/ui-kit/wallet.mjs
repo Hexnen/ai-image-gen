@@ -29,16 +29,41 @@ const pos = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0)
 
 /**
  * An order (the run about to be paid) in one shape. A plain number is the cost.
- * @param {number|{cost?:number, perImage?:number, count?:number, mode?:string, source?:string, n?:number}} o
- * @returns {{cost:number, perImage:number, count:number, mode:"fast"|"batch"|"", source:"learned"|"table"|"", n:number}}
+ * bugfix L-7: `requests` (optional) = the requests the run really sends, each {cost, count, batch}: the per-image and
+ * batch-size limits are then checked per request, as the send does (generate-flow / batch reserveBudget: one image =
+ * the request's cost / count), and the daily / monthly limits on the whole order.
+ * @param {number|{cost?:number, perImage?:number, count?:number, mode?:string, source?:string, n?:number,
+ *   requests?:{cost:number, count?:number, batch?:boolean}[]}} o
+ * @returns {{cost:number, perImage:number, count:number, mode:"fast"|"batch"|"", source:"learned"|"table"|"", n:number,
+ *   requests:{cost:number, count:number, batch:boolean}[]}}
  */
 export function normalizeOrder(o) {
-  if (o === null || o === undefined || o === "") return { cost: 0, perImage: 0, count: 1, mode: "", source: "", n: 0 };
-  if (typeof o !== "object") return { cost: pos(o), perImage: 0, count: 1, mode: "", source: "", n: 0 };
+  if (o === null || o === undefined || o === "") return { cost: 0, perImage: 0, count: 1, mode: "", source: "", n: 0, requests: [] };
+  if (typeof o !== "object") return { cost: pos(o), perImage: 0, count: 1, mode: "", source: "", n: 0, requests: [] };
   const count = Math.max(1, Math.floor(Number(o.count) || 1));
   const mode = o.mode === "batch" ? "batch" : o.mode === "fast" || o.mode === "sync" ? "fast" : "";
   const source = o.source === "learned" ? "learned" : o.source === "table" ? "table" : "";
-  return { cost: pos(o.cost), perImage: pos(o.perImage), count, mode, source, n: Math.max(0, Math.floor(Number(o.n) || 0)) };
+  const requests = (Array.isArray(o.requests) ? o.requests : []).filter((r) => r && typeof r === "object")
+    .map((r) => ({ cost: pos(r.cost), count: Math.max(1, Math.floor(Number(r.count) || 1)), batch: !!r.batch }));
+  return { cost: pos(o.cost), perImage: pos(o.perImage), count, mode, source, n: Math.max(0, Math.floor(Number(o.n) || 0)), requests };
+}
+
+/**
+ * bugfix L-7: which limit stops an order. With `requests`: the per-image and batch-size limits per request (the first
+ * request that breaks one), then daily / monthly on the whole order; without: one evaluateLimits for the order.
+ */
+function orderBlock(o, usage, committed, limits) {
+  const lim = limits ?? {};
+  const spend = { day: pos(usage.day), month: pos(usage.month) };
+  if (!o.requests.length) {
+    return evaluateLimits({ est: o.cost, count: o.count, batch: o.mode === "batch", perImage: o.perImage || undefined,
+      usage: spend, committed, limits: lim });
+  }
+  for (const r of o.requests) {
+    const b = evaluateLimits({ est: r.cost, count: r.count, batch: r.batch, limits: { perRequest: lim.perRequest, batchSize: lim.batchSize } });
+    if (b) return b;
+  }
+  return evaluateLimits({ est: o.cost, count: o.count, usage: spend, committed, limits: { daily: lim.daily, monthly: lim.monthly } });
 }
 
 /**
@@ -90,10 +115,7 @@ export function walletState({ usage = {}, limits = {}, committed = 0, order = 0,
     state = full ? "over" : total / cap >= 0.8 ? "warn" : "ok";
   }
 
-  const block = o.cost > 0 || o.count > 1
-    ? evaluateLimits({ est: o.cost, count: o.count, batch: o.mode === "batch", perImage: o.perImage || undefined,
-      usage: { day: pos(usage.day), month: pos(usage.month) }, committed: c, limits: limits ?? {} })
-    : null;
+  const block = o.cost > 0 || o.count > 1 ? orderBlock(o, usage, c, limits) : null;
 
   const dayCap = capOf(limits?.daily);
   return {

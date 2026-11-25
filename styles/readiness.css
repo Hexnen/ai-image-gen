@@ -10,7 +10,7 @@
   --rd-warn: #f0a854;
   --rd-error: #ff8f87;
 }
-.theme-light .aiimg-rd, .theme-light .aiimg-rc, .aiimg-rd.theme-light { --rd-warn: #8a4b00; --rd-error: #a3201b; --rd-bg: var(--color-light-1, #f3f7f7); }
+.theme-light .aiimg-rd, .theme-light .aiimg-rc, .aiimg-rd.theme-light { --rd-warn: #6e3c00; --rd-error: #8a1a16; --rd-bg: var(--color-light-1, #f3f7f7); }
 .aiimg-rd { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 
 /* ---- head: source + recipe ---- */
@@ -61,7 +61,8 @@
 .aiimg-rd .aiimg-rd-open { all: unset; box-sizing: border-box; cursor: pointer; min-width: 0; max-width: 100%; padding: 2px; border-radius: 999px; }
 .aiimg-rd .aiimg-rd-open:hover .aiimg-kit-pill-text { text-decoration: underline; text-underline-offset: 2px; }
 .aiimg-rd .aiimg-rd-open:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 1px; }
-.aiimg-rd-cell[data-state="n-a"] .aiimg-kit-pill { opacity: .6; }
+/* bugfix L-8: "not used" reads quieter by weight and the muted dashed edge, not by fading the text below 4.5:1 */
+.aiimg-rd-cell[data-state="n-a"] .aiimg-kit-pill { font-weight: 400; font-style: italic; }
 
 /* ---- plan ---- */
 .aiimg-rd-plan { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 12px; }
@@ -82,7 +83,7 @@
 .aiimg-rd-wallet .aiimg-kit-meter { min-width: 240px; }
 .aiimg-rd-actions { grid-area: actions; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .aiimg-rd .aiimg-rd-actions button { flex: 0 0 auto; width: auto; height: 32px; padding: 0 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
-.aiimg-rd .aiimg-rd-go, .aiimg-rc .aiimg-rd-go { background: var(--rd-accent); border-color: var(--rd-accent); color: #fff; font-weight: 700; }
+.aiimg-rd .aiimg-rd-go, .aiimg-rc .aiimg-rd-go { background: var(--aiimg-fill); border-color: var(--aiimg-fill); color: #fff; font-weight: 700; }
 .aiimg-rd .aiimg-rd-go[disabled], .aiimg-rc .aiimg-rd-go[disabled] { background: transparent; color: inherit; border-color: var(--rd-line); font-weight: 600; opacity: .6; }
 .aiimg-rd-go .aiimg-kit-chip { border-color: rgba(255, 255, 255, .55); color: inherit; }
 .aiimg-rd-line { margin: 0; font-size: var(--font-size-13, 13px); }

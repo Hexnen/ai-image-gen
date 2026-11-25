@@ -1,7 +1,7 @@
-// GM-only window for the API keys (W5-F, bughunt-2 #1). The four key settings and the builder pre-warm are client-scope
+// API keys of the GM (W5-F, bughunt-2 #1), edited in the hub's Start section. The four key settings and the builder pre-warm are client-scope
 // settings registered with `config: false`: v14's Configure Settings hides only WORLD settings from players (`restricted`
 // does nothing for client settings), so a `config: true` key would show up, in clear text, in every player's settings
-// window. They are edited here instead: a settings menu registered with `restricted: true` (hidden from users without
+// window. They are edited in the hub (hub-app.mjs) instead: a settings menu registered with `restricted: true` (hidden from users without
 // SETTINGS_MODIFY), password inputs (masked, with a show toggle), and a GM check before every render.
 // W6-H: the keys are saved in the GM-only world store (key-store.mjs / key-vault.mjs), so they follow the GM to any browser.
 // The old client copies (`<module>.apiKey.<p>` in localStorage) are never cleared or overwritten from here; a provider
@@ -9,16 +9,13 @@
 
 import { MODULE_ID, PROVIDER_IDS } from "./constants.mjs";
 import { checkApiKey } from "./key-check.mjs";
-import { vaultKey, vaultStatus, saveVault, reloadVault } from "./key-vault.mjs";
+import { vaultKey, vaultStatus, saveVault } from "./key-vault.mjs";
 import { probeKey, canProbe } from "./key-probe.mjs";
 import { HubApp } from "./hub-app.mjs";
-
-const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 /** client settings edited here (order = order in the window) */
 export const KEY_SETTINGS = Object.freeze([...PROVIDER_IDS.map((p) => `apiKey.${p}`), "apiKey.anthropic"]);
 const PREWARM = "build.prewarm";
-const APP_ID = `${MODULE_ID}-keys`;
 
 const has = (key) => game.settings.settings.has(`${MODULE_ID}.${key}`);
 const get = (key) => { try { return game.settings.get(MODULE_ID, key); } catch { return undefined; } };
@@ -26,53 +23,11 @@ const providerOf = (key) => key.replace(/^apiKey\./, "");
 /** the value this browser uses (world store or its client copy) */
 const keyValue = (key) => vaultKey(providerOf(key));
 
-export class ApiKeysApp extends HandlebarsApplicationMixin(ApplicationV2) {
-  static DEFAULT_OPTIONS = {
-    id: APP_ID,
-    tag: "form",
-    classes: ["aiimg-keys"],
-    window: { title: "AIIMG.Keys.Title", icon: "fa-solid fa-key", contentClasses: ["standard-form"] },
-    position: { width: 520, height: "auto" },
-    form: { handler: ApiKeysApp.#onSubmit, closeOnSubmit: true },
-    actions: { reveal: ApiKeysApp.#onReveal, check: ApiKeysApp.#onCheck }
-  };
+// bugfix L-3: the old stand-alone keys window (ApiKeysApp + templates/keys.hbs) is gone; nothing opened it any more
+// (every "API keys" button and api.openKeys() lead to the hub's Start section). What stays here are the key rows the hub
+// renders, their reveal / free check / save helpers, the settings-menu registration and the openKeys() shim.
 
-  static PARTS = {
-    form: { template: `modules/${MODULE_ID}/templates/keys.hbs`, templates: [`modules/${MODULE_ID}/templates/key-rows.hbs`] }
-  };
-
-  /** Open (or focus) the window. GM only; returns null for anyone else. */
-  static open() {
-    if (!game.user?.isGM) return null;
-    const app = foundry.applications.instances.get(APP_ID) ?? new ApiKeysApp();
-    // fresh copy of the world store first (another GM may have saved), then render
-    reloadVault().finally(() => app.render({ force: true }));
-    return app;
-  }
-
-  /** a player never renders it, whatever opened it (the menu is restricted; this is the second lock) */
-  _canRender(options) {
-    if (!game.user?.isGM) return false;
-    return super._canRender?.(options);
-  }
-
-  async _prepareContext(options) {
-    const ctx = await super._prepareContext(options);
-    return Object.assign(ctx, keyFieldsContext(this.id));
-  }
-
-  static #onReveal(event, target) { revealKey(this.element, target); }
-
-  static async #onCheck(event, target) { await checkKeyInto(this.element, target); }
-
-  static async #onSubmit(event, form, formData) {
-    if (!game.user?.isGM) return;
-    await saveKeysFromForm(form, formData.object);
-    ui.notifications.info(game.i18n.localize("AIIMG.Keys.Saved"));
-  }
-}
-
-/** UX phase 2: the key rows (keys window and the hub's Start section). `idBase` makes the input ids unique. */
+/** UX phase 2: the key rows of the hub's Start section. `idBase` makes the input ids unique. */
 export function keyFieldsContext(idBase) {
   const show = game.i18n.localize("AIIMG.Keys.Show");
   const status = vaultStatus();
@@ -148,7 +103,7 @@ export async function checkKeyInto(root, target) {
 }
 
 /**
- * Save the key fields of a form (keys window or hub). Only providers whose value changed are written (the hub saves
+ * Save the key fields of the hub form. Only providers whose value changed are written (the hub saves
  * other sections with the same button). Throws (names only, never values) when a key was refused or the store failed.
  * @returns {Promise<boolean>} something was saved
  */

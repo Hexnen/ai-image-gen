@@ -10,7 +10,11 @@
 //     column:    "expressions"                     the registry column key
 //     module:    "moinens-talking-heads"           owner (the entry's module)
 //     actorUuid, actorName
-//     label:     "5 min (poz. 2)"                  what is made, short, already localized (the plan list shows it)
+//     label:     "5 min (poz. 2)"                  what is made, short, localized when planned (fallback text)
+//     labelKey:  "MTH.Ready.Plan.expressions"?     bugfix L-4: the i18n key of `label` + its data, so a stored plan
+//     labelData: {n: 5, q: {i18n: "AIIMG.Quality.medium", raw: "medium", lower: true}}?   shows the label in the
+//                                                  language of the browser that renders it (jobLabel); a data value
+//                                                  {i18n, raw?, lower?} is itself localized (raw when the key is unknown)
 //     count:     5                                 paid pictures this spec makes (0 = free, e.g. a browser depth map)
 //     mode:      "batch" | "fast"                  partia / teraz (a model without a Batch API runs "fast")
 //     tier:      "type" | "draft" | "good" | "best"  the recipe's tier for this column ("type" = Własne)
@@ -59,8 +63,45 @@ export function cleanSpec(raw, { column, module, actorUuid, actorName } = {}) {
     params: raw.params && typeof raw.params === "object" ? raw.params : {}
   };
   if (raw.needs) spec.needs = String(raw.needs);
+  Object.assign(spec, labelRef(raw));
   return spec;
 }
+
+/** bugfix L-4: {labelKey, labelData} of a spec / job when it has a usable key (JSON-safe data only), else {}. */
+export function labelRef(raw) {
+  const key = typeof raw?.labelKey === "string" ? raw.labelKey.trim() : "";
+  if (!key) return {};
+  const data = {};
+  for (const [k, v] of Object.entries(raw.labelData && typeof raw.labelData === "object" ? raw.labelData : {})) {
+    if (typeof v === "number" || typeof v === "string") data[k] = v;
+    else if (v && typeof v === "object" && (typeof v.i18n === "string" || v.raw !== undefined)) {
+      data[k] = { ...(typeof v.i18n === "string" ? { i18n: v.i18n } : {}), ...(v.raw !== undefined ? { raw: String(v.raw) } : {}), ...(v.lower ? { lower: true } : {}) };
+    }
+  }
+  return { labelKey: key, labelData: data };
+}
+
+/**
+ * bugfix L-4: a job's label in the language of THIS browser (a plan is stored with the label made when it was planned).
+ * `i18n` = {has, localize, format} (game.i18n). Falls back to the stored `label` when there is no key or it is unknown.
+ */
+export function jobLabel(job, i18n) {
+  const key = job?.labelKey;
+  if (!key || !i18n?.has?.(key)) return String(job?.label ?? "");
+  const data = {};
+  for (const [k, v] of Object.entries(job.labelData ?? {})) {
+    if (v && typeof v === "object") {
+      const t = v.i18n && i18n.has(v.i18n) ? i18n.localize(v.i18n) : String(v.raw ?? "");
+      data[k] = v.lower ? t.toLocaleLowerCase() : t;
+    } else data[k] = v;
+  }
+  return i18n.format(key, data);
+}
+
+/** bugfix L-5: the confirm / started texts of a plan: "stage by stage" only when it really has more than one stage. */
+export const planTextKeys = (stages) => (Number(stages) > 1
+  ? { confirm: "AIIMG.Plan.Confirm.Text", started: "AIIMG.Plan.Started" }
+  : { confirm: "AIIMG.Plan.Confirm.TextOne", started: "AIIMG.Plan.StartedOne" });
 
 /**
  * Order specs into stages by their deps.

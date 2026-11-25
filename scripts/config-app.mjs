@@ -25,6 +25,7 @@ import {
 } from "./config-ui-model.mjs";
 import { pluralForm } from "./log-logic.mjs";
 import { kindOfTypeKey } from "./tiers.mjs";
+import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -398,7 +399,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** W6-D: output + references estimate lines for the model card (null = no token table for this model). */
   #breakdown(cfg) {
-    try { return costBreakdown(fitTestConfig(cfg), { refTokens: this.#refTokens }); } catch { return null; }
+    // bugfix L-6: a token type keeps its square frame (no "3:2 would be cheaper" tip)
+    try { return costBreakdown(fitTestConfig(cfg), { refTokens: this.#refTokens, keepAspect: isTokenKey(this.selectedKey) }); } catch { return null; }
   }
 
   /** W6-G: context of the "Głębia" tab. Every model shows download size, licence and a speed class marked as estimate. */

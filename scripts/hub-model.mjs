@@ -90,6 +90,18 @@ export function cleanLimitInput(raw) {
   return Number.isFinite(n) && n >= 0 ? { ok: true, value: n } : { ok: false };
 }
 
+/**
+ * bugfix L-2: a limit changed elsewhere while the hub shows it. `typed` = the field now, `shown` = what the hub put in
+ * it last. Returns the new field text when the GM has not touched the field (so a later Save cannot write the old value
+ * back), or null to leave a field being typed in as it is.
+ * @returns {string|null}
+ */
+export function syncedLimitText({ typed, shown, next }) {
+  if (shown === undefined || shown === null || String(typed) !== String(shown)) return null;
+  const n = Number(next);
+  return Number.isFinite(n) && n > 0 ? String(n) : "0";
+}
+
 /** Start checklist: which of the first steps are done. */
 export function startSteps({ keys = 0, monthlyCap = 0, configured = 0 } = {}) {
   return [

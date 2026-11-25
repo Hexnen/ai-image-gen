@@ -316,7 +316,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const prompt = buildPrompt(this.doc, this.description, effCfg);
     const ri = await this.#refsInfo(effCfg);
     let breakdown = null;
-    try { breakdown = costBreakdown(effCfg, { refTokens: ri.refTokens, count: this.count, mode: "fast" }); } catch { /* no table */ }
+    // bugfix L-6: a token (or "both", one image for both) must stay square: no tip to make it 3:2
+    const keepAspect = this.doc.documentName === "Actor" && this.target !== "portrait";
+    try { breakdown = costBreakdown(effCfg, { refTokens: ri.refTokens, count: this.count, mode: "fast", keepAspect }); } catch { /* no table */ }
     // Tokens only: the breakdown's own dollar figures would be a second price next to the one on the button (N4).
     const tokensLine = breakdown ? F("AIIMG.Gen.TokensLine", { out: breakdown.outTokens ?? "?", refs: breakdown.refTokens ?? 0 }) : "";
 
