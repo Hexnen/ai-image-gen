@@ -41,3 +41,8 @@ Sources: adversary-core.md (33), adversary-th-workshop.md (15), ideas.md (15 ide
 4. What each quality tier means per job kind (model + quality).
 5. Show PLN next to $?
 6. Order of phases / where to start.
+
+## Owner decisions (2026-11-25)
+- Phases 0 and 1 approved, started.
+- 1-version Batch result: applies automatically, old image goes to history, Undo offered in the digest/notification.
+- "Teraz" with 1 version: always a preview before applying (Use / Discard / Again), next to the current image.
