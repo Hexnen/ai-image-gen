@@ -29,6 +29,8 @@ register(`data:text/javascript,${encodeURIComponent(hook)}`, import.meta.url);
 const settings = new Map();
 const hooks = new Map();
 globalThis.__stub = { limitStatus: () => null, records: [] };
+const local = new Map();      // this browser's localStorage (p4fix R-06: the plans live here, not in a world setting)
+globalThis.localStorage = { getItem: (k) => local.get(k) ?? null, setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k) };
 const tabStore = new Map();   // this "tab's" sessionStorage: survives the reload below
 globalThis.sessionStorage = { getItem: (k) => tabStore.get(k) ?? null, setItem: (k, v) => tabStore.set(k, String(v)) };
 globalThis.Hooks = { on: (n, fn) => { (hooks.get(n) ?? hooks.set(n, []).get(n)).push(fn); return 1; }, once() {}, off() {}, callAll() {} };
@@ -56,7 +58,8 @@ const column = (key, deps, mode = "batch") => ({
   key, module: "fake", label: key, deps,
   status: (actor) => ({ state: cell(actor.uuid, key) }),
   open() {},
-  plan: (actor) => (cell(actor.uuid, key) === "ready" ? [] : [{ column: key, count: 1, mode, deps, label: key, est: { cost: price[key], low: price[key] }, params: { from: "replan" } }]),
+  // __blindPlan: an owner whose plan() does not look at the cell (the engine must check it itself, p4fix R-03)
+  plan: (actor) => (cell(actor.uuid, key) === "ready" && !globalThis.__blindPlan ? [] : [{ column: key, count: 1, mode, deps, label: key, est: { cost: price[key], low: price[key] }, params: { from: "replan" } }]),
   run: async (specs, ctx) => {
     runs.push({ column: key, ids: specs.map((s) => s.id), cast: ctx.cast, est: specs.map((s) => s.est.cost) });
     const out = { ok: [], failed: [], picks: [] };
@@ -92,7 +95,7 @@ const test = async (name, fn) => {
   try { await fn(); passed++; console.log(`ok   ${name}`); }
   catch (e) { console.error(`FAIL ${name}\n`, e); process.exitCode = 1; }
 };
-const reset = () => { settings.clear(); cells.clear(); runs.length = 0; for (const k of Object.keys(behave)) delete behave[k]; globalThis.__stub.limitStatus = () => null; globalThis.__stub.records = []; };
+const reset = () => { settings.clear(); local.clear(); cells.clear(); runs.length = 0; for (const k of Object.keys(behave)) delete behave[k]; globalThis.__stub.limitStatus = () => null; globalThis.__stub.records = []; };
 
 await test("a whole chain for two characters: one run call per column with both actors, children sent when parents land", async () => {
   reset();
@@ -122,12 +125,12 @@ await test("a whole chain for two characters: one run call per column with both 
   assert.equal(plan().used, 1.8);
 });
 
-await test("reload in the middle: a fresh engine reads the same world setting and goes on", async () => {
+await test("reload in the middle: a fresh engine reads the same browser store and goes on", async () => {
   reset();
   await E.startPlan({ jobs: orderPlan(specsFor(["a"]), () => "missing").jobs });
   await tick();
   land("Actor.a|portrait");
-  // "F5": a new instance of the engine module (its memory is gone; the plan is in the world setting)
+  // "F5": a new instance of the engine module (its memory is gone; the plan is in this browser's store)
   E = await import(`${fileUrl("scripts/readiness/plan-engine.mjs")}?reload=1`);
   E._testing.manual();
   await tick();
@@ -254,6 +257,65 @@ await test("live-found: two columns of one stage at an exact ceiling are both se
     assert.equal(plan().jobs.filter((j) => j.state === "approval").length, 0, "nothing paused: the plan is exactly within its ceiling");
     assert.equal(plan().used, 1.8);
   } finally { game.settings.get = get; }
+});
+
+await test("p4fix R-03: a cell made or started elsewhere in the meantime is not paid for again", async () => {
+  globalThis.__blindPlan = true;
+  try {
+    reset();
+    behave.anchor = () => "fail";
+    await E.startPlan({ jobs: orderPlan(specsFor(["a"]), () => "missing").jobs });
+    await tick(); land("Actor.a|portrait"); await tick();
+    assert.equal(job("Actor.a|anchor").state, "failed");
+    delete behave.anchor;
+    await E.retryJob(plan().id, "Actor.a|anchor");   // the GM presses retry ...
+    cells.set("Actor.a|anchor", "ready");            // ... but the anchor was made in the workshop meanwhile
+    const before = runs.length;
+    await tick();
+    assert.equal(runs.slice(before).some((r) => r.column === "anchor"), false, "no anchor run");
+    assert.equal(job("Actor.a|anchor").state, "skipped");
+    // started elsewhere (the workshop's own partia is out): the plan waits for it, does not send a second one
+    reset();
+    await E.startPlan({ jobs: orderPlan(specsFor(["b"]), () => "missing").jobs });
+    cells.set("Actor.b|portrait", "running");
+    await tick();
+    assert.equal(runs.length, 0);
+    assert.equal(job("Actor.b|portrait").state, "waiting");
+    assert.equal(job("Actor.b|portrait").note, "busy");
+    land("Actor.b|portrait");
+    await tick();
+    assert.equal(job("Actor.b|portrait").state, "skipped", "made elsewhere: nothing to do, nothing paid");
+    assert.deepEqual(runs.map((r) => r.column), ["anchor"], "and the plan goes on from it");
+  } finally { delete globalThis.__blindPlan; }
+});
+
+await test("p4fix R-08/R-14: Pracownia rows: one row per failure (foldable into the owner's), stopped jobs not under way", async () => {
+  reset();
+  behave.portrait = (s) => (s.actorUuid === "Actor.a" ? "fail" : "ok");
+  await E.startPlan({ jobs: orderPlan(specsFor(["a", "b"]), () => "missing").jobs });
+  await tick();
+  const rows = E._testing.rows();
+  assert.equal(rows.filter((r) => r.id.startsWith("plan:")).length, 0, "the plan needs the GM: its failure row speaks, no extra summary row");
+  const failed = rows.filter((r) => r.state === "error" || r.state === "refused");
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].fold.uuid, "Actor.a", "Pracownia folds the owner's own error row for this actor into it");
+  assert.equal(failed[0].primary, true);
+  const waiting = rows.filter((r) => r.state === "waiting").map((r) => r.id);
+  assert.ok(waiting.every((id) => id.includes("Actor.b")), `a's stopped jobs are not listed as under way: ${waiting}`);
+  assert.ok(waiting.length > 0, "b's chain is under way");
+  // nothing needs the GM: one summary row only
+  reset();
+  await E.startPlan({ jobs: orderPlan(specsFor(["a"]), () => "missing").jobs });
+  await tick();
+  assert.equal(E._testing.rows().filter((r) => r.id.startsWith("plan:")).length, 1);
+});
+
+await test("p4fix R-06: the plan never goes to a world setting (every player would get it)", async () => {
+  reset();
+  await E.startPlan({ jobs: orderPlan(specsFor(["a"]), () => "missing").jobs });
+  await tick(); land("Actor.a|portrait"); await tick();
+  assert.equal([...settings.keys()].filter((k) => k.endsWith(".plans") && Object.keys(settings.get(k) ?? {}).length).length, 0);
+  assert.ok([...local.keys()].some((k) => k.startsWith("moinens-ai-gen.plans.")), "it is in this browser's store");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

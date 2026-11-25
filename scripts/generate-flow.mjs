@@ -493,10 +493,16 @@ export async function generateTest(draft, key, { description = "", name = "", ty
 export async function commitCandidate(document, candidate, meta, { apply = true, targets, source = "fast" } = {}) {
   // Rozmiar/format zapisu z konfiguracji typu (sekcja Output); obraz do API jest już wysłany, to dotyczy tylko pliku.
   // Alpha travels with the image (candidate/meta), not with the saved config: a one-off override may differ from it.
-  const optimize = { ...outputOptsFromConfig(meta?.typeKey ? getConfig(meta.typeKey) : {}), ...(candidate.transparent || meta?.transparent ? { alpha: true } : {}) };
-  const { path, stats } = await saveImageBlobEx(candidate.blob, { ...meta, optimize, preOptimized: candidate.opt });
-  candidate.saved = stats;
-  if (candidate.logId) await updateCall(candidate.logId, statsPatch(stats));
+  // p4fix R-20: a version a plan already kept on disk is not saved twice (Use applies that same file)
+  let path = candidate.savedPath;
+  if (!path) {
+    const optimize = { ...outputOptsFromConfig(meta?.typeKey ? getConfig(meta.typeKey) : {}), ...(candidate.transparent || meta?.transparent ? { alpha: true } : {}) };
+    const r = await saveImageBlobEx(candidate.blob, { ...meta, optimize, preOptimized: candidate.opt });
+    path = r.path;
+    candidate.saved = r.stats;
+    candidate.savedPath = path;
+    if (candidate.logId) await updateCall(candidate.logId, statsPatch(r.stats));
+  }
   if (apply) candidate.applied = await applyTargets(targets ?? defaultTargets(document), path, { source });
   return path;
 }

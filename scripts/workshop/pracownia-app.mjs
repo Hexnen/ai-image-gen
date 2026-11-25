@@ -16,7 +16,7 @@ import { safeMessage } from "../redact.mjs";
 import { statusPillHTML } from "../ui-kit/index.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
-import { batchRows, nowRows, logRows, sourceRows, groupRows, viewCounts, defaultView, historySummary, historyFrom, historyFromDate, VIEWS, HISTORY_DAYS } from "./jobs-model.mjs";
+import { batchRows, nowRows, logRows, sourceRows, foldPlanFailures, groupRows, viewCounts, defaultView, historySummary, historyFrom, historyFromDate, VIEWS, HISTORY_DAYS } from "./jobs-model.mjs";
 import { listNowJobs, jobSources, jobSource, ownedCallers, cancelNowJob } from "./registry.mjs";
 import { shortDuration } from "../batch/outcome.mjs";
 
@@ -289,7 +289,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       try { raw = src.list() ?? []; } catch (e) { console.warn(`${MODULE_ID} | job source ${src.id}`, e); }
       rows.push(...sourceRows(src.id, raw));
     }
-    return rows;
+    return foldPlanFailures(rows);   // p4fix R-08: a plan's failure and the owner's row for it are one row
   }
 
   async _prepareContext() {
@@ -412,6 +412,9 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     const first = one(r.act);
     if (first) out.push(first);
+    // p4fix R-08: a plan failure that folded the owner's row keeps its free "Save again" (secondary: the plan's own
+    // decision comes first, and it offers the same free save as its default)
+    if (r.ref.alt?.act === "retrySave" && r.ref.alt.batchId) out.push({ code: "altSave", label: tx(`${P}.Act.retrySave`, ACT_EN.retrySave), icon: ACT_ICON.retrySave, primary: false, busy: false });
     if (r.act === "cancel" && r.ref.uuid) { const o = one("open"); if (o) out.push(o); }
     return out;
   }
@@ -492,6 +495,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
         return src?.act?.(row.ref.rowId);
       }
       case "retry": return this.#retry(row, rec, doc);
+      case "altSave": return this.#run({ ...row, ref: { ...row.ref, batchId: row.ref.alt?.batchId } }, "retrySave");
       default: return null;
     }
   }

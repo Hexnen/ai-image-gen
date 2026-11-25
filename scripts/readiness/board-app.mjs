@@ -296,7 +296,8 @@ export class ReadinessApp extends ApplicationV2 {
   #cellHTML(r, c, st) {
     const state = st?.state ?? "error";
     const key = cellKey(r.actorUuid, c.key);
-    const word = c.manual && state === "missing" ? L("AIIMG.Ready.State.manual") : L(`AIIMG.Ready.State.${state}`);
+    // R-16: a manual gap reads as a gap ("Missing · by hand"), not as a state of its own
+    const word = c.manual && state === "missing" ? L("AIIMG.Ready.State.manualMissing") : L(`AIIMG.Ready.State.${state}`);
     let shown = st?.detail || word;
     const sel = this.selected.has(key);
     const pc = c.manual ? null : planCell(r.actorUuid, c.key);
@@ -567,12 +568,14 @@ export class ReadinessApp extends ApplicationV2 {
     const low = jobs.reduce((a, j) => a + j.est.low, 0);
     const count = jobs.reduce((a, j) => a + j.count, 0);
     const [{ limitStatus, limitMessage, openLimitSettings }, { listBatches, SLOTS }] = await Promise.all([import("../limits.mjs"), import("../batch/record.mjs")]);
-    // the whole plan against the limits first: a plan that cannot finish today is refused up front, not half-built
-    const lim = ceiling > 0 ? limitStatus(ceiling, { count: Math.max(1, count), batch: jobs.every((j) => j.mode === "batch") }) : null;
+    // the whole plan against the limits first: a plan that cannot finish today is refused up front, not half-built;
+    // with what the other open plans may still spend on top (R-17: else the second plan is held half-way instead)
+    const others = PR.openCeiling(openPlans());
+    const lim = ceiling > 0 ? limitStatus(ceiling + others, { count: Math.max(1, count), batch: jobs.every((j) => j.mode === "batch") }) : null;
     if (lim) {
       const c = await DialogV2.wait({
         window: { title: L("AIIMG.Plan.Confirm.Title") },
-        content: `<p>${esc(L("AIIMG.Plan.Confirm.Limit", { price: money(ceiling) }))}</p><p>${esc(limitMessage(lim))}</p>`,
+        content: `<p>${esc(L("AIIMG.Plan.Confirm.Limit", { price: money(ceiling) }))}</p>${others > 0 ? `<p>${esc(L("AIIMG.Plan.Confirm.LimitOthers", { price: money(others) }))}</p>` : ""}<p>${esc(limitMessage(lim))}</p>`,
         buttons: [{ action: "limits", label: L("AIIMG.Pracownia.Act.limits"), icon: "fa-solid fa-sliders" }, { action: "close", label: L("AIIMG.Ready.Confirm.No"), default: true }],
         rejectClose: false, modal: true
       });

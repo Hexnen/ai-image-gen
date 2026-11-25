@@ -1,6 +1,8 @@
 // UX phase 4 part 2 (I-5): the PLAN RUNNER's state machine, "zrób wszystko i odejdź". Pure: no Foundry imports (node
-// tests: dev/test-plan-runner.mjs). The Foundry side (plan-engine.mjs) stores plans in the world setting `plans`, reads
-// the cells' statuses, re-plans and checks the limits, and calls the owners' run(); every decision is made here.
+// tests: dev/test-plan-runner.mjs). The Foundry side (plan-engine.mjs) stores plans in the starting GM's browser
+// (localStorage, per world and user: p4fix R-06, a world setting went to every player), reads the cells' statuses,
+// re-plans and checks the limits, and calls the owners' run(); every decision is made here. One tab of that browser
+// sends at a time (the store's `lease`, p4fix R-01).
 //
 // A plan is the "Gotowość" selection turned into a small dependency graph of JobSpecs (plan.mjs) with ONE approved
 // cost ceiling (the top of the range the GM saw). Its jobs move through these states:
@@ -13,7 +15,8 @@
 //   pick      the owner made versions the GM picks from (a Teraz preview): children wait for the pick
 //   done      the cell turned ready          skipped   nothing left to do when its turn came (made elsewhere)
 //   failed    the owner refused, or the result did not arrive: retry starts again FROM THIS job (children still wait)
-//   cancelled the GM skipped it (and so everything after it) or cancelled the plan
+//   cancelled the GM skipped it (cancel.by "gm"), a skip above took it (cancel.by = that job's id), or the plan was
+//             cancelled (cancel.by "plan"); a retry brings back only what its own skip / the plan's cancel took (R-05)
 //
 // Money: `used` = the estimates of every attempt sent (what the plan may have spent); a job may start when
 // used + its estimate <= ceiling. A submit that failed outright gives its reservation back (nothing was paid).
@@ -88,10 +91,16 @@ export function holdOf(plan, job) {
     for (let i = 0; i < 20 && cur.state === "waiting"; i++) { const n = parents(plan, cur).find((x) => !okDone(x)); if (!n) break; cur = n; }
     return { kind: "parent", job: p, root: cur };
   }
-  return job.note === "slots" ? { kind: "slots" } : null;
+  return job.note === "slots" ? { kind: "slots" } : job.note === "busy" ? { kind: "busy" } : null;
 }
 
 export const remaining = (plan) => r6(plan.ceiling - plan.used);
+
+/**
+ * p4fix R-17: what the open plans may still spend (approved, not yet used). A new plan is checked against the limits
+ * together with this, so "refused up front, not half-built" holds with two plans too. Cancelled plans send nothing more.
+ */
+export const openCeiling = (plans = []) => r6(plans.reduce((a, p) => a + (p && !p.cancelled && !isFinished(p) ? Math.max(0, remaining(p)) : 0), 0));
 
 /** Counts and the plan's state: running | approval | pick | failed | done | cancelled. */
 export function summary(plan) {
@@ -119,7 +128,8 @@ export const isFinished = (plan) => {
 };
 
 /** Work this browser must drive now (sent / picking jobs to watch, or jobs whose turn it is). */
-export const needsTicks = (plan) => !isFinished(plan) && plan.jobs.some((j) => j.state === "sent" || j.state === "pick" || canStart(plan, j));
+export const needsTicks = (plan) => !isFinished(plan) && plan.jobs.some((j) => j.state === "sent" || j.state === "pick" || canStart(plan, j)
+  || (j.state === "failed" && !plan.cancelled));   // a failure fixed elsewhere lets the plan go on (observe)
 
 /**
  * What is done and what is not, around a failed job (the row has to say it exactly): `done` = the actor's finished
@@ -134,8 +144,20 @@ export function failureReport(plan, id) {
     job,
     done: mine.filter(okDone),
     blocked: plan.jobs.filter((j) => after.has(j.id) && !FINAL.includes(j.state)),
-    otherOpen: plan.jobs.filter((j) => j.id !== id && !after.has(j.id) && !FINAL.includes(j.state))
+    otherOpen: plan.jobs.filter((j) => j.id !== id && !after.has(j.id) && !FINAL.includes(j.state)),
+    // p4fix R-13: what is really still going; jobs stopped by another failure, a skip or an approval are not "under way"
+    going: plan.jobs.filter((j) => j.id !== id && !after.has(j.id) && moving(plan, j))
   };
+}
+
+/** A job that is really moving: out (sent / pick), or waiting with nothing failed / skipped / held above it. */
+export function moving(plan, j) {
+  if (j.state === "sent" || j.state === "pick") return true;
+  if (j.state !== "waiting") return false;
+  const h = holdOf(plan, j);
+  if (!h || h.kind !== "parent") return true;
+  const root = h.root ?? h.job;
+  return !["failed", "cancelled", "approval", "pick"].includes(root.state);
 }
 
 // ------------------------------------------------------------------------------------------------ transitions
@@ -154,12 +176,13 @@ export function admit(plan, cost, extra = 0) {
   return { ok: false, hold: "ceiling", cost: c, need: r6(c - Math.max(0, left)) };
 }
 
-export function markSent(plan, id, { cost = 0, now = Date.now(), spec = null } = {}) {
+export function markSent(plan, id, { cost = 0, now = Date.now(), spec = null, by = "" } = {}) {
   const j = jobOf(plan, id);
   if (!j || j.state !== "waiting") return false;
+  if (by) j.sentBy = String(by).slice(0, 80);
   if (spec) { j.label = spec.label ?? j.label; j.count = spec.count ?? j.count; j.est = spec.est ?? j.est; j.params = spec.params ?? j.params; j.mode = spec.mode ?? j.mode; }
   j.state = "sent"; j.reserved = r6(cost); j.attempts++; j.sentAt = now; j.seen = false;
-  delete j.note; delete j.error; delete j.why; delete j.need; delete j.message;
+  delete j.note; delete j.error; delete j.why; delete j.need; delete j.message; delete j.code; delete j.pick;
   plan.used = r6(plan.used + j.reserved);
   return touch(plan, now);
 }
@@ -181,10 +204,12 @@ export function markFailed(plan, id, error, now = Date.now()) {
   return touch(plan, now);
 }
 
-export function markPick(plan, id, now = Date.now()) {
+export function markPick(plan, id, now = Date.now(), pick = null) {
   const j = jobOf(plan, id);
   if (!j || j.state !== "sent") return false;
   j.state = "pick";
+  // p4fix R-20: the versions were saved to disk: after a reload the preview opens again from them, nothing is paid again
+  if (pick && Array.isArray(pick.paths) && pick.paths.length) j.pick = { paths: pick.paths.map(String).slice(0, 8), cost: r6(pick.cost) };
   return touch(plan, now);
 }
 
@@ -212,6 +237,14 @@ export function markSlots(plan, id, now = Date.now()) {
   return touch(plan, now);
 }
 
+/** p4fix R-03: the cell is being made elsewhere right now (another window, a partia sent by hand): wait, never pay twice. */
+export function markBusy(plan, id, now = Date.now()) {
+  const j = jobOf(plan, id);
+  if (!j || j.state !== "waiting" || j.note === "busy") return false;
+  j.note = "busy";
+  return touch(plan, now);
+}
+
 /**
  * The cell statuses of sent / picking jobs -> done / failed. `statusOf(job)` = the cell's status {state, title} or null
  * (unknown: nothing changes). Returns the ids that changed.
@@ -219,6 +252,13 @@ export function markSlots(plan, id, now = Date.now()) {
 export function observe(plan, statusOf, now = Date.now()) {
   const changed = [];
   for (const j of plan.jobs) {
+    if (j.state === "failed") {
+      // p4fix R-04/R-08: a failure fixed outside the plan (the owner's free "save again", a picture made by hand, the
+      // owner's own retry) ends the job: the plan goes on from there without paying again
+      const sf = statusOf(j);
+      if (sf?.state === "ready" || sf?.state === "n-a") { j.state = sf.state === "ready" ? "done" : "skipped"; j.doneAt = now; delete j.error; delete j.code; changed.push(j.id); }
+      continue;
+    }
     if (j.state !== "sent" && j.state !== "pick") continue;
     const st = statusOf(j);
     if (!st?.state) continue;
@@ -226,7 +266,11 @@ export function observe(plan, statusOf, now = Date.now()) {
     if (st.state === "n-a") { j.state = "skipped"; j.doneAt = now; changed.push(j.id); continue; }
     if (j.state === "pick") continue;   // the GM's pick: ready ends it, nothing else
     if (st.state === "running") { if (!j.seen) { j.seen = true; changed.push(j.id); } continue; }
-    if (st.state === "error") { j.state = "failed"; j.error = String(st.title || st.detail || "error").slice(0, 400); j.failedAt = now; changed.push(j.id); continue; }
+    if (st.state === "error") {
+      j.state = "failed"; j.error = String(st.title || st.detail || "error").slice(0, 400); j.failedAt = now;
+      if (st.code) j.code = String(st.code).slice(0, 20); else delete j.code;   // "refused" | "save" | "unprocessed": the free way out
+      changed.push(j.id); continue;
+    }
     // missing / stale: it was on its way and is gone without a result, or it never showed up at all
     if (j.seen || now - (j.sentAt ?? now) > GRACE_MS) {
       j.state = "failed"; j.error = j.seen ? "didNotArrive" : "noEffect"; j.detail = String(st.detail ?? "").slice(0, 40); j.failedAt = now; changed.push(j.id);
@@ -239,11 +283,19 @@ export function observe(plan, statusOf, now = Date.now()) {
 /** The extra a held job needs NOW (other jobs may have been sent since it was held). */
 export const needNow = (plan, j) => r6(Math.max(0, (j.cost ?? j.est?.cost ?? 0) - remaining(plan)));
 
-/** "Zgódź się": a ceiling hold raises the ceiling so this job fits now; a limit hold is checked again. */
-export function approve(plan, id, now = Date.now()) {
+/**
+ * "Zgódź się": a ceiling hold raises the ceiling by what the GM was SHOWN (`shown` = the dialog's needNow; default: the
+ * need now), never by the stale `need` of when it was held (p4fix R-12: a refund in between made that too big and let
+ * other jobs through unasked). If the job no longer fits after that (more was sent meanwhile) it is held and asks again.
+ * A limit hold is checked again.
+ */
+export function approve(plan, id, now = Date.now(), shown) {
   const j = jobOf(plan, id);
   if (!j || j.state !== "approval") return false;
-  if (j.why === "ceiling") plan.ceiling = r6(Math.max(plan.ceiling + Math.max(0, j.need), plan.used + (j.cost ?? 0)));
+  if (j.why === "ceiling") {
+    const add = shown !== undefined && shown !== null && Number.isFinite(Number(shown)) ? Math.max(0, Number(shown)) : needNow(plan, j);
+    plan.ceiling = r6(plan.ceiling + add);
+  }
   j.state = "waiting";
   delete j.why; delete j.need; delete j.cost; delete j.message;
   return touch(plan, now);
@@ -269,13 +321,23 @@ export function resumeFitting(plan, now = Date.now()) {
   return out;
 }
 
-/** "Ponów od tego etapu": a failed (or skipped-by-the-GM) job and everything it held wait again. */
+/**
+ * "Ponów od tego etapu": a failed (or skipped / cancelled) job waits again, and so does what it held. A child the GM
+ * skipped itself, or one held by ANOTHER skipped job, stays skipped (p4fix R-05). `cancel.by` says why a job was
+ * cancelled: "gm" = the GM's own Pomiń on it, "plan" = Anuluj resztę, a job id = it waited for that skipped job.
+ */
 export function retry(plan, id, now = Date.now()) {
   const j = jobOf(plan, id);
   if (!j || !["failed", "cancelled", "pick"].includes(j.state)) return false;
   j.state = "waiting";
-  delete j.error; delete j.detail; delete j.note;
-  for (const d of descendants(plan, id)) { const x = jobOf(plan, d); if (x?.state === "cancelled") x.state = "waiting"; }
+  delete j.error; delete j.detail; delete j.note; delete j.code; delete j.cancel; delete j.pick;
+  for (const d of descendants(plan, id)) {
+    const x = jobOf(plan, d);
+    if (x?.state !== "cancelled") continue;
+    const by = x.cancel?.by;
+    // old plans (no `cancel`) keep the old rule only for jobs held by this one
+    if (by === id || by === "plan" || !x.cancel) { x.state = "waiting"; delete x.cancel; }
+  }
   plan.cancelled = false;
   return touch(plan, now);
 }
@@ -284,25 +346,43 @@ export function retry(plan, id, now = Date.now()) {
 export function skipJob(plan, id, now = Date.now()) {
   const j = jobOf(plan, id);
   if (!j || ["done", "skipped", "sent"].includes(j.state)) return false;
-  j.state = "cancelled";
-  for (const d of descendants(plan, id)) { const x = jobOf(plan, d); if (x && ["waiting", "approval", "failed"].includes(x.state)) x.state = "cancelled"; }
+  j.state = "cancelled"; j.cancel = { by: "gm" };
+  for (const d of descendants(plan, id)) {
+    const x = jobOf(plan, d);
+    if (x && ["waiting", "approval", "failed"].includes(x.state)) { x.state = "cancelled"; x.cancel = { by: id }; }
+  }
   return touch(plan, now);
 }
 
 /** Cancel the rest: nothing more is sent. What is already out (a partia at the provider, a pick) is not touched. */
 export function cancelPlan(plan, now = Date.now()) {
   let n = 0;
-  for (const j of plan.jobs) if (["waiting", "approval", "failed"].includes(j.state)) { j.state = "cancelled"; n++; }
+  for (const j of plan.jobs) if (["waiting", "approval", "failed"].includes(j.state)) { j.state = "cancelled"; j.cancel = { by: "plan" }; n++; }
   plan.cancelled = true;
   return touch(plan, now) && n >= 0;
 }
 
 // ------------------------------------------------------------------------------------------------ store
 
-/** The stored list, cleaned (junk dropped). */
+/**
+ * The stored list, cleaned (junk dropped). The driving lease survives (p4fix R-01: it was dropped here, so every tab
+ * always took it): {owner, until} with an owner and a finite end, else null.
+ */
 export function normalizePlans(raw) {
   const list = Array.isArray(raw?.list) ? raw.list : [];
-  return { v: PLAN_V, list: list.filter((p) => p && typeof p.id === "string" && Array.isArray(p.jobs)) };
+  const l = raw?.lease;
+  const lease = l && typeof l.owner === "string" && l.owner && Number.isFinite(Number(l.until)) ? { owner: l.owner, until: Number(l.until) } : null;
+  return { v: PLAN_V, list: list.filter((p) => p && typeof p.id === "string" && Array.isArray(p.jobs)), lease };
+}
+
+/**
+ * The lease rule (pure): may `me` send now? {ok, renew} (renew = write a fresh lease). Another client's live lease
+ * wins; one's own is renewed when less than half of it is left.
+ */
+export function leaseCheck(lease, me, now = Date.now(), ms = 60_000) {
+  if (lease && lease.owner !== me && lease.until > now) return { ok: false, renew: false };
+  if (lease?.owner === me && lease.until - now > ms / 2) return { ok: true, renew: false };
+  return { ok: true, renew: true };
 }
 
 /** Old finished plans leave the store (the newest KEEP_FINISHED stay a while). */

@@ -33,16 +33,30 @@ export function slotActivity({ records = [], nowJobs = [], uuid, field, token = 
     }
   }
   if (newest && ["done", "error"].includes(newest.rec.status)) {
-    const failed = (newest.rec.ingest?.failed ?? []).find((f) => f?.id === newest.it.id) ?? (newest.rec.status === "error" ? { error: newest.rec.error } : null);
+    // p4fix R-04: a FINISHED record keeps its failures at the top level (`failed`; `ingest` is cleared when it settles,
+    // batch/apply.mjs finishPatch); a record still being ingested has them in `ingest.failed`
+    const all = [...(newest.rec.failed ?? []), ...(newest.rec.ingest?.failed ?? [])];
+    const failed = all.find((f) => f?.id === newest.it.id) ?? (newest.rec.status === "error" ? { error: newest.rec.error } : null);
     const exp = newest.it.target?.expect;
-    if (failed && (exp === undefined || samePath(exp, current))) return { state: "error", title: String(failed.error ?? "").slice(0, 300) };
+    if (failed && (exp === undefined || samePath(exp, current))) {
+      const error = String(failed.error ?? "").slice(0, 300);
+      // the free way out, for the plan and the cell word: a paid picture that did not save ("Ponów zapis"), or a refusal
+      // (the same prompt would be refused again: change the description first)
+      const code = failed.retry ? "save" : REFUSED_RE.test(error) ? "refused" : "";
+      return { state: "error", title: error, ...(code ? { code, detail: code === "save" ? "notSaved" : "refused" } : {}) };
+    }
   }
   return null;
 }
 
+/** A provider's refusal (moderation / safety) in an error text. */
+export const REFUSED_RE = /moderation|SAFETY|PROHIBITED|safety system|content.?policy/i;
+
 /** Portrait: running / error from activity, else ready when the actor has a real image. */
+const fromActivity = (a) => ({ state: a.state, detail: a.detail ?? "", title: a.title ?? "", ...(a.code ? { code: a.code } : {}) });
+
 export function portraitState({ img, activity }) {
-  if (activity) return { state: activity.state, detail: activity.detail ?? "", title: activity.title ?? "" };
+  if (activity) return fromActivity(activity);
   return { state: realImage(img) ? "ready" : "missing" };
 }
 
@@ -51,7 +65,7 @@ export function portraitState({ img, activity }) {
  * shows a portrait that has since been replaced (it is in the portrait's history).
  */
 export function tokenState({ img, tokenImg, activity, portraitHistory = [] }) {
-  if (activity) return { state: activity.state, detail: activity.detail ?? "", title: activity.title ?? "" };
+  if (activity) return fromActivity(activity);
   if (!realImage(tokenImg)) return { state: "missing" };
   if (realImage(img) && samePath(img, tokenImg)) return { state: "ready", detail: "same" };
   if (realImage(img) && portraitHistory.some((h) => samePath(h?.path, tokenImg))) return { state: "stale", detail: "oldPortrait" };
@@ -77,3 +91,6 @@ export function parallaxState({ enabled, img, tokenImg, map }) {
   if (!realImage(tokenImg) || !map) return { state: "missing" };
   return { state: "ready" };
 }
+
+/** The board / plan approved `approved` for a paid map: its real price may differ by rounding only (p4fix R-18). */
+export const withinApproved = (usd, approved) => (Number(usd) || 0) <= (Number(approved) || 0) * 1.02 + 1e-6;

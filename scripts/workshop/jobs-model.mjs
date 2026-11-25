@@ -337,10 +337,37 @@ export function sourceRows(sourceId, raw) {
       what: r.what, detail: r.detail, caller: str(r.caller, 80) || sourceId, cost: r.cost, costEstimated: r.costEstimated !== false,
       at: r.at, count: r.count, timing: { mode: str(r.mode, 20) || "now", startedAt: num(r.at) },
       act: r.actionLabel ? "source" : null, attention: !!r.attention || ["error", "refused", "retry"].includes(state),
-      ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80), primary: !!r.primary }
+      ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80), primary: !!r.primary,
+        ...(r.fold && str(r.fold.uuid, 300) ? { fold: { uuid: str(r.fold.uuid, 300), since: num(r.fold.since) ?? 0 } } : {}) }
     }));
   }
   return out;
+}
+
+/** How far before a plan job was sent an owner's failure row may date and still be that job's failure. */
+export const FOLD_SLACK_MS = 60 * 1000;
+
+/**
+ * p4fix R-08: one failure, one row. A plan's failed job (a source row with `ref.fold`) and the owner's own failure row
+ * for the same document (the batch record's or the Now log's) are the same failure: the owner's row folds into the
+ * plan's, so Błędy lists it once, with the plan's "Zdecyduj…" (whose retry shows its price and is never the default).
+ * The owner's free way out survives: a "Save again" (retrySave) becomes the plan row's second button (`ref.alt`).
+ * Changes `rows` in place (it carries extra properties) and returns it.
+ */
+export function foldPlanFailures(rows) {
+  const folds = rows.filter((r) => r.ref?.fold && r.view === "errors");
+  if (!folds.length) return rows;
+  const drop = new Set();
+  for (const f of folds) {
+    for (const r of rows) {
+      if (r === f || drop.has(r) || r.ref?.fold || r.view !== "errors" || r.group.uuid !== f.ref.fold.uuid) continue;
+      if (r.at && r.at < (f.ref.fold.since || 0) - FOLD_SLACK_MS) continue;   // an older failure of its own
+      drop.add(r);
+      if (r.act === "retrySave" && !f.ref.alt) f.ref.alt = { act: "retrySave", batchId: r.ref?.batchId ?? "" };
+    }
+  }
+  for (let i = rows.length - 1; i >= 0; i--) if (drop.has(rows[i])) rows.splice(i, 1);
+  return rows;
 }
 
 // ------------------------------------------------------------------------------------------------ board

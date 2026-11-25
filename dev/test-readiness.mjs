@@ -8,7 +8,7 @@ import {
   newRecipeId, STARTERS, CUSTOM_ID, TH_ID
 } from "../scripts/readiness/recipes.mjs";
 import { collapseRows, sortRows, plainText, sheetDescription } from "../scripts/readiness/rows.mjs";
-import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage } from "../scripts/readiness/aigen-status.mjs";
+import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage, withinApproved } from "../scripts/readiness/aigen-status.mjs";
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -56,6 +56,9 @@ await test("registry: cellStatus never throws, n-a when not applicable, junk sta
   const asy = await cellStatus(cleanEntry(col("a", { status: async () => ({ state: "stale", detail: "6/8" }) })), {});
   assert.deepEqual([asy.state, asy.detail], ["stale", "6/8"]);
   assert.equal(cleanStatus({ state: "weird" }).state, "error");
+  assert.equal(cleanStatus({ state: "error", code: "refused" }).code, "refused");   // p4fix R-04
+  assert.equal(cleanStatus({ state: "ready", code: "refused" }).code, undefined);
+  assert.equal(cleanStatus({ state: "error", code: "<b>" }).code, undefined);
   assert.deepEqual(STATES.map((s) => KIT_OF[s]), ["ok", "missing", "running", "warn", "error", "none"]);
 });
 
@@ -92,11 +95,32 @@ await test("slotActivity: now job, live batch item, awaiting pick, failed only w
   assert.equal(slotActivity({ records: [{ status: "pending", items: [item] }], uuid, field }).detail, "batch");
   assert.equal(slotActivity({ records: [{ status: "pending", items: [item], ingest: { ids: ["i1"] } }], uuid, field }), null);
   assert.equal(slotActivity({ records: [{ status: "awaiting-pick", items: [item] }], uuid, field }).detail, "pick");
-  const failed = { status: "done", createdAt: 5, items: [item], ingest: { failed: [{ id: "i1", error: "refused" }] } };
-  assert.deepEqual(slotActivity({ records: [failed], uuid, field, current: "old.webp" }), { state: "error", title: "refused" });
+  // still ingesting: the failures sit in ingest.failed
+  const ingesting = { status: "done", createdAt: 5, items: [item], ingest: { failed: [{ id: "i1", error: "network down" }] } };
+  assert.deepEqual(slotActivity({ records: [ingesting], uuid, field, current: "old.webp" }), { state: "error", title: "network down" });
+  // p4fix R-04: the REAL finished record (batch/apply.mjs finishPatch) keeps them at the top level, ingest cleared
+  const failed = { status: "done", createdAt: 5, items: [item], ingest: null, failed: [{ id: "i1", error: "network down" }] };
+  assert.deepEqual(slotActivity({ records: [failed], uuid, field, current: "old.webp" }), { state: "error", title: "network down" });
   assert.equal(slotActivity({ records: [failed], uuid, field, current: "new.webp" }), null);   // changed since: no alarm
+  // a refusal is told apart (so the plan offers "change the description", not "pay again")
+  const refused = { ...failed, failed: [{ id: "i1", error: "Rejected by the safety system (moderation_blocked)" }] };
+  const r = slotActivity({ records: [refused], uuid, field, current: "old.webp" });
+  assert.equal(r.code, "refused"); assert.equal(r.detail, "refused");
+  // a paid picture that did not save: free "save again"
+  const unsaved = { ...failed, failed: [{ id: "i1", error: "upload failed", retry: true }] };
+  assert.equal(slotActivity({ records: [unsaved], uuid, field, current: "old.webp" }).code, "save");
+  // the code survives the registry's status cleaning
+  assert.equal(portraitState({ img: "old.webp", activity: r }).code, "refused");
   const also = { status: "pending", items: [{ id: "i2", target: { uuid: "Actor.b", field: "img", also: [{ uuid, field }] } }] };
   assert.equal(slotActivity({ records: [also], uuid, field }).state, "running");
+});
+
+await test("p4fix R-18: a depth map runs without asking only within what was approved (rounding), never up to 1.5x", () => {
+  assert.equal(withinApproved(0.0100, 0.01), true);
+  assert.equal(withinApproved(0.0102, 0.01), true, "rounding");
+  assert.equal(withinApproved(0.011, 0.01), false);
+  assert.equal(withinApproved(0.0149, 0.01), false, "the old 1.5x slack is gone");
+  assert.equal(withinApproved(0.001, 0), false, "nothing approved: ask");
 });
 
 // ------------------------------------------------------------------------------------------------ plan
@@ -196,7 +220,7 @@ await test("rows: unlinked tokens of one actor collapse; sort; sheet description
 await test("recipes: an empty store gets the starters once; a deleted starter stays deleted", () => {
   const s = normalizeStore(null);
   assert.deepEqual(s.list.map((r) => r.id), STARTERS.map((r) => r.id));
-  assert.equal(s.seeded, true);
+  assert.deepEqual(s.seeded, STARTERS.map((r) => r.id), "the starters offered (each once)");
   const without = removeRecipe(s, "extra");
   assert.equal(getRecipe(normalizeStore(without), "extra"), null);
   const v = getRecipe(s, "villain-vs");
@@ -222,6 +246,30 @@ await test("recipes: normalize drops junk; defaults per actor type; fallback npc
   assert.equal(s.defaults.character, undefined);
   assert.equal(newRecipeId(s, "npc"), "npc-2");
   assert.equal(newRecipeId(s, "Nowy przepis"), "nowy-przepis");
+});
+
+await test("p4fix R-09: a challenge or a vehicle gets the thing recipe (no faces, strip or anchor), never NPC", () => {
+  const s = normalizeStore(null);
+  for (const type of ["challenge", "vehicle"]) {
+    const r = recipeFor(s, type);
+    assert.equal(r.id, "thing");
+    for (const col of ["anchor", "expressions", "strip", "pose"]) assert.equal(wants(r, col), false, `${type} ${col}`);
+    assert.equal(wants(r, "portrait"), true);
+  }
+  assert.equal(recipeFor(s, "npc").id, "npc");
+  assert.equal(recipeFor(s, "superhero").id, "npc", "a person type without a default: as before");
+  // the GM's own default wins; a deleted "thing" falls back to "extra" (portrait + token), never the faces
+  assert.equal(recipeFor(setDefault(s, "challenge", "hero"), "challenge").id, "hero");
+  const noThing = removeRecipe(s, "thing");
+  assert.equal(recipeFor(normalizeStore(noThing), "vehicle").id, "extra");
+  // an old store (seeded: true, the first four starters) gets the new starter once; deleted again, it stays deleted
+  const old = { v: 1, seeded: true, list: s.list.filter((r) => r.id !== "thing"), defaults: {} };
+  const up = normalizeStore(old);
+  assert.ok(getRecipe(up, "thing"), "added to an old store");
+  assert.equal(getRecipe(up, "extra")?.id, "extra");
+  const old2 = { ...old, list: old.list.filter((r) => r.id !== "extra") };
+  assert.equal(getRecipe(normalizeStore(old2), "extra"), null, "a first-release starter the GM deleted stays deleted");
+  assert.equal(getRecipe(normalizeStore(removeRecipe(up, "thing")), "thing"), null, "the new starter, deleted, stays deleted");
 });
 
 await test("recipes migration: Własny from TH keeps the GM's ai-gen part, gets defaults the first time, never removable", () => {

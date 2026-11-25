@@ -2,12 +2,20 @@
 // when a parent lands, its children are re-planned (their real estimate now), checked against what is left of the
 // approved ceiling AND ai-gen's limits, and handed to their owners' run() in the plan's mode, grouped across actors per
 // column (all anchors in one partia, all strips in one ...). The decisions are runner.mjs (pure); this file stores the
-// plans (world setting `plans`, so they survive a reload like batch records), watches the cells and lists the plans in
-// Pracownia (job source "plans").
+// plans, watches the cells and lists the plans in Pracownia (job source "plans").
 //
-// One browser drives a plan: the active GM, holding a short lease in the store (two tabs of one GM never send twice).
-// A job is marked sent and SAVED before its owner is called: a reload in between can lose a job (it then fails as
-// "noEffect" and can be retried) but never pays for it twice.
+// p4fix (review R-01, R-02, R-06, R-11): WHERE plans live and WHO sends.
+//  - A plan lives in THIS browser's storage (localStorage, per world and GM user), never in a world setting: a plan
+//    carries the GM's descriptions and the actors being planned, and every world setting reaches every player (R-06).
+//    So the plan runs in the browser that started it; any tab of it may drive it. Plans of phase 4 still in the old
+//    world setting `plans` move here once (one GM browser claims them; the setting is emptied).
+//  - Every change is a read-change-write under ONE lock shared by the tabs of this browser (Web Locks; without them a
+//    storage mutex), and nothing is written when nothing changed (R-02: a batch out for hours costs no writes; a tick is
+//    never started by its own write).
+//  - Sending: the tab holding the lease (kept in the store, it survives normalising) marks the jobs sent under the lock,
+//    and calls the owner's run() ONLY for the jobs that write marked as its own (R-01: two tabs never pay twice).
+//    A job is marked sent and SAVED before its owner is called: a reload in between can lose a job (it then fails as
+//    "noEffect" and can be retried) but never pays for it twice.
 import { MODULE_ID } from "../constants.mjs";
 import { fmtMoney } from "../gen-rules.mjs";
 import { limitStatus, limitMessage } from "../limits.mjs";
@@ -17,11 +25,13 @@ import { plural } from "../ui-kit/index.mjs";
 import { cellStatus, labelOf } from "./registry.mjs";
 import { cleanSpec } from "./plan.mjs";
 import { readinessRegistry } from "./index.mjs";
+import { descriptionOf } from "./descriptions.mjs";
 import * as R from "./runner.mjs";
 
 const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
 const TICK_MS = 15_000;
 const LEASE_MS = 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // this tab's id: kept across a reload of the same tab (sessionStorage is per tab), so an F5 does not wait for its own lease
 const CLIENT = (() => {
   try {
@@ -35,34 +45,127 @@ const me = () => `${game.user?.id ?? ""}:${CLIENT}`;
 
 // ------------------------------------------------------------------------------------------------ store
 
+/** The old world setting: registered so phase-4 plans can be read once and moved (nothing writes plans there any more). */
 export function registerPlanSetting() {
-  game.settings.register(MODULE_ID, R.PLAN_SETTING, {
-    scope: "world", config: false, type: Object, default: {},
-    onChange: () => { Hooks.callAll("moinensAiGen.plansUpdate"); jobsChanged(); schedule(); }
-  });
+  game.settings.register(MODULE_ID, R.PLAN_SETTING, { scope: "world", config: false, type: Object, default: {} });
 }
 
-export const planStore = () => { try { return R.normalizePlans(game.settings.get(MODULE_ID, R.PLAN_SETTING)); } catch { return R.normalizePlans(null); } };
+let storageOverride = null;   // node tests: this instance's own "browser"
+const storage = () => { try { return storageOverride ?? globalThis.localStorage ?? null; } catch { return null; } };
+const storeKey = () => `${MODULE_ID}.plans.${game.world?.id ?? "world"}.${game.user?.id ?? ""}`;
+const readRaw = () => { try { return JSON.parse(storage()?.getItem(storeKey()) ?? "null"); } catch { return null; } };
+const listJSON = (raw) => JSON.stringify(Array.isArray(raw?.list) ? raw.list : []);
+
+export const planStore = () => R.normalizePlans(readRaw());
 export const listPlans = () => planStore().list;
 export const getPlan = (id) => planStore().list.find((p) => p.id === id) ?? null;
 
-let chain = Promise.resolve();
-/** Serialised read-change-write. `fn(store)` changes it and returns true to save (false = nothing to save). */
-function mutate(fn) {
-  const run = chain.then(async () => {
-    if (!game.user?.isGM) throw new Error("Only a GM can change plans.");
-    const store = planStore();
-    const res = await fn(store);
-    if (res === false) return store;
-    const next = R.prunePlans(store);
-    await game.settings.set(MODULE_ID, R.PLAN_SETTING, { v: R.PLAN_V, list: next.list, lease: store.lease ?? null });
-    return next;
-  });
-  chain = run.catch(() => {});
-  return run;
+/** Web Locks (every tab of this browser) when there are any. */
+const webLocks = () => { try { const l = globalThis.navigator?.locks; return typeof l?.request === "function" ? l : null; } catch { return null; } };
+const MUTEX_TTL = 8_000;
+const MUTEX_SETTLE = 60;
+/** Without Web Locks (an insecure http page): a storage mutex (write a token, let it settle, check it is still ours). */
+async function storageMutex(fn) {
+  const s = storage();
+  if (!s) return fn();
+  const key = `${storeKey()}.mutex`;
+  const token = `${me()}:${Math.random().toString(36).slice(2, 8)}`;
+  const read = () => { try { return JSON.parse(s.getItem(key) ?? "null"); } catch { return null; } };
+  for (let i = 0; i < 200; i++) {
+    const cur = read();
+    if (!cur || !(cur.until > Date.now())) {
+      s.setItem(key, JSON.stringify({ token, until: Date.now() + MUTEX_TTL }));
+      await sleep(MUTEX_SETTLE);
+      if (read()?.token === token) {
+        try { return await fn(); }
+        finally { try { if (read()?.token === token) s.removeItem(key); } catch { /* storage gone */ } }
+      }
+    }
+    await sleep(15 + Math.random() * 45);
+  }
+  throw new Error("The plan store is busy (another tab holds it).");
 }
-/** Change one plan (fn(plan) returns true to save). */
+const withLock = (fn) => { const l = webLocks(); return l ? l.request(`${storeKey()}.lock`, { mode: "exclusive" }, fn) : storageMutex(fn); };
+
+// local announcements: Pracownia and the board re-render; the engine's own hook listeners ignore them (no self-driven tick)
+let emitting = false;
+function announce() {
+  emitting = true;
+  try { Hooks.callAll("moinensAiGen.plansUpdate"); jobsChanged(); }
+  finally { emitting = false; }
+}
+
+let chain = Promise.resolve();
+/**
+ * Serialised read-change-write under the store lock. `fn(store)` changes the store and returns false (nothing to
+ * save), true (save) or {save, value}. Resolves {store, value, saved}. Nothing is written when the data is the same.
+ */
+function mutate(fn) {
+  const run = chain.then(() => withLock(async () => {
+    if (!game.user?.isGM) throw new Error("Only a GM can change plans.");
+    // the stored text before: the store's objects are changed in place, so only the text tells what really changed
+    let textBefore = null;
+    try { textBefore = storage()?.getItem(storeKey()) ?? null; } catch { textBefore = null; }
+    let rawBefore = null;
+    try { rawBefore = JSON.parse(textBefore ?? "null"); } catch { rawBefore = null; }
+    const listBefore = listJSON(rawBefore);
+    const store = R.normalizePlans(rawBefore);
+    const res = await fn(store);
+    const save = res && typeof res === "object" ? !!res.save : res !== false;
+    const value = res && typeof res === "object" ? res.value : res;
+    if (!save) return { store, value, saved: false };
+    const next = R.prunePlans(store);
+    const out = { v: R.PLAN_V, list: next.list, lease: store.lease ?? null };
+    const json = JSON.stringify(out);
+    if (json === textBefore) return { store: next, value, saved: false };
+    storage()?.setItem(storeKey(), json);
+    return { store: next, value, saved: true, listChanged: listJSON(out) !== listBefore };
+  }));
+  chain = run.catch(() => {});
+  return run.then((r) => { if (r.listChanged) announce(); return r; });
+}
+/** Change one plan (fn(plan, store) returns false / true / {save, value}). */
 const withPlan = (id, fn) => mutate((s) => { const p = s.list.find((x) => x.id === id); return p ? fn(p, s) : false; });
+
+// another tab of this browser changed the plans: re-render here, and drive what it asked for (approve, retry ...)
+let lastSeenList = null;
+function onStorage(ev) {
+  if (ev?.key !== storeKey()) return;
+  const now = listJSON((() => { try { return JSON.parse(ev.newValue ?? "null"); } catch { return null; } })());
+  if (now === lastSeenList) return;
+  lastSeenList = now;
+  announce();
+  schedule();
+}
+
+/**
+ * Phase-4 plans in the old world setting move into this browser, once. Two GM browsers loading together: each writes its
+ * claim, waits until every write has landed, and only the one whose claim stands takes them (then the setting is emptied).
+ */
+const CLAIM_SETTLE_MS = 2_500;
+export async function migrateWorldPlans({ settle = CLAIM_SETTLE_MS } = {}) {
+  if (!game.user?.isGM) return false;
+  let raw;
+  try { raw = game.settings.get(MODULE_ID, R.PLAN_SETTING); } catch { return false; }
+  if (!Array.isArray(raw?.list) || !raw.list.length) return false;
+  if (raw.claim && raw.claim.owner !== me() && Date.now() - (Number(raw.claim.at) || 0) < settle * 4) return false;
+  const claim = { owner: me(), at: Date.now() };
+  await game.settings.set(MODULE_ID, R.PLAN_SETTING, { ...raw, claim });
+  await sleep(settle);
+  let cur;
+  try { cur = game.settings.get(MODULE_ID, R.PLAN_SETTING); } catch { return false; }
+  if (cur?.claim?.owner !== me() || !Array.isArray(cur?.list)) return false;
+  const moved = R.normalizePlans(cur).list;
+  await mutate((s) => {
+    let n = 0;
+    for (const p of moved) if (!s.list.some((x) => x.id === p.id)) { s.list.push(p); n++; }
+    return n > 0;
+  });
+  await game.settings.set(MODULE_ID, R.PLAN_SETTING, {});
+  console.info(`${MODULE_ID} | moved ${moved.length} plan(s) from the world setting into this browser`);
+  schedule(50);
+  return true;
+}
 
 // ------------------------------------------------------------------------------------------------ the GM's actions
 
@@ -79,7 +182,8 @@ export async function startPlan({ jobs, ceiling, recipes = {}, title = "" }) {
   return id;
 }
 
-export const approveJob = (planId, jobId) => withPlan(planId, (p) => R.approve(p, jobId)).then(() => schedule(50));
+/** `shown` = the extra the GM saw on the button (R-12: approving adds exactly that). */
+export const approveJob = (planId, jobId, shown) => withPlan(planId, (p) => R.approve(p, jobId, Date.now(), shown)).then(() => schedule(50));
 export const retryJob = (planId, jobId) => withPlan(planId, (p) => R.retry(p, jobId)).then(() => schedule(50));
 export const skipJob = (planId, jobId) => withPlan(planId, (p) => R.skipJob(p, jobId)).then(() => schedule(50));
 export const cancelPlan = (planId) => withPlan(planId, (p) => R.cancelPlan(p));
@@ -94,15 +198,9 @@ let ticking = false;
 let again = false;
 let auto = true;   // node tests drive the ticks by hand (_testing.manual())
 
-const isDriver = () => {
-  if (!game.user?.isGM) return false;
-  const active = game.users?.activeGM;
-  return !active || active.id === game.user.id;
-};
-
 /** Run a tick soon (hooks call this; many calls in a row make one tick). */
 export function schedule(ms = 400) {
-  if (!auto || !isDriver()) return;
+  if (!auto || !game.user?.isGM) return;
   clearTimeout(timer);
   timer = setTimeout(() => { tick().catch((e) => console.error(`${MODULE_ID} | plan tick`, e)); }, ms);
 }
@@ -117,14 +215,16 @@ async function tick() {
   }
 }
 
-/** The lease: this browser drives the plans for LEASE_MS; another tab of the same GM waits. */
+/** The lease to SEND: this tab sends for LEASE_MS; another tab of this browser waits. Written only when taken / renewed. */
 async function takeLease() {
-  const s = planStore();
-  const l = s.lease;
-  if (l && l.owner !== me() && l.until > Date.now()) return false;
-  if (l?.owner === me() && l.until - Date.now() > LEASE_MS / 2) return true;
-  await mutate((st) => { st.lease = { owner: me(), until: Date.now() + LEASE_MS }; return true; });
-  return true;
+  const r = await mutate((st) => {
+    const c = R.leaseCheck(st.lease, me(), Date.now(), LEASE_MS);
+    if (!c.ok) return { save: false, value: false };
+    if (!c.renew) return { save: false, value: true };
+    st.lease = { owner: me(), until: Date.now() + LEASE_MS };
+    return { save: true, value: true };
+  });
+  return r.value === true;
 }
 
 const columnOf = (key) => readinessRegistry.get(key);
@@ -142,17 +242,23 @@ async function statusMap(plan, jobs) {
   return out;
 }
 
+/**
+ * A sent job of ANOTHER live tab (its Teraz run may still be going, and its "running" is in that tab's memory): this tab
+ * reads only its final answers (ready / error / n-a), never "missing", so it cannot fail it as "did not arrive".
+ */
+const othersJob = (store, j) => j.state === "sent" && j.sentBy && j.sentBy !== me() && store.lease?.owner === j.sentBy && store.lease.until > Date.now();
+const finalOnly = (st) => (st && ["ready", "error", "n-a"].includes(st.state) ? st : null);
+
 async function step() {
-  if (!isDriver()) return;
+  if (!game.user?.isGM) return;
   const plans = planStore().list.filter(R.needsTicks);
   if (!plans.length) { stopInterval(); return; }
-  if (!(await takeLease())) { ensureInterval(); return; }
   for (const p0 of plans) {
-    // 1. what landed (or failed) since the last tick
-    const watch = p0.jobs.filter((j) => j.state === "sent" || j.state === "pick");
+    // 1. what landed (or failed, or was fixed elsewhere) since the last tick: written only when something changed
+    const watch = p0.jobs.filter((j) => j.state === "sent" || j.state === "pick" || j.state === "failed");
     if (watch.length) {
       const sts = await statusMap(p0, watch);
-      await withPlan(p0.id, (p) => R.observe(p, (j) => sts.get(j.id) ?? null).length > 0);
+      await withPlan(p0.id, (p, s) => R.observe(p, (j) => (othersJob(s, j) ? finalOnly(sts.get(j.id)) : sts.get(j.id) ?? null)).length > 0);
     }
     // a ceiling hold that fits in what is left again goes on by itself (the GM approved that much once)
     if (getPlan(p0.id)?.jobs.some((j) => j.state === "approval" && j.why === "ceiling")) {
@@ -164,10 +270,11 @@ async function step() {
     for (let pass = 0; pass < 6; pass++) {
       const plan = getPlan(p0.id);
       if (!plan) break;
-      const ready = R.startable(plan).filter((j) => j.note !== "slots" || pass === 0);
+      const ready = R.startable(plan).filter((j) => !j.note || pass === 0);
       const sig = ready.map((j) => j.id).join(",");
       if (!ready.length || sig === last) break;
       last = sig;
+      if (!(await takeLease())) break;   // another tab of this browser sends now
       await sendReady(plan, ready);
     }
   }
@@ -180,7 +287,8 @@ function stopInterval() { if (interval) { clearInterval(interval); interval = nu
 /** Re-plan one waiting job with the plan's recipe snapshot: the spec of its real estimate now, or null (nothing to do). */
 async function replan(plan, job, entry, actor) {
   const recipe = plan.recipes?.[job.actorUuid] ?? null;
-  const desc = job.params?.description;
+  // the description the GM keeps now (changed after a refusal: a retry uses the new one), else the one the plan started with
+  const desc = descriptionOf(job.actorUuid) || job.params?.description;
   const out = await entry.plan(actor, recipe, { description: () => (desc ? desc : undefined), plan: plan.id });
   const list = (Array.isArray(out) ? out : []).map((raw) => cleanSpec(raw, { column: job.column, module: entry.module, actorUuid: job.actorUuid, actorName: actor.name })).filter(Boolean);
   const spec = list.find((s) => s.column === job.column) ?? null;
@@ -202,11 +310,16 @@ async function sendReady(plan, ready) {
     const entry = columnOf(column);
     const jobs = byCol.get(column);
     // decisions for this column (async re-plans first, then one save)
-    const go = [], skip = [], fail = [], hold = [], slots = [];
+    const go = [], skip = [], fail = [], hold = [], slots = [], busy = [];
     for (const job of jobs) {
       if (!entry?.run || !entry?.plan) { fail.push([job.id, L("AIIMG.Plan.Err.noOwner", { what: job.column })]); continue; }
       const actor = await actorOf(job.actorUuid);
       if (!actor) { fail.push([job.id, L("AIIMG.Ready.Err.gone")]); continue; }
+      // p4fix R-03: the cell NOW, before anything is paid: made meanwhile (by hand, another plan, a retry elsewhere) =
+      // nothing to do; being made elsewhere = wait for it. Only a gap is planned and sent.
+      const now = await cellStatus(entry, actor, { recipe: plan.recipes?.[job.actorUuid] ?? null });
+      if (now.state === "ready" || now.state === "n-a") { skip.push(job.id); continue; }
+      if (now.state === "running") { busy.push(job.id); continue; }
       let spec;
       try { spec = await replan(plan, job, entry, actor); }
       catch (e) { fail.push([job.id, String(e?.message ?? e)]); continue; }
@@ -233,19 +346,27 @@ async function sendReady(plan, ready) {
       for (const g of accepted) if (!send.includes(g)) { slots.push(g.job.id); extra -= g.spec.est.cost; }
       free -= fit.size;
     } else free -= batchTiers.size;
-    const now = Date.now();
-    await withPlan(plan.id, (p) => {
-      for (const id of skip) R.markSkipped(p, id, now);
-      for (const [id, err] of fail) R.markFailed(p, id, err, now);
-      for (const [id, h] of hold) R.markApproval(p, id, h, now);
-      for (const id of slots) R.markSlots(p, id, now);
-      for (const g of send) R.markSent(p, g.job.id, { cost: g.spec.est.cost, now, spec: g.spec });
-      return true;
+    const t0 = Date.now();
+    // one write: the decisions, and "sent" ONLY while this tab holds the lease; run() gets exactly the jobs this write
+    // marked (a job another tab marked first is not waiting any more and is not ours)
+    const marked = await withPlan(plan.id, (p, s) => {
+      for (const id of skip) R.markSkipped(p, id, t0);
+      for (const [id, err] of fail) R.markFailed(p, id, err, t0);
+      for (const [id, h] of hold) R.markApproval(p, id, h, t0);
+      for (const id of slots) R.markSlots(p, id, t0);
+      for (const id of busy) R.markBusy(p, id, t0);
+      const mine = [];
+      if (R.leaseCheck(s.lease, me(), t0, LEASE_MS).ok && s.lease?.owner === me()) {
+        for (const g of send) if (R.markSent(p, g.job.id, { cost: g.spec.est.cost, now: t0, spec: g.spec, by: me() })) mine.push(g.job.id);
+      }
+      return { save: true, value: mine };
     });
-    if (!send.length) continue;
+    const ours = new Set(marked.value ?? []);
+    const goNow = send.filter((g) => ours.has(g.job.id));
+    if (!goNow.length) continue;
     // the owner's run: one call per column with every actor's spec
     let res;
-    const specs = send.map((g) => ({ ...g.spec, id: g.job.id }));
+    const specs = goNow.map((g) => ({ ...g.spec, id: g.job.id }));
     try {
       res = await entry.run(specs, {
         planId: plan.id, cast: true,
@@ -256,6 +377,7 @@ async function sendReady(plan, ready) {
       res = { ok: [], failed: specs.map((s) => ({ id: s.id, error: String(e?.message ?? e) })) };
     }
     const picks = new Set(res?.picks ?? []);
+    const pickInfo = res?.pickInfo ?? {};
     const failed = new Map((res?.failed ?? []).map((f) => [f.id, f]));
     // the cells right after the run: a Teraz run may already be done
     const after = await statusMap(plan, specs.map((s) => ({ id: s.id, column, actorUuid: s.actorUuid })));
@@ -278,7 +400,7 @@ async function sendReady(plan, ready) {
           continue;
         }
         if (f) { R.markSubmitFailed(p, s.id, f.error, t); continue; }
-        if (picks.has(s.id)) R.markPick(p, s.id, t);
+        if (picks.has(s.id)) R.markPick(p, s.id, t, pickInfo[s.id] ?? null);
       }
       R.observe(p, (j) => (picks.has(j.id) ? null : after.get(j.id) ?? null), t);
       return true;
@@ -290,9 +412,12 @@ async function sendReady(plan, ready) {
 export function startPlanEngine() {
   if (!game.user?.isGM) return;
   for (const h of ["aiImageGen.batchUpdate", "moinensAiGen.jobsUpdate", "updateActor", "moinens-talking-heads.genProgress", "moinensAiGen.readinessUpdate"]) {
-    Hooks.on(h, () => { if (planStore().list.some(R.needsTicks)) schedule(); });
+    Hooks.on(h, () => { if (!emitting && planStore().list.some(R.needsTicks)) schedule(); });
   }
+  try { globalThis.addEventListener?.("storage", onStorage); } catch { /* no window (tests) */ }
+  lastSeenList = listJSON(readRaw());
   registerPlansSource();
+  migrateWorldPlans().catch((e) => console.error(`${MODULE_ID} | plans: moving the old world setting`, e));
   schedule(1500);
 }
 
@@ -314,6 +439,7 @@ export function holdText(plan, j) {
   const h = R.holdOf(plan, j);
   if (!h) return j.state === "waiting" ? L("AIIMG.Plan.Hold.next") : "";
   if (h.kind === "slots") return L("AIIMG.Plan.Hold.slots");
+  if (h.kind === "busy") return L("AIIMG.Plan.Hold.busy");
   const root = h.root ?? h.job;
   const what = colLabel(root.column);
   if (root.state === "failed") return L("AIIMG.Plan.Hold.failed", { what });
@@ -330,7 +456,8 @@ export function failureText(plan, id) {
   const parts = [];
   if (r.done.length) parts.push(L("AIIMG.Plan.Fail.done", { list: r.done.map((j) => colLabel(j.column)).join(", ") }));
   parts.push(L("AIIMG.Plan.Fail.failed", { what: colLabel(r.job.column), error: errorText(r.job) }));
-  const going = r.otherOpen.filter((j) => j.actorUuid === r.job.actorUuid && ["sent", "pick", "waiting", "approval"].includes(j.state));
+  // R-13: "still under way" = really moving (sent, picking, or waiting with nothing stopped above it)
+  const going = r.going.filter((j) => j.actorUuid === r.job.actorUuid);
   if (going.length) parts.push(L("AIIMG.Plan.Fail.open", { list: going.map((j) => colLabel(j.column)).join(", ") }));
   if (r.blocked.length) parts.push(L("AIIMG.Plan.Fail.notDone", { list: [...new Set(r.blocked.map((j) => (j.actorUuid === r.job.actorUuid ? colLabel(j.column) : jobName(j))))].join(", ") }));
   return parts.join(" ");
@@ -347,20 +474,28 @@ export function progressText(plan) {
 
 // ------------------------------------------------------------------------------------------------ Pracownia
 
-const STATE_ROW = { running: "running", approval: "approve", pick: "pick", failed: "error", done: "done", cancelled: "cancelled" };
-
+/**
+ * The plan's rows. R-08: each thing that needs the GM appears ONCE: the job rows (to approve, to pick, failed) are the
+ * rows; the plan's own summary row shows only while nothing of it needs the GM. A failed job's row carries `fold`
+ * (actor + since when), so Pracownia folds the owner's row of the same failure into it (jobs-model foldPlanFailures).
+ * R-14: a job stopped by a failure, a skip, an approval or a pick has no row of its own (the row of what stops it lists
+ * it); only jobs that really move are listed under W toku.
+ */
 function planRows() {
   const rows = [];
   for (const plan of listPlans()) {
     const s = R.summary(plan);
     const actors = new Set(plan.jobs.map((j) => j.actorUuid)).size;
-    rows.push({
-      id: `plan:${plan.id}`, caller: MODULE_ID, name: L("AIIMG.Plan.Group"), state: STATE_ROW[s.state] ?? "running",
-      what: plural("AIIMG.Plan.What", actors, { one: "Plan for {n} character", other: "Plan for {n} characters" }),
-      detail: [progressText(plan), s.approval ? plural("AIIMG.Plan.NeedsYou", s.approval, { one: "{n} to approve", other: "{n} to approve" }) : ""].filter(Boolean).join(" · "),
-      at: plan.updatedAt, mode: plan.jobs.every((j) => j.mode === "fast") ? "now" : "batch",
-      actionLabel: R.isFinished(plan) ? L("AIIMG.Plan.Act.forget") : L("AIIMG.Plan.Act.board"), attention: s.state === "approval"
-    });
+    const needsGM = plan.jobs.some((j) => ["approval", "pick", "failed"].includes(j.state)) && !plan.cancelled;
+    if (!needsGM) {
+      rows.push({
+        id: `plan:${plan.id}`, caller: MODULE_ID, name: L("AIIMG.Plan.Group"), state: s.state === "done" ? "done" : s.state === "cancelled" ? "cancelled" : "running",
+        what: plural("AIIMG.Plan.What", actors, { one: "Plan for {n} character", other: "Plan for {n} characters" }),
+        detail: progressText(plan),
+        at: plan.updatedAt, mode: plan.jobs.every((j) => j.mode === "fast") ? "now" : "batch",
+        actionLabel: R.isFinished(plan) ? L("AIIMG.Plan.Act.forget") : L("AIIMG.Plan.Act.board")
+      });
+    }
     for (const j of plan.jobs) {
       const base = { caller: MODULE_ID, uuid: j.actorUuid, name: j.actorName, at: j.failedAt ?? j.sentAt ?? plan.updatedAt, mode: j.mode === "fast" ? "now" : "batch", cost: j.est.cost };
       const what = `${colLabel(j.column)}${j.label ? ` · ${j.label}` : ""}`;
@@ -368,12 +503,13 @@ function planRows() {
         rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: "approve", what, attention: true, primary: true,
           detail: j.why === "limit" ? L("AIIMG.Plan.Approve.limit", { message: j.message }) : L("AIIMG.Plan.Approve.ceiling", { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(R.needNow(plan, j)) }),
           actionLabel: L("AIIMG.Plan.Act.decide") });
-      } else if (j.state === "failed") {
-        rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: "error", what, detail: failureText(plan, j.id), actionLabel: L("AIIMG.Plan.Act.retry"), primary: true });
+      } else if (j.state === "failed" && !plan.cancelled) {
+        rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: j.code === "refused" ? "refused" : "error", what, detail: failureText(plan, j.id),
+          actionLabel: L("AIIMG.Plan.Act.decide"), primary: true, fold: { uuid: j.actorUuid, since: j.sentAt ?? j.failedAt ?? 0 } });
       } else if (j.state === "pick") {
         rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: "pick", what, detail: L("AIIMG.Plan.PickWait", { list: R.descendants(plan, j.id).map((d) => colLabel(R.jobOf(plan, d)?.column)).filter(Boolean).join(", ") || "—" }),
           actionLabel: L("AIIMG.Plan.Act.decide"), primary: true });
-      } else if (j.state === "waiting" && !plan.cancelled) {
+      } else if (j.state === "waiting" && !plan.cancelled && R.moving(plan, j)) {
         rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: "waiting", what, detail: `⏳ ${holdText(plan, j)}`, actionLabel: L("AIIMG.Plan.Act.board") });
       }
     }
@@ -382,6 +518,19 @@ function planRows() {
 }
 
 const openBoard = () => import("./board-app.mjs").then((m) => m.ReadinessApp.open());
+
+/** R-20: the preview of a plan's Teraz picture again, from the versions saved to disk (nothing is paid). */
+async function reopenPick(j) {
+  const paths = j.pick?.paths ?? [];
+  const actor = await actorOf(j.actorUuid);
+  if (!paths.length || !actor) return false;
+  const [{ PickApp }, { resolveTargets }] = await Promise.all([import("../pick-app.mjs"), import("../history-core.mjs")]);
+  const targets = resolveTargets(j.params?.target ?? (j.column === "token" ? "token" : "portrait"), { uuid: actor.uuid, documentName: "Actor" });
+  const cost = Number(j.pick?.cost) || 0;
+  const app = PickApp.open({ document: actor, source: "disk", targets, candidates: paths.map((p) => ({ path: p, cost: cost / paths.length })) });
+  for (const ms of [60, 400]) setTimeout(() => { if (app?.rendered) app.bringToFront?.(); }, ms);   // R-15: on top of the board
+  return true;
+}
 
 /** The decision on a "Do akceptacji" / failed / pick row: one dialog, the GM's options with their prices. */
 async function decide(planId, jobId) {
@@ -392,47 +541,87 @@ async function decide(planId, jobId) {
   const esc = foundry.utils.escapeHTML;
   const after = R.descendants(plan, jobId).map((d) => R.jobOf(plan, d)).filter(Boolean);
   const afterLine = after.length ? `<p class="hint">${esc(L("AIIMG.Plan.Decide.after", { list: [...new Set(after.map(jobName))].join(", ") }))}</p>` : "";
-  let text, buttons;
+  // a paid button says its price (phase 2 rule); the default (Enter) is never a paid one (R-08)
+  const price = j.est?.cost > 0 ? L("AIIMG.Kit.UpTo", { usd: money(j.est.cost) }) : L("AIIMG.Ready.Free");
+  const shownNeed = R.needNow(plan, j);
+  let text, hint = "", buttons;
   if (j.state === "approval") {
     text = j.why === "limit" ? L("AIIMG.Plan.Approve.limit", { message: j.message })
-      : L("AIIMG.Plan.Approve.ceiling", { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(R.needNow(plan, j)) });
+      : L("AIIMG.Plan.Approve.ceiling", { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(shownNeed) });
     buttons = [
-      { action: "approve", label: j.why === "limit" ? L("AIIMG.Plan.Decide.again") : L("AIIMG.Plan.Decide.approve", { need: money(R.needNow(plan, j)) }), icon: "fa-solid fa-check", default: true },
+      { action: "approve", label: j.why === "limit" ? L("AIIMG.Plan.Decide.again") : L("AIIMG.Plan.Decide.approve", { need: money(shownNeed) }), icon: "fa-solid fa-check" },
       ...(j.why === "limit" ? [{ action: "limits", label: L("AIIMG.Pracownia.Act.limits"), icon: "fa-solid fa-sliders" }] : []),
       { action: "skip", label: L("AIIMG.Plan.Decide.skip"), icon: "fa-solid fa-forward" },
-      { action: "cancel", label: L("AIIMG.Plan.Decide.cancel"), icon: "fa-solid fa-xmark" }
+      { action: "cancel", label: L("AIIMG.Plan.Decide.cancel"), icon: "fa-solid fa-xmark" },
+      { action: "close", label: L("AIIMG.Plan.Decide.later"), icon: "fa-solid fa-clock", default: true }
     ];
   } else if (j.state === "failed") {
     text = failureText(plan, jobId);
-    buttons = [
-      { action: "retry", label: L("AIIMG.Plan.Act.retry"), icon: "fa-solid fa-rotate-right", default: true },
-      { action: "open", label: L("AIIMG.Plan.Decide.open"), icon: "fa-solid fa-up-right-from-square" },
-      { action: "skip", label: L("AIIMG.Plan.Decide.skip"), icon: "fa-solid fa-forward" },
-      { action: "cancel", label: L("AIIMG.Plan.Decide.cancel"), icon: "fa-solid fa-xmark" }
-    ];
+    const retry = { action: "retry", label: L("AIIMG.Plan.Decide.retryPrice", { price }), icon: "fa-solid fa-rotate-right" };
+    const open = { action: "open", label: L("AIIMG.Plan.Decide.open"), icon: "fa-solid fa-up-right-from-square", default: true };
+    if (j.code === "save") {
+      // the picture is paid and kept at the provider: saving it again is free (the plan goes on once it is saved)
+      hint = L("AIIMG.Plan.Decide.saveHint");
+      buttons = [{ action: "saveAgain", label: L("AIIMG.Plan.Decide.saveAgain"), icon: "fa-solid fa-floppy-disk", default: true }, { ...open, default: false }, retry];
+    } else if (j.code === "refused") {
+      // the same prompt would most likely be refused again: change the description first (free), then retry
+      hint = L("AIIMG.Plan.Decide.refusedHint");
+      buttons = [{ ...open, label: L("AIIMG.Plan.Decide.fixDescription") }, retry];
+    } else if (j.code === "unprocessed") {
+      hint = L("AIIMG.Plan.Decide.unprocessedHint");
+      buttons = [open, retry];
+    } else buttons = [open, retry];
+    buttons.push({ action: "skip", label: L("AIIMG.Plan.Decide.skip"), icon: "fa-solid fa-forward" },
+      { action: "cancel", label: L("AIIMG.Plan.Decide.cancel"), icon: "fa-solid fa-xmark" });
   } else if (j.state === "pick") {
-    text = L("AIIMG.Plan.Decide.pick", { what: jobName(j) });
+    text = L(j.pick?.paths?.length ? "AIIMG.Plan.Decide.pickSaved" : "AIIMG.Plan.Decide.pick", { what: jobName(j) });
     buttons = [
-      { action: "open", label: L("AIIMG.Plan.Decide.open"), icon: "fa-solid fa-up-right-from-square", default: true },
-      { action: "retry", label: L("AIIMG.Plan.Decide.again"), icon: "fa-solid fa-rotate-right" },
+      { action: "open", label: L(j.pick?.paths?.length ? "AIIMG.Plan.Decide.openPick" : "AIIMG.Plan.Decide.open"), icon: "fa-solid fa-up-right-from-square", default: true },
+      { action: "retry", label: L("AIIMG.Plan.Decide.againPrice", { price }), icon: "fa-solid fa-rotate-right" },
       { action: "skip", label: L("AIIMG.Plan.Decide.skip"), icon: "fa-solid fa-forward" }
     ];
   } else return openBoard();
   const choice = await DialogV2.wait({
     window: { title: L("AIIMG.Plan.Decide.title", { what: jobName(j) }) },
-    content: `<p>${esc(text)}</p>${afterLine}<p class="hint">${esc(progressText(plan))}</p>`,
+    content: `<p>${esc(text)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}${afterLine}<p class="hint">${esc(progressText(plan))}</p>`,
     buttons, rejectClose: false, modal: true
   });
-  if (choice === "approve") return approveJob(planId, jobId);
+  if (choice === "approve") return approveJob(planId, jobId, j.why === "ceiling" ? shownNeed : undefined);
   if (choice === "retry") return retryJob(planId, jobId);
   if (choice === "skip") return skipJob(planId, jobId);
   if (choice === "cancel") return cancelPlan(planId);
   if (choice === "limits") return import("../limits.mjs").then((m) => m.openLimitSettings());
+  if (choice === "saveAgain") return saveAgain(j);
   if (choice === "open") {
+    if (j.state === "pick" && j.pick?.paths?.length) {
+      // the preview of this very job, if it is still open; else again from the saved versions
+      const open = [...(foundry.applications.instances?.values?.() ?? [])].find((a) => a?.constructor?.name === "PickApp" && a.doc?.uuid === j.actorUuid);
+      if (open) return open.bringToFront?.();
+      return reopenPick(j);
+    }
     const entry = columnOf(j.column);
     const actor = await actorOf(j.actorUuid);
     if (entry && actor) return entry.open(actor, { focus: j.column });
   }
+}
+
+/** R-04: "Zapisz ponownie" for a plan's paid picture that did not save (the batch records' free retry of the save). */
+async function saveAgain(j) {
+  const [{ retryBatchSave, retryableItems }] = await Promise.all([import("../batch/index.mjs")]);
+  const recs = listBatches().filter((r) => (r.items ?? []).some((it) => it?.target?.uuid === j.actorUuid || (it?.target?.also ?? []).some((a) => a?.uuid === j.actorUuid)));
+  let saved = 0, failed = 0;
+  for (const rec of recs) {
+    let ids = [];
+    try { ids = retryableItems(rec).map((i) => i.id ?? i); } catch { ids = []; }
+    if (!ids.length) continue;
+    try {
+      const r = await retryBatchSave(rec.id);   // free: downloads the already-paid results again, no new generation
+      saved += r.saved?.length ?? 0; failed += r.failed?.length ?? 0;
+    } catch (e) { failed++; console.warn("moinens-ai-gen | plan: save again failed", e); }
+  }
+  if (saved) ui.notifications.info(L("AIIMG.Batches.RetrySaved", { n: saved }));
+  if (failed || !saved) ui.notifications.warn(L("AIIMG.Plan.Decide.saveNone"));
+  schedule(50);
 }
 
 let sourceOff = null;
@@ -457,5 +646,5 @@ export const planCell = (actorUuid, column) => R.cellJob(planStore(), actorUuid,
 /** For the board's footer: plans still running / waiting for the GM. */
 export const openPlans = () => listPlans().filter((p) => !R.isFinished(p));
 export { R as runner, colLabel };
-/** Node tests: no timers, one tick at a time. */
-export const _testing = { manual() { auto = false; clearTimeout(timer); stopInterval(); }, tick: () => tick() };
+/** Node tests: no timers, one tick at a time; `me` = this module instance's client id. */
+export const _testing = { rows: () => planRows(), manual() { auto = false; clearTimeout(timer); stopInterval(); }, tick: () => tick(), me: () => me(), storeKey: () => storeKey(), useStorage(s) { storageOverride = s; } };

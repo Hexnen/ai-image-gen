@@ -18,7 +18,7 @@ import { registerPlanSetting, listPlans, getPlan, approveJob, retryJob, skipJob,
 export const readinessRegistry = createRegistry({ emit: () => Hooks.callAll("moinensAiGen.readinessUpdate") });
 
 export function registerRecipeSetting() {
-  registerPlanSetting();   // part 2 (I-5): the chained plans survive a reload like batch records (world setting)
+  registerPlanSetting();   // part 2 (I-5): only to move old plans out of the world setting (p4fix R-06: they live in the GM's browser)
   game.settings.register(MODULE_ID, RECIPE_SETTING, {
     scope: "world", config: false, type: Object, default: {},
     onChange: () => Hooks.callAll("moinensAiGen.recipesUpdate")

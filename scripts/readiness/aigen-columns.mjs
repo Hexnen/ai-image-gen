@@ -6,7 +6,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
-import { effectiveConfig, estimateInfo, prepareBatch, runFast, generateCandidates, estimateTotalInfo } from "../generate-flow.mjs";
+import { effectiveConfig, estimateInfo, prepareBatch, runFast, generateCandidates, estimateTotalInfo, commitCandidate, loadRefs } from "../generate-flow.mjs";
 import { submitBatch } from "../batch/index.mjs";
 import { supportsBatchFor } from "../providers/index.mjs";
 import { tierChoice, kindOfTypeKey, TIERS } from "../tiers.mjs";
@@ -16,7 +16,7 @@ import { historyOf } from "../history.mjs";
 import { listBatches } from "../batch/record.mjs";
 import { listNowJobs } from "../workshop/registry.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
-import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage } from "./aigen-status.mjs";
+import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage, withinApproved } from "./aigen-status.mjs";
 import { tierOf, optionsOf } from "./recipes.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 
@@ -44,13 +44,14 @@ function tierOverridesFor(key, tier) {
   return tierOverrides(tier, choices);
 }
 
-/** One picture of `key` at the recipe's tier and mode: the spec's mode, est and the overrides used. */
-function priceOne(actor, key, recipe, column) {
+/** One picture of `key` at the recipe's tier and mode: the spec's mode, est and the overrides used. `extra` = references
+ *  sent on top of the type's own (the token: the portrait, p4fix R-10). */
+function priceOne(actor, key, recipe, column, extra = 0) {
   const tier = tierOf(recipe, column);
   const ov = tierOverridesFor(key, tier);
   const cfg = effectiveConfig(key, ov);
   const mode = recipe?.mode === "batch" && supportsBatchFor(cfg.provider, cfg.model) ? "batch" : "fast";
-  const i = estimateInfo(cfg, cfg.refs?.length ?? 0, mode === "batch" ? "batch" : "sync");
+  const i = estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra, mode === "batch" ? "batch" : "sync");
   return { tier, ov, mode, est: { cost: i.limit, low: i.display, source: i.source, n: i.n } };
 }
 
@@ -60,15 +61,29 @@ export const PICK_CHOICES = Object.freeze(["wait", "first"]);
 const pickOf = (recipe) => (optionsOf(recipe, MODULE_ID).pick === "first" ? "first" : "wait");
 const failOf = (id, e) => ({ id, error: String(e?.message ?? e), ...(e?.aiimgLimit ? { code: "limit" } : e?.code === "slots" ? { code: "slots" } : {}) });
 
+/**
+ * p4fix R-10: the token is made FROM the portrait (one more reference: the actor's portrait at run time, i.e. the one the
+ * GM picked), so it waits for the portrait in a plan and never shows a different person.
+ */
+const TOKEN_DEPS = ["portrait"];
+/** p4fix R-15: a window a plan waits on comes on top once it is drawn (the board may be in front of it). */
+export const frontSoon = (app) => { for (const ms of [60, 400]) setTimeout(() => { if (app?.rendered) app.bringToFront?.(); }, ms); };
+async function portraitRef(doc) {
+  if (!realImage(doc.img)) throw new Error(L("AIIMG.Ready.Block.missing", { what: L("AIIMG.Ready.Col.portrait") }));
+  return (await loadRefs([doc.img]))[0];
+}
+
 /** Images of one target column (portrait / token): plan + run through the generate flow. */
 function imageColumn({ key: column, order, target, icon }) {
   const field = target === "token" ? FIELD.token : FIELD.portrait;
   const keyFor = (actor) => { const k = typeKeyOf(actor); return k ? configKeyFor(k, target) : ""; };
+  const deps = target === "token" ? TOKEN_DEPS : [];
+  const extra = target === "token" ? 1 : 0;
   return {
     key: column, module: MODULE_ID, order, icon,
     label: () => L(`AIIMG.Ready.Col.${column}`),
     applies: (actor) => !!typeKeyOf(actor),
-    deps: [],
+    deps,
     // the "Teraz: versions" choice is offered once (on the portrait); the token follows the same recipe value
     recipe: target === "token" ? { tiers: true } : { tiers: true, options: [{ key: "pick", type: "select", label: () => L("AIIMG.Plan.Opt.pick"), default: "wait",
       choices: () => PICK_CHOICES.map((v) => ({ value: v, label: L(`AIIMG.Plan.Opt.pick_${v}`) })) }] },
@@ -83,10 +98,10 @@ function imageColumn({ key: column, order, target, icon }) {
     plan(actor, recipe, ctx = {}) {
       const key = keyFor(actor);
       if (!key) return [];
-      const p = priceOne(actor, key, recipe, column);
+      const p = priceOne(actor, key, recipe, column, extra);
       const description = String(ctx.description?.(actor) ?? descriptionOf(actor.uuid)).trim();
       const spec = {
-        column, actorUuid: actor.uuid, actorName: actor.name, count: 1, mode: p.mode, tier: p.tier, deps: [],
+        column, actorUuid: actor.uuid, actorName: actor.name, count: 1, mode: p.mode, tier: p.tier, deps,
         label: L("AIIMG.Ready.Plan.one", { what: L(`AIIMG.Ready.Col.${column}`) }), est: p.est,
         params: { typeKey: key, target, description, pick: pickOf(recipe) }
       };
@@ -99,7 +114,7 @@ function imageColumn({ key: column, order, target, icon }) {
      * preview (its id is returned in `picks`), unless the recipe says "Bierz pierwszą wersję".
      */
     async run(specs) {
-      const ok = [], failed = [], picks = [];
+      const ok = [], failed = [], picks = [], pickInfo = {};
       const { PickApp } = await import("../pick-app.mjs");
       const groups = new Map();   // provider|model -> {provider, model, items, ids}
       for (const s of specs) {
@@ -112,8 +127,9 @@ function imageColumn({ key: column, order, target, icon }) {
           if (!description) throw new Error(L("AIIMG.Ready.Block.description"));
           saveDescription(doc.uuid, description);   // the dialog opens with it next time
           const targets = resolveTargets(s.params.target, { uuid: doc.uuid, documentName: "Actor" });
+          const extraRefs = target === "token" ? [await portraitRef(doc)] : [];
           if (s.mode === "batch") {
-            const b = await prepareBatch(doc, description, { count: 1, overrides, typeKey: key, targets });
+            const b = await prepareBatch(doc, description, { count: 1, overrides, typeKey: key, targets, extraRefs });
             const gk = `${b.provider}|${b.model}`;
             const g = groups.get(gk) ?? { provider: b.provider, model: b.model, items: [], ids: [] };
             g.items.push(...b.items); g.ids.push(s.id);
@@ -122,19 +138,29 @@ function imageColumn({ key: column, order, target, icon }) {
           }
           if (s.params.pick === "first") {
             // a walk-away plan: the first version is used at once (history keeps the previous picture; undo stays)
-            await runFast(doc, description, { overrides, typeKey: key, targets });
+            await runFast(doc, description, { overrides, typeKey: key, targets, extraRefs });
             ok.push(s.id);
             continue;
           }
           // owner decision B: Teraz always previews (Use / Discard / Again next to the current image)
-          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key });
+          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs });
           if (!res.candidates.length) throw new Error(res.failed?.[0]?.error ?? "no image");
+          // p4fix R-20: a plan waits for this pick, maybe for hours: the paid versions go to disk now (not applied), so a
+          // reload or a closed preview loses nothing; the plan reopens them from disk for free. Use reuses the saved file.
+          const paths = [];
+          for (const c of res.candidates) {
+            try { c.savedPath = await commitCandidate(doc, c, res.meta, { apply: false }); paths.push(c.savedPath); }
+            catch (e) { console.warn(`${MODULE_ID} | plan: keeping a version on disk failed`, e); }
+          }
+          if (paths.length) pickInfo[s.id] = { paths, cost: res.candidates.reduce((a, c) => a + (Number(c.cost) || 0), 0) };
           const runCfg = effectiveConfig(key, overrides);
-          PickApp.open({
+          const app = PickApp.open({
             document: doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key }),
-            regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, mode: "fast", cfg: runCfg, typeKey: key }).cost })
+            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs }),
+            regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, extraRefs: extraRefs.length, mode: "fast", cfg: runCfg, typeKey: key }).cost })
           });
+          // p4fix R-15: the plan waits on this window: it comes on top of the board (which may be in front)
+          frontSoon(app);
           ok.push(s.id); picks.push(s.id);
         } catch (e) { failed.push(failOf(s.id, e)); }
       }
@@ -144,7 +170,7 @@ function imageColumn({ key: column, order, target, icon }) {
           ok.push(...g.ids);
         } catch (e) { for (const id of g.ids) failed.push(failOf(id, e)); }
       }
-      return { ok, failed, picks };
+      return { ok, failed, picks, pickInfo };
     }
   };
 }
@@ -160,9 +186,10 @@ async function runDepthFor(path, typeKey, approvedCost) {
     ui: {
       // a model download is its own consent (size named); never answered for the GM
       confirmDownload: (items) => ask(L("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
-      // the board's confirm already approved this map's price; a dearer real estimate (over 1.5x) is asked again
-      confirmPaid: (est) => ((est?.usd ?? 0) <= approvedCost * 1.5 + 1e-9 ? Promise.resolve(true)
-        : ask(L("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~$${(est.usd ?? 0).toFixed(3)}`))
+      // the board's confirm already approved this map's price; any dearer real estimate (past rounding) is asked again,
+      // so a plan never passes what the GM approved on its own (p4fix R-18; was up to 1.5x)
+      confirmPaid: (est) => (withinApproved(est?.usd, approvedCost) ? Promise.resolve(true)
+        : ask(L("AIIMG.DepthRun.PaidTitle"), L("AIIMG.Ready.DepthDearer", { what: est?.modelLabel ?? "", price: `~$${(est?.usd ?? 0).toFixed(3)}`, approved: `$${(Number(approvedCost) || 0).toFixed(3)}` })))
     }
   });
 }

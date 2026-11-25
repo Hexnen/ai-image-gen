@@ -2,7 +2,7 @@
 // one row shape, grouped by target, four views) and the adaptive batch poller plan. Pure; no Foundry, no network.
 // Run from the module folder: node dev/test-pracownia.mjs
 import assert from "node:assert/strict";
-import { batchRows, nowRows, logRows, sourceRows, groupRows, viewCounts, defaultView, targetKind, groupKeyOf, viewOf,
+import { batchRows, nowRows, logRows, sourceRows, foldPlanFailures, row, groupRows, viewCounts, defaultView, targetKind, groupKeyOf, viewOf,
   historySummary, historyFrom, historyFromDate, ERROR_WINDOW_MS, HOUR } from "../scripts/workshop/jobs-model.mjs";
 import { spentOf } from "../scripts/log-logic.mjs";
 import { nextPollDelay, FAST_MS, SLOW_MS, FAST_WINDOW_MS } from "../scripts/batch/poll-plan.mjs";
@@ -209,6 +209,29 @@ test("source rows: states clamp, the action stays the source's own, errors draw 
   assert.equal(rows[1].act, null);
   assert.equal(rows[2].state, "processing");
   assert.deepEqual(sourceRows("x", "nope"), []);
+});
+
+test("p4fix R-08: a plan's failure and the owner's own row for it are ONE row; the free save stays as a second button", () => {
+  const since = NOW - 10 * MIN;
+  const plan = sourceRows("moinens-ai-gen.plans", [
+    { id: "job:p:a|portrait", uuid: "Actor.a", what: "Portrait", state: "error", detail: "failed", actionLabel: "Decide…", primary: true, fold: { uuid: "Actor.a", since } }
+  ]);
+  const owner = row({ id: "batch:B1:Actor.a", source: "batch", state: "retry", uuid: "Actor.a", at: since + MIN, ref: { batchId: "B1" } });
+  const nowFail = row({ id: "log:x", source: "log", state: "error", uuid: "Actor.a", at: since + 2 * MIN });
+  const older = row({ id: "log:old", source: "log", state: "error", uuid: "Actor.a", at: since - 3 * 60 * MIN });   // a failure of its own, long before
+  const other = row({ id: "log:b", source: "log", state: "error", uuid: "Actor.b", at: since + MIN });
+  const running = row({ id: "batch:B2:Actor.a", source: "batch", state: "running", uuid: "Actor.a", at: since + MIN });
+  const rows = [owner, nowFail, older, other, running, ...plan];
+  Object.defineProperty(rows, "logEntries", { value: [1], enumerable: false });
+  const out = foldPlanFailures(rows);
+  assert.equal(out, rows, "in place (keeps logEntries)");
+  assert.deepEqual(out.map((r) => r.id).sort(), ["batch:B2:Actor.a", "log:b", "log:old", "src:moinens-ai-gen.plans:job:p:a|portrait"]);
+  const p = out.find((r) => r.ref.fold);
+  assert.deepEqual(p.ref.alt, { act: "retrySave", batchId: "B1" });
+  assert.equal(p.act, "source", "the plan's decision is the row's action (its retry shows the price, never the default)");
+  // no plan failure: nothing changes
+  const plain = [row({ id: "log:z", source: "log", state: "error", uuid: "Actor.a", at: NOW })];
+  assert.equal(foldPlanFailures(plain).length, 1);
 });
 
 // ---------- board ----------

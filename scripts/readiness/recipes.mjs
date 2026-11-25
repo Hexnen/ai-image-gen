@@ -40,8 +40,19 @@ export const STARTERS = Object.freeze([
     assets: { portrait: A("draft"), token: A("draft") }, options: {} },
   { id: "villain-vs", starter: "villain", mode: "batch",
     assets: { portrait: A("good"), anchor: A("good"), expressions: A("good"), strip: A("good"), pose: A("good") },
-    options: { [TH_ID]: { levels: { ...levelsAll(0), angry: 3, surprise: 3, determined: 3 } } } }
+    options: { [TH_ID]: { levels: { ...levelsAll(0), angry: 3, surprise: 3, determined: 3 } } } },
+  // phase 4 fix R-09: a thing, not a person (an obstacle, a vehicle): a picture and a token, never faces, strip or anchor
+  { id: "thing", starter: "thing", mode: "batch",
+    assets: { portrait: A("good"), token: A("good") }, options: {} }
 ]);
+/** The starters of the first release: a store marked `seeded: true` was offered exactly these. */
+const FIRST_STARTERS = ["hero", "npc", "extra", "villain-vs"];
+
+/**
+ * Actor types that are no person by their name (Invincible: challenge, vehicle; other systems: hazard, trap, loot ...),
+ * and the starter they use while the GM has set no default for them (R-09: never "npc", which makes faces and a strip).
+ */
+export const TYPE_DEFAULTS = Object.freeze({ challenge: "thing", vehicle: "thing", hazard: "thing", trap: "thing", loot: "thing", party: "thing", group: "thing" });
 
 const isObj = (o) => !!o && typeof o === "object" && !Array.isArray(o);
 const jsonSafe = (o, depth = 0) => {
@@ -98,20 +109,30 @@ export function normalizeStore(raw) {
     if (!n || seen.has(n.id) || list.length >= MAX_RECIPES) continue;
     seen.add(n.id); list.push(n);
   }
-  if (!src.seeded) for (const s of starterRecipes()) if (!seen.has(s.id)) { seen.add(s.id); list.push(s); }
+  // `seeded` = the starter ids already offered (old stores: true = the first four). A starter is offered once: a new one
+  // (a later release) is added to an old store, one the GM deleted never comes back
+  const offered = new Set(Array.isArray(src.seeded) ? src.seeded.filter((x) => typeof x === "string") : src.seeded ? FIRST_STARTERS : []);
+  for (const s of starterRecipes()) if (!offered.has(s.id) && !seen.has(s.id) && list.length < MAX_RECIPES) { seen.add(s.id); list.push(s); }
   const defaults = {};
   for (const [type, id] of Object.entries(isObj(src.defaults) ? src.defaults : {})) {
     if (/^[A-Za-z0-9_-]{1,40}$/.test(type) && seen.has(id)) defaults[type] = id;
   }
-  return { v: RECIPE_V, seeded: true, list, defaults };
+  return { v: RECIPE_V, seeded: [...new Set([...offered, ...STARTERS.map((x) => x.id)])], list, defaults };
 }
 
 export const getRecipe = (store, id) => store?.list?.find((r) => r.id === id) ?? null;
 
-/** The recipe a row uses: the store default of its actor type, else "npc", else the first recipe. */
+/**
+ * The recipe a row uses: the store default of its actor type, else the type's own starter (a challenge or a vehicle is
+ * a thing: no faces; R-09), else "npc", else the first recipe. A thing type whose "thing" recipe the GM deleted gets
+ * "extra" (portrait + token only), never the NPC's faces.
+ */
 export function recipeFor(store, actorType) {
   const s = store ?? normalizeStore(null);
-  return getRecipe(s, s.defaults?.[actorType]) ?? getRecipe(s, FALLBACK_ID) ?? s.list[0] ?? null;
+  const set = getRecipe(s, s.defaults?.[actorType]);
+  if (set) return set;
+  if (TYPE_DEFAULTS[actorType]) return getRecipe(s, TYPE_DEFAULTS[actorType]) ?? getRecipe(s, "extra") ?? null;
+  return getRecipe(s, FALLBACK_ID) ?? s.list[0] ?? null;
 }
 
 /** Does the recipe make this asset? */

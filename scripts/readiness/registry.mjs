@@ -19,6 +19,7 @@
 //             ctx.recipe = the row's recipe (part 2: a column counts only what the recipe asks for, e.g. its expressions)
 //             detail: a short text shown in the cell instead of the state word ("6/8", "jak portret")
 //             title: the cell's tooltip (why); at: when the asset was made (ms), for the owner's own stale checks
+//             code?: (error only) "save" | "refused" | "unprocessed": the free way out a plan offers instead of paying again
 //   deps?     [column keys] the asset is made FROM (same actor): portrait -> anchor -> expressions ...
 //   manual?   true: made by hand (eye frame, intro text). Never planned or run; the cell only opens the editor.
 //   open      (actor, {focus}) => void   opens the owning editor at that slot (generate dialog, TH workshop, ...)
@@ -57,6 +58,10 @@ export function cleanStatus(raw) {
   if (!raw || typeof raw !== "object") return { state: "error", detail: "", title: "no status", at: 0 };
   const state = STATES.includes(raw.state) ? raw.state : "error";
   const out = { state, detail: str(raw.detail, 40), title: str(raw.title, 300), at: Number.isFinite(raw.at) ? raw.at : 0 };
+  // p4fix R-04: an error's kind, so a plan offers the free way out: "save" (paid picture not saved: save it again),
+  // "refused" (change the description first), "unprocessed" (process again in the owner's editor)
+  const code = str(raw.code, 20);
+  if (state === "error" && /^[a-z][a-zA-Z]{0,19}$/.test(code)) out.code = code;
   if (!STATES.includes(raw.state)) out.title = out.title || `bad state: ${String(raw.state).slice(0, 30)}`;
   return out;
 }

@@ -250,4 +250,70 @@ await test("resumeFitting: ceiling holds that fit again go back to waiting in pl
   assert.deepEqual(R.resumeFitting(p), []);
 });
 
+await test("p4fix R-17: what the other open plans may still spend counts for a new plan's limit check", () => {
+  const a = planOf(chainOf("a"));   // ceiling 0.9
+  R.markSent(a, "a|portrait", { cost: 0.1 });
+  const b = planOf(chainOf("b"));
+  R.cancelPlan(b);                  // cancelled: sends nothing more
+  const c = planOf([spec("c", "portrait", [], 0.1)]);
+  R.markSent(c, "c|portrait", { cost: 0.1 });
+  R.observe(c, () => st("ready"));  // finished
+  assert.equal(R.openCeiling([a, b, c]), 0.8);
+  assert.equal(R.openCeiling([]), 0);
+});
+
+await test("p4fix R-05: retrying a failed stage never brings back what the GM skipped", () => {
+  const p = planOf(chainOf("a"));
+  R.markSent(p, "a|portrait", { cost: 0.1 });
+  R.observe(p, () => st("ready"));
+  R.markSent(p, "a|anchor", { cost: 0.2 });
+  R.markSubmitFailed(p, "a|anchor", "HTTP 500");
+  assert.equal(R.skipJob(p, "a|strip"), true, "the GM skips the strip while the anchor is failed");
+  assert.equal(R.retry(p, "a|anchor"), true);
+  assert.equal(R.jobOf(p, "a|strip").state, "cancelled", "skipped by the GM: stays skipped");
+  assert.equal(R.jobOf(p, "a|expressions").state, "waiting", "not skipped: comes back with the retry");
+  // a stage skipped with everything under it: retrying that stage brings back only what ITS skip took
+  const q = planOf(chainOf("b"));
+  R.markSent(q, "b|portrait", { cost: 0.1 });
+  R.observe(q, () => st("ready"));
+  R.skipJob(q, "b|strip");
+  R.skipJob(q, "b|anchor");
+  assert.equal(R.jobOf(q, "b|expressions").state, "cancelled");
+  R.retry(q, "b|anchor");
+  assert.equal(R.jobOf(q, "b|expressions").state, "waiting", "taken by the anchor's skip: back");
+  assert.equal(R.jobOf(q, "b|strip").state, "cancelled", "skipped on its own: stays");
+  // a cancelled plan's jobs come back with a retry of their parent (the GM asked for it again)
+  const c = planOf(chainOf("c"));
+  R.markSent(c, "c|portrait", { cost: 0.1 });
+  R.markSubmitFailed(c, "c|portrait", "x");
+  R.cancelPlan(c);
+  R.retry(c, "c|portrait");
+  assert.ok(c.jobs.every((j) => j.state === "waiting"));
+});
+
+await test("p4fix R-13: the failure text lists as under way only what really moves", () => {
+  const p = planOf([...chainOf("a"), ...chainOf("b"), ...chainOf("c")]);
+  for (const a of ["a", "b", "c"]) R.markSent(p, `${a}|portrait`, { cost: 0.1 });
+  R.markSubmitFailed(p, "a|portrait", "HTTP 500");
+  R.markSubmitFailed(p, "c|portrait", "HTTP 500");
+  const rep = R.failureReport(p, "a|portrait");
+  assert.deepEqual(rep.going.map((j) => j.id).sort(), ["b|anchor", "b|expressions", "b|portrait", "b|strip"],
+    "b is out (its children wait behind a sent job); c failed and its children are stopped: not under way");
+  assert.ok(rep.otherOpen.some((j) => j.id === "c|anchor"), "still listed as not finished");
+});
+
+await test("p4fix R-04: a failed job whose cell turns ready (saved again for free, made by hand) ends done; the plan goes on", () => {
+  const p = planOf(chainOf("a"));
+  R.markSent(p, "a|portrait", { cost: 0.1 });
+  R.observe(p, () => st("error", { title: "upload failed", code: "save" }));
+  assert.equal(R.jobOf(p, "a|portrait").state, "failed");
+  assert.equal(R.jobOf(p, "a|portrait").code, "save");
+  assert.ok(R.needsTicks(p), "a failed job is watched");
+  R.observe(p, () => st("ready"));
+  assert.equal(R.jobOf(p, "a|portrait").state, "done");
+  assert.equal(R.jobOf(p, "a|portrait").code, undefined);
+  assert.deepEqual(R.startable(p).map((j) => j.column), ["anchor"]);
+  assert.equal(p.used, 0.1, "nothing paid again");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

@@ -335,7 +335,9 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.source === "disk") {
       if (!(await this.#stillAwaiting())) return;
       await this.#finishBatch({ status: "done", picked: null, discarded: true });
-      ui.notifications.info(t("AIIMG.Pick.DiscardedDisk", { folder: `${DATA_ROOT}/_candidates/${this.batchId}` }));
+      // a plan's kept versions (no batch record): they stay in the image type's folder (p4fix R-20)
+      if (this.batchId) ui.notifications.info(t("AIIMG.Pick.DiscardedDisk", { folder: `${DATA_ROOT}/_candidates/${this.batchId}` }));
+      else ui.notifications.info(t("AIIMG.Pick.DiscardedKept"));
     }
     this.#decided = true;
     return this.close({ force: true }); // close() tells the handoff caller "cancelled" (once)
