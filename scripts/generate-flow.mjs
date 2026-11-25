@@ -534,7 +534,17 @@ export async function runFast(document, description, { signal, extraRefs = [], e
  * itself only while the document still shows that image (else it waits for a pick), and the old image goes to history.
  * @returns {Promise<object>} rekord batcha
  */
-export async function runBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], overrides, typeKey, targets } = {}) {
+export async function runBatch(document, description, opts = {}) {
+  const b = await prepareBatch(document, description, opts);
+  return submitBatch({ provider: b.provider, model: b.model, items: b.items, pick: b.pick });
+}
+
+/**
+ * The items of one runBatch without sending them (phase 4.2, adversary TH #1): the Gotowość plan puts the same column of
+ * several actors into ONE partia per provider + model (submitBatch takes items with their own prompt, refs and target).
+ * @returns {Promise<{provider, model, items:object[], pick:boolean}>}
+ */
+export async function prepareBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], overrides, typeKey, targets } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
   const { cfg, prompt, meta } = describe(document, description, overrides, typeKey);
   if (!prompt.trim()) throw preflight("empty-prompt", "AIIMG.Err.EmptyPrompt", null, "Empty prompt.");
@@ -551,5 +561,5 @@ export async function runBatch(document, description, { count = 1, extraRefs = [
     target,
     meta: { ...meta, ...(count > 1 ? { variant: i + 1, variants: count } : {}) }
   }));
-  return submitBatch({ provider: cfg.provider, model: cfg.model, items, pick: count > 1 });
+  return { provider: cfg.provider, model: cfg.model, items, pick: count > 1 };
 }

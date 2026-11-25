@@ -48,7 +48,7 @@ const secs = (ms) => {
 };
 
 /** Row state -> kit pill state + our own word. */
-const PILL = { pick: "pick", running: "running", processing: "running", expiring: "warn", retry: "warn", error: "error", partial: "warn", refused: "error", cancelled: "none", blocked: "none", done: "ok" };
+const PILL = { pick: "pick", approve: "pick", waiting: "running", running: "running", processing: "running", expiring: "warn", retry: "warn", error: "error", partial: "warn", refused: "error", cancelled: "none", blocked: "none", done: "ok" };
 const KIND_ICON = { actor: "fa-solid fa-user", item: "fa-solid fa-suitcase", tile: "fa-solid fa-vector-square", scene: "fa-solid fa-map", token: "fa-solid fa-circle-user",
   macro: "fa-solid fa-code", journal: "fa-solid fa-book-open", table: "fa-solid fa-table-list", other: "fa-solid fa-image", "": "fa-solid fa-puzzle-piece" };
 const ACT_ICON = { pick: "fa-solid fa-hand-pointer", check: "fa-solid fa-arrows-rotate", retrySave: "fa-solid fa-floppy-disk", retry: "fa-solid fa-rotate-right",
@@ -56,7 +56,7 @@ const ACT_ICON = { pick: "fa-solid fa-hand-pointer", check: "fa-solid fa-arrows-
   cancel: "fa-solid fa-xmark", limits: "fa-solid fa-sliders" };
 const ACT_EN = { pick: "Pick", check: "Check now", retrySave: "Save again", retry: "Try again", undo: "Undo", history: "History", open: "Open", source: "Open", log: "Show in the log",
   cancel: "Cancel", limits: "Limits" };
-const STATE_EN = { pick: "To pick", running: "In progress", processing: "Processing", expiring: "Expiring", retry: "Not saved", error: "Failed", partial: "Partly failed", refused: "Refused", cancelled: "Cancelled", blocked: "Stopped by a limit", done: "Done" };
+const STATE_EN = { pick: "To pick", approve: "To approve", waiting: "Waiting", running: "In progress", processing: "Processing", expiring: "Expiring", retry: "Not saved", error: "Failed", partial: "Partly failed", refused: "Refused", cancelled: "Cancelled", blocked: "Stopped by a limit", done: "Done" };
 /** R-01/R-12: the accent (primary) button is only for what the GM has to do: pick, save again, or make a failure again. */
 const PRIMARY = new Set(["pick", "retry", "retrySave"]);
 
@@ -408,7 +408,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (a === "open" && r.source === "now" && !docOf(r.group.uuid) && !runWindowOf(r.ref.uuid)) return null;
       const label = a === "source" ? r.ref.actionLabel || tx(`${P}.Act.open`, "Open") : tx(`${P}.Act.${a}`, ACT_EN[a] ?? a);
       // the accent is for what the GM has to do, in the views that ask for it (never "Cofnij" on a finished row)
-      return { code: a, label, icon: ACT_ICON[a] ?? "", primary: PRIMARY.has(a) && r.view !== "history", busy: a === "check" && this.#checking };
+      return { code: a, label, icon: ACT_ICON[a] ?? "", primary: (PRIMARY.has(a) || (a === "source" && !!r.ref.primary)) && r.view !== "history", busy: a === "check" && this.#checking };
     };
     const first = one(r.act);
     if (first) out.push(first);

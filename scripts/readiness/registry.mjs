@@ -15,7 +15,8 @@
 //   short?    a shorter label for the narrow column head (default = label)
 //   icon?     Font Awesome class for the head
 //   applies?  (actor) => boolean   (default: every actor); false = the cell is "n-a"
-//   status    (actor) => {state, detail?, title?, at?}   state: ready | missing | running | stale | error | n-a
+//   status    (actor, ctx) => {state, detail?, title?, at?}   state: ready | missing | running | stale | error | n-a
+//             ctx.recipe = the row's recipe (part 2: a column counts only what the recipe asks for, e.g. its expressions)
 //             detail: a short text shown in the cell instead of the state word ("6/8", "jak portret")
 //             title: the cell's tooltip (why); at: when the asset was made (ms), for the owner's own stale checks
 //   deps?     [column keys] the asset is made FROM (same actor): portrait -> anchor -> expressions ...
@@ -25,8 +26,11 @@
 //             to do (already as the recipe wants). See plan.mjs for the JobSpec shape (the dependency runner's input).
 //   estimate? (jobSpecs) => {cost, low?, source?}   price of the given specs again (e.g. after the mode changed); default:
 //             the sum of the specs' own `est`
-//   run?      (jobSpecs, ctx) => {ok:string[], failed:{id, error}[]}   submits the specs through the owner's existing
-//             flow (the board calls it only with specs whose deps are satisfied; part 2's runner will call it per stage)
+//   run?      (jobSpecs, ctx) => {ok:string[], failed:{id, error, code?}[], picks?:string[]}   submits the specs through
+//             the owner's existing flow. Part 2: the plan engine (plan-engine.mjs) calls it per column with every actor
+//             whose turn it is (ctx.cast = true: put them in ONE partia per model where the flow allows), only for specs
+//             whose deps are done. code "limit" = an ai-gen limit refused it (the plan waits for the GM, no failure);
+//             picks = ids whose versions the GM picks first (their children wait for the pick)
 //   recipe?   {tiers?: boolean, options?: RecipeOption[]}   what the recipe editor offers for this column:
 //             tiers: the Własne / Szkic / Dobra / Najlepsza choice; options: module-specific choices stored in
 //             recipe.options[module][option.key] ({key, label, type: "select"|"levels", choices?, items?, default})
@@ -114,10 +118,10 @@ export function createRegistry({ emit = () => {} } = {}) {
  * The status of one cell, never throwing: n-a when the column does not apply, the column's own answer otherwise, and
  * "error" with the message when the column throws.
  */
-export async function cellStatus(entry, actor) {
+export async function cellStatus(entry, actor, ctx = {}) {
   try {
     if (entry.applies && !(await entry.applies(actor))) return { state: "n-a", detail: "", title: "", at: 0 };
-    return cleanStatus(await entry.status(actor));
+    return cleanStatus(await entry.status(actor, ctx));
   } catch (e) {
     return { state: "error", detail: "", title: String(e?.message ?? e).slice(0, 300), at: 0 };
   }

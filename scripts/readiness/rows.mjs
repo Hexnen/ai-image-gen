@@ -32,6 +32,13 @@ export const SHEET_TEXT_PATHS = Object.freeze([
   "description.value", "description", "details.description", "notes"
 ]);
 
+/**
+ * Per actor type, where the prose about the LOOK is (part 2 leftover): a challenge's biography holds its rules (counts,
+ * time limits, what the heroes must do), never what it looks like, so a challenge uses only a look field or its subtitle
+ * (none = no "Opis z karty" button).
+ */
+export const SHEET_PATHS_BY_TYPE = Object.freeze({ challenge: Object.freeze(["appearance", "subtitle"]) });
+
 const getPath = (o, p) => p.split(".").reduce((c, k) => (c && typeof c === "object" ? c[k] : undefined), o);
 
 /** HTML -> plain text (tags, entities and runs of space removed). */
@@ -48,7 +55,7 @@ export function plainText(html) {
  * I-11 "Opis z karty": a description made from the sheet's own prose (appearance / biography / description), at most
  * `max` characters, cut at a sentence or word end. {text, path} ("" when the sheet has nothing usable).
  */
-export function sheetDescription(system, { max = 600, paths = SHEET_TEXT_PATHS } = {}) {
+export function sheetDescription(system, { max = 600, type = "", paths = SHEET_PATHS_BY_TYPE[type] ?? SHEET_TEXT_PATHS } = {}) {
   for (const p of paths) {
     const v = getPath(system, p);
     const t = typeof v === "string" ? plainText(v) : "";

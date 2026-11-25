@@ -70,7 +70,7 @@ Hooks.once("ready", async () => {
   }
   // Every client: only what is needed to register image types (harmless; the registry lives in memory).
   const api = {
-    apiVersion: 3, // 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM)
+    apiVersion: 3, // 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM); + api.plans (phase 4.2)
     // UX phase 3 (I-13/I-6): the shared gen kit on every client; wallet(order) = the money meter's live numbers, GM only
     // (R-13: a player gets the builders but no spend/limit figures through the API)
     ui: buildUiApi(game.user?.isGM ? { wallet: (order, overrides) => liveWallet(order, overrides) } : {}),
@@ -156,6 +156,8 @@ Hooks.once("ready", async () => {
     batch.startSettler();
     // F4/F25/I-2: one digest at load and on return, one toast per wave of changes, a count badge on the toolbar
     startBatchNotify();
+    // UX phase 4 part 2 (I-5): the Gotowość plans go on after a reload (their children are sent when parents land)
+    import("./readiness/plan-engine.mjs").then((m) => m.startPlanEngine()).catch((e) => console.error(`${MODULE_ID} | plan engine`, e));
   }
   console.log(`${MODULE_ID} | ready`);
 });

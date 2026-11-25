@@ -87,12 +87,24 @@ function freeSlotFor(id) {
   return evictable();
 }
 
+/**
+ * All SLOTS are taken by partie still running or waiting for a pick (phase 4.2, adversary TH #1): a localized message
+ * that says what to do; `code` "slots" lets callers (the Gotowość plan) wait for a free slot instead of failing.
+ */
+export function slotsError() {
+  const busy = (() => { try { return listBatches().filter((r) => !TERMINAL.includes(r.status)).length; } catch { return SLOTS; } })();
+  const i18n = globalThis.game?.i18n;
+  const msg = i18n?.has?.("AIIMG.BatchSlots.Full") ? i18n.format("AIIMG.BatchSlots.Full", { slots: SLOTS, busy })
+    : `All ${SLOTS} batch slots are in use (${busy} partie running or waiting for a pick). Wait until some finish, or pick / remove finished ones in Pracownia, then try again.`;
+  return Object.assign(new Error(msg), { code: "slots" });
+}
+
 export function putBatch(rec) {
   return serial(async () => {
     sanitize(rec);
     let i = findSlot(rec.id);
     if (i < 0) i = freeSlotFor(rec.id);
-    if (i < 0) throw new Error(`Too many tracked batches (${SLOTS}); remove finished ones from the list.`);
+    if (i < 0) throw slotsError();
     await writeSlot(i, rec);
     return rec;
   });

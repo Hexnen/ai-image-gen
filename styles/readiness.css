@@ -92,6 +92,14 @@
 .aiimg-rd-result p { margin: 0; }
 .aiimg-rd-fails { margin: 2px 0 0; padding-left: 1.2em; max-height: 4.6em; overflow-y: auto; }
 .aiimg-rd-fails { margin: 2px 0 0; padding-left: 18px; color: var(--rd-error); }
+/* ---- phase 4.2: running plans (footer list), cells a plan owns, the plan confirm ---- */
+.aiimg-rd-plans { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 4px; font-size: var(--font-size-12, 12px); }
+.aiimg-rd-plans ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.aiimg-rd-plans li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.aiimg-rd-plans li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiimg-rd-cell.is-planned .aiimg-kit-pill { outline: 1px dashed color-mix(in srgb, currentColor 40%, transparent); outline-offset: 1px; }
+.aiimg-rd-cstage { margin: 8px 0 2px; }
+.aiimg-rd-warnline { color: var(--rd-warn, var(--color-level-warning, #d98a1c)); opacity: 1; font-weight: 600; }
 
 /* ---- recipe editor ---- */
 .aiimg-rc { display: grid; grid-template-columns: minmax(180px, 230px) minmax(0, 1fr); height: 100%; min-height: 0; }

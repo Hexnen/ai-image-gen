@@ -4,9 +4,10 @@
 // ordered by dependencies, with one total and range; ONE button fills what can start now. The board never edits an
 // asset itself: owners plan and run their own columns (registry.mjs).
 //
-// Part 1 (this file): "Uzupełnij braki" runs only the specs whose deps are already there (stage 1) through the owners'
-// existing flows and says which cells wait for an earlier stage. Part 2 (I-5) chains the later stages automatically
-// from the same plan object (see plan.mjs for the JobSpec / plan shape).
+// Part 2 (I-5): "Uzupełnij braki" starts ONE plan for the whole selection (plan-engine.mjs): the GM approves the top of
+// the range once; each later stage is sent by itself when its parents land, re-priced and checked against what is
+// left of that approval and the limits (over it: "Do akceptacji" in Pracownia). The confirm also says how many batch
+// slots the plan takes and how many are free. Cells a plan owns show its state and cannot be selected again.
 import { MODULE_ID } from "../constants.mjs";
 import { statusPillHTML, costChipHTML, moneyMeterHTML, plural, esc } from "../ui-kit/index.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
@@ -17,6 +18,7 @@ import { recipeFor, getRecipe, wants } from "./recipes.mjs";
 import { collapseRows, sortRows, sheetDescription } from "./rows.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { recipeName } from "./recipe-name.mjs";
+import { startPlan, planCell, openPlans, holdText, progressText, runner as PR } from "./plan-engine.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
@@ -44,6 +46,7 @@ export class ReadinessApp extends ApplicationV2 {
       sheetDesc: ReadinessApp.#onSheetDesc,
       openSheet: async (_e, t) => { const a = await fromUuid(t.dataset.uuid).catch(() => null); a?.sheet?.render(true); },
       recipes: () => import("./recipes-app.mjs").then((m) => m.RecipesApp.open()),
+      pracownia: () => import("../workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open({ view: "running" })),
       refresh: ReadinessApp.#onRefresh
     }
   };
@@ -133,12 +136,15 @@ export class ReadinessApp extends ApplicationV2 {
     await Promise.all(this.rows.map(async (r) => {
       const actor = game.actors.get(r.actorId);
       const m = new Map();
-      await Promise.all(cols.map(async (c) => m.set(c.key, actor ? await cellStatus(c, actor) : { state: "error", detail: "", title: "", at: 0 })));
+      await Promise.all(cols.map(async (c) => m.set(c.key, actor ? await cellStatus(c, actor, { recipe: r.recipe }) : { state: "error", detail: "", title: "", at: 0 })));
       this.statuses.set(r.actorUuid, m);
     }));
   }
 
   #state(uuid, col) { return this.statuses.get(uuid)?.get(col)?.state; }
+
+  /** A selectable cell: a gap of a planned column that no open plan owns yet (a plan's cell is never planned twice). */
+  #canSelect(column, uuid) { return selectable(column, this.#state(uuid, column?.key)) && !planCell(uuid, column?.key); }
 
   /** The description a portrait / token run would use for a row: typed here, else the remembered one. */
   #descFor(actor) { return String(this.descDraft.get(actor.uuid) ?? descriptionOf(actor.uuid)).trim(); }
@@ -156,6 +162,7 @@ export class ReadinessApp extends ApplicationV2 {
       const actor = row ? game.actors.get(row.actorId) : null;
       if (!entry?.plan || !actor) return;
       if (!GAP_STATES.includes(this.#state(actorUuid, column))) return;   // became ready / running since it was selected
+      if (planCell(actorUuid, column)) return;                             // a plan took it meanwhile
       try {
         const out = await entry.plan(actor, row.recipe, { description: (a) => this.#descFor(a) });
         const list = (Array.isArray(out) ? out : []).map((raw) => cleanSpec(raw, { column, module: entry.module, actorUuid, actorName: actor.name })).filter(Boolean);
@@ -253,7 +260,7 @@ export class ReadinessApp extends ApplicationV2 {
 
   #rowHTML(r, cols) {
     const sts = this.statuses.get(r.actorUuid) ?? new Map();
-    const gapKeys = cols.filter((c) => selectable(c, sts.get(c.key)?.state) && GAP_STATES.includes(sts.get(c.key)?.state)).map((c) => cellKey(r.actorUuid, c.key));
+    const gapKeys = cols.filter((c) => this.#canSelect(c, r.actorUuid) && GAP_STATES.includes(sts.get(c.key)?.state)).map((c) => cellKey(r.actorUuid, c.key));
     const rowSel = gapKeys.length && gapKeys.every((k) => this.selected.has(k));
     const count = r.tokens > 1 ? ` <span class="aiimg-rd-count" data-tooltip="${esc(L("AIIMG.Ready.TokensTip", { n: r.tokens }))}">×${r.tokens}</span>` : "";
     const recipeLine = this.recipeId === "auto" && r.recipe ? `<small class="aiimg-rd-rrecipe">${esc(recipeName(r.recipe))}</small>` : "";
@@ -278,7 +285,7 @@ export class ReadinessApp extends ApplicationV2 {
 
   #descHTML(r) {
     const a = game.actors.get(r.actorId);
-    const sheet = a ? sheetDescription(a.system ?? {}) : { text: "" };
+    const sheet = a ? sheetDescription(a.system ?? {}, { type: a.type }) : { text: "" };
     const val = this.descDraft.get(r.actorUuid) ?? descriptionOf(r.actorUuid);
     return `<div class="aiimg-rd-desc">
       <input type="text" name="desc" data-uuid="${esc(r.actorUuid)}" value="${esc(val)}" placeholder="${esc(L("AIIMG.Ready.DescPlaceholder"))}" aria-label="${esc(L("AIIMG.Ready.DescLabel", { name: r.name }))}" data-focus="desc-${esc(r.actorUuid)}">
@@ -290,13 +297,22 @@ export class ReadinessApp extends ApplicationV2 {
     const state = st?.state ?? "error";
     const key = cellKey(r.actorUuid, c.key);
     const word = c.manual && state === "missing" ? L("AIIMG.Ready.State.manual") : L(`AIIMG.Ready.State.${state}`);
-    const shown = st?.detail || word;
+    let shown = st?.detail || word;
     const sel = this.selected.has(key);
-    const can = selectable(c, state);
-    const tip = [`${labelOf(c)}: ${word}${st?.detail && st.detail !== word ? ` (${st.detail})` : ""}`, st?.title, L(c.manual ? "AIIMG.Ready.ClickManual" : "AIIMG.Ready.ClickOpen")].filter(Boolean).join(" · ");
-    const pill = statusPillHTML(KIT_OF[state] ?? "none", { label: shown });
+    const pc = c.manual ? null : planCell(r.actorUuid, c.key);
+    const can = selectable(c, state) && !pc;
+    // a cell an open plan owns: the plan's word (waits / to approve / to pick / failed), the reason in the tooltip
+    let kit = KIT_OF[state] ?? "none", planTip = "";
+    if (pc && pc.job.state !== "sent") {
+      const j = pc.job;
+      kit = j.state === "approval" || j.state === "pick" ? "pick" : j.state === "failed" ? "error" : "running";
+      shown = L(`AIIMG.Plan.Cell.${j.state}`);
+      planTip = j.state === "waiting" ? holdText(pc.plan, j) : j.state === "failed" ? L("AIIMG.Plan.Cell.failedTip") : L(`AIIMG.Plan.Cell.${j.state}Tip`);
+    } else if (pc) planTip = L("AIIMG.Plan.Cell.sentTip");
+    const tip = [`${labelOf(c)}: ${word}${st?.detail && st.detail !== word ? ` (${st.detail})` : ""}`, planTip, st?.title, L(c.manual ? "AIIMG.Ready.ClickManual" : "AIIMG.Ready.ClickOpen")].filter(Boolean).join(" · ");
+    const pill = statusPillHTML(kit, { label: shown });
     const box = can ? `<input type="checkbox" class="aiimg-rd-cellsel" data-cell="${esc(key)}"${sel ? " checked" : ""} aria-label="${esc(L("AIIMG.Ready.SelectCell", { name: r.name, col: labelOf(c) }))}" data-focus="sel-${esc(key)}">` : "";
-    return `<td class="aiimg-rd-cell${sel ? " is-selected" : ""}" data-state="${state}">
+    return `<td class="aiimg-rd-cell${sel ? " is-selected" : ""}${pc ? " is-planned" : ""}" data-state="${state}"${pc ? ` data-plan="${esc(pc.job.state)}"` : ""}>
       <div class="aiimg-rd-cellin">${box}<button type="button" class="aiimg-rd-open" data-action="openCell" data-cell="${esc(key)}" data-tooltip="${esc(tip)}" aria-label="${esc(tip)}" data-focus="open-${esc(key)}">${pill}</button></div></td>`;
   }
 
@@ -343,22 +359,25 @@ export class ReadinessApp extends ApplicationV2 {
     const nDesc = jobs.filter((j) => j.blocked.some((b) => b.reason === "description")).length;
     const nBlock = jobs.filter((j) => j.blocked.length && !j.blocked.some((b) => b.reason === "description")).length;
     const waitParts = [
-      nWait ? plural("AIIMG.Ready.Waiting", nWait, { one: "{n} waits for an earlier stage", other: "{n} wait for an earlier stage" }) : "",
+      nWait ? plural("AIIMG.Plan.Later", nWait, { one: "{n} starts by itself after an earlier stage", other: "{n} start by themselves after an earlier stage" }) : "",
       nDesc ? plural("AIIMG.Ready.NoDesc", nDesc, { one: "{n} needs a description", other: "{n} need a description" }) : "",
       nBlock ? plural("AIIMG.Ready.Blocked", nBlock, { one: "{n} has no source to start from", other: "{n} have no source to start from" }) : ""
     ].filter(Boolean);
     const wait = waitParts.length ? `<p class="aiimg-rd-wait"><i class="fa-solid fa-hourglass-half" aria-hidden="true"></i> ${esc(waitParts.join(" · "))} <button type="button" class="aiimg-rd-link" data-action="togglePlan" data-focus="plan2">${esc(L(this.planOpen ? "AIIMG.Ready.ShowGrid" : "AIIMG.Ready.ShowPlan"))}</button></p>` : "";
     const summary = n ? `${esc(plural("AIIMG.Ready.Selected", n, { one: "{n} cell selected", other: "{n} cells selected" }))}${modeWord ? ` · ${esc(modeWord)}` : ""}${total ? ` · <strong>${total}</strong>` : ""}`
       : esc(L("AIIMG.Ready.NothingSelected"));
-    const run = p?.runnable ?? { cost: 0, count: 0, ids: [] };
-    const runMode = (p?.jobs ?? []).filter((j) => j.runnable).every((j) => j.mode === "batch") ? "batch" : "fast";
-    const chip = run.ids.length ? costChipHTML({ cost: run.cost, mode: runMode, source: (p?.jobs ?? []).some((j) => j.runnable && j.est.source === "table") ? "table" : "learned" }, { showMode: false }) : "";
+    // part 2: the button starts the WHOLE plan (every stage that is not blocked); its price is the top of the range
+    const live = (p?.jobs ?? []).filter((j) => !j.blocked.length);
+    const run = { cost: live.reduce((a, j) => a + j.est.cost, 0), count: live.reduce((a, j) => a + j.count, 0), ids: live.map((j) => j.id) };
+    const runMode = live.every((j) => j.mode === "batch") ? "batch" : "fast";
+    const chip = run.ids.length ? costChipHTML({ cost: run.cost, mode: runMode, source: live.some((j) => j.est.source === "table") ? "table" : "learned" }, { showMode: false }) : "";
     const wallet = moneyMeterHTML(liveWallet({ cost: run.cost, count: run.count, mode: runMode }), { compact: true, line: true, limitAction: "" });
     const result = this.#resultHTML();
+    const plansLine = this.#plansHTML();
     // "Uzupełnij braki · do ~$0.09" (the kit's chip carries the price and where it comes from; free work says so)
     const fillPrice = !run.ids.length ? "" : run.cost > 0 ? ` · ${chip}` : ` · ${esc(L("AIIMG.Ready.Free"))}`;
     return `<footer class="aiimg-rd-foot">
-      <div class="aiimg-rd-sum"><p class="aiimg-rd-line">${summary}</p>${order}${wait}${result}</div>
+      <div class="aiimg-rd-sum"><p class="aiimg-rd-line">${summary}</p>${order}${wait}${result}${plansLine}</div>
       <div class="aiimg-rd-wallet">${wallet}</div>
       <div class="aiimg-rd-actions">
         <button type="button" data-action="selectGaps" data-focus="gaps"${this.busy ? " disabled" : ""}><i class="fa-solid fa-list-check" aria-hidden="true"></i> ${esc(L("AIIMG.Ready.SelectGaps"))}</button>
@@ -369,9 +388,24 @@ export class ReadinessApp extends ApplicationV2 {
     </footer>`;
   }
 
+  /** Open plans: one line each with the progress and what waits for the GM, linked to Pracownia. */
+  #plansHTML() {
+    const list = openPlans();
+    if (!list.length) return "";
+    const items = list.slice(0, 3).map((pl) => {
+      const s = PR.summary(pl);
+      const need = s.approval + s.pick + s.failed;
+      const tone = s.failed ? "error" : need ? "pick" : "running";
+      const word = s.failed ? L("AIIMG.Plan.State.failed") : s.approval ? L("AIIMG.Plan.State.approval") : s.pick ? L("AIIMG.Plan.State.pick") : L("AIIMG.Plan.State.running");
+      return `<li>${statusPillHTML(tone, { label: word })} <span>${esc(progressText(pl))}</span></li>`;
+    }).join("");
+    return `<div class="aiimg-rd-plans"><ul>${items}</ul><button type="button" class="aiimg-rd-link" data-action="pracownia" data-focus="pracownia">${esc(L("AIIMG.Plan.OpenPracownia"))}</button></div>`;
+  }
+
   #resultHTML() {
     const r = this.result;
     if (!r) return "";
+    if (r.started) return `<div class="aiimg-rd-result" role="status"><p>${esc(plural("AIIMG.Plan.Started", r.started, { one: "Plan started: {n} job, stage by stage.", other: "Plan started: {n} jobs, stage by stage." }))}</p></div>`;
     const parts = [];
     if (r.sent) parts.push(plural("AIIMG.Ready.Result.sent", r.sent, { one: "{n} job sent", other: "{n} jobs sent" }));
     if (r.waiting && r.sent) parts.push(plural("AIIMG.Ready.Result.waiting", r.waiting, { one: "{n} waits for the next stage: press the button again when this one is done", other: "{n} wait for the next stage: press the button again when this one is done" }));
@@ -393,7 +427,7 @@ export class ReadinessApp extends ApplicationV2 {
     el.addEventListener("input", (ev) => { if (ev.target.name === "desc") this.descDraft.set(ev.target.dataset.uuid, ev.target.value); });
     const refresh = () => this.#scheduleRefresh();
     for (const h of ["updateActor", "createToken", "deleteToken", "updateToken", "createCombatant", "deleteCombatant", "updateCombat", "deleteCombat",
-      "aiImageGen.batchUpdate", "moinensAiGen.jobsUpdate", "moinensAiGen.readinessUpdate", "moinensAiGen.recipesUpdate", "moinens-talking-heads.genProgress"]) {
+      "aiImageGen.batchUpdate", "moinensAiGen.jobsUpdate", "moinensAiGen.readinessUpdate", "moinensAiGen.recipesUpdate", "moinensAiGen.plansUpdate", "moinens-talking-heads.genProgress"]) {
       this.hooks.push([h, Hooks.on(h, refresh)]);
     }
     this.hooks.push(["controlToken", Hooks.on("controlToken", () => { if (this.source === "selected") this.#scheduleRefresh(); })]);
@@ -427,7 +461,8 @@ export class ReadinessApp extends ApplicationV2 {
       this.dirty = true;
       return this.render();
     }
-    if (t.name === "recipe") { this.recipeId = t.value; savePrefs({ recipe: t.value }); return this.render(); }
+    // a status may depend on the recipe (expressions count only the recipe's ones): read the statuses again
+    if (t.name === "recipe") { this.recipeId = t.value; this.dirty = true; savePrefs({ recipe: t.value }); return this.render(); }
     if (t.name === "desc") {
       const uuid = t.dataset.uuid;
       const text = String(t.value ?? "").trim();
@@ -439,7 +474,7 @@ export class ReadinessApp extends ApplicationV2 {
       const uuid = t.dataset.row;
       const cols = this.#columns();
       const sts = this.statuses.get(uuid) ?? new Map();
-      const keys = cols.filter((c) => selectable(c, sts.get(c.key)?.state) && GAP_STATES.includes(sts.get(c.key)?.state)).map((c) => cellKey(uuid, c.key));
+      const keys = cols.filter((c) => this.#canSelect(c, uuid) && GAP_STATES.includes(sts.get(c.key)?.state)).map((c) => cellKey(uuid, c.key));
       this.selected = toggleCells(this.selected, keys);
       this.result = null;
       return this.render();
@@ -452,7 +487,7 @@ export class ReadinessApp extends ApplicationV2 {
     if (ev.shiftKey && this.anchorCell && this.anchorCell !== key) {
       const cols = this.#columns();
       const keys = rangeCells(this.rows.map((r) => r.actorUuid), cols.map((c) => c.key), this.anchorCell, key)
-        .filter((k) => { const { actorUuid, column } = splitCell(k); return selectable(cols.find((c) => c.key === column), this.#state(actorUuid, column)); });
+        .filter((k) => { const { actorUuid, column } = splitCell(k); return this.#canSelect(cols.find((c) => c.key === column), actorUuid); });
       const on = box.checked;
       for (const k of keys) on ? this.selected.add(k) : this.selected.delete(k);
     } else {
@@ -486,7 +521,7 @@ export class ReadinessApp extends ApplicationV2 {
   static #onSelectColumn(_ev, t) {
     const col = t.dataset.col;
     const c = this.#columns().find((x) => x.key === col);
-    const keys = this.rows.filter((r) => GAP_STATES.includes(this.#state(r.actorUuid, col)) && selectable(c, this.#state(r.actorUuid, col))).map((r) => cellKey(r.actorUuid, col));
+    const keys = this.rows.filter((r) => GAP_STATES.includes(this.#state(r.actorUuid, col)) && this.#canSelect(c, r.actorUuid)).map((r) => cellKey(r.actorUuid, col));
     this.selected = toggleCells(this.selected, keys);
     this.result = null;
     this.render();
@@ -494,7 +529,7 @@ export class ReadinessApp extends ApplicationV2 {
 
   /** "Zaznacz braki": every gap the row's recipe wants (missing, outdated or failed), nothing else. */
   static #onSelectGaps() {
-    this.selected = new Set(gapCells(this.rows, this.#columns(), (u, c) => this.#state(u, c), (row, col) => wants(row.recipe, col.key)));
+    this.selected = new Set(gapCells(this.rows, this.#columns(), (u, c) => this.#state(u, c), (row, col) => wants(row.recipe, col.key) && !planCell(row.actorUuid, col.key)));
     this.result = null;
     if (!this.selected.size) ui.notifications.info(L("AIIMG.Ready.NoGaps"));
     this.render();
@@ -507,7 +542,7 @@ export class ReadinessApp extends ApplicationV2 {
   static async #onSheetDesc(_ev, t) {
     const uuid = t.dataset.uuid;
     const a = await fromUuid(uuid).catch(() => null);
-    const d = a ? sheetDescription(a.system ?? {}) : { text: "" };
+    const d = a ? sheetDescription(a.system ?? {}, { type: a.type }) : { text: "" };
     if (!d.text) return;
     this.descDraft.set(uuid, d.text);
     saveDescription(uuid, d.text);
@@ -516,61 +551,82 @@ export class ReadinessApp extends ApplicationV2 {
   }
 
   /**
-   * "Uzupełnij braki": confirm, then hand the stage-1 specs to their owners' run (grouped per column, columns in plan
-   * order). Later stages are NOT sent here (part 2 chains them); the footer says which cells wait.
+   * "Uzupełnij braki": ONE plan for the selection (part 2, I-5). The confirm shows every stage, the approved ceiling (the
+   * top of the range), the batch slots it takes against the free ones, and refuses up front when the whole plan would
+   * break an ai-gen limit (adversary TH #7). Then plan-engine.mjs runs it stage by stage.
    */
   static async #onFill() {
     if (this.busy) return;
     await this.#computePlan();
     const p = this.plan;
-    if (!p?.runnable.ids.length) return this.render();
+    const jobs = (p?.jobs ?? []).filter((j) => !j.blocked.length);
+    if (!jobs.length) return this.render();
     const cols = this.#columns();
     const colLabel = (k) => labelOf(cols.find((x) => x.key === k) ?? { key: k });
-    const run = p.jobs.filter((j) => j.runnable);
-    const byCol = new Map();
-    for (const j of run) { const l = byCol.get(j.column) ?? []; l.push(j); byCol.set(j.column, l); }
-    const lines = [...byCol.entries()].map(([col, list]) => {
-      const cost = list.reduce((a, j) => a + j.est.cost, 0);
-      return `<li>${esc(colLabel(col))}: ${esc(list.map((j) => j.actorName).join(", "))} · ${esc(cost > 0 ? L("AIIMG.Kit.UpTo", { usd: money(cost) }) : L("AIIMG.Ready.Free"))}</li>`;
+    const ceiling = jobs.reduce((a, j) => a + j.est.cost, 0);
+    const low = jobs.reduce((a, j) => a + j.est.low, 0);
+    const count = jobs.reduce((a, j) => a + j.count, 0);
+    const [{ limitStatus, limitMessage, openLimitSettings }, { listBatches, SLOTS }] = await Promise.all([import("../limits.mjs"), import("../batch/record.mjs")]);
+    // the whole plan against the limits first: a plan that cannot finish today is refused up front, not half-built
+    const lim = ceiling > 0 ? limitStatus(ceiling, { count: Math.max(1, count), batch: jobs.every((j) => j.mode === "batch") }) : null;
+    if (lim) {
+      const c = await DialogV2.wait({
+        window: { title: L("AIIMG.Plan.Confirm.Title") },
+        content: `<p>${esc(L("AIIMG.Plan.Confirm.Limit", { price: money(ceiling) }))}</p><p>${esc(limitMessage(lim))}</p>`,
+        buttons: [{ action: "limits", label: L("AIIMG.Pracownia.Act.limits"), icon: "fa-solid fa-sliders" }, { action: "close", label: L("AIIMG.Ready.Confirm.No"), default: true }],
+        rejectClose: false, modal: true
+      });
+      if (c === "limits") openLimitSettings(lim.which);
+      return;
+    }
+    const sv = PR.slotVerdict(jobs, PR.freeSlots(listBatches(), SLOTS));
+    const stages = new Map();
+    for (const j of jobs) { const l = stages.get(j.stage) ?? []; l.push(j); stages.set(j.stage, l); }
+    const stageHTML = [...stages.entries()].sort((a, b) => a[0] - b[0]).map(([n, list]) => {
+      const byCol = new Map();
+      for (const j of list) { const l = byCol.get(j.column) ?? []; l.push(j); byCol.set(j.column, l); }
+      const lines = [...byCol.entries()].map(([col, l]) => {
+        const cost = l.reduce((a, j) => a + j.est.cost, 0);
+        return `<li>${esc(colLabel(col))}: ${esc(l.map((j) => j.actorName).join(", "))} · ${esc(cost > 0 ? L("AIIMG.Kit.UpTo", { usd: money(cost) }) : L("AIIMG.Ready.Free"))}</li>`;
+      }).join("");
+      return `<p class="aiimg-rd-cstage"><strong>${esc(L(n === 1 ? "AIIMG.Plan.Confirm.Stage1" : "AIIMG.Plan.Confirm.StageN", { n }))}</strong></p><ul>${lines}</ul>`;
     }).join("");
-    const later = p.jobs.length - run.length;
+    const rg = priceRange({ cost: ceiling, low });
+    const price = rg.same ? L("AIIMG.Kit.UpTo", { usd: money(rg.high) }) : L("AIIMG.Ready.Range", { low: money(rg.low), high: money(rg.high) });
+    const picks = jobs.filter((j) => j.mode === "fast" && j.params?.pick === "wait" && jobs.some((x) => x.waitsFor.includes(j.id)));
+    const skipped = (p?.jobs ?? []).length - jobs.length;
+    const slotLine = sv.none ? "" : sv.fits
+      ? L("AIIMG.Plan.Confirm.Slots", { total: sv.total, peak: sv.peak, free: sv.free })
+      : L("AIIMG.Plan.Confirm.SlotsWait", { total: sv.total, peak: sv.peak, free: sv.free });
     const ok = await DialogV2.confirm({
-      window: { title: L("AIIMG.Ready.Confirm.Title") },
-      content: `<p>${esc(L("AIIMG.Ready.Confirm.Text", { n: run.length }))}</p><ul>${lines}</ul>
-        <p><strong>${esc(L("AIIMG.Ready.Confirm.Total", { price: L("AIIMG.Kit.UpTo", { usd: money(p.runnable.cost) }) }))}</strong></p>
-        ${later ? `<p class="hint">${esc(plural("AIIMG.Ready.Confirm.Later", later, { one: "{n} more selected cell is not sent now.", other: "{n} more selected cells are not sent now." }))}</p>` : ""}`,
-      yes: { label: L("AIIMG.Ready.Confirm.Yes"), icon: "fa-solid fa-wand-magic-sparkles" },
+      window: { title: L("AIIMG.Plan.Confirm.Title") },
+      content: `<p>${esc(plural("AIIMG.Plan.Confirm.Text", jobs.length, { one: "The plan makes {n} thing, stage by stage. Each stage starts by itself when the one before it is ready (this browser tab must stay open).", other: "The plan makes {n} things, stage by stage. Each stage starts by itself when the one before it is ready (this browser tab must stay open)." }))}</p>
+        ${stageHTML}
+        <p><strong>${esc(rg.same ? L("AIIMG.Plan.Confirm.CeilingSame", { price: money(ceiling) }) : L("AIIMG.Plan.Confirm.Ceiling", { price: money(ceiling), range: price }))}</strong></p>
+        ${stages.size > 1 ? `<p class="hint">${esc(L("AIIMG.Plan.Confirm.Pause"))}</p>` : ""}
+        ${slotLine ? `<p class="hint${sv.fits ? "" : " aiimg-rd-warnline"}">${esc(slotLine)}</p>` : ""}
+        ${picks.length ? `<p class="hint">${esc(L("AIIMG.Plan.Confirm.Picks", { list: [...new Set(picks.map((j) => colLabel(j.column)))].join(", ") }))}</p>` : ""}
+        ${skipped ? `<p class="hint">${esc(plural("AIIMG.Plan.Confirm.Skipped", skipped, { one: "{n} selected cell cannot start (see the plan) and is left out.", other: "{n} selected cells cannot start (see the plan) and are left out." }))}</p>` : ""}`,
+      yes: { label: L("AIIMG.Plan.Confirm.Yes", { price: money(ceiling) }), icon: "fa-solid fa-wand-magic-sparkles" },
       no: { label: L("AIIMG.Ready.Confirm.No"), default: true },
-      rejectClose: false, modal: true
+      rejectClose: false, modal: true, position: { width: 520 }
     });
     if (!ok) return;
     this.busy = true;
     await this.render();
-    const failed = [], failedSpecIds = [];
-    let sent = 0;
     try {
-      for (const c of cols) {
-        const list = byCol.get(c.key);
-        if (!list?.length || !c.run) continue;
-        let res;
-        try { res = await c.run(list, { recipeOf: (uuid) => this.rows.find((r) => r.actorUuid === uuid)?.recipe ?? null }); }
-        catch (e) { res = { ok: [], failed: list.map((j) => ({ id: j.id, error: String(e?.message ?? e) })) }; }
-        sent += res?.ok?.length ?? 0;
-        for (const f of res?.failed ?? []) {
-          failedSpecIds.push(f.id);
-          const j = list.find((x) => x.id === f.id);
-          failed.push({ label: j ? `${j.actorName} · ${colLabel(j.column)}` : f.id, error: f.error });
-        }
-      }
+      const recipes = {};
+      for (const j of jobs) { const r = this.rows.find((x) => x.actorUuid === j.actorUuid)?.recipe; if (r) recipes[j.actorUuid] = r; }
+      await startPlan({ jobs, ceiling, recipes });
+      for (const j of jobs) this.selected.delete(cellKey(j.actorUuid, j.column));
+      this.result = { started: jobs.length, failed: [] };
+      ui.notifications.info(plural("AIIMG.Plan.Started", jobs.length, { one: "Plan started: {n} job, stage by stage.", other: "Plan started: {n} jobs, stage by stage." }));
+    } catch (e) {
+      console.error(`${MODULE_ID} | readiness plan`, e);
+      this.result = { sent: 0, failed: [{ label: L("AIIMG.Plan.Group"), error: String(e?.message ?? e) }], waiting: 0 };
     } finally {
       this.busy = false;
       this.dirty = true;
-      this.result = { sent, failed, waiting: later };
-      // sent cells leave the selection; failed ones stay selected (fix the cause, press again)
-      const failedIds = new Set(failedSpecIds);
-      for (const j of run) if (!failedIds.has(j.id)) this.selected.delete(cellKey(j.actorUuid, j.column));
-      if (sent) ui.notifications.info(plural("AIIMG.Ready.Result.sent", sent, { one: "{n} job sent", other: "{n} jobs sent" }));
-      if (failed.length) ui.notifications.warn(L("AIIMG.Ready.Result.failed", { n: failed.length }));
       if (this.rendered) this.render();
     }
   }

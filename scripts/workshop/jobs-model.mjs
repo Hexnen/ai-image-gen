@@ -12,9 +12,11 @@ export const HOUR = 3_600_000;
 /** The four views over one list (filter chips). */
 export const VIEWS = Object.freeze(["pick", "running", "errors", "history"]);
 /** Row states (status pill). */
-export const STATES = Object.freeze(["pick", "running", "processing", "expiring", "retry", "error", "partial", "refused", "cancelled", "blocked", "done"]);
+// approve / waiting (phase 4.2, I-5): a plan's stage "Do akceptacji" (the GM decides, so it sits with the picks) and a
+// plan's job that waits for an earlier stage ("⏳ czeka na: Miny")
+export const STATES = Object.freeze(["pick", "approve", "running", "waiting", "processing", "expiring", "retry", "error", "partial", "refused", "cancelled", "blocked", "done"]);
 const VIEW_OF = {
-  pick: "pick", running: "running", processing: "running", expiring: "running",
+  pick: "pick", approve: "pick", running: "running", waiting: "running", processing: "running", expiring: "running",
   retry: "errors", error: "errors", partial: "errors", refused: "errors",
   cancelled: "history", blocked: "history", done: "history"
 };
@@ -332,10 +334,10 @@ export function sourceRows(sourceId, raw) {
     out.push(makeRow({
       id: `src:${sourceId}:${r.id}`, source: sourceId, state,
       uuid: r.uuid, name: r.name, img: r.img, kind: r.kind ?? (r.uuid ? targetKind(r.uuid) : ""),
-      what: r.what, detail: r.detail, caller: sourceId, cost: r.cost, costEstimated: r.costEstimated !== false,
+      what: r.what, detail: r.detail, caller: str(r.caller, 80) || sourceId, cost: r.cost, costEstimated: r.costEstimated !== false,
       at: r.at, count: r.count, timing: { mode: str(r.mode, 20) || "now", startedAt: num(r.at) },
       act: r.actionLabel ? "source" : null, attention: !!r.attention || ["error", "refused", "retry"].includes(state),
-      ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80) }
+      ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80), primary: !!r.primary }
     }));
   }
   return out;

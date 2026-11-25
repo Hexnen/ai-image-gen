@@ -1,12 +1,13 @@
 // UX phase 4 (I-3): ai-gen's own columns of the "Gotowość" board: portrait, token, depth (portrait map) and parallax
 // (the token's own map). Statuses are the pure rules of aigen-status.mjs fed from the actor, the batch records, the Now
 // jobs and the shared depth index. Plans price exactly what the generate dialog would (tiers.mjs + estimateInfo, the
-// one price the limits check); runs go through the existing flows only (runBatch / generateCandidates + the pick
+// one price the limits check); runs go through the existing flows only (prepareBatch + submitBatch = runBatch / generateCandidates + the pick
 // preview / runDepth with its download question), never around them.
 import { MODULE_ID } from "../constants.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
-import { effectiveConfig, estimateInfo, runBatch, generateCandidates, estimateTotalInfo } from "../generate-flow.mjs";
+import { effectiveConfig, estimateInfo, prepareBatch, runFast, generateCandidates, estimateTotalInfo } from "../generate-flow.mjs";
+import { submitBatch } from "../batch/index.mjs";
 import { supportsBatchFor } from "../providers/index.mjs";
 import { tierChoice, kindOfTypeKey, TIERS } from "../tiers.mjs";
 import { tierOverrides } from "../generate-choices.mjs";
@@ -16,7 +17,7 @@ import { listBatches } from "../batch/record.mjs";
 import { listNowJobs } from "../workshop/registry.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
 import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage } from "./aigen-status.mjs";
-import { tierOf } from "./recipes.mjs";
+import { tierOf, optionsOf } from "./recipes.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 
 const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
@@ -53,6 +54,12 @@ function priceOne(actor, key, recipe, column) {
   return { tier, ov, mode, est: { cost: i.limit, low: i.display, source: i.source, n: i.n } };
 }
 
+/** Recipe option (phase 4.2, I-5): a Teraz picture of a plan waits for the GM's pick in the preview ("wait"), or the
+ *  first version is used at once ("first", for walk-away runs: the plan goes on without the GM). */
+export const PICK_CHOICES = Object.freeze(["wait", "first"]);
+const pickOf = (recipe) => (optionsOf(recipe, MODULE_ID).pick === "first" ? "first" : "wait");
+const failOf = (id, e) => ({ id, error: String(e?.message ?? e), ...(e?.aiimgLimit ? { code: "limit" } : e?.code === "slots" ? { code: "slots" } : {}) });
+
 /** Images of one target column (portrait / token): plan + run through the generate flow. */
 function imageColumn({ key: column, order, target, icon }) {
   const field = target === "token" ? FIELD.token : FIELD.portrait;
@@ -62,7 +69,9 @@ function imageColumn({ key: column, order, target, icon }) {
     label: () => L(`AIIMG.Ready.Col.${column}`),
     applies: (actor) => !!typeKeyOf(actor),
     deps: [],
-    recipe: { tiers: true },
+    // the "Teraz: versions" choice is offered once (on the portrait); the token follows the same recipe value
+    recipe: target === "token" ? { tiers: true } : { tiers: true, options: [{ key: "pick", type: "select", label: () => L("AIIMG.Plan.Opt.pick"), default: "wait",
+      choices: () => PICK_CHOICES.map((v) => ({ value: v, label: L(`AIIMG.Plan.Opt.pick_${v}`) })) }] },
     status(actor) {
       const act = activity(actor, field, target === "token");
       const s = target === "token"
@@ -79,14 +88,20 @@ function imageColumn({ key: column, order, target, icon }) {
       const spec = {
         column, actorUuid: actor.uuid, actorName: actor.name, count: 1, mode: p.mode, tier: p.tier, deps: [],
         label: L("AIIMG.Ready.Plan.one", { what: L(`AIIMG.Ready.Col.${column}`) }), est: p.est,
-        params: { typeKey: key, target, description }
+        params: { typeKey: key, target, description, pick: pickOf(recipe) }
       };
       if (!description) spec.needs = "description";
       return [spec];
     },
+    /**
+     * Partia: every actor's picture of this column in ONE batch per provider + model (phase 4.2, adversary TH #1: slots
+     * follow the work, not stage x actor). Teraz: one after another; a plan's picture waits for the GM's pick in the
+     * preview (its id is returned in `picks`), unless the recipe says "Bierz pierwszą wersję".
+     */
     async run(specs) {
-      const ok = [], failed = [];
+      const ok = [], failed = [], picks = [];
       const { PickApp } = await import("../pick-app.mjs");
+      const groups = new Map();   // provider|model -> {provider, model, items, ids}
       for (const s of specs) {
         try {
           const doc = await fromUuid(s.actorUuid);
@@ -98,22 +113,38 @@ function imageColumn({ key: column, order, target, icon }) {
           saveDescription(doc.uuid, description);   // the dialog opens with it next time
           const targets = resolveTargets(s.params.target, { uuid: doc.uuid, documentName: "Actor" });
           if (s.mode === "batch") {
-            await runBatch(doc, description, { count: 1, overrides, typeKey: key, targets });
-          } else {
-            // owner decision B: Teraz always previews (Use / Discard / Again next to the current image)
-            const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key });
-            if (!res.candidates.length) throw new Error(res.failed?.[0]?.error ?? "no image");
-            const runCfg = effectiveConfig(key, overrides);
-            PickApp.open({
-              document: doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-              regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key }),
-              regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, mode: "fast", cfg: runCfg, typeKey: key }).cost })
-            });
+            const b = await prepareBatch(doc, description, { count: 1, overrides, typeKey: key, targets });
+            const gk = `${b.provider}|${b.model}`;
+            const g = groups.get(gk) ?? { provider: b.provider, model: b.model, items: [], ids: [] };
+            g.items.push(...b.items); g.ids.push(s.id);
+            groups.set(gk, g);
+            continue;
           }
-          ok.push(s.id);
-        } catch (e) { failed.push({ id: s.id, error: String(e?.message ?? e) }); }
+          if (s.params.pick === "first") {
+            // a walk-away plan: the first version is used at once (history keeps the previous picture; undo stays)
+            await runFast(doc, description, { overrides, typeKey: key, targets });
+            ok.push(s.id);
+            continue;
+          }
+          // owner decision B: Teraz always previews (Use / Discard / Again next to the current image)
+          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key });
+          if (!res.candidates.length) throw new Error(res.failed?.[0]?.error ?? "no image");
+          const runCfg = effectiveConfig(key, overrides);
+          PickApp.open({
+            document: doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
+            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key }),
+            regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, mode: "fast", cfg: runCfg, typeKey: key }).cost })
+          });
+          ok.push(s.id); picks.push(s.id);
+        } catch (e) { failed.push(failOf(s.id, e)); }
       }
-      return { ok, failed };
+      for (const g of groups.values()) {
+        try {
+          await submitBatch({ provider: g.provider, model: g.model, items: g.items, pick: false });
+          ok.push(...g.ids);
+        } catch (e) { for (const id of g.ids) failed.push(failOf(id, e)); }
+      }
+      return { ok, failed, picks };
     }
   };
 }
@@ -198,7 +229,7 @@ function depthColumn({ key: column, order, icon, ofToken }) {
           if (r?.cancelled) throw new Error(L("AIIMG.Ready.Err.cancelled"));
           depthIndex.invalidate?.(p);
           ok.push(s.id);
-        } catch (e) { failed.push({ id: s.id, error: String(e?.message ?? e) }); }
+        } catch (e) { failed.push(failOf(s.id, e)); }
       }
       return { ok, failed };
     }
