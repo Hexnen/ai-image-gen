@@ -64,7 +64,7 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   async _prepareContext() {
-    const when = (at) => (at ? new Date(at).toLocaleString() : "");
+    const when = (at) => (at ? new Date(at).toLocaleString(game.i18n?.lang || undefined) : "");
     const src = (p) => (p ? foundry.utils.getRoute?.(p) ?? p : "");
     const slots = this.#slots().map((s) => {
       const list = historyOf(s.doc, s.slot);

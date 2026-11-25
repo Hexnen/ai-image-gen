@@ -61,6 +61,8 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       openTypes: HubApp.#onOpenType,
       openLog: () => import("./log-app.mjs").then((m) => m.LogApp.open()),
       openBatches: () => import("./batch-app.mjs").then((m) => m.BatchesApp.open()),
+      // UX phase 3 fix: the hub's Budżet links lead to Pracownia (the old windows stay one click away from there)
+      openPracownia: (event, target) => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open({ view: target?.dataset?.view || null })),
       resetTiers: HubApp.#onResetTiers
     }
   };

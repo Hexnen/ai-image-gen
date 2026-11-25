@@ -68,31 +68,34 @@ export function meterText(input, { title, money, showDay = false } = {}) {
 
 /**
  * @param {object} input  walletState() result or its input ({usage, limits, committed, order})
- * @param {{compact?:boolean, title?:string, limitAction?:string, limitLabel?:string, className?:string,
+ * @param {{compact?:boolean, line?:boolean, title?:string, limitAction?:string, limitLabel?:string, className?:string,
  *   money?:(v:number)=>string, showDay?:boolean}} [o]  money: own formatter (default fmtMoney with shared decimals);
  *   showDay: today's spend even without a daily limit
- *   compact: footer layout (thin bar, one line); limitAction: a data-action for a small "Zmień limit" link button
+ *   compact: footer layout (thin bar, one line); line: ONE row (title + sum, bar, note; legend in the bar's tooltip,
+ *   no source line: for crowded action bars, R-14); limitAction: a data-action for a small "Zmień limit" link button
  *   (shown when the order is over a limit or there is none to see); the caller wires the action
  * @returns {string} HTML
  */
 export function moneyMeterHTML(input, o = {}) {
   const s = asState(input);
   const x = meterText(s, { title: o.title, money: o.money, showDay: o.showDay });
-  const cls = `aiimg-kit-meter${o.compact ? " is-compact" : ""}${o.className ? ` ${esc(o.className)}` : ""}`;
+  const cls = `aiimg-kit-meter${o.compact || o.line ? " is-compact" : ""}${o.line ? " is-line" : ""}${o.className ? ` ${esc(o.className)}` : ""}`;
   const seg = (k) => (s.bar[k] > 0 ? `<span class="aiimg-kit-meter-seg" data-seg="${k}" style="width:${s.bar[k]}%"></span>` : "");
+  // line: the legend is folded into the bar's tooltip (the aria label already carries it)
+  const barTip = o.line ? ` data-tooltip="${esc(x.legend.map((l) => l.text).join(" · "))}"` : "";
   const bar = s.hasCap
-    ? `<div class="aiimg-kit-meter-bar" role="img" aria-label="${esc(x.aria)}">${seg("spent")}${seg("committed")}${seg("order")}</div>`
+    ? `<div class="aiimg-kit-meter-bar" role="img" aria-label="${esc(x.aria)}"${barTip}>${seg("spent")}${seg("committed")}${seg("order")}</div>`
     : "";
   const legend = x.legend.map((l) => `<li data-seg="${l.key}" data-tooltip="${esc(l.tip)}">${esc(l.text)}</li>`).join("");
   const link = o.limitAction && (s.state === "over" || x.noteTone === "error")
     ? ` <button type="button" class="aiimg-kit-link" data-action="${esc(o.limitAction)}">${esc(o.limitLabel ?? tr("AIIMG.Kit.Wallet.ChangeLimit", null, "Change the limit"))}</button>`
     : "";
-  const src = x.source ? `<span class="aiimg-kit-meter-src">${esc(x.source)}</span>` : "";
+  const src = x.source && !o.line ? `<span class="aiimg-kit-meter-src">${esc(x.source)}</span>` : "";
   const day = x.day ? `<span class="aiimg-kit-meter-day">${esc(x.day)}</span>` : "";
   return `<div class="${cls}" data-state="${s.state}" role="group" aria-label="${esc(tr("AIIMG.Kit.Wallet.Name", null, "Wallet"))}">`
     + `<div class="aiimg-kit-meter-head"><span class="aiimg-kit-meter-title">${esc(x.title)}</span><span class="aiimg-kit-meter-sum">${esc(x.sum)}</span></div>`
     + bar
-    + `<ul class="aiimg-kit-meter-legend">${legend}</ul>`
+    + (o.line ? "" : `<ul class="aiimg-kit-meter-legend">${legend}</ul>`)
     + `<p class="aiimg-kit-meter-note" data-tone="${x.noteTone}"><span>${esc(x.note)}</span>${link}${src}${day}</p>`
     + `</div>`;
 }

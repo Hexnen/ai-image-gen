@@ -31,3 +31,21 @@ export function budgetChips({ day = 0, month = 0, committed = 0, dailyLimit = 0,
   };
   return [chip("day", day, dailyLimit), chip("month", month, monthlyLimit)];
 }
+
+/**
+ * UX phase 3 fix (R-02/R-03): the money ONE log entry actually spent. Shared by the call log's "spent" total and
+ * Pracownia, so the two always agree. Counted: delivered images (their price, even when the provider only gave an
+ * estimate) and failures the provider reported a real charge for. Never counted: limit blocks, batch submits (the
+ * reservation; the result rows carry the real cost), entries still pending, and the precautionary ESTIMATE kept for a
+ * cancelled or timed-out request (the limits hold it in case the provider finished it; it is not a known charge).
+ * @returns {number} USD (0 = nothing spent)
+ */
+export function spentOf(e) {
+  if (!e) return 0;
+  const c = Number(e.cost);
+  if (!(c > 0)) return 0;
+  if (e.kind === "batch-submit" || e.kind === "limit-blocked") return 0;
+  if (e.status === "blocked" || e.status === "pending") return 0;
+  if (e.status === "ok") return c;
+  return e.costKind === "actual" ? c : 0;
+}

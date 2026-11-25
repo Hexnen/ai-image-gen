@@ -116,12 +116,17 @@ export async function restoreVersion({ uuid, field, slot }, index) {
   return plan.path;
 }
 
-/** What a batch auto-apply wrote (entries with `ref` = batch id), for its "Cofnij" in the digest. */
-export function batchApplied(rec) {
+/**
+ * What a batch auto-apply wrote (entries with `ref` = batch id), for its "Cofnij" in the digest.
+ * @param {{itemIds?:string[]}} [o]  only these items of the record (Pracownia undoes ONE target's row, R-01)
+ */
+export function batchApplied(rec, { itemIds } = {}) {
   const out = [];
   if (!rec?.id || rec.pick || rec.status !== "done") return out;
+  const only = Array.isArray(itemIds) ? new Set(itemIds) : null;
   for (const item of rec.items ?? []) {
     if (item.meta?.apply || item.meta?.tile) continue;
+    if (only && !only.has(item.id)) continue;
     for (const t of itemTargets(item.target)) {
       const doc = syncDoc(t.uuid);
       if (!doc) continue;
@@ -132,9 +137,9 @@ export function batchApplied(rec) {
   return out;
 }
 
-/** Undo still possible for a batch (the document still shows what the batch applied). */
-export function canUndoBatch(rec) {
-  return batchApplied(rec).some((a) => {
+/** Undo still possible for a batch, or for some of its items (the document still shows what the batch applied). */
+export function canUndoBatch(rec, { itemIds } = {}) {
+  return batchApplied(rec, { itemIds }).some((a) => {
     const doc = syncDoc(a.uuid);
     return doc && undoState(historyOf(doc, a.slot), fieldValue(doc, a.field), { ref: rec.id, next: a.path }).ok;
   });
@@ -144,10 +149,13 @@ function syncDoc(uuid) {
   try { return foundry.utils.fromUuidSync?.(uuid) ?? globalThis.fromUuidSync?.(uuid) ?? null; } catch { return null; }
 }
 
-/** Undo a batch auto-apply (digest / notification). */
-export async function undoBatch(rec) {
-  const r = await undoApplied(batchApplied(rec), { ref: rec.id });
-  reportUndo(r);
+/**
+ * Undo a batch auto-apply (digest / notification: the whole batch; Pracownia: one target's items). Reports once.
+ * @param {{itemIds?:string[], report?:boolean}} [o]
+ */
+export async function undoBatch(rec, { itemIds, report = true } = {}) {
+  const r = await undoApplied(batchApplied(rec, { itemIds }), { ref: rec.id });
+  if (report) reportUndo(r);
   return r;
 }
 

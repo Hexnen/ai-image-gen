@@ -70,6 +70,11 @@
 .aiimg-kit-meter.is-compact .aiimg-kit-meter-sum { font-size: var(--font-size-12, 12px); }
 .aiimg-kit-meter.is-compact .aiimg-kit-meter-bar { height: 6px; border-radius: 3px; }
 .aiimg-kit-meter.is-compact .aiimg-kit-meter-legend, .aiimg-kit-meter.is-compact .aiimg-kit-meter-note { font-size: var(--font-size-11, 11px); }
+/* R-14: one-row variant for crowded action bars (Talking Heads' workshop): title + sum, bar, note */
+.aiimg-kit-meter.is-line { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.aiimg-kit-meter.is-line .aiimg-kit-meter-head { flex: 0 0 auto; gap: 6px; }
+.aiimg-kit-meter.is-line .aiimg-kit-meter-bar { flex: 1 1 80px; min-width: 60px; max-width: 260px; }
+.aiimg-kit-meter.is-line .aiimg-kit-meter-note { flex: 0 1 auto; }
 .aiimg-kit-link { display: inline; width: auto; height: auto; min-height: 0; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .aiimg-kit-link:hover { text-decoration-thickness: 2px; }
 .aiimg-kit-link:focus-visible { outline: 2px solid var(--aiimg-kit-accent, #ff6400); outline-offset: 2px; }

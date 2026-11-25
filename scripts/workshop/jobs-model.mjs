@@ -6,27 +6,46 @@
 //  - sources other modules register (api.jobs.register: Talking Heads' own in-browser work)
 // The window (pracownia-app.mjs) only filters, groups and renders what comes out of here.
 import { outcomeOf, timingOf, describeItem, groupItems, reasonOf } from "../batch/outcome.mjs";
+import { spentOf } from "../log-logic.mjs";
 
 export const HOUR = 3_600_000;
 /** The four views over one list (filter chips). */
 export const VIEWS = Object.freeze(["pick", "running", "errors", "history"]);
 /** Row states (status pill). */
-export const STATES = Object.freeze(["pick", "running", "processing", "expiring", "retry", "error", "partial", "refused", "cancelled", "done"]);
+export const STATES = Object.freeze(["pick", "running", "processing", "expiring", "retry", "error", "partial", "refused", "cancelled", "blocked", "done"]);
 const VIEW_OF = {
   pick: "pick", running: "running", processing: "running", expiring: "running",
   retry: "errors", error: "errors", partial: "errors", refused: "errors",
-  cancelled: "history", done: "history"
+  cancelled: "history", blocked: "history", done: "history"
 };
 export const viewOf = (state) => VIEW_OF[state] ?? "history";
 /** Group order: what needs the GM first. */
 const VIEW_RANK = { pick: 0, errors: 1, running: 2, history: 3 };
-/** Primary action per state (the app turns codes into buttons; "retry" = make it again, with the price shown first). */
-const ACT_OF = { pick: "pick", running: "check", expiring: "check", processing: "open", retry: "retrySave", error: "retry", partial: "retry", refused: "retry", cancelled: "history", done: "history" };
+/**
+ * Primary action per state (the app turns codes into buttons; "retry" = make it again, with the price shown first).
+ * R-12: a cancelled run offers "Ponów" (the natural next step); a run a limit stopped offers the limits.
+ */
+const ACT_OF = { pick: "pick", running: "check", expiring: "check", processing: "open", retry: "retrySave", error: "retry", partial: "retry", refused: "retry", cancelled: "retry", blocked: "limits", done: "history" };
 /** A Now failure stays in Błędy this long unless a later success for the same target and type resolves it. */
 export const ERROR_WINDOW_MS = 24 * HOUR;
 /** History reads this far back by default, and at most this many runs. */
 export const HISTORY_DAYS = 7;
 export const HISTORY_CAP = 150;
+/**
+ * R-11: where "the last N days" starts: local midnight N-1 days ago (today counts as one), the same day boundary the call
+ * log's date filter uses, so Pracownia's history and the log opened on that range agree.
+ */
+export function historyFrom(now = Date.now(), days = HISTORY_DAYS) {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - (Math.max(1, days) - 1));
+  return d.getTime();
+}
+/** The same start as a YYYY-MM-DD date (the log window's filter). */
+export function historyFromDate(now = Date.now(), days = HISTORY_DAYS) {
+  const d = new Date(historyFrom(now, days));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 /** Log kinds that are generation work (builder calls and batch submits are not rows of their own). */
 const LOG_KINDS = new Set(["fast", "test", "batch-result", "limit-blocked"]);
 
@@ -73,6 +92,11 @@ function makeRow(r) {
     caller,
     cost: num(r.cost),
     costEstimated: !!r.costEstimated,
+    // R-02/R-03: money this row really spent (0 = none; estimates of running work are not spend), and what the cost
+    // cell means: "spent" (a booked charge), "estimate" (work still running), "none" (nothing was charged: cancelled,
+    // failed with no charge, stopped by a limit) or "" (unknown)
+    spent: Math.max(0, num(r.spent) ?? 0),
+    charge: ["spent", "estimate", "none"].includes(r.charge) ? r.charge : "",
     at: num(r.at) ?? 0,
     timing: r.timing ?? null,
     count: Math.max(1, num(r.count) ?? 1),
@@ -113,6 +137,7 @@ export function batchRows(records, h = {}, now = Date.now()) {
     const timing = timingOf(rec, now);
     const recCost = num(rec.cost ?? rec.ingest?.cost);
     const settled = !["pending", "cancelling", "submitting"].includes(rec.status);
+    const from = h.historyFrom ?? historyFrom(now);
     for (const [k, b] of buckets) {
       const ids = b.items.map((i) => i.id);
       const nFailed = ids.filter((id) => failedIds.has(id)).length;
@@ -129,14 +154,23 @@ export function batchRows(records, h = {}, now = Date.now()) {
       else if (nFailed) state = "partial";
       else state = "done";
       const share = b.items.length / total;
-      const cost = recCost != null ? recCost * share : num(rec.estimatedCost) != null ? Number(rec.estimatedCost) * share : null;
+      // R-02: a settled record costs what was booked for it (ingest), never its reserved estimate; only running work
+      // shows the estimate (marked "~", and never part of any spend total)
+      const booked = recCost != null && recCost > 0 ? recCost * share : 0;
+      const est = num(rec.estimatedCost) != null ? Number(rec.estimatedCost) * share : null;
+      const cost = settled ? (booked || (recCost != null || ["cancelled", "error", "refused"].includes(state) ? 0 : null)) : (booked || est);
+      const charge = !settled ? "estimate" : booked ? "spent" : cost === 0 ? "none" : "";
       const groups = groupItems(b.items, h);
       // one kind for one target = versions of the same image ("Portret · 3 wersje"); several kinds are listed with counts
       const what = groups.length === 1 ? groups[0].kind : groups.map((g) => g.kind + (g.count > 1 ? ` ×${g.count}` : "")).filter(Boolean).join(", ");
       const failText = state === "error" || state === "partial" || state === "refused" || state === "cancelled" || state === "retry"
         ? (rec.error ? String(rec.error) : reasonForIds(rec, ids) || reasonOf(rec)) : "";
+      const at = settled ? (rec.completedAt ?? rec.createdAt ?? 0) : (rec.createdAt ?? 0);
+      // R-11: settled history older than the history window is the full log's business, not "the last 7 days"
+      if (viewOf(state) === "history" && at < from) continue;
       let act = ACT_OF[state];
-      if (state === "done" && h.canUndo?.(rec)) act = "undo";
+      // R-01: undo acts on THIS target's items only, and only where they can still be undone
+      if (state === "done" && h.canUndo?.(rec, ids)) act = "undo";
       out.push(makeRow({
         id: `batch:${rec.id}:${k}`,
         source: "batch",
@@ -149,8 +183,10 @@ export function batchRows(records, h = {}, now = Date.now()) {
         detail: failText,
         caller: b.d.caller,
         cost,
-        costEstimated: !settled || recCost == null,
-        at: settled ? (rec.completedAt ?? rec.createdAt ?? 0) : (rec.createdAt ?? 0),
+        costEstimated: !settled,
+        spent: settled ? booked : 0,
+        charge,
+        at,
         timing: { ...timing, mode: "batch", provider: rec.provider, model: rec.model },
         count: groups.length === 1 ? b.items.length : 1,
         act,
@@ -186,9 +222,10 @@ export function nowRows(jobs, { ownedCallers = new Set() } = {}) {
       id: `now:${j.id}`, source: "now", state: "running",
       uuid: j.uuid, name: j.name, img: j.img, kind: j.uuid ? targetKind(j.uuid) : "",
       what: j.typeLabel || j.typeKey || "", caller: j.caller,
-      cost: j.estimate, costEstimated: true, at: j.startedAt, count: j.count,
+      cost: j.estimate, costEstimated: true, charge: "estimate", at: j.startedAt, count: j.count,
       timing: { mode: "now", startedAt: num(j.startedAt) },
-      act: j.uuid ? "open" : null, ref: { nowId: j.id }
+      // R-12: a run in flight can be stopped from here (the job carries its own cancel); "open" brings back its window
+      act: j.cancellable ? "cancel" : j.uuid ? "open" : null, ref: { nowId: j.id, uuid: str(j.uuid, 300) }
     }));
   }
   return out;
@@ -206,7 +243,7 @@ export function nowRows(jobs, { ownedCallers = new Set() } = {}) {
  */
 export function logRows(entries, o = {}) {
   const now = o.now ?? Date.now();
-  const from = now - (o.days ?? HISTORY_DAYS) * 24 * HOUR;
+  const from = o.from ?? historyFrom(now, o.days ?? HISTORY_DAYS);
   const cap = o.cap ?? HISTORY_CAP;
   const listed = o.listedBatchIds ?? new Set();
   const runs = new Map();
@@ -239,7 +276,9 @@ export function logRows(entries, o = {}) {
     const ok = r.entries.filter((e) => e.status === "ok").length;
     const blocked = r.entries.some((e) => e.status === "blocked");
     const cancelled = r.entries.length && r.entries.every((e) => e.status === "cancelled");
-    let state = ok ? (ok < r.entries.length ? "partial" : "done") : cancelled ? "cancelled" : "error";
+    // R-03: a run the limits stopped never reached a provider: not a failure, nothing spent
+    const stopped = r.kind === "limit-blocked" || (r.entries.length && r.entries.every((e) => e.status === "blocked"));
+    let state = ok ? (ok < r.entries.length ? "partial" : "done") : stopped ? "blocked" : cancelled ? "cancelled" : "error";
     const firstErr = r.entries.find((e) => e.error)?.error ?? "";
     if (state === "error" && /moderation|SAFETY|PROHIBITED|safety system/i.test(firstErr)) state = "refused";
     const resolved = (okAt.get(`${r.uuid || r.name}|${r.typeKey}`) ?? 0) > r.t;
@@ -248,20 +287,26 @@ export function logRows(entries, o = {}) {
     // a failure counts in Błędy only while recent and unresolved; owned callers report their own failures
     const failing = state === "error" || state === "refused" || state === "partial";
     const viewState = failing && (!recent || resolved || owned) ? "done" : state;
-    const cost = r.entries.reduce((s, e) => s + (Number(e.cost) || 0), 0);
-    const estimated = r.entries.some((e) => e.costKind === "estimated");
+    // R-02/R-03: the cost shown and summed is what the run spent (log-logic spentOf, the call log's own rule)
+    const spent = r.entries.reduce((s, e) => s + spentOf(e), 0);
+    const estimated = r.entries.some((e) => spentOf(e) > 0 && e.costKind === "estimated");
+    const charge = spent > 0 ? "spent" : state === "done" ? "" : "none";
     const typeLabel = r.typeKey && o.typeLabel ? o.typeLabel(r.typeKey) : r.typeKey;
     const row = makeRow({
       id: `log:${r.key}`, source: "log", state,
       uuid: r.uuid, name: (r.uuid && o.nameOf?.(r.uuid)) || r.name, img: r.uuid && o.imgOf ? o.imgOf(r.uuid) : "",
       kind: r.uuid ? targetKind(r.uuid) : "",
       what: typeLabel, detail: failing ? firstErr : "", caller: r.caller,
-      cost, costEstimated: estimated, at: r.t, count: r.entries.length,
+      cost: spent || (charge === "none" ? 0 : null), costEstimated: estimated, spent, charge, at: r.t, count: r.entries.length,
       timing: { mode: r.kind === "batch-result" ? "batch" : "now", finishedAt: r.t, provider: r.entries[0]?.provider, model: r.entries[0]?.model,
         durationMs: r.kind === "batch-result" ? null : Math.max(...r.entries.map((e) => Number(e.durationMs) || 0)) },
-      act: failing && viewState !== "done" ? (r.uuid ? "retry" : "log") : r.uuid ? "history" : "log",
+      act: state === "blocked" ? "limits"
+        : (failing && viewState !== "done") || state === "cancelled" ? (r.uuid ? "retry" : "log")
+          : r.uuid ? "history" : "log",
       attention: false,
-      ref: { logIds: r.entries.map((e) => e.id).filter(Boolean), blocked, kind: r.kind }
+      // held: estimates the limits keep for cancelled / timed-out requests the provider may still bill (not spend)
+      ref: { logIds: r.entries.map((e) => e.id).filter(Boolean), blocked, kind: r.kind,
+        held: r.entries.reduce((s, e) => s + (!spentOf(e) && e.costKind === "estimated" && e.status !== "blocked" && e.kind !== "limit-blocked" ? Number(e.cost) || 0 : 0), 0) }
     });
     // keep the real outcome on the pill but move settled failures to Historia
     if (failing && viewState === "done") row.view = "history";
@@ -328,7 +373,9 @@ export function groupRows(rows, view = null, { query = "" } = {}) {
     if (!g.name && r.group.name) g.name = r.group.name;
     if (!g.img && r.group.img) g.img = r.group.img;
     g.rows.push(r);
-    if (r.cost != null) { g.cost += r.cost; if (r.costEstimated) g.costEstimated = true; }
+    // R-02: a group adds what its rows spent; running work adds its estimate (then the sum is marked "~")
+    if (r.charge === "estimate") { g.cost += r.cost ?? 0; g.costEstimated = true; }
+    else if (r.spent) { g.cost += r.spent; if (r.costEstimated) g.costEstimated = true; }
     g.at = Math.max(g.at, r.at);
     g.rank = Math.min(g.rank, VIEW_RANK[r.view] ?? 9);
   }
@@ -337,9 +384,26 @@ export function groupRows(rows, view = null, { query = "" } = {}) {
   return groups.sort((a, b) => (a.rank - b.rank) || (b.at - a.at));
 }
 
-/** Summary of the history rows: runs, spend. */
-export function historySummary(rows) {
+/**
+ * Summary of the history window: the runs listed in Historia, and the money spent on image generation in the same days.
+ * R-02/R-03/R-11: the money is the call log's own spend rule (spentOf) over the log entries of the window, so it equals
+ * the call log's "spent" for that date range (minus builder text calls, which are not image generation). Estimates,
+ * limit blocks and the reservations of running or cancelled batches are never in it. Without `entries` it sums the
+ * rows' own `spent` (tests, a log that could not be read).
+ * @param {object[]} rows
+ * @param {{entries?:object[], from?:number, now?:number}} [o]
+ */
+export function historySummary(rows, { entries, from, now = Date.now() } = {}) {
   let n = 0, cost = 0;
-  for (const r of rows ?? []) if (r.view === "history") { n++; cost += r.cost ?? 0; }
+  for (const r of rows ?? []) if (r.view === "history") { n++; if (!entries) cost += r.spent ?? 0; }
+  if (entries) {
+    const start = from ?? historyFrom(now);
+    for (const e of entries) {
+      if (!e || !LOG_KINDS.has(e.kind)) continue;
+      const t = Date.parse(e.ts);
+      if (!Number.isFinite(t) || t < start || t > now + 60_000) continue;
+      cost += spentOf(e);
+    }
+  }
   return { runs: n, cost };
 }

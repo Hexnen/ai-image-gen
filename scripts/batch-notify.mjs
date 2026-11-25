@@ -31,9 +31,25 @@ function writeSeen(v) {
   try { localStorage.setItem(seenKey(), JSON.stringify(v)); } catch { /* storage blocked: badge just stays */ }
 }
 
-/** Pracownia (or the Batches window) was opened: informational outcomes count as seen; the digest goes away. */
-export function markBatchesSeen() {
-  writeSeen(markSeen(listBatches(), readSeen()));
+/**
+ * The GM looked at the work list: informational outcomes count as seen; the digest goes away.
+ * R-04: Pracownia passes `ids` (the batches it actually showed the GM, after a real look: opening it, or using it), so
+ * only those are marked and the toasts stay; the old Batches window marks everything, as before.
+ * @param {{ids?:Set<string>|string[]}} [o]
+ */
+export function markBatchesSeen({ ids } = {}) {
+  const all = listBatches();
+  const seen = readSeen();
+  if (ids) {
+    const only = new Set(ids);
+    const next = {};
+    for (const rec of all) if (seen[rec.id]) next[rec.id] = seen[rec.id];   // keep, and drop ids no longer listed
+    Object.assign(next, markSeen(all.filter((r) => only.has(r.id)), {}));
+    writeSeen(next);
+    paintBadge();
+    return;
+  }
+  writeSeen(markSeen(all, seen));
   if (digestNote) { try { ui.notifications.remove(digestNote); } catch { /* gone */ } digestNote = null; }
   clearLive();
   paintBadge();
@@ -62,7 +78,7 @@ function lineFor(rec, state, h) {
   if (state === "pick" && rec.parked) tail = tloc("AIIMG.Notify.ParkedTail", "the image changed since it was sent; not replaced");
   if (state === "expiring" && o.deadline) {
     tail = tfmt(o.deadline.kind === "gemini" ? "AIIMG.Notify.ExpiresGemini" : "AIIMG.Notify.ExpiresLocal",
-      { time: new Date(o.deadline.at).toLocaleString() }, "");
+      { time: new Date(o.deadline.at).toLocaleString(game.i18n?.lang || undefined) }, "");
   }
   const st = tloc(`AIIMG.Notify.One.${state}`, state);
   // UX phase 1 (owner decision A): an auto-applied result offers "Cofnij" while the document still shows it
@@ -154,20 +170,30 @@ function flushLive() {
   liveNote = showToast(list, { permanent: sticky });
 }
 
-// the GM is looking at the work list: the old Batches window or Pracownia (UX phase 3)
-const batchesOpen = () => [`${MODULE_ID}-batches`, `${MODULE_ID}-pracownia`].some((id) => !!foundry.applications.instances.get(id)?.rendered);
+/**
+ * R-04: is a work-list window really in front of the GM? Rendered is not enough: a minimized window, a hidden tab or a
+ * browser window without focus is not "looking". Pracownia is the window a GM leaves open all session.
+ */
+const viewing = (app) => !!app?.rendered && !app.minimized && !document.hidden && (document.hasFocus?.() ?? true);
+const oldBatchesOpen = () => viewing(foundry.applications.instances.get(`${MODULE_ID}-batches`));
+/** Pracownia's view showing this outcome right now (then the change appears in front of the GM: no toast needed). */
+const pracowniaShows = (state) => {
+  const app = foundry.applications.instances.get(`${MODULE_ID}-pracownia`);
+  return viewing(app) && !!app.view && VIEW_OF_STATE[state] === app.view;
+};
 
 function evaluate() {
   const old = last;
   const d = diffOutcomes(listBatches(), old);
   last = d.last;
-  const open = batchesOpen() && !document.hidden;
+  const open = oldBatchesOpen();
   for (const c of d.changed) {
     if (old[c.rec.id] === "pick" && c.state === "done") continue;   // the GM's own pick (or discard): nothing to tell
-    if (open) continue;                                             // the GM is looking at the list right now
+    if (open || pracowniaShows(c.state)) continue;                  // the GM is looking at it right now
     if (document.hidden) awayQueue.set(c.rec.id, c);
     else liveQueue.set(c.rec.id, c);
   }
+  // only the old Batches window marks outcomes seen by itself; Pracownia does it on a real look (it is left open)
   if (open && d.changed.length) markBatchesSeen();
   if (liveQueue.size && !liveTimer) liveTimer = setTimeout(flushLive, LIVE_DEBOUNCE_MS);
   paintBadge();

@@ -3,9 +3,10 @@
 // Run from the module folder: node dev/test-pracownia.mjs
 import assert from "node:assert/strict";
 import { batchRows, nowRows, logRows, sourceRows, groupRows, viewCounts, defaultView, targetKind, groupKeyOf, viewOf,
-  historySummary, ERROR_WINDOW_MS, HOUR } from "../scripts/workshop/jobs-model.mjs";
+  historySummary, historyFrom, historyFromDate, ERROR_WINDOW_MS, HOUR } from "../scripts/workshop/jobs-model.mjs";
+import { spentOf } from "../scripts/log-logic.mjs";
 import { nextPollDelay, FAST_MS, SLOW_MS, FAST_WINDOW_MS } from "../scripts/batch/poll-plan.mjs";
-import { startNowJob, listNowJobs, registerJobSource, ownedCallers, jobSource } from "../scripts/workshop/registry.mjs";
+import { startNowJob, listNowJobs, registerJobSource, ownedCallers, jobSource, cancelNowJob } from "../scripts/workshop/registry.mjs";
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log(`ok ${n} - ${name}`); };
@@ -254,6 +255,127 @@ test("registry: Now jobs come and go; sources register, validate and unregister"
   assert.ok(jobSource("moinens-talking-heads"));
   off();
   assert.equal(jobSource("moinens-talking-heads"), null);
+});
+
+// ---------- phase 3 review fixes (p3fix) ----------
+test("R-01: undo is asked per target (the row's own items), not for the whole record", () => {
+  const rec = { id: "u1", status: "done", createdAt: NOW - 2 * HOUR, completedAt: NOW - HOUR, cost: 0.2,
+    items: [docItem("i1", "Actor.a1"), docItem("i2", "Actor.a2")] };
+  const asked = [];
+  // only Actor.a1's item can still be undone
+  const rows = batchRows([rec], { ...h, canUndo: (r, ids) => { asked.push(ids); return ids.includes("i1"); } }, NOW);
+  assert.deepEqual(asked.map((x) => x.join()).sort(), ["i1", "i2"]);
+  assert.equal(rows.find((r) => r.group.uuid === "Actor.a1").act, "undo");
+  assert.equal(rows.find((r) => r.group.uuid === "Actor.a2").act, "history");
+  assert.deepEqual(rows.find((r) => r.group.uuid === "Actor.a1").ref.itemIds, ["i1"]);
+});
+
+test("R-02: cancelled / failed batches never show their reserved estimate as spend; running work shows it as an estimate", () => {
+  const base = { createdAt: NOW - 3 * HOUR, completedAt: NOW - 2 * HOUR, estimatedCost: 0.5, items: [docItem("i1", "Actor.a1")] };
+  const [c] = batchRows([{ ...base, id: "c1", status: "cancelled" }], h, NOW);
+  assert.equal(c.cost, 0);
+  assert.equal(c.spent, 0);
+  assert.equal(c.charge, "none");
+  assert.equal(c.act, "retry");   // R-12: the natural next step
+  const [e] = batchRows([{ ...base, id: "e1", status: "error", error: "boom" }], h, NOW);
+  assert.equal(e.spent, 0);
+  assert.equal(e.charge, "none");
+  // a failed batch whose ingest booked something costs exactly that
+  const [e2] = batchRows([{ ...base, id: "e2", status: "error", ingest: { cost: 0.03 } }], h, NOW);
+  assert.ok(Math.abs(e2.spent - 0.03) < 1e-9);
+  assert.equal(e2.charge, "spent");
+  const [p] = batchRows([{ ...base, id: "p1", status: "pending", completedAt: undefined, createdAt: NOW - 5 * MIN }], h, NOW);
+  assert.equal(p.charge, "estimate");
+  assert.equal(p.cost, 0.5);
+  assert.equal(p.spent, 0);
+  const sum = historySummary([c, e, e2, p]);
+  assert.equal(sum.runs, 1);   // only the cancelled one is history
+  assert.equal(sum.cost, 0);
+  // groups add spend, not reservations
+  const [g] = groupRows([c, e2].map((r) => ({ ...r, view: "history" })), "history");
+  assert.ok(Math.abs(g.cost - 0.03) < 1e-9);
+});
+
+test("R-03: limit-blocked attempts are 'stopped by a limit' in Historia, cost nothing, and offer the limits", () => {
+  const ts = iso(NOW - 10 * MIN);
+  const log = [
+    { id: "x1", kind: "limit-blocked", status: "blocked", ts, docUuid: "Actor.a1", typeKey: "actor.character", cost: 0.4, costKind: "estimated", error: "Monthly limit" },
+    { id: "x2", kind: "fast", status: "cancelled", ts: iso(NOW - 20 * MIN), docUuid: "Actor.a2", typeKey: "actor.character", cost: 0.04, costKind: "estimated", error: "Cancelled." },
+    { id: "x3", kind: "fast", status: "error", ts: iso(NOW - 30 * MIN), docUuid: "Actor.a2", typeKey: "item.weapon", cost: 0.01, costKind: "actual", error: "no image" },
+    { id: "x4", kind: "fast", status: "ok", ts: iso(NOW - 40 * MIN), docUuid: "Actor.a1", typeKey: "item.weapon", cost: 0.05, costKind: "estimated" },
+    { id: "x5", kind: "batch-submit", status: "pending", ts, docUuid: "Actor.a1", cost: 0.3, costKind: "estimated" }
+  ];
+  const rows = logRows(log, { now: NOW, typeLabel: h.typeLabel });
+  const blocked = rows.find((r) => r.ref.logIds.includes("x1"));
+  assert.equal(blocked.state, "blocked");
+  assert.equal(blocked.view, "history");
+  assert.equal(blocked.act, "limits");
+  assert.equal(blocked.spent, 0);
+  assert.equal(blocked.charge, "none");
+  const cancelled = rows.find((r) => r.ref.logIds.includes("x2"));
+  assert.equal(cancelled.state, "cancelled");
+  assert.equal(cancelled.spent, 0);
+  assert.equal(cancelled.act, "retry");
+  assert.ok(Math.abs(cancelled.ref.held - 0.04) < 1e-9);   // the limits' precaution, said in the tooltip
+  const failed = rows.find((r) => r.ref.logIds.includes("x3"));
+  assert.equal(failed.view, "errors");
+  assert.ok(Math.abs(failed.spent - 0.01) < 1e-9);         // a real charge the provider reported
+  const priced = rows.find((r) => r.ref.logIds.includes("x4"));
+  assert.equal(priced.costEstimated, true);                  // delivered, priced from the table: spend, marked ~
+  assert.ok(Math.abs(priced.spent - 0.05) < 1e-9);
+  assert.ok(!rows.some((r) => r.ref.logIds.includes("x5")));
+  // the summary uses the log's own rule: 0.01 + 0.05, never the block, the cancel estimate or the submit
+  assert.ok(Math.abs(historySummary(rows, { entries: log, now: NOW }).cost - 0.06) < 1e-9);
+  assert.equal(log.reduce((s, e) => s + spentOf(e), 0).toFixed(4), "0.0600");
+});
+
+test("spentOf: the one spend rule of the call log and Pracownia", () => {
+  assert.equal(spentOf({ kind: "fast", status: "ok", cost: 0.04, costKind: "actual" }), 0.04);
+  assert.equal(spentOf({ kind: "fast", status: "ok", cost: 0.04, costKind: "estimated" }), 0.04);
+  assert.equal(spentOf({ kind: "fast", status: "error", cost: 0.04, costKind: "estimated" }), 0);
+  assert.equal(spentOf({ kind: "fast", status: "error", cost: 0.02, costKind: "actual" }), 0.02);
+  assert.equal(spentOf({ kind: "fast", status: "cancelled", cost: 0.04, costKind: "estimated" }), 0);
+  assert.equal(spentOf({ kind: "limit-blocked", status: "blocked", cost: 0.4, costKind: "estimated" }), 0);
+  assert.equal(spentOf({ kind: "build", status: "blocked", cost: 0.4, costKind: "estimated" }), 0);
+  assert.equal(spentOf({ kind: "batch-submit", status: "ok", cost: 0.3, costKind: "estimated" }), 0);
+  assert.equal(spentOf({ kind: "batch-result", status: "ok", cost: 0.015, costKind: "actual" }), 0.015);
+  assert.equal(spentOf({ kind: "batch-result", status: "pending", cost: 0.015, costKind: "actual" }), 0);
+  assert.equal(spentOf(null), 0);
+});
+
+test("R-11: Historia and its sum cover the same days (local midnight 6 days ago); older settled records are out", () => {
+  const from = historyFrom(NOW);
+  const d = new Date(from);
+  assert.equal(d.getHours(), 0);
+  assert.ok(NOW - from >= 6 * 24 * HOUR && NOW - from < 7 * 24 * HOUR);
+  assert.match(historyFromDate(NOW), /^\d{4}-\d{2}-\d{2}$/);
+  const old = { id: "o1", status: "done", createdAt: from - 2 * HOUR, completedAt: from - HOUR, cost: 0.4, items: [docItem("i1", "Actor.a1")] };
+  const fresh = { ...old, id: "o2", completedAt: from + HOUR };
+  const rows = batchRows([old, fresh], h, NOW);
+  assert.deepEqual(rows.map((r) => r.ref.batchId), ["o2"]);
+  // an old record that still needs the GM (pick) stays listed whatever its age
+  const pick = { ...old, id: "o3", status: "awaiting-pick", candidates: [{ path: "a" }, { path: "b" }] };
+  assert.equal(batchRows([pick], h, NOW).length, 1);
+  const entries = [{ kind: "fast", status: "ok", ts: iso(from - MIN), cost: 1 }, { kind: "fast", status: "ok", ts: iso(from + MIN), cost: 0.5 }];
+  assert.equal(historySummary([], { entries, now: NOW }).cost, 0.5);
+});
+
+test("R-12: a Now run with a cancel is cancellable from its row; cancelling calls it once", () => {
+  let calls = 0;
+  const end = startNowJob({ uuid: "Actor.a1", typeKey: "t", estimate: 0.1, cancel: () => calls++ });
+  const [job] = listNowJobs();
+  const [row] = nowRows([job]);
+  assert.equal(row.act, "cancel");
+  assert.equal(row.ref.uuid, "Actor.a1");
+  assert.equal(cancelNowJob(job.id), true);
+  assert.equal(cancelNowJob(job.id), false);
+  assert.equal(calls, 1);
+  assert.equal(nowRows(listNowJobs())[0].act, "open");   // while it winds down: back to its window
+  end();
+  assert.equal(cancelNowJob(job.id), false);
+  const endB = startNowJob({ uuid: "Actor.a1" });
+  assert.equal(nowRows(listNowJobs())[0].act, "open");   // no cancel handed over: no Anuluj
+  endB();
 });
 
 console.log(`\n${n} tests passed`);

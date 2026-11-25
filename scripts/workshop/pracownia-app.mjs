@@ -5,8 +5,9 @@
 import { MODULE_ID } from "../constants.mjs";
 import { listBatches, getBatch, checkBatches, pollState, retryBatchSave, retryableItems } from "../batch/index.mjs";
 import { itemHelpers, openerFor, reasonFor } from "../batch-ui.mjs";
-import { markBatchesSeen } from "../batch-notify.mjs";
-import { canUndoBatch, undoBatch, reportUndo, openHistoryFor, hasHistory } from "../history.mjs";
+import { markBatchesSeen, attention } from "../batch-notify.mjs";
+import { canUndoBatch, undoBatch, openHistoryFor, hasHistory } from "../history.mjs";
+import { outcomeOf } from "../batch/outcome.mjs";
 import { openPickForBatch } from "../pick-app.mjs";
 import { readLog } from "../call-log.mjs";
 import { detectImageTypes } from "../image-types.mjs";
@@ -15,8 +16,8 @@ import { safeMessage } from "../redact.mjs";
 import { statusPillHTML } from "../ui-kit/index.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
-import { batchRows, nowRows, logRows, sourceRows, groupRows, viewCounts, defaultView, historySummary, VIEWS, HISTORY_DAYS } from "./jobs-model.mjs";
-import { listNowJobs, jobSources, jobSource, ownedCallers } from "./registry.mjs";
+import { batchRows, nowRows, logRows, sourceRows, groupRows, viewCounts, defaultView, historySummary, historyFrom, historyFromDate, VIEWS, HISTORY_DAYS } from "./jobs-model.mjs";
+import { listNowJobs, jobSources, jobSource, ownedCallers, cancelNowJob } from "./registry.mjs";
 import { shortDuration } from "../batch/outcome.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -32,14 +33,14 @@ const plural = (key, n, en) => {
   for (const f of [form, "other"]) if (game.i18n.has(`${key}.${f}`)) return game.i18n.format(`${key}.${f}`, { n });
   return (n === 1 ? en.one : en.other).replace("{n}", n);
 };
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (t) => new Date(t).toLocaleTimeString(game.i18n?.lang || [], { hour: "2-digit", minute: "2-digit" });
 const when = (t) => {
   const d = new Date(t);
   const today = new Date();
   if (d.toDateString() === today.toDateString()) return clock(t);
   const y = new Date(today); y.setDate(today.getDate() - 1);
   if (d.toDateString() === y.toDateString()) return tx(`${P}.Yesterday`, "yesterday {time}", { time: clock(t) });
-  return d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleString(game.i18n?.lang || [], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 const secs = (ms) => {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -47,15 +48,33 @@ const secs = (ms) => {
 };
 
 /** Row state -> kit pill state + our own word. */
-const PILL = { pick: "pick", running: "running", processing: "running", expiring: "warn", retry: "warn", error: "error", partial: "warn", refused: "error", cancelled: "none", done: "ok" };
+const PILL = { pick: "pick", running: "running", processing: "running", expiring: "warn", retry: "warn", error: "error", partial: "warn", refused: "error", cancelled: "none", blocked: "none", done: "ok" };
 const KIND_ICON = { actor: "fa-solid fa-user", item: "fa-solid fa-suitcase", tile: "fa-solid fa-vector-square", scene: "fa-solid fa-map", token: "fa-solid fa-circle-user",
   macro: "fa-solid fa-code", journal: "fa-solid fa-book-open", table: "fa-solid fa-table-list", other: "fa-solid fa-image", "": "fa-solid fa-puzzle-piece" };
 const ACT_ICON = { pick: "fa-solid fa-hand-pointer", check: "fa-solid fa-arrows-rotate", retrySave: "fa-solid fa-floppy-disk", retry: "fa-solid fa-rotate-right",
-  undo: "fa-solid fa-rotate-left", history: "fa-solid fa-clock-rotate-left", open: "fa-solid fa-up-right-from-square", source: "fa-solid fa-up-right-from-square", log: "fa-solid fa-clipboard-list" };
-const ACT_EN = { pick: "Pick", check: "Check now", retrySave: "Save again", retry: "Try again", undo: "Undo", history: "History", open: "Open", source: "Open", log: "Show in the log" };
-const STATE_EN = { pick: "To pick", running: "In progress", processing: "Processing", expiring: "Expiring", retry: "Not saved", error: "Failed", partial: "Partly failed", refused: "Refused", cancelled: "Cancelled", done: "Done" };
+  undo: "fa-solid fa-rotate-left", history: "fa-solid fa-clock-rotate-left", open: "fa-solid fa-up-right-from-square", source: "fa-solid fa-up-right-from-square", log: "fa-solid fa-clipboard-list",
+  cancel: "fa-solid fa-xmark", limits: "fa-solid fa-sliders" };
+const ACT_EN = { pick: "Pick", check: "Check now", retrySave: "Save again", retry: "Try again", undo: "Undo", history: "History", open: "Open", source: "Open", log: "Show in the log",
+  cancel: "Cancel", limits: "Limits" };
+const STATE_EN = { pick: "To pick", running: "In progress", processing: "Processing", expiring: "Expiring", retry: "Not saved", error: "Failed", partial: "Partly failed", refused: "Refused", cancelled: "Cancelled", blocked: "Stopped by a limit", done: "Done" };
+/** R-01/R-12: the accent (primary) button is only for what the GM has to do: pick, save again, or make a failure again. */
+const PRIMARY = new Set(["pick", "retry", "retrySave"]);
 
 const docOf = (uuid) => { try { return uuid ? foundry.utils.fromUuidSync(uuid) : null; } catch { return null; } };
+/** The open generate dialog running a Teraz run for this document (R-12: "Otwórz" brings it back). */
+const runWindowOf = (uuid) => {
+  if (!uuid) return null;
+  for (const app of foundry.applications.instances.values()) {
+    if (app?.rendered && app.doc?.uuid === uuid && app.busy === "fast" && app.options?.classes?.includes?.("aiimg-generate")) return app;
+  }
+  return null;
+};
+/** Identity of a control across re-renders (R-06): its row, its action and what it acts on. */
+const focusKeyOf = (el) => {
+  if (!el) return null;
+  return JSON.stringify([el.closest?.("[data-row]")?.dataset.row ?? "", el.closest?.("[data-group]")?.dataset.group ?? "", el.tagName,
+    el.dataset?.action ?? "", el.dataset?.act ?? "", el.dataset?.view ?? "", el.getAttribute?.("name") ?? ""]);
+};
 /** Thumbnail of a target: its image (actor, item, token), a scene's thumbnail. */
 const imgOf = (uuid) => {
   const d = docOf(uuid);
@@ -76,7 +95,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       openDoc: async (event, target) => { const d = await fromUuid(target.dataset.uuid).catch(() => null); d?.sheet?.render(true); },
       checkAll: PracowniaApp.#onCheckAll,
       openBatches: () => import("../batch-app.mjs").then((m) => m.BatchesApp.open()),
-      openLog: () => import("../log-app.mjs").then((m) => m.LogApp.open()),
+      // the log opens on Pracownia's history days, so its "spent" is the same money (R-02/R-11)
+      openLog: () => import("../log-app.mjs").then((m) => m.LogApp.open({ from: historyFromDate() })),
       openLimits: () => import("../hub-app.mjs").then((m) => (m.HubApp.openLimits ? m.HubApp.openLimits("monthly") : m.HubApp.open({ tab: "budget" })))
     }
   };
@@ -85,11 +105,22 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     body: { template: `modules/${MODULE_ID}/templates/pracownia.hbs`, scrollable: [".aiimg-prac-list"] }
   };
 
-  /** The search field survives re-renders (a record change while typing must not steal the caret). */
+  /**
+   * A re-render (a record change, a poll, the minute tick) must not take anything from the GM (R-06): the search caret,
+   * the "Szczegóły" boxes that are open, and keyboard focus all survive it.
+   */
   #qFocus = null;
+  #openDetails = new Set();
+  #focusKey = null;
   _preRender(context, options) {
-    const q = this.element?.querySelector?.('input[name="q"]');
+    const el = this.element;
+    const q = el?.querySelector?.('input[name="q"]');
     this.#qFocus = q && document.activeElement === q ? { start: q.selectionStart, end: q.selectionEnd } : null;
+    if (el) {
+      this.#openDetails = new Set([...el.querySelectorAll("details[open]")].map((d) => d.closest("[data-row]")?.dataset.row).filter(Boolean));
+      const a = document.activeElement;
+      this.#focusKey = a && a !== q && el.contains(a) ? { key: focusKeyOf(a), row: a.closest("[data-row]")?.dataset.row ?? "" } : null;
+    }
     return super._preRender?.(context, options);
   }
 
@@ -102,6 +133,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (view && VIEWS.includes(view)) this.#instance.view = view;
     else if (!this.#instance.rendered) this.#instance.view = null;   // pick the view that needs the GM
     this.#instance.focusId = focus;
+    this.#instance.lookPending = true;   // R-04: opening the window is a real look (marked after it is drawn)
+    if (this.#instance.minimized) this.#instance.maximize?.();
     this.#instance.render({ force: true });
     return this.#instance;
   }
@@ -111,17 +144,52 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
   view = null;
   focusId = null;
   query = "";
+  lookPending = false;
   #rows = [];
   #checking = false;
   #timer = null;
   #tick = null;
   #hooks = [];
 
+  /**
+   * R-10: the title carries the SAME number as the toolbar badge (batch outcomes that wait for the GM or that they have
+   * not seen yet), so the two never disagree; the view chips count every row of their view.
+   */
   get title() {
-    const n = this.#rows.filter((r) => r.view === "pick" || r.view === "errors").length;
+    let n = 0;
+    try { n = attention().length; } catch { n = 0; }
     const base = game.i18n.localize("AIIMG.Pracownia.Title");
     return n ? `${base} (${n})` : base;
   }
+
+  #paintTitle() {
+    const t = this.element?.querySelector(".window-title");
+    if (t) t.textContent = this.title;
+  }
+
+  /**
+   * R-04: what the GM has really seen. Called on a real look only (opening the window, using it: a click, a key, focus
+   * moving into it), never by an automatic re-render, and never while it is minimized or the tab is hidden. Failures
+   * count as seen only when their row is on screen (the current view); finished and cancelled work needs nothing
+   * from the GM, so any real look covers it.
+   */
+  #markLooked() {
+    if (!this.rendered || this.minimized || document.hidden) return;
+    const ids = new Set([...this.element.querySelectorAll("[data-row][data-batch]")].map((el) => el.dataset.batch));
+    try {
+      for (const rec of listBatches()) {
+        const s = outcomeOf(rec).state;
+        if (s === "done" || s === "cancelled") ids.add(rec.id);
+      }
+    } catch { /* records unreadable: only what is on screen */ }
+    markBatchesSeen({ ids });
+    this.#paintTitle();
+  }
+  #lookTimer = null;
+  #looked = () => {
+    clearTimeout(this.#lookTimer);
+    this.#lookTimer = setTimeout(() => this.#markLooked(), 150);
+  };
 
   #later = () => {
     if (this.state < ApplicationV2.RENDER_STATES.RENDERING) return;
@@ -147,22 +215,36 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       clearTimeout(this.#timer);
       this.#timer = setTimeout(() => this.render(), 200);
     });
+    // R-04: using the window is looking at it
+    for (const ev of ["pointerdown", "keydown", "focusin", "wheel"]) this.element.addEventListener(ev, this.#looked, { passive: true });
   }
 
   _onRender(context, options) {
     super._onRender?.(context, options);
-    markBatchesSeen();
     const q = this.element.querySelector('input[name="q"]');
     if (q && this.#qFocus) { q.focus(); try { q.setSelectionRange(this.#qFocus.start, this.#qFocus.end); } catch { /* type */ } }
+    // R-06: open "Szczegóły" stay open, the focused control keeps focus (or its row's first control, if it changed)
+    for (const id of this.#openDetails) {
+      const d = this.element.querySelector(`[data-row="${CSS.escape(id)}"] details`);
+      if (d) d.open = true;
+    }
+    if (this.#focusKey) {
+      const key = this.#focusKey;
+      this.#focusKey = null;
+      const all = [...this.element.querySelectorAll("button, a[href], input, select, summary, [tabindex]")];
+      const hit = all.find((x) => focusKeyOf(x) === key.key)
+        ?? (key.row ? this.element.querySelector(`[data-row="${CSS.escape(key.row)}"] button`) : null);
+      hit?.focus({ preventScroll: true });
+    }
+    if (this.lookPending) { this.lookPending = false; this.#markLooked(); }
     if (this.focusId) {
       const row = this.element.querySelector(`[data-batch="${CSS.escape(this.focusId)}"]`);
       row?.scrollIntoView?.({ block: "nearest" });
       row?.classList.add("aiimg-focus");
       this.focusId = null;
     }
-    // the window title carries the count of things waiting for the GM
-    const t = this.element.querySelector(".window-title");
-    if (t) t.textContent = this.title;
+    // the window title carries the badge's count of things waiting for the GM
+    this.#paintTitle();
   }
 
   _onClose(options) {
@@ -171,6 +253,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#hooks = [];
     clearInterval(this.#tick);
     clearTimeout(this.#timer);
+    clearTimeout(this.#lookTimer);
   }
 
   /** Every row from every source (also used by api.jobs.list). */
@@ -187,14 +270,18 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     let seen = {};
     try { seen = JSON.parse(localStorage.getItem(`${MODULE_ID}.batchSeen.${game.world?.id ?? ""}.${game.user?.id ?? ""}`) ?? "{}") ?? {}; } catch { seen = {}; }
     const records = listBatches();
+    const from = historyFrom(now);
     const rows = [
-      ...batchRows(records, { ...h, imgOf, canUndo: (rec) => { try { return canUndoBatch(rec); } catch { return false; } },
-        seen, retryableIds: (rec) => retryableItems(rec).map((i) => i.id ?? i) }, now),
+      // R-01: undo is asked per target (the row's own items), never for the whole record
+      ...batchRows(records, { ...h, imgOf, canUndo: (rec, itemIds) => { try { return canUndoBatch(rec, { itemIds }); } catch { return false; } },
+        seen, historyFrom: from, retryableIds: (rec) => retryableItems(rec).map((i) => i.id ?? i) }, now),
       ...nowRows(listNowJobs().map((j) => ({ ...j, typeLabel: typeLabel(j.typeKey), img: j.img || imgOf(j.uuid) })), { ownedCallers: owned })
     ];
     let log = [];
-    try { log = await readLog({ from: new Date(now - HISTORY_DAYS * 86_400_000) }); } catch { log = []; }
-    rows.push(...logRows(log, { now, listedBatchIds: new Set(records.map((r) => r.id)), typeLabel, imgOf, nameOf: h.nameOf, ownedCallers: owned }));
+    try { log = await readLog({ from: new Date(from) }); } catch { log = null; }
+    rows.push(...logRows(log ?? [], { now, from, listedBatchIds: new Set(records.map((r) => r.id)), typeLabel, imgOf, nameOf: h.nameOf, ownedCallers: owned }));
+    // the history summary's money comes from the same log entries (the call log's own spend rule)
+    Object.defineProperty(rows, "logEntries", { value: log, enumerable: false });
     for (const src of jobSources()) {
       let raw = [];
       try { raw = src.list() ?? []; } catch (e) { console.warn(`${MODULE_ID} | job source ${src.id}`, e); }
@@ -229,7 +316,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       rows: g.rows.map((r) => this.#rowContext(r, { now, dec, callerTitle }))
     }));
     const wallet = (() => { try { return moneyMeterHTML(liveWallet(0), { compact: true, limitAction: "openLimits" }); } catch (e) { console.warn(`${MODULE_ID} | wallet`, e); return ""; } })();
-    const hist = historySummary(rows);
+    const hist = historySummary(rows, { entries: rows.logEntries ?? undefined, from: historyFrom(now), now });
     const last = pollState.lastCheckAt, next = pollState.nextCheckAt;
     const anyBatch = rows.some((r) => r.source === "batch" && r.view === "running");
     return {
@@ -244,7 +331,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       checking: this.#checking,
       anyBatch,
       pollLine: anyBatch && last ? tx(`${P}.Checked`, "checked {last}{next}", { last: clock(last), next: next > now ? tx(`${P}.NextCheck`, " · next ~{time}", { time: clock(next) }) : "" }) : "",
-      history: tx(`${P}.HistorySummary`, "{runs} in {days} days · {cost}", { runs: plural(`${P}.Runs`, hist.runs, { one: "{n} run", other: "{n} runs" }), days: HISTORY_DAYS, cost: fmtMoney(hist.cost, moneyDecimals([hist.cost])) })
+      history: tx(`${P}.HistorySummary`, "{runs} in {days} days · {cost}", { runs: plural(`${P}.Runs`, hist.runs, { one: "{n} run", other: "{n} runs" }), days: HISTORY_DAYS, cost: fmtMoney(hist.cost, moneyDecimals([hist.cost])) }),
+      historyTip: tx(`${P}.HistoryTip`, "Spent on images from {from}: the call log's total for the same days, without builder (text) calls. Estimates, limit blocks and cancelled work are not spend.", { from: new Date(historyFrom(now)).toLocaleDateString(game.i18n?.lang || [], { day: "numeric", month: "long" }) })
     };
   }
 
@@ -268,7 +356,22 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const caller = callerTitle(r.caller);
     const reason = r.detail ? (r.source === "batch" || r.source === "log" ? reasonFor(r.detail) : { text: r.detail, raw: "" }) : { text: "", raw: "" };
     const label = tx(`${P}.State.${r.state}`, STATE_EN[r.state] ?? r.state);
-    const act = this.#actionOf(r);
+    const acts = this.#actionsOf(r);
+    // R-02/R-03: the cost cell says what was spent; running work shows its estimate; nothing charged says so
+    let cost = "", costTip = "", costNone = false;
+    if (r.charge === "spent" && r.spent) {
+      cost = `${r.costEstimated ? "~" : ""}${fmtMoney(r.spent, dec)}`;
+      costTip = r.costEstimated ? tx(`${P}.CostPriced`, "Spent; the provider gave no exact figure, so this is its price") : tx(`${P}.CostReal`, "Real cost");
+    } else if (r.charge === "estimate" && r.cost) {
+      cost = `~${fmtMoney(r.cost, dec)}`;
+      costTip = tx(`${P}.CostEst`, "Estimate (booked when the result arrives)");
+    } else if (r.charge === "none") {
+      cost = tx(`${P}.NoCharge`, "no charge");
+      costNone = true;
+      costTip = r.ref.held > 0
+        ? tx(`${P}.NoChargeHeld`, "Not counted as spend. The provider may still bill a request it had already started, so the limits keep ~{v} for it.", { v: fmtMoney(r.ref.held, moneyDecimals([r.ref.held])) })
+        : tx(`${P}.NoChargeTip`, "Nothing was charged for this.");
+    }
     return {
       id: r.id,
       batch: r.ref.batchId ?? "",
@@ -277,34 +380,45 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       meta: [mode, caller, ...parts].filter(Boolean).join(" · "),
       since: since || 0,
       sinceText: since ? secs(now - since) : "",
-      cost: r.cost ? `${r.costEstimated ? "~" : ""}${fmtMoney(r.cost, dec)}` : "",
-      costTip: r.costEstimated ? tx(`${P}.CostEst`, "Estimate (booked when the result arrives)") : tx(`${P}.CostReal`, "Real cost"),
+      cost,
+      costTip,
+      costNone,
       reason: reason.text,
       reasonRaw: reason.raw && reason.raw !== reason.text ? reason.raw : "",
       tone: r.view,
-      act,
+      acts,
       more: r.source === "batch"
     };
   }
 
-  #actionOf(r) {
-    let a = r.act;
-    if (!a) return null;
-    // "Historia" only where there is a history; otherwise open the document
-    if (a === "history") {
-      const d = docOf(r.group.uuid);
-      if (!d) return null;
-      if (!hasHistory(d)) a = "open";
-    }
-    if ((a === "open" || a === "retry") && r.source !== "batch" && !docOf(r.group.uuid)) return null;
-    const label = a === "source" ? r.ref.actionLabel || tx(`${P}.Act.open`, "Open") : tx(`${P}.Act.${a}`, ACT_EN[a] ?? a);
-    return { code: a, label, icon: ACT_ICON[a] ?? "", primary: ["pick", "retry", "retrySave", "undo"].includes(a), busy: a === "check" && this.#checking };
+  /** The row's buttons: its one action, plus "Otwórz" next to "Anuluj" on a running Teraz row (back to its window). */
+  #actionsOf(r) {
+    const out = [];
+    const one = (a) => {
+      if (!a) return null;
+      // "Historia" only where there is a history; otherwise open the document
+      if (a === "history") {
+        const d = docOf(r.group.uuid);
+        if (!d) return null;
+        if (!hasHistory(d)) a = "open";
+      }
+      if ((a === "open" || a === "retry") && r.source !== "batch" && r.source !== "now" && !docOf(r.group.uuid)) return null;
+      if (a === "open" && r.source === "now" && !docOf(r.group.uuid) && !runWindowOf(r.ref.uuid)) return null;
+      const label = a === "source" ? r.ref.actionLabel || tx(`${P}.Act.open`, "Open") : tx(`${P}.Act.${a}`, ACT_EN[a] ?? a);
+      // the accent is for what the GM has to do, in the views that ask for it (never "Cofnij" on a finished row)
+      return { code: a, label, icon: ACT_ICON[a] ?? "", primary: PRIMARY.has(a) && r.view !== "history", busy: a === "check" && this.#checking };
+    };
+    const first = one(r.act);
+    if (first) out.push(first);
+    if (r.act === "cancel" && r.ref.uuid) { const o = one("open"); if (o) out.push(o); }
+    return out;
   }
 
   // ---------------------------------------------------------------------------------------------- actions
 
   static #onView(event, target) {
     this.view = target.dataset.view;
+    this.lookPending = true;   // R-04: choosing a view is a look at what it shows (marked once it is drawn)
     this.render();
   }
 
@@ -350,13 +464,27 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
         return this.render();
       }
       case "undo": {
+        // R-01/R-05: only this row's target (its items of the batch); undoBatch reports once
         if (!rec) return null;
-        reportUndo(await undoBatch(rec));
+        await undoBatch(rec, { itemIds: row.ref.itemIds });
         return this.render();
       }
+      case "cancel": {
+        // R-12: stop a Teraz run in flight (its window shows the same cancellation as its own button)
+        if (!cancelNowJob(row.ref.nowId)) ui.notifications.warn(tx(`${P}.CancelGone`, "This run has already finished."));
+        return this.render();
+      }
+      case "limits": {
+        const m = await import("../hub-app.mjs");
+        return m.HubApp.openLimits ? m.HubApp.openLimits("monthly") : m.HubApp.open({ tab: "budget" });
+      }
       case "history": return doc ? openHistoryFor(doc.uuid) : null;
-      case "open": return doc?.sheet?.render(true);
-      case "log": { const { LogApp } = await import("../log-app.mjs"); return LogApp.open(); }
+      case "open": {
+        const w = row.source === "now" ? runWindowOf(row.ref.uuid) : null;
+        if (w) { if (w.minimized) await w.maximize?.(); return w.bringToFront?.(); }
+        return doc?.sheet?.render(true);
+      }
+      case "log": { const { LogApp } = await import("../log-app.mjs"); return LogApp.open({ from: historyFromDate() }); }
       case "source": {
         const src = jobSource(row.ref.sourceId);
         return src?.act?.(row.ref.rowId);

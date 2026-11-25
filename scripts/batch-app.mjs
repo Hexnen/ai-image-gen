@@ -14,10 +14,10 @@ const tx = (key, fallback, data = {}) => {
   if (game.i18n.has(key)) return game.i18n.format(key, data);
   return fallback.replace(/\{(\w+)\}/g, (_, k) => String(data[k] ?? ""));
 };
-const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const clock = (t) => new Date(t).toLocaleTimeString(game.i18n?.lang || [], { hour: "2-digit", minute: "2-digit" });
 const when = (t) => {
   const d = new Date(t);
-  return d.toDateString() === new Date().toDateString() ? clock(t) : d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? clock(t) : d.toLocaleString(game.i18n?.lang || [], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 
 /** Batches: what each one is for (actor/document, kind), where it stands and when, and what can be done about it. */
@@ -70,7 +70,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     super._onRender?.(context, options);
-    markBatchesSeen();
+    if (!this.minimized && !document.hidden) markBatchesSeen();   // R-04: a minimized window is not a look
     if (this.focusId) {
       const row = this.element.querySelector(`[data-batch="${CSS.escape(this.focusId)}"]`);
       row?.scrollIntoView?.({ block: "nearest" });

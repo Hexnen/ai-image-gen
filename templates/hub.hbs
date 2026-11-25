@@ -56,8 +56,9 @@
         {{#with budget.main}}{{> setting}}{{/with}}
         <p class="hint">{{localize "AIIMG.Hub.Budget.MainHint"}}</p>
         <p class="aiimg-hub-links">
-          <button type="button" data-action="openLog"><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i> {{localize "AIIMG.Hub.Budget.OpenLog"}}</button>
-          <button type="button" data-action="openBatches"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {{localize "AIIMG.Hub.Budget.OpenBatches"}}</button>
+          {{!-- UX phase 3 fix: both lead to Pracownia (the batch list and the call log open from its footer) --}}
+          <button type="button" data-action="openPracownia" data-tooltip="AIIMG.Hub.Budget.PracowniaTip"><i class="fa-solid fa-swatchbook" aria-hidden="true"></i> {{localize "AIIMG.Hub.Budget.OpenPracownia"}}</button>
+          <button type="button" data-action="openPracownia" data-view="history" data-tooltip="AIIMG.Hub.Budget.PracowniaTip"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.Hub.Budget.OpenSpend"}}</button>
         </p>
       </div>
       <details class="aiimg-hub-extra" {{#if extraOpen}}open{{/if}}>

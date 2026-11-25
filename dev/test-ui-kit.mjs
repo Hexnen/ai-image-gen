@@ -159,4 +159,14 @@ await test("buildUiApi: versioned, frozen, extras added", () => {
   assert.equal(esc(`<"'&>`), "&lt;&quot;&#39;&amp;&gt;");
 });
 
+await test("moneyMeterHTML line: one row, legend folded into the bar tooltip, no source line (R-14)", () => {
+  const { moneyMeterHTML } = kit;
+  const html = moneyMeterHTML({ usage: { month: 30 }, limits: { monthly: 60 }, committed: 6, order: { cost: 3, source: "table" } }, { line: true });
+  assert.match(html, /class="aiimg-kit-meter is-compact is-line"/);
+  assert.ok(!html.includes("aiimg-kit-meter-legend"), "no legend list");
+  assert.ok(!html.includes("aiimg-kit-meter-src"), "no source line");
+  assert.match(html, /aiimg-kit-meter-bar"[^>]*data-tooltip="[^"]*spent \$30\.00[^"]*"/);
+  assert.match(html, /left after this order/);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

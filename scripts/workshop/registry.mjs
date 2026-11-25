@@ -7,6 +7,7 @@
 
 const now = new Map();      // id -> job
 const sources = new Map();  // id -> {id, title, list, act, ownsNow, attention}
+const cancels = new Map();  // Now job id -> cancel()
 let seq = 0;
 const ID_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 
@@ -16,21 +17,36 @@ function emit() {
 
 /**
  * A Now run started. @returns {() => void} end (idempotent)
- * @param {{uuid?, name?, img?, typeKey?, caller?, count?, estimate?}} info
+ * @param {{uuid?, name?, img?, typeKey?, caller?, count?, estimate?, cancel?:() => void}} info
+ *   cancel: stops the run (R-12: Pracownia's "Anuluj" on a running Teraz row); kept in memory, never listed
  */
 export function startNowJob(info = {}) {
   const id = `n${++seq}`;
+  const cancel = typeof info.cancel === "function" ? info.cancel : null;
   now.set(id, {
     id, uuid: String(info.uuid ?? ""), name: String(info.name ?? ""), img: String(info.img ?? ""),
     typeKey: String(info.typeKey ?? ""), caller: String(info.caller ?? ""), count: Number(info.count) || 1,
-    estimate: Number(info.estimate) || 0, startedAt: Date.now()
+    estimate: Number(info.estimate) || 0, startedAt: Date.now(), cancellable: !!cancel, cancelling: false
   });
+  if (cancel) cancels.set(id, cancel);
   emit();
   let done = false;
-  return () => { if (done) return; done = true; now.delete(id); emit(); };
+  return () => { if (done) return; done = true; now.delete(id); cancels.delete(id); emit(); };
 }
 
-export const listNowJobs = () => [...now.values()];
+export const listNowJobs = () => [...now.values()].map((j) => ({ ...j }));
+
+/** Stop a Now run (R-12). @returns {boolean} whether there was a run to stop */
+export function cancelNowJob(id) {
+  const fn = cancels.get(id);
+  const job = now.get(id);
+  if (!fn || !job || job.cancelling) return false;
+  job.cancelling = true;
+  job.cancellable = false;
+  try { fn(); } catch (e) { console.warn("moinens-ai-gen | cancel", e); }
+  emit();
+  return true;
+}
 
 /**
  * Register a job source (another module's own work).

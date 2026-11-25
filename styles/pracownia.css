@@ -5,6 +5,8 @@
   --prac-line: var(--color-border, rgba(128, 128, 128, .45));
   --prac-soft: color-mix(in srgb, currentColor 6%, transparent);
   --prac-accent: var(--aiimg-accent, var(--color-warm-2, #ff6400));
+  /* R-08: the kit's error red is defined on kit elements only; Pracownia's own failure text needs it too (>= 4.5:1) */
+  --prac-error: #ff8f87;
   display: flex; flex-direction: column; height: 100%; min-height: 0;
 }
 
@@ -37,9 +39,12 @@
 .aiimg-prac-thumb i { font-size: 18px; opacity: .6; }
 .aiimg-prac-gname { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .aiimg-prac-gname b { font-size: var(--font-size-14, 14px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.aiimg-prac-gopen { cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.aiimg-prac-gopen:hover b { text-decoration: underline; text-underline-offset: 2px; }
-.aiimg-prac-gname small { font-size: var(--font-size-12, 12px); opacity: .75; }
+/* R-07: the name is a real button (keyboard reachable), drawn as a link */
+.aiimg-prac .aiimg-prac-gopen { all: unset; align-self: flex-start; cursor: pointer; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 3px; }
+.aiimg-prac .aiimg-prac-gopen:hover b { text-decoration: underline; text-underline-offset: 2px; }
+.aiimg-prac .aiimg-prac-gopen:focus-visible { outline: 2px solid var(--prac-accent); outline-offset: 2px; }
+.aiimg-prac .aiimg-prac-gopen:focus-visible b { text-decoration: underline; }
+.aiimg-prac-gname small { font-size: var(--font-size-12, 12px); opacity: .82; }
 .aiimg-prac-gcost { flex: 0 0 auto; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .aiimg-prac-rows { list-style: none; margin: 0; padding: 0; }
@@ -48,16 +53,18 @@
 .aiimg-prac-pill { min-width: 0; }
 .aiimg-prac-what { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .aiimg-prac-title { font-weight: 600; overflow-wrap: anywhere; }
-.aiimg-prac-meta { font-size: var(--font-size-12, 12px); opacity: .78; }
+.aiimg-prac-meta { font-size: var(--font-size-12, 12px); opacity: .82; }
 .aiimg-prac-elapsed { font-variant-numeric: tabular-nums; }
-.aiimg-prac-reason { font-size: var(--font-size-12, 12px); color: var(--aiimg-kit-error, var(--color-level-error, #e05050)); }
-.theme-light .aiimg-prac-reason { color: #a3201b; }
+.aiimg-prac-reason { font-size: var(--font-size-12, 12px); color: var(--prac-error); }
+.theme-light .aiimg-prac, .aiimg-prac.theme-light { --prac-error: #a3201b; }
 /* outside Błędy the note is a plain status word ("wycina…"), not a failure */
 .aiimg-prac-row:not([data-tone="errors"]) .aiimg-prac-reason { color: inherit; opacity: .8; }
 .aiimg-prac-reason details { display: inline; color: var(--color-text-primary, inherit); }
 .aiimg-prac-reason summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .aiimg-prac-reason code { display: block; white-space: pre-wrap; word-break: break-word; max-height: 6em; overflow: auto; }
 .aiimg-prac-cost { font-variant-numeric: tabular-nums; font-size: var(--font-size-13, 13px); white-space: nowrap; text-align: right; }
+/* R-02: "no charge" is a fact, not a price: quieter, no figure */
+.aiimg-prac-cost.is-none { font-size: var(--font-size-12, 12px); font-style: italic; opacity: .82; }
 .aiimg-prac-acts { display: flex; gap: 4px; justify-content: flex-end; }
 .aiimg-prac .aiimg-prac-act { width: auto; height: 28px; padding: 0 10px; white-space: nowrap; }
 .aiimg-prac .aiimg-prac-act.is-primary { background: var(--prac-accent); border-color: var(--prac-accent); color: #fff; font-weight: 700; }
@@ -67,7 +74,7 @@
 
 /* ---- foot ---- */
 .aiimg-prac-foot { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--prac-line); font-size: var(--font-size-12, 12px); }
-.aiimg-prac-hist { opacity: .8; }
+.aiimg-prac-hist { opacity: .85; }
 .aiimg-prac-links { margin-left: auto; display: flex; gap: 6px; }
 .aiimg-prac .aiimg-prac-link { width: auto; height: 26px; padding: 0 8px; background: transparent; border-color: transparent; font-size: var(--font-size-12, 12px); text-decoration: underline; text-underline-offset: 2px; }
 .aiimg-prac .aiimg-prac-link:hover { border-color: var(--prac-line); }

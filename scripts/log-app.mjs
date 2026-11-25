@@ -6,7 +6,7 @@ import { getUsage, pendingBatchCost } from "./limits.mjs";
 import { getLimit } from "./settings.mjs";
 import { getBatch } from "./batch/record.mjs";
 import { isStalePending } from "./batch/settle.mjs";
-import { budgetChips, pluralForm } from "./log-logic.mjs";
+import { budgetChips, pluralForm, spentOf } from "./log-logic.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -46,8 +46,10 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static #instance;
 
-  static open() {
+  /** @param {{from?:string, to?:string}} [o]  UX phase 3 fix: open on a date range (YYYY-MM-DD), e.g. Pracownia's history window */
+  static open({ from, to } = {}) {
     this.#instance ??= new this();
+    if (from !== undefined || to !== undefined) Object.assign(this.#instance.#f, { from: from ?? "", to: to ?? "" });
     this.#instance.render({ force: true });
     return this.#instance;
   }
@@ -127,7 +129,6 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       context.kinds = opts(KINDS, f.kind, (v) => loc(`AIIMG.Log.Kind.${v}`));
     } else if (partId === "table") {
       const rows = this.#filtered();
-      const spentRows = rows.filter((e) => e.costKind === "actual" && e.status !== "blocked");
       const fast = rows.filter((e) => e.kind === "fast" && e.status === "ok" && e.durationMs != null);
       // N5: a submit row counts as queued only while its batch is really in flight (old rows of finished/removed
       // batches that still say "pending" are shown as "untracked" and left out)
@@ -135,7 +136,8 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       context.summary = {
         count: rows.length,
         countWord: game.i18n.localize(`AIIMG.Log.CallsN.${pluralForm(rows.length, game.i18n.lang, (f) => game.i18n.has(`AIIMG.Log.CallsN.${f}`))}`),
-        spent: money(spentRows.reduce((s, e) => s + (e.cost ?? 0), 0)),
+        // R-02/R-03 fix: one spend rule with Pracownia (log-logic spentOf)
+        spent: money(rows.reduce((s, e) => s + spentOf(e), 0)),
         queued: money(rows.filter((e) => e.kind === "batch-submit" && e.status === "pending" && !stale.has(e.id)).reduce((s, e) => s + (e.cost ?? 0), 0), true),
         avg: fast.length ? dur(fast.reduce((s, e) => s + e.durationMs, 0) / fast.length) : "—"
       };
@@ -152,7 +154,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       context.rows = rows.slice(0, MAX_ROWS).map((e) => ({
         id: e.id,
         open: this.#open.has(e.id),
-        time: new Date(e.ts).toLocaleString(),
+        time: new Date(e.ts).toLocaleString(game.i18n.lang || undefined),
         kind: e.kind, kindLabel: loc(`AIIMG.Log.Kind.${e.kind}`),
         status: stale.has(e.id) ? "untracked" : e.status,
         statusLabel: stale.has(e.id) ? loc("AIIMG.Log.Status.untracked") : loc(`AIIMG.Log.Status.${e.status}`),
