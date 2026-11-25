@@ -50,3 +50,4 @@ Sources: adversary-core.md (33), adversary-th-workshop.md (15), ideas.md (15 ide
   - Decision 3: Budżet shows ONE ai-gen limit as the main control; TH's per-run cap is not removed, it moves to Zaawansowane as an optional extra cap (off = use the main limit).
   - Decision 4: tiers map per job kind to model+quality: Szkic = cheapest model/low, Dobra = default model/medium, Najlepsza = best model/high; the mapping is visible and editable in Zaawansowane, and the button always shows the resulting price.
   - Decision 5: no PLN yet.
+- Phases 2-4 done (tags ux-phase2..4). Provisional choices awaiting the owner are listed in phase2-fixes.md, phase3-fixes.md, phase4-fixes.md.
