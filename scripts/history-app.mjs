@@ -44,17 +44,17 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   constructor({ document, token, ...options }) {
     super(options);
-    this.document = document;
+    this.doc = document;
     this.token = token ?? null;
   }
 
   get title() {
-    return t("AIIMG.History.TitleFor", { name: this.document?.name ?? "" });
+    return t("AIIMG.History.TitleFor", { name: this.doc?.name ?? "" });
   }
 
   /** Slots shown: the image of any document; for actors also the prototype token and the placed token (if given). */
   #slots() {
-    const d = this.document;
+    const d = this.doc;
     const out = [{ id: "portrait", label: t(d.documentName === "Actor" ? "AIIMG.Target.portrait" : "AIIMG.History.Image"), uuid: d.uuid, field: FIELD.portrait, slot: "portrait", doc: d }];
     if (d.documentName === "Actor") {
       out.push({ id: "token", label: t("AIIMG.History.PrototypeToken"), uuid: d.uuid, field: FIELD.token, slot: "token", doc: d });
@@ -85,7 +85,7 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
     // follow changes made elsewhere (another apply, an undo from a toast, the GM's own edit)
-    const re = (doc) => { if (doc === this.document || doc === this.token) this.render(); };
+    const re = (doc) => { if (doc === this.doc || doc === this.token) this.render(); };
     for (const h of ["updateActor", "updateItem", "updateMacro", "updateToken"]) this.#hooks.push([h, Hooks.on(h, re)]);
   }
 
@@ -114,6 +114,6 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static #onZoom(event, target) {
     const Popout = foundry.applications.apps.ImagePopout;
-    new Popout({ src: target.dataset.src, window: { title: this.document?.name ?? "" } }).render({ force: true });
+    new Popout({ src: target.dataset.src, window: { title: this.doc?.name ?? "" } }).render({ force: true });
   }
 }

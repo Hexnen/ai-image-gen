@@ -656,3 +656,17 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-copy-changes li { margin: 2px 0; overflow-wrap: anywhere; }
 .aiimg-copy-type > summary { cursor: pointer; }
 .aiimg-copy-none { opacity: .8; font-style: italic; }
+/* p2fix R-1: tier table per provider, price under each cell, warnings */
+.aiimg-hub-tierview { display: flex; align-items: center; gap: 10px; margin: 6px 0 4px; }
+.aiimg-hub-tierview-label { font-size: var(--font-size-12, 12px); opacity: .9; }
+.aiimg-hub-tierview .aiimg-seg { flex: 0 1 auto; }
+.aiimg-hub-nokey-ico { font-size: .8em; opacity: .7; }
+.aiimg-hub-tierpanel[hidden] { display: none; }
+.aiimg-hub-tierused { margin: 2px 0; }
+.aiimg-hub-tierwarn { margin: 4px 0; font-size: var(--font-size-12, 12px); color: var(--color-level-warning, #ee9b3a); }
+.aiimg-hub-tierwarn[hidden] { display: none; }
+.aiimg-hub-tierrow-warn { grid-column: 2 / -1; margin: -2px 0 4px; }
+.aiimg-hub-tierprice { font-size: var(--font-size-11, 11px); opacity: .85; font-variant-numeric: tabular-nums; padding-left: 2px; }
+/* p2fix R-6/R-13: the type's own settings tier, and a tier that costs the same as Good */
+.aiimg-gen .aiimg-seg-type b { font-weight: 600; }
+.aiimg-gen .aiimg-seg-opt small.aiimg-same { font-style: italic; }

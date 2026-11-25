@@ -97,30 +97,49 @@
       <details class="aiimg-hub-tiers" {{#if tiersOpen}}open{{/if}}>
         <summary>{{localize "AIIMG.Tiers.Heading"}}{{#if tiers.changed}} <em class="aiimg-hub-badge saved">{{tiers.changed}}</em>{{/if}}</summary>
         <p class="hint">{{localize "AIIMG.Tiers.Lead"}}</p>
-        <div class="aiimg-hub-tiertable" role="table" aria-label="{{localize 'AIIMG.Tiers.Heading'}}">
-          <div class="aiimg-hub-tierrow head" role="row">
-            <span role="columnheader">{{localize "AIIMG.Tiers.KindHead"}}</span>
-            {{#each tiers.heads}}<span role="columnheader">{{this}}<small>{{lookup @root.tiers.headDefaults @index}}</small></span>{{/each}}
-          </div>
-          {{#each tiers.rows}}
-          <div class="aiimg-hub-tierrow" role="row">
-            <span role="rowheader">{{label}}</span>
-            {{#each cells}}
-            <span role="cell" class="aiimg-hub-tiercell{{#if changed}} changed{{/if}}" data-tooltip="{{defaultTip}}">
-              <select name="{{name}}.model" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{localize 'AIIMG.Config.Model'}}">
-                <option value="">{{defaultModel}}</option>
-                {{#each groups}}<optgroup label="{{label}}">{{#each models}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</optgroup>{{/each}}
-              </select>
-              <select name="{{name}}.quality" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{localize 'AIIMG.Config.Quality'}}">
-                <option value="">{{defaultQuality}}</option>
-                {{#each qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-              </select>
-            </span>
+        <div class="aiimg-hub-tierview" role="radiogroup" aria-label="{{localize 'AIIMG.Tiers.ProviderPick'}}">
+          <span class="aiimg-hub-tierview-label">{{localize "AIIMG.Tiers.ProviderPick"}}</span>
+          <div class="aiimg-seg">
+            {{#each tiers.panels}}
+            <label class="aiimg-seg-item"><input type="radio" name="tierView" value="{{id}}" {{#if active}}checked{{/if}}><span>{{label}}{{#unless hasKey}} <i class="fa-solid fa-key aiimg-hub-nokey-ico" aria-label="{{noKey}}"></i>{{/unless}}</span></label>
             {{/each}}
           </div>
-          {{/each}}
         </div>
-        <p class="hint">{{tiers.providerHint}}</p>
+        <div data-role="tierPanels" data-prices="{{tiers.prices}}">
+        {{#each tiers.panels}}
+        <div class="aiimg-hub-tierpanel" data-provider="{{id}}" {{#unless active}}hidden{{/unless}}>
+          <p class="hint aiimg-hub-tierused">{{used}}</p>
+          {{#if noKey}}<p class="aiimg-hub-tierwarn" role="note"><i class="fa-solid fa-key" aria-hidden="true"></i> {{noKey}}</p>{{/if}}
+          <div class="aiimg-hub-tiertable" role="table" aria-label="{{localize 'AIIMG.Tiers.Heading'}} · {{label}}">
+            <div class="aiimg-hub-tierrow head" role="row">
+              <span role="columnheader">{{localize "AIIMG.Tiers.KindHead"}}</span>
+              {{#each @root.tiers.heads}}<span role="columnheader">{{this}}</span>{{/each}}
+            </div>
+            {{#each rows}}
+            <div class="aiimg-hub-tierrow" role="row" data-kind="{{kind}}">
+              <span role="rowheader">{{label}}</span>
+              {{#each cells}}
+              <span role="cell" class="aiimg-hub-tiercell{{#if changed}} changed{{/if}}" data-tier="{{tier}}" data-provider="{{../../id}}" data-default-model="{{defaultModelId}}" data-default-q="{{defaultQ}}">
+                <select name="{{name}}.model" data-part="model" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{localize 'AIIMG.Config.Model'}}">
+                  <option value="">{{defaultModel}}</option>
+                  {{#each models}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+                </select>
+                {{#if qField}}
+                <select name="{{name}}.{{qField}}" data-part="q" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{../../qHead}}">
+                  <option value="">{{defaultQuality}}</option>
+                  {{#each qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+                </select>
+                {{/if}}
+                <small class="aiimg-hub-tierprice" data-role="price" data-tooltip="{{priceTip}}">{{priceText}}</small>
+              </span>
+              {{/each}}
+              <p class="aiimg-hub-tierwarn aiimg-hub-tierrow-warn" data-role="tierWarn" role="status" {{#unless warn}}hidden{{/unless}}>{{warn}}</p>
+            </div>
+            {{/each}}
+          </div>
+        </div>
+        {{/each}}
+        </div>
         <p><button type="button" data-action="resetTiers"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.Tiers.Reset"}}</button></p>
       </details>
 

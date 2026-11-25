@@ -33,10 +33,12 @@
     <span class="aiimg-gen-label" id="{{descId}}-tier">{{localize "AIIMG.GenUi.Quality"}}</span>
     <div class="aiimg-seg aiimg-seg-priced">
       {{#each tiers}}
-      <label class="aiimg-seg-opt{{#if custom}} aiimg-seg-custom{{/if}}" data-tooltip="{{tip}}"><input type="radio" name="tier" value="{{id}}" {{#if checked}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}><span><b>{{label}}</b><small>{{price}}</small></span></label>
+      <label class="aiimg-seg-opt{{#if custom}} aiimg-seg-custom{{/if}}{{#if type}} aiimg-seg-type{{/if}}" data-tooltip="{{tip}}"><input type="radio" name="tier" value="{{id}}" {{#if checked}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}><span><b>{{label}}</b><small>{{price}}</small></span></label>
       {{/each}}
     </div>
   </div>
+  {{#if fellBackNote}}<p class="aiimg-gen-hint" role="status">{{fellBackNote}}</p>{{/if}}
+  {{#if tierPriceNote}}<p class="aiimg-gen-hint">{{tierPriceNote}}</p>{{/if}}
 
   <div class="aiimg-gen-row aiimg-modes" role="radiogroup" aria-labelledby="{{descId}}-mode">
     <span class="aiimg-gen-label" id="{{descId}}-mode">{{localize "AIIMG.GenUi.When"}}</span>
@@ -160,7 +162,7 @@
 
   <footer class="aiimg-footer aiimg-run-footer">
     <span class="aiimg-btnwrap" data-role="btnwrap">
-      <button type="button" data-action="run" class="aiimg-run-btn primary" {{#if busy}}disabled{{/if}}>
+      <button type="button" data-action="run" class="aiimg-run-btn primary" aria-keyshortcuts="Control+Enter" {{#if busy}}disabled{{/if}}>
         <span class="aiimg-run-main"><i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}{{run.icon}}{{/if}}" aria-hidden="true"></i> {{run.label}} · {{run.price}}</span>
         <span class="aiimg-run-sub">{{run.outcome}}</span>
       </button>

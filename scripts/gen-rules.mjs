@@ -38,10 +38,20 @@ export function evaluateLimits({ est, count = 1, batch = false, perImage, usage 
   return null;
 }
 
-/** "$0.032" / "$1.25": three decimals below 10 cents, so small prices do not read as $0.00. */
-export function fmtMoney(v) {
+/** "$0.032" / "$1.25": three decimals below 10 cents, so small prices do not read as $0.00. `decimals` (optional)
+ *  forces a count, so figures shown side by side match (see moneyDecimals). */
+export function fmtMoney(v, decimals) {
   const x = Number(v) || 0;
-  return `$${x.toFixed(x > 0 && x < 0.1 ? 3 : 2)}`;
+  const d = Number.isInteger(decimals) ? decimals : x > 0 && x < 0.1 ? 3 : 2;
+  return `$${x.toFixed(d)}`;
+}
+
+/**
+ * p2fix R-14: decimals for money figures shown side by side: three when any non-zero one is below 10 cents (so it does
+ * not read as $0.00), else two. `fmtMoney(v, moneyDecimals(all))` keeps a group consistent.
+ */
+export function moneyDecimals(values = []) {
+  return values.some((v) => { const x = Math.abs(Number(v) || 0); return x > 0 && x < 0.1; }) ? 3 : 2;
 }
 
 /**

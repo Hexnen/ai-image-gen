@@ -1,7 +1,8 @@
 // Pick window rules that do not need Foundry (F10). Testable in Node.
+import { fmtMoney } from "./gen-rules.mjs";
 
-/** "$0.210", "$1.40" */
-export const money = (v) => `$${Number(v || 0).toFixed(Number(v) >= 1 ? 2 : 3)}`;
+/** p2fix R-7/R-14: the same money format as the generate dialog ("$0.006", "$0.21", "$1.40"); `decimals` forces a count. */
+export const money = (v, decimals) => fmtMoney(v, decimals);
 
 /** Cost already paid for the candidates (unknown costs count as 0). */
 export const paidOf = (cands) => (cands ?? []).reduce((sum, c) => sum + (Number(c?.cost) > 0 ? Number(c.cost) : 0), 0);
@@ -9,9 +10,14 @@ export const paidOf = (cands) => (cands ?? []).reduce((sum, c) => sum + (Number(
 /**
  * What "Generate more" will make and cost: the caller's numbers when given, else as many as the first run at the
  * average known cost per version (0 = unknown, the button then shows only the count).
+ * p2fix R-4/R-7: `info` may be a function, asked each time (the caller's count = what regenerate() really sends, and its
+ * cost = the estimate the limit check reserves for that request, which can move as the log learns).
  * @returns {{count:number, cost:number}}
  */
 export function regenEstimate(first = [], info = null) {
+  if (typeof info === "function") {
+    try { info = info(); } catch { info = null; }
+  }
   const list = first ?? [];
   const count = Number(info?.count) > 0 ? Math.round(Number(info.count)) : list.length;
   if (Number(info?.cost) > 0) return { count, cost: Number(info.cost) };

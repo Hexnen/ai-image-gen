@@ -3,8 +3,9 @@
 // Run from the module folder: node dev/test-hub-model.mjs
 import assert from "node:assert/strict";
 import {
-  HUB_TABS, groupHubSettings, hubGroupOf, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps
+  HUB_TABS, groupHubSettings, hubGroupOf, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps, cleanLimitInput
 } from "../scripts/hub-model.mjs";
+import { fmtMoney, moneyDecimals } from "../scripts/gen-rules.mjs";
 import {
   CONFIG_PARTS, PART_IDS, DEFAULT_PARTS, applyParts, diffParts, siblingTypes, STARTERS, startersFor, applyStarter, diffSnippets
 } from "../scripts/config-ui-model.mjs";
@@ -55,17 +56,46 @@ await test("budgetView: no cap, ok, warn at 80%, over; pending counts", () => {
   assert.equal(o.pct, 100);
 });
 
-await test("tier form fields -> stored overrides (empty = default)", () => {
+await test("tier form fields -> stored overrides per provider (empty = default)", () => {
   const data = {
-    "tier.portrait.best.model": "gemini|gemini-3-pro-image", "tier.portrait.best.quality": "",
-    "tier.item.draft.model": "", "tier.item.draft.quality": "medium",
-    "tier.token.good.model": "", "tier.token.good.quality": "",
-    "moinens-ai-gen.limit.monthly": 50, "apiKey.openai": "x"
+    "tier.gemini.portrait.best.model": "gemini-3-pro-image", "tier.gemini.portrait.best.imageSize": "",
+    "tier.openai.item.draft.model": "", "tier.openai.item.draft.quality": "medium",
+    "tier.openai.token.good.model": "", "tier.openai.token.good.quality": "",
+    "tier.openrouter.macro.best.model": "openai/gpt-image-2.5-flare",
+    "moinens-ai-gen.limit.monthly": 50, "apiKey.openai": "x", "tierView": "gemini"
   };
   const o = tierOverridesFromForm(data);
-  assert.deepEqual(o, { portrait: { best: { provider: "gemini", model: "gemini-3-pro-image" } }, item: { draft: { quality: "medium" } } });
+  assert.deepEqual(o, {
+    gemini: { portrait: { best: { model: "gemini-3-pro-image" } } },
+    openai: { item: { draft: { quality: "medium" } } },
+    openrouter: { macro: { best: { model: "openai/gpt-image-2.5-flare" } } }
+  });
   assert.deepEqual(normalizeTierOverrides(o), o);
-  assert.equal(tierChoice("portrait", "best", { base: { provider: "openai" }, overrides: o }).model, "gemini-3-pro-image");
+  // the provider of the type decides which override applies (R-1): an OpenAI portrait keeps its own Best
+  assert.equal(tierChoice("portrait", "best", { base: { provider: "openai" }, overrides: o }).model, "gpt-image-2.6-sunburst");
+  assert.equal(tierChoice("portrait", "best", { base: { provider: "gemini" }, overrides: o }).model, "gemini-3-pro-image");
+  // a model of another provider typed into the form is dropped by normalisation
+  assert.deepEqual(normalizeTierOverrides(tierOverridesFromForm({ "tier.openai.item.best.model": "gemini-3-pro-image" })), {});
+});
+
+await test("p2fix R-9: an emptied limit field is 'no limit'; junk is refused", () => {
+  assert.deepEqual(cleanLimitInput(""), { ok: true, value: 0 });
+  assert.deepEqual(cleanLimitInput(null), { ok: true, value: 0 });
+  assert.deepEqual(cleanLimitInput("  "), { ok: true, value: 0 });
+  assert.deepEqual(cleanLimitInput("12.5"), { ok: true, value: 12.5 });
+  assert.deepEqual(cleanLimitInput(0), { ok: true, value: 0 });
+  assert.deepEqual(cleanLimitInput(-1), { ok: false });
+  assert.deepEqual(cleanLimitInput("abc"), { ok: false });
+  // the live line under the field (budgetView) reads the same empty value as "no limit"
+  assert.equal(budgetView({ spent: 0.15, cap: cleanLimitInput("").value }).state, "none");
+});
+
+await test("p2fix R-14: figures side by side share their decimals", () => {
+  assert.equal(moneyDecimals([0.042, 0.15, 50]), 3);
+  assert.equal(moneyDecimals([0.15, 50, 0]), 2);
+  assert.equal(fmtMoney(0.15, moneyDecimals([0.042, 0.15])), "$0.150");
+  assert.equal(fmtMoney(0.042), "$0.042");
+  assert.equal(fmtMoney(0.15), "$0.15");
 });
 
 await test("start steps", () => {

@@ -177,7 +177,7 @@ test("dialog: buttons are gated and the run gets the abort signal", () => {
   // UX phase 1 (owner decision B): Teraz never applies directly; every run goes through the preview / picker
   assert.doesNotMatch(d, /runFast\(/);
   assert.doesNotMatch(d, /name=preview|this\.preview/);
-  assert.match(d, /generateCandidates\(this\.document, description, \{ count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey \}\)/);
+  assert.match(d, /generateCandidates\(this.doc, description, \{ count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey \}\)/);
   // F13 + F3: the settings open on the type this run uses (the token sub-type for a token run)
   assert.match(d, /ImageConfigApp\.open\(\{ typeKey: this\.#typeKey\(\) \}\)/);
 });

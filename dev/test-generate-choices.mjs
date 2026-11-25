@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
   choiceOverrides, sameChoice, matchTier, initialChoices, tierOverrides, rememberDescription, initialDescription,
-  templateUsesName, runButton, DIALOG_TIERS, MAX_REMEMBERED
+  templateUsesName, runButton, DIALOG_TIERS, MAX_REMEMBERED, tierPriceNotes
 } from "../scripts/generate-choices.mjs";
 import { tierChoice } from "../scripts/tiers.mjs";
 import { modelHasBatch } from "../scripts/providers/models.mjs";
 
+const src = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 let passed = 0;
 const test = async (name, fn) => {
   try { await fn(); passed++; console.log(`ok   ${name}`); }
@@ -40,11 +41,16 @@ await test("matchTier: the default type is Dobra; draft/best settings found; any
   assert.equal(matchTier({ ...typeCfg, quality: "xhigh" }, ch), "custom");
 });
 
-await test("initialChoices: remembered tier wins; else the matching tier; count: remembered > type > last", () => {
+await test("initialChoices (p2fix R-6): remembered tier wins; else the type's own settings; count: remembered > type > last", () => {
   const ch = choicesFor(typeCfg);
-  assert.deepEqual(initialChoices({ cfg: typeCfg, choices: ch, batchFor }), { tier: "good", mode: "fast", count: 1, custom: {} });
+  assert.deepEqual(initialChoices({ cfg: typeCfg, choices: ch, batchFor }), { tier: "type", mode: "fast", count: 1, custom: {}, fellBack: "" });
+  // even a type whose settings equal a tier starts on its own settings (later type edits then reach the dialog)
+  assert.equal(initialChoices({ cfg: typeCfg, choices: ch, batchFor }).tier, "type");
   assert.equal(initialChoices({ saved: { tier: "best" }, cfg: typeCfg, choices: ch, batchFor }).tier, "best");
-  assert.equal(initialChoices({ saved: { tier: "nonsense" }, cfg: typeCfg, choices: ch, batchFor }).tier, "good");
+  assert.equal(initialChoices({ saved: { tier: "type" }, cfg: typeCfg, choices: ch, batchFor }).tier, "type");
+  assert.equal(initialChoices({ saved: { tier: "nonsense" }, cfg: typeCfg, choices: ch, batchFor }).tier, "type");
+  // phase-2 memory: "custom" with nothing chosen meant the type's settings
+  assert.equal(initialChoices({ saved: { tier: "custom", custom: {} }, cfg: typeCfg, choices: ch, batchFor }).tier, "type");
   assert.equal(initialChoices({ cfg: typeCfg, choices: ch, typeCount: 3, lastCount: 5 }).count, 3);
   assert.equal(initialChoices({ cfg: typeCfg, choices: ch, typeCount: null, lastCount: 5 }).count, 5);
   assert.equal(initialChoices({ saved: { count: 99 }, cfg: typeCfg, choices: ch, maxCount: 8 }).count, 8);
@@ -71,9 +77,48 @@ await test("initialChoices: a remembered custom model comes back only with the c
 await test("tierOverrides: tier choice, custom fields, or nothing (= the type's own settings)", () => {
   const ch = choicesFor(typeCfg);
   assert.deepEqual(tierOverrides("draft", ch), { provider: "openai", model: "gpt-image-2.5-flare", quality: "low" });
+  assert.deepEqual(tierOverrides("type", ch, { model: "ignored" }), {});
   assert.deepEqual(tierOverrides("custom", ch, {}), {});
   assert.deepEqual(tierOverrides("custom", ch, { model: "x", provider: "openai" }), { provider: "openai", model: "x" });
-  assert.deepEqual(DIALOG_TIERS, ["draft", "good", "best", "custom"]);
+  assert.deepEqual(DIALOG_TIERS, ["type", "draft", "good", "best", "custom"]);
+});
+
+await test("initialChoices (p2fix R-1): a remembered choice that cannot run does not become the silent start", () => {
+  const ch = choicesFor(typeCfg);
+  const usable = (c) => c.provider !== "gemini"; // this browser has no Gemini key
+  const saved = { tier: "custom", custom: { provider: "gemini", model: "gemini-3-pro-image", imageSize: "2K" } };
+  const s = initialChoices({ saved, cfg: typeCfg, choices: ch, batchFor, usable });
+  assert.equal(s.tier, "type");
+  assert.equal(s.fellBack, "custom");
+  assert.deepEqual(s.custom, {});
+  // when the type's own settings cannot run either, the remembered choice stays (the block line then says why)
+  const g = { ...typeCfg, provider: "gemini", model: "gemini-3.1-flash-image" };
+  assert.equal(initialChoices({ saved, cfg: g, choices: choicesFor(g), batchFor, usable }).tier, "custom");
+  // a usable remembered tier is kept
+  assert.equal(initialChoices({ saved: { tier: "draft" }, cfg: typeCfg, choices: ch, batchFor, usable }).fellBack, "");
+});
+
+await test("tierPriceNotes (p2fix R-13): same / dearer Draft and same / cheaper Best are named", () => {
+  assert.deepEqual(tierPriceNotes({ draft: 0.08, good: 0.08, best: 0.25 }), { draft: "same", best: "" });
+  assert.deepEqual(tierPriceNotes({ draft: 0.034, good: 0.014, best: 0.053 }), { draft: "dearer", best: "" });
+  assert.deepEqual(tierPriceNotes({ draft: 0.007, good: 0.05, best: 0.05 }), { draft: "", best: "same" });
+  assert.deepEqual(tierPriceNotes({ draft: 0.007, good: 0.05, best: 0.02 }), { draft: "", best: "cheaper" });
+  assert.deepEqual(tierPriceNotes({ draft: 0.007, good: 0, best: 0.02 }), { draft: "", best: "" });
+  assert.deepEqual(tierPriceNotes({ draft: 0.0336375, good: 0.033825, best: 0.1347 }), { draft: "same", best: "" });
+});
+
+await test("OpenRouter (R-13): Draft and Good are the same estimate, and the dialog says so", () => {
+  const or = { provider: "openrouter", model: "google/gemini-nano-banana-2.1" };
+  const c = choicesFor(or);
+  assert.equal(c.draft.provider, "openrouter");
+  assert.equal(c.good.model, "google/gemini-nano-banana-2.1");
+  const d = src("scripts/generate-dialog.mjs");
+  assert.match(d, /tierPriceNotes\(tierCost\)/);
+  const en = JSON.parse(src("lang/en.json"));
+  const pl = JSON.parse(src("lang/pl.json"));
+  for (const k of ["AIIMG.GenUi.PriceNote.draft.same", "AIIMG.GenUi.PriceNote.best.same", "AIIMG.GenUi.Tier.type", "AIIMG.GenUi.FellBack"]) {
+    assert.ok(en[k] && pl[k], k);
+  }
 });
 
 await test("descriptions: remembered per document, empty forgets, oldest dropped past the cap", () => {
@@ -104,13 +149,26 @@ await test("runButton: label and consequence per timing and version count", () =
 });
 
 // ---------- source contracts ----------
-const src = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 await test("dialog: one price source (estimateTotalInfo) for tiers, timings and the button; one run button", () => {
   const d = src("scripts/generate-dialog.mjs");
-  assert.match(d, /estimateTotalInfo\(this\.document, \{ count: this\.count, extraRefs: this\.extraRefs\.length, mode: m, cfg, typeKey \}\)/);
+  assert.match(d, /estimateTotalInfo\(this\.doc, \{ count: this\.count, extraRefs: this\.extraRefs\.length, mode: m, cfg, typeKey \}\)/);
   const imports = d.slice(0, d.indexOf("const { ApplicationV2"));
   assert.doesNotMatch(imports, /\bestimate(Info|Fast|SyncCost|BatchCost|Test)\b/, "no second price path in the dialog");
-  assert.match(d, /readiness\(this\.document, typeKey, ov\)/, "key/batch/refs checks follow the tier's model");
+  assert.match(d, /readiness\(this\.doc, typeKey, ov\)/, "key/batch/refs checks follow the tier's model");
+  // p2fix R-4/R-7: "Again" / "Generate more" is priced by the same estimate, for the count it really sends
+  assert.match(d, /regenerateInfo: \(\) => \(\{ count, cost: estimateTotalInfo\(this\.doc, \{ count, extraRefs: refs\.length, mode: "fast", cfg: runCfg, typeKey \}\)\.cost \}\)/);
+  // p2fix R-2: the blocking limit goes to "Open limits"
+  assert.match(d, /openLimitSettings\(which \|\| undefined\)/);
+  assert.match(d, /act\.dataset\.which = b\.info\.which/);
+  assert.match(d, /limitWhich: e\?\.info\?\.which/);
+  // p2fix R-15: Ctrl+Enter runs the main button; the enhance shortcut is off in this window
+  assert.match(d, /shortcut: false/);
+  // p2fix R-12: no `document` property (other modules decorate any window that has one)
+  assert.doesNotMatch(d, /this\.document\b/);
+  assert.doesNotMatch(src("scripts/pick-app.mjs"), /this\.document\b/);
+  // p2fix R-8: settings changes re-render open dialogs
+  assert.match(d, /Hooks\.on\("updateSetting"/);
+  assert.match(d, /Hooks\.on\("clientSettingChanged"/);
   const t = src("templates/generate.hbs");
   assert.equal((t.match(/data-action="run"/g) ?? []).length, 1);
   assert.doesNotMatch(t, /runFast|runBatch/);
@@ -135,9 +193,10 @@ await test("lang: every AIIMG.GenUi key exists in en and pl", () => {
   const used = new Set([...`${src("scripts/generate-dialog.mjs")}${src("scripts/generate-choices.mjs")}${src("templates/generate.hbs")}${src("scripts/sheet-button.mjs")}`.matchAll(/AIIMG\.GenUi\.[A-Za-z.]+[A-Za-z]/g)].map((m) => m[0]));
   const dyn = ["Tier.draft", "Tier.good", "Tier.best", "Tier.custom", "Mode.fast", "Mode.batch", "DescFrom.remembered", "DescFrom.name",
     "Versions.one", "Versions.few", "Versions.many", "Versions.other", "BatchOff.model", "BatchOff.provider", "ModeTip.fast", "ModeTip.batch",
-    "TierTip.default", "TierTip.override", "TierTip.customMore", "TierTip.customType"].map((k) => `AIIMG.GenUi.${k}`);
+    "TierTip.default", "TierTip.override", "TierTip.customMore", "TierTip.type", "Tier.type",
+    "PriceNote.draft.same", "PriceNote.draft.dearer", "PriceNote.best.same", "PriceNote.best.cheaper"].map((k) => `AIIMG.GenUi.${k}`);
   for (const k of [...used, ...dyn]) {
-    if (/\.(Tier|Mode|DescFrom|Versions|BatchOff|ModeTip|TierTip|Run)$/.test(k)) continue; // a prefix built at runtime
+    if (/\.(Tier|Mode|DescFrom|Versions|BatchOff|ModeTip|TierTip|Run|PriceNote\.draft|PriceNote\.best)$/.test(k)) continue; // a prefix built at runtime
     assert.ok(en[k], `en ${k}`);
     assert.ok(pl[k], `pl ${k}`);
   }

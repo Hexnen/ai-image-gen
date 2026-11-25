@@ -62,25 +62,32 @@ export function limitTarget(which) {
 }
 
 /**
- * Tier override form fields ("tier.<kind>.<tier>.model" = "provider|model" or "", ".quality" = id or "") into the
- * stored shape {kind: {tier: {provider, model, quality}}} (empty values dropped; tiers.mjs normalises the rest).
+ * Tier override form fields ("tier.<provider>.<kind>.<tier>.model" = model id or "", ".quality" / ".imageSize" = id or
+ * "") into the stored shape {provider: {kind: {tier: {model, quality|imageSize}}}} (empty values dropped; tiers.mjs
+ * normalises the rest: a model of another provider or a quality word the provider has not is dropped there).
  */
 export function tierOverridesFromForm(data = {}) {
   const out = {};
   for (const [name, raw] of Object.entries(data)) {
-    const m = /^tier\.([a-z]+)\.([a-z]+)\.(model|quality)$/.exec(name);
+    const m = /^tier\.([a-z]+)\.([a-z]+)\.([a-z]+)\.(model|quality|imageSize)$/.exec(name);
     if (!m) continue;
     const v = String(raw ?? "").trim();
     if (!v) continue;
-    const [, kind, tier, field] = m;
-    const e = ((out[kind] ??= {})[tier] ??= {});
-    if (field === "quality") e.quality = v;
-    else {
-      const i = v.indexOf("|");
-      if (i > 0) { e.provider = v.slice(0, i); e.model = v.slice(i + 1); }
-    }
+    const [, provider, kind, tier, field] = m;
+    (((out[provider] ??= {})[kind] ??= {})[tier] ??= {})[field] = v;
   }
   return out;
+}
+
+/**
+ * p2fix R-9: a limit field left empty means "no limit" (0), the same as the live line under it says; anything that is
+ * not a number >= 0 is refused with the field's name instead of being saved or silently ignored.
+ * @returns {{ok:true, value:number}|{ok:false}}
+ */
+export function cleanLimitInput(raw) {
+  if (raw === null || raw === undefined || String(raw).trim() === "") return { ok: true, value: 0 };
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? { ok: true, value: n } : { ok: false };
 }
 
 /** Start checklist: which of the first steps are done. */

@@ -14,7 +14,7 @@ import { supportsTransparent, supportsBatchFor, noBatchReason, PROVIDERS, listMo
 import { getKey } from "./settings.mjs";
 import { tierChoice, kindOfTypeKey, TIERS } from "./tiers.mjs";
 import {
-  initialChoices, tierOverrides, choiceOverrides, rememberDescription, initialDescription, templateUsesName, runButton
+  initialChoices, tierOverrides, choiceOverrides, rememberDescription, initialDescription, templateUsesName, runButton, tierPriceNotes
 } from "./generate-choices.mjs";
 import { gcd } from "./aspect.mjs";
 import { createEnhanceStore, mountEnhance, resetEnhance, cancelEnhance } from "./enhance/ui.mjs";
@@ -81,7 +81,10 @@ export function describeError(e, { isGM = game.user?.isGM } = {}) {
   else if (kind === "key" && !isGM) hint = L("AIIMG.Err.key.HintPlayer");
   else if (kind === "other" && e?.code) { hint = msg; detail = ""; } // our own localized pre-flight message
   else if (kind === "cancelled") detail = "";
-  return { kind, action, hint, detail, title: L(`AIIMG.Err.${kind}.Title`), actionLabel: action ? L(`AIIMG.Err.${kind}.Action`) : "" };
+  return {
+    kind, action, hint, detail, title: L(`AIIMG.Err.${kind}.Title`), actionLabel: action ? L(`AIIMG.Err.${kind}.Action`) : "",
+    limitWhich: e?.info?.which ?? "" // R-2: which limit refused, for "Otwórz limity"
+  };
 }
 
 /** Jak zapiszemy wynik (Output z konfiguracji typu): format, limit boku, jakość. */
@@ -158,7 +161,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   constructor({ document, token = null, ...options }) {
     super(options);
-    this.document = document;
+    this.doc = document;
     /** UX F3: a placed token (token HUD) and the target: "portrait" | "token" | "both" (actors only). */
     this.token = token;
     this.target = defaultTarget(document.documentName, { fromToken: !!token });
@@ -191,9 +194,13 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const start = initialChoices({
       saved: typePrefs(key), cfg, choices: this.#tierChoices(key),
       typeCount: key && isConfigured(key) ? clampCount(cfg.defaultCount) : null, lastCount, maxCount: MAX_VERSIONS,
-      batchFor: supportsBatchFor
+      batchFor: supportsBatchFor,
+      // R-1: a remembered tier that needs a key this browser lacks is not the silent start (the type's own settings are)
+      usable: (c) => !!getKey(c.provider)
     });
     this.tier = start.tier;
+    /** R-1: the remembered tier that could not run and was replaced by the type's settings ("" = none). */
+    this.fellBack = start.fellBack;
     this.mode = start.mode;
     this.custom = start.custom;
     if (!keepCount) this.count = start.count;
@@ -205,12 +212,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** The image type of this run: the token sub-type for "token", the document's own type otherwise. */
   #typeKey() {
-    return configKeyFor(resolveTypeKey(this.document), this.target);
+    return configKeyFor(resolveTypeKey(this.doc), this.target);
   }
 
   /** Where the result goes: [{uuid, field, slot}] (portrait, prototype token, the placed token from the HUD). */
   #targets() {
-    return resolveTargets(this.target, { uuid: this.document.uuid, documentName: this.document.documentName, tokenUuid: this.token?.uuid });
+    return resolveTargets(this.target, { uuid: this.doc.uuid, documentName: this.doc.documentName, tokenUuid: this.token?.uuid });
   }
 
   /** {draft, good, best}: model and quality of each tier for this type (tiers.mjs, world overrides included). */
@@ -238,7 +245,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   get title() {
-    return game.i18n.format("AIIMG.Gen.TitleFor", { name: this.document.name });
+    return game.i18n.format("AIIMG.Gen.TitleFor", { name: this.doc.name });
   }
 
   /** W6-D: sizes of the type's and the extra references as they will be sent, and the token/cost estimate. */
@@ -279,14 +286,14 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext() {
     const typeKey = this.#typeKey();
     const ov = this.#overrides();
-    const r = readiness(this.document, typeKey, ov);
+    const r = readiness(this.doc, typeKey, ov);
     const effCfg = r.cfg; // the config this run really uses (tier / custom model, size, transparent), fitted to the model
     const refsTotal = (effCfg.refs?.length ?? 0) + this.extraRefs.length;
     const canTransparent = supportsTransparent(effCfg.provider, effCfg.model);
     const mode = this.#effMode(effCfg);
     // N4/F8: ONE price. Every number here is estimateTotalInfo (estimateInfo().limit), the amount the limits check, for
     // exactly the config the run would use: the tiers, the timings and the main button never disagree.
-    const est = (m, cfg = effCfg) => estimateTotalInfo(this.document, { count: this.count, extraRefs: this.extraRefs.length, mode: m, cfg, typeKey });
+    const est = (m, cfg = effCfg) => estimateTotalInfo(this.doc, { count: this.count, extraRefs: this.extraRefs.length, mode: m, cfg, typeKey });
     const runI = est(mode);
     const fastI = mode === "fast" ? runI : est("fast");
     const batchI = r.canBatch ? (mode === "batch" ? runI : est("batch")) : null;
@@ -303,7 +310,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       Number.isFinite(b.monthlyCap) ? F("AIIMG.Gen.BudgetMonth", { spent: fmtMoney(b.month), cap: fmtMoney(b.monthlyCap) }) : F("AIIMG.Gen.BudgetMonthNoCap", { spent: fmtMoney(b.month) }),
       ...(b.committed > 0 ? [F("AIIMG.Gen.BudgetPending", { c: fmtMoney(b.committed) })] : [])
     ].join(" · ");
-    const prompt = buildPrompt(this.document, this.description, effCfg);
+    const prompt = buildPrompt(this.doc, this.description, effCfg);
     const ri = await this.#refsInfo(effCfg);
     let breakdown = null;
     try { breakdown = costBreakdown(effCfg, { refTokens: ri.refTokens, count: this.count, mode: "fast" }); } catch { /* no table */ }
@@ -312,15 +319,24 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
     // Quality tiers: each with the price of the run it would give (in the timing it would really run in).
     const choices = this.#tierChoices(typeKey);
-    const tierIds = this.tier === "custom" ? [...TIERS, "custom"] : TIERS;
+    // R-6: the type's own settings ("Własne") are always offered; "Ręczne" only while a "Więcej opcji" choice is active
+    const tierIds = this.tier === "custom" ? [...TIERS, "type", "custom"] : [...TIERS, "type"];
+    const tierCost = {};
     const tiers = tierIds.map((id) => {
       const c = id === this.tier ? effCfg : effectiveConfig(typeKey, this.#overrides(id));
       const p = est(this.#effMode(c), c).cost;
-      const tip = id === "custom"
-        ? F(Object.keys(this.custom ?? {}).length ? "AIIMG.GenUi.TierTip.customMore" : "AIIMG.GenUi.TierTip.customType", { choice: this.#choiceText(c) })
+      tierCost[id] = p;
+      const tip = id === "custom" ? F("AIIMG.GenUi.TierTip.customMore", { choice: this.#choiceText(c) })
+        : id === "type" ? F("AIIMG.GenUi.TierTip.type", { choice: this.#choiceText(c) })
         : F(choices[id]?.source === "override" ? "AIIMG.GenUi.TierTip.override" : "AIIMG.GenUi.TierTip.default", { choice: this.#choiceText(c) });
-      return { id, label: L(`AIIMG.GenUi.Tier.${id}`), price: upTo(p), tip, checked: id === this.tier, custom: id === "custom" };
+      return { id, label: L(`AIIMG.GenUi.Tier.${id}`), price: upTo(p), tip, checked: id === this.tier, custom: id === "custom", type: id === "type" };
     });
+    // R-13: a Draft that is not cheaper than Good (or a Best that is not dearer) says so instead of implying a saving
+    const notes = tierPriceNotes(tierCost);
+    const tierPriceNote = [
+      notes.draft ? F(`AIIMG.GenUi.PriceNote.draft.${notes.draft}`, { provider: r.providerLabel }) : "",
+      notes.best ? F(`AIIMG.GenUi.PriceNote.best.${notes.best}`, { provider: r.providerLabel }) : ""
+    ].filter(Boolean).join(" ");
     // Timing: Teraz / Taniej, później (off with the reason when the model has no Batch API).
     const batchTip = r.canBatch ? "" : F(r.noBatchReason === "model" ? "AIIMG.GenUi.BatchOff.model" : "AIIMG.GenUi.BatchOff.provider", { model: r.modelLabel, provider: r.providerLabel });
     const modes = [
@@ -347,6 +363,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       modes,
       batchOffNote: this.mode === "batch" && mode === "fast" ? batchTip : "",
       tierSourceNote: this.tier === "custom" && Object.keys(this.custom ?? {}).length ? L("AIIMG.GenUi.CustomNote") : "",
+      tierPriceNote,
+      fellBackNote: this.fellBack ? F("AIIMG.GenUi.FellBack", { tier: L(`AIIMG.GenUi.Tier.${this.fellBack}`), provider: PROVIDERS[this.#fellBackProvider()]?.label ?? "" }) : "",
       modelGroups: this.#modelGroups(effCfg),
       ...this.#qualityField(effCfg),
       sizeOptions: this.#sizeOptions(effCfg),
@@ -359,11 +377,11 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       busyFast: this.busy === "fast",
       cancelling: !!this.#runCtl?.signal.aborted,
       // UX F3: Portret / Token / Oba for actors
-      targets: targetChoices(this.document.documentName).length > 1
-        ? targetChoices(this.document.documentName).map((id) => ({ id, label: L(`AIIMG.Target.${id}`), checked: id === this.target }))
+      targets: targetChoices(this.doc.documentName).length > 1
+        ? targetChoices(this.doc.documentName).map((id) => ({ id, label: L(`AIIMG.Target.${id}`), checked: id === this.target }))
         : null,
       targetNote: this.#targetNote(r),
-      canHistory: hasHistory(this.document) || hasHistory(this.token),
+      canHistory: hasHistory(this.doc) || hasHistory(this.token),
       budget,
       error: this.error,
       extraRefs: ri.extra,
@@ -373,7 +391,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       canTransparent,
       transparent: canTransparent && this.transparent,
       maxMb: MAX_EXTRA_REF_BYTES / 1048576,
-      canSaveRef: game.user.isGM && !!resolveTypeKey(this.document) && this.extraRefs.length > 0,
+      canSaveRef: game.user.isGM && !!resolveTypeKey(this.doc) && this.extraRefs.length > 0,
       saveRef: this.saveRef
     };
   }
@@ -417,7 +435,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** One line under the target choice: what gets replaced and which settings the run uses. */
   #targetNote(r) {
-    if (this.document.documentName !== "Actor") return "";
+    if (this.doc.documentName !== "Actor") return "";
     const L = (k, d) => game.i18n.format(k, d ?? {});
     const where = L(`AIIMG.Target.Note.${this.target}${this.token && this.target !== "portrait" ? "Placed" : ""}`);
     const cfgNote = this.target === "token" ? L(r.derivedToken ? "AIIMG.Target.Derived" : "AIIMG.Target.OwnConfig") : "";
@@ -458,11 +476,11 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
-    if (this.#descEdited) saveDesc(this.document.uuid, this.description); // F15: typed, so kept for next time
+    if (this.#descEdited) saveDesc(this.doc.uuid, this.description); // F15: typed, so kept for next time
     // F9: closing does not stop a run; its outcome arrives as a notification.
     if (this.busy) {
       this.#detached = true;
-      ui.notifications.info(game.i18n.format("AIIMG.Gen.KeepsRunning", { name: esc(this.document.name) }));
+      ui.notifications.info(game.i18n.format("AIIMG.Gen.KeepsRunning", { name: esc(this.doc.name) }));
     }
     document.removeEventListener("paste", this.#paste);
     for (const r of this.extraRefs) URL.revokeObjectURL(r.url);
@@ -480,16 +498,24 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         this.#refreshPrompt();
         this.#refreshBlockers();
       });
+    // R-15: Ctrl/Cmd+Enter in the description runs the main button (the paid Claude enhance keeps its own button)
+    el.querySelector("textarea[name=description]")?.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" || !(ev.ctrlKey || ev.metaKey) || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault();
+      const btn = el.querySelector("button[data-action=run]");
+      if (btn && !btn.disabled && !this.busy) btn.click();
+    });
     mountEnhance(this.#enhance, {
+      shortcut: false,
       textarea: el.querySelector("textarea[name=description]"),
       slot: el.querySelector("[data-role=enhance]"),
       statusEl: el.querySelector("[data-role=enhanceStatus]"),
       disabled: !!this.busy,
       // Ta sama etykieta typu co w szufladzie testu („Superhero”), nie wewnętrzny klucz („invincible.Actor.superhero”).
       getContext: () => {
-        const key = resolveTypeKey(this.document);
+        const key = resolveTypeKey(this.doc);
         const label = key ? detectImageTypes().find((t) => t.key === key)?.label : null;
-        return { name: this.document.name, type: label || this.document.documentName };
+        return { name: this.doc.name, type: label || this.doc.documentName };
       }
     });
     el.querySelector("details.aiimg-prompt")?.addEventListener("toggle", (ev) => {
@@ -506,8 +532,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     // UX phase 2: a tier sets model + quality (the "Więcej opcji" choice is dropped); timing as chosen
     el.querySelectorAll("input[name=tier]").forEach((inp) => inp.addEventListener("change", (ev) => {
       if (!ev.target.checked || ev.target.value === "custom") return;
-      this.tier = ev.target.value;
+      this.tier = ev.target.value; // "type" = the type's own settings, read live (R-6)
       this.custom = {};
+      this.fellBack = "";
       this.render();
     }));
     el.querySelectorAll("input[name=mode]").forEach((inp) => inp.addEventListener("change", (ev) => {
@@ -623,6 +650,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         act.className = "aiimg-block-act";
         act.dataset.action = "blockAction";
         act.dataset.do = b.action;
+        if (b.info?.which) act.dataset.which = b.info.which; // R-2
         act.textContent = game.i18n.localize(b.action === "openKeys" ? "AIIMG.Gen.OpenKeys" : "AIIMG.Gen.OpenLimits");
         p.append(act);
       }
@@ -638,7 +666,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #currentPrompt() {
-    return buildPrompt(this.document, this.description, this.#currentCfg());
+    return buildPrompt(this.doc, this.description, this.#currentCfg());
   }
 
   /** The config this run uses right now (tier or custom model, size, transparent). */
@@ -646,7 +674,15 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return effectiveConfig(this.#typeKey(), this.#overrides());
   }
 
-  /** "Więcej opcji" changed model or quality: the run uses that, the tier shows "Własne". */
+  /** R-1: provider of the remembered tier that could not run (for the note under the tiers). */
+  #fellBackProvider() {
+    if (!this.fellBack) return "";
+    const key = this.#typeKey();
+    if (this.fellBack === "custom") return typePrefs(key).custom?.provider ?? "";
+    return this.#tierChoices(key)[this.fellBack]?.provider ?? "";
+  }
+
+  /** "Więcej opcji" changed model or quality: the run uses that, the tier shows "Ręczne". */
   #setCustom(choice) {
     this.tier = "custom";
     this.custom = choiceOverrides(choice);
@@ -701,9 +737,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     // UX phase 2: what was chosen is what this type starts with next time; the description is kept for this document
     saveTypePrefs(typeKey, { tier: this.tier, mode: this.mode, count, custom: this.tier === "custom" ? this.custom : {} });
     savePrefs({ count });
-    saveDesc(this.document.uuid, this.description);
+    saveDesc(this.doc.uuid, this.description);
     this.#descEdited = false;
-    const name = esc(this.document.name);
+    const name = esc(this.doc.name);
     this.busy = mode;
     this.#detached = false;
     if (mode === "fast") {
@@ -718,17 +754,21 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         // Owner decision B: nothing is applied unseen. One version opens as a preview next to the current image
         // (Use / Discard / Again); more versions open the picker. "Use" keeps the old image in the history.
         const description = this.description;
-        const res = await generateCandidates(this.document, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey });
+        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey });
         if (res.failed.length) {
           const d = describeError({ message: res.failed[0].error });
           ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(d.title) }));
         }
+        // R-4/R-7: "Again" / "Generate N more" sends `count` again; its label is that count at the limit estimate the
+        // run reserves (the dialog's own price), asked fresh each time, not the first run's successful versions.
+        const runCfg = effectiveConfig(typeKey, overrides);
         PickApp.open({
-          document: this.document, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-          regenerate: () => generateCandidates(this.document, description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey })
+          document: this.doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
+          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey }),
+          regenerateInfo: () => ({ count, cost: estimateTotalInfo(this.doc, { count, extraRefs: refs.length, mode: "fast", cfg: runCfg, typeKey }).cost })
         });
       } else {
-        await runBatch(this.document, this.description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey, targets });
+        await runBatch(this.doc, this.description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey, targets });
         ui.notifications.info(game.i18n.format(count > 1 ? "AIIMG.Gen.QueuedMany" : "AIIMG.Gen.Queued", { name, n: count }));
       }
       savePrefs({ count: this.count });
@@ -764,7 +804,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!files.length || !game.user.isGM) return;
     // the run's own type; a token that still borrows the portrait's settings keeps them there (no frozen copy)
     const own = this.#typeKey();
-    const key = own && readiness(this.document, own).derivedToken ? portraitKeyOf(own) : own;
+    const key = own && readiness(this.doc, own).derivedToken ? portraitKeyOf(own) : own;
     if (!key) return;
     try {
       const paths = [];
@@ -786,7 +826,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** UX phase 1: the last versions of this document's images (portrait, token), any one restorable. */
   static async #onOpenHistory() {
     const { HistoryApp } = await import("./history-app.mjs");
-    HistoryApp.open(this.document, { token: this.token });
+    HistoryApp.open(this.doc, { token: this.token });
   }
 
   /** F9: stop waiting for the Teraz run (the provider may still bill a request already sent). */
@@ -801,17 +841,18 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   static #onErrorAction() {
     const act = this.error?.action;
     if (act === "retry") return this.#run(this.#lastMode);
-    return this.#doAction(act);
+    return this.#doAction(act, this.error?.limitWhich);
   }
 
-  static #onBlockAction(event, target) { return this.#doAction(target.dataset.do); }
+  static #onBlockAction(event, target) { return this.#doAction(target.dataset.do, target.dataset.which); }
 
-  async #doAction(act) {
+  /** `which` (R-2): the limit that blocked, so the hub opens on that field ("Dodatkowe limity" open for a non-main one). */
+  async #doAction(act, which) {
     if (act === "openKeys") {
       const { openKeys } = await import("./keys-app.mjs");
       return openKeys();
     }
-    if (act === "openLimits") return openLimitSettings();
+    if (act === "openLimits") return openLimitSettings(which || undefined);
     if (act === "editDescription") {
       const ta = this.element?.querySelector("textarea[name=description]");
       ta?.focus();
@@ -828,3 +869,31 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return this.render();
   }
 }
+
+/**
+ * p2fix R-8 / R-6: open generate windows re-check their price, blockers and tiers when the module's limits, keys, tiers
+ * or image types change (hub Save, type editor Save, another GM). A window in the middle of a run is left alone; the
+ * description keeps its focus and caret.
+ */
+export function refreshGenerateDialogs() {
+  for (const app of foundry.applications.instances.values()) {
+    if (app instanceof GenerateDialog && app.rendered && !app.busy) app.refresh();
+  }
+}
+
+GenerateDialog.prototype.refresh = async function refresh() {
+  const ta = this.element?.querySelector("textarea[name=description]");
+  const focused = !!ta && ta.ownerDocument.activeElement === ta;
+  const sel = focused ? [ta.selectionStart, ta.selectionEnd] : null;
+  await this.render();
+  if (!focused) return;
+  const next = this.element?.querySelector("textarea[name=description]");
+  next?.focus();
+  if (sel) try { next.setSelectionRange(sel[0], sel[1]); } catch { /* not a text field */ }
+};
+
+const refreshSoon = foundry.utils.debounce(refreshGenerateDialogs, 60);
+const ownSetting = (key) => typeof key === "string" && key.startsWith(`${MODULE_ID}.`);
+Hooks.on("updateSetting", (setting) => { if (ownSetting(setting?.key)) refreshSoon(); });
+Hooks.on("createSetting", (setting) => { if (ownSetting(setting?.key)) refreshSoon(); });
+Hooks.on("clientSettingChanged", (key) => { if (ownSetting(key)) refreshSoon(); });

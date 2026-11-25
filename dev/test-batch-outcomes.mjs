@@ -178,7 +178,16 @@ await test("pick: regenerate estimate, paid, close buttons default to keep choos
   assert.deepEqual(regenEstimate([{}, {}]), { count: 2, cost: 0 });
   assert.deepEqual(regenEstimate([{ cost: 1 }], { count: 3, cost: 0.9 }), { count: 3, cost: 0.9 });
   assert.equal(paidOf([{ cost: 0.1 }, { cost: -1 }, {}, { cost: "0.2" }]).toFixed(2), "0.30");
-  assert.equal(money(0.2104), "$0.210");
+  assert.equal(money(0.2104), "$0.21"); // p2fix R-14: the dialog's format (fmtMoney)
+  assert.equal(money(0.0066), "$0.007");
+  assert.equal(money(0.2104, 3), "$0.210");
+  // p2fix R-4/R-7: the caller's count and estimate win, asked fresh (a function)
+  let est = 0.007;
+  const info = () => ({ count: 3, cost: est * 3 });
+  assert.deepEqual(regenEstimate([{ cost: 0.006 }, { cost: 0.006 }], info), { count: 3, cost: 0.021 });
+  est = 0.008;
+  assert.equal(regenEstimate([{ cost: 0.006 }], info).cost, 0.024);
+  assert.deepEqual(regenEstimate([{ cost: 0.05 }], () => { throw new Error("x"); }), { count: 1, cost: 0.05 });
   assert.equal(money(1.4), "$1.40");
   const b = closeButtons({});
   assert.equal(b.filter((x) => x.default).length, 1);

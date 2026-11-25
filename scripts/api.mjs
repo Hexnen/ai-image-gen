@@ -216,6 +216,11 @@ export async function generateImage(o = {}) {
         cost += more.cost;
         return { candidates: more.candidates };
       },
+      // p2fix R-4: the label says what run(count) sends and what its limit check reserves
+      regenerateInfo: () => ({
+        count,
+        cost: estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra.length + (editImage ? 1 : 0), "sync").limit * count
+      }),
       onPicked: ({ path, others, candidate }) => resolve({ ...summary([path, ...others], true, [candidate]), path }),
       onCancel: () => reject(cancelled())
     });

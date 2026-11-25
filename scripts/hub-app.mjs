@@ -11,12 +11,16 @@ import { keyFieldsContext, revealKey, checkKeyInto, saveKeysFromForm } from "./k
 import { getUsage, committedCost } from "./limits.mjs";
 import { fmtMoney } from "./gen-rules.mjs";
 import { detectImageTypes } from "./image-types.mjs";
-import { getConfig, isConfigured } from "./config-store.mjs";
+import { getConfig, isConfigured, fitConfig, DEFAULT_CONFIG } from "./config-store.mjs";
 import * as providers from "./providers/index.mjs";
 import { vaultKey, reloadVault } from "./key-vault.mjs";
-import { KINDS, TIERS, TIER_SETTING, tierChoice, normalizeTierOverrides, PROVIDER_TIERS } from "./tiers.mjs";
 import {
-  HUB_TABS, MAIN_LIMIT, EXTRA_LIMITS, groupHubSettings, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps
+  TIER_KINDS, TIER_PROVIDERS, TIERS, TIER_SETTING, tierChoice, normalizeTierOverrides, tierQualityField, tierPriceOrder
+} from "./tiers.mjs";
+import { estimateInfo } from "./generate-flow.mjs";
+import {
+  HUB_TABS, MAIN_LIMIT, EXTRA_LIMITS, groupHubSettings, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps,
+  cleanLimitInput
 } from "./hub-model.mjs";
 import { stableStringify } from "./config-ui-model.mjs";
 
@@ -25,7 +29,6 @@ const APP_ID = `${MODULE_ID}-hub`;
 const TH_ID = "moinens-talking-heads";
 const TH_PREFS = "genPrefs";
 const TH_CAP_DEFAULT = 1; // TH workshop.mjs DEFAULT_PREFS.cap
-const TIER_QUALITIES = ["low", "medium", "high", "xhigh", "max"];
 const TAB_ICONS = { start: "fa-solid fa-flag-checkered", budget: "fa-solid fa-coins", types: "fa-solid fa-images", advanced: "fa-solid fa-sliders" };
 
 const L = (k) => game.i18n.localize(k);
@@ -74,6 +77,11 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #focus = null;
   extraOpen = false;
   tiersOpen = false;
+  /** Provider panel shown in the tier table (null = the provider most saved types use). */
+  tierProvider = null;
+  /** R-9: the form as it was after the last render (unsaved-changes guard on close). */
+  #baseline = null;
+  #asking = null;
 
   /**
    * Open (or focus) the hub. GM only (everything here is GM-only); returns null for anyone else.
@@ -85,6 +93,14 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (tab) app.tab = cleanTab(tab);
     if (extra) app.extraOpen = true;
     app.#focus = focus ?? null;
+    // already open with unsaved edits (R-9): go to the section and field without a re-render, so nothing typed is lost
+    if (app.rendered && app.isDirty()) {
+      app.#showTab(app.tab, false);
+      if (extra) { const d = app.element.querySelector("details.aiimg-hub-extra"); if (d) d.open = true; }
+      app.bringToFront?.();
+      app.#focusField();
+      return app;
+    }
     // fresh copy of the key store first (another GM may have saved), then render
     reloadVault().catch(() => {}).finally(() => app.render({ force: true }));
     return app;
@@ -147,20 +163,37 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #budgetContext(monthlyCap) {
     const usage = getUsage();
     const v = budgetView({ spent: usage.month, committed: committedCost(), cap: monthlyCap });
+    // R-14: the figures sit side by side, so they share one number of decimals
+    const m = HubApp.#moneyFor([usage.day, usage.month, v.committed, v.cap, v.remaining]);
     return {
       main: this.#field(`limit.${MAIN_LIMIT}`),
       cap: monthlyCap,
       view: v,
-      today: fmtMoney(usage.day),
-      month: fmtMoney(usage.month),
-      committed: v.committed > 0 ? fmtMoney(v.committed) : "",
-      remaining: v.remaining == null ? "" : fmtMoney(v.remaining),
-      capText: v.cap ? fmtMoney(v.cap) : "",
-      line: v.cap
-        ? F("AIIMG.Hub.Budget.Line", { spent: fmtMoney(v.spent), cap: fmtMoney(v.cap), remaining: fmtMoney(v.remaining) })
-        : F("AIIMG.Hub.Budget.LineNoCap", { spent: fmtMoney(v.spent) }),
+      today: m(usage.day),
+      month: m(usage.month),
+      committed: v.committed > 0 ? m(v.committed) : "",
+      remaining: v.remaining == null ? "" : m(v.remaining),
+      capText: v.cap ? m(v.cap) : "",
+      line: HubApp.#budgetLine(v, usage),
       extras: EXTRA_LIMITS.map((k) => this.#field(`limit.${k}`)).filter(Boolean)
     };
+  }
+
+  /**
+   * A money formatter for the budget figures shown together (R-14): always cents, so "$50.00" never reads
+   * as fifty thousand in Polish; a non-zero spend under half a cent shows as "<$0.01", not "$0.00".
+   * Exact per-run costs stay in the call log and the generate window.
+   */
+  static #moneyFor(_values) {
+    return (x) => (Number(x) > 0 && Number(x) < 0.005 ? `<${fmtMoney(0.01, 2)}` : fmtMoney(x, 2));
+  }
+
+  /** "Spent $0.15 of $50.00 …" with the same decimals as today / this month above it. */
+  static #budgetLine(v, usage) {
+    const m = HubApp.#moneyFor([usage.day, usage.month, v.committed, v.cap, v.remaining]);
+    return v.cap
+      ? F("AIIMG.Hub.Budget.Line", { spent: m(v.spent), cap: m(v.cap), remaining: m(v.remaining) })
+      : F("AIIMG.Hub.Budget.LineNoCap", { spent: m(v.spent) });
   }
 
   #typesContext(types) {
@@ -179,61 +212,104 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return [...groups].map(([label, items]) => ({ label, items }));
   }
 
-  /** Every model of every provider, for the tier override selects. */
-  #modelOptions() {
-    return PROVIDER_IDS.map((p) => ({
-      label: providers.PROVIDERS[p]?.label ?? p,
-      models: providers.listModels(p).map((m) => ({ value: `${p}|${m.id}`, label: m.label ?? m.id }))
-    }));
+  /**
+   * R-1: price of one 1024² image (no references) for a provider / model / quality word, with the estimate the generate
+   * dialog and the limits use (estimateInfo().limit), so the table and the dialog agree.
+   */
+  static #cellPrice(provider, model, q) {
+    const qf = tierQualityField(provider).field;
+    const cfg = fitConfig({ ...DEFAULT_CONFIG, provider, model, refs: [], width: 1024, height: 1024,
+      ...(qf === "quality" && q ? { quality: q } : {}), ...(qf === "imageSize" && q ? { imageSize: q } : {}) });
+    try { return estimateInfo(cfg, 0, "sync").limit; } catch { return 0; }
   }
 
+  /** The label of a quality word (OpenAI) or an image size (Gemini). */
+  static #qLabel(q) { return game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q; }
+
+  /**
+   * R-1/R-5/R-13: the tier table, one panel per provider (a tier never changes the provider): each provider's own models
+   * and quality words, the price of every cell, a warning when the provider has no key yet and when a row's Draft is
+   * not cheaper (or Best not dearer) than Good. Rows only for the kinds the generate window runs.
+   */
   #tiersContext() {
     const overrides = normalizeTierOverrides(safeGet(MODULE_ID, TIER_SETTING));
-    const optionGroups = this.#modelOptions();
     const modelLabel = (p, id) => providers.listModels(p).find((m) => m.id === id)?.label ?? id;
-    const quality = (q) => (game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q);
-    const rows = KINDS.map((kind) => ({
-      kind,
-      label: L(`AIIMG.Tiers.Kind.${kind}`),
-      cells: TIERS.map((tier) => {
-        const ov = overrides[kind]?.[tier] ?? {};
-        // what the default is (for an OpenAI type; other providers use their own cheapest / best, said in the hint)
-        const d = tierChoice(kind, tier, { base: { provider: "openai" }, overrides: {} });
-        const dModel = tier === "good" ? L("AIIMG.Tiers.TypeModel") : modelLabel(d.provider, d.model);
-        const dQuality = tier === "good" && kind === "depth" ? L("AIIMG.Tiers.TypeQuality") : quality(d.quality);
-        const sel = ov.model ? `${ov.provider}|${ov.model}` : "";
-        return {
-          tier, kind,
-          name: `tier.${kind}.${tier}`,
-          changed: !!(ov.model || ov.quality),
-          defaultModel: L("AIIMG.Tiers.DefaultModel"),
-          defaultQuality: L("AIIMG.Tiers.DefaultQuality"),
-          defaultTip: F("AIIMG.Tiers.Default", { v: `${dModel} · ${dQuality}` }),
-          groups: optionGroups.map((g) => ({ label: g.label, models: g.models.map((m) => ({ ...m, selected: m.value === sel })) })),
-          qualities: TIER_QUALITIES.map((q) => ({ id: q, label: quality(q), selected: q === ov.quality }))
-        };
-      })
-    }));
+    const prices = {};
+    const usedBy = Object.fromEntries(TIER_PROVIDERS.map((p) => [p, 0]));
+    for (const t of detectImageTypes()) {
+      try { if (isConfigured(t.key)) usedBy[getConfig(t.key).provider] = (usedBy[getConfig(t.key).provider] ?? 0) + 1; } catch { /* broken save */ }
+    }
+    const shown = this.tierProvider && TIER_PROVIDERS.includes(this.tierProvider) ? this.tierProvider
+      : [...TIER_PROVIDERS].sort((a, b) => (usedBy[b] ?? 0) - (usedBy[a] ?? 0))[0];
+    let changed = 0;
+    const panels = TIER_PROVIDERS.map((p) => {
+      const qf = tierQualityField(p);
+      const models = providers.listModels(p);
+      // every model × quality word of this provider, for the live price under each cell (no re-render on change)
+      prices[p] = {};
+      for (const m of models) {
+        prices[p][m.id] = { "": HubApp.#cellPrice(p, m.id, "") };
+        for (const q of qf.options) prices[p][m.id][q] = HubApp.#cellPrice(p, m.id, q);
+      }
+      const rows = TIER_KINDS.map((kind) => {
+        const cells = TIERS.map((tier) => {
+          const ov = overrides[p]?.[kind]?.[tier] ?? {};
+          const d = tierChoice(kind, tier, { base: { provider: p }, overrides: {} });
+          const dq = qf.field ? d[qf.field] ?? "" : "";
+          const eff = tierChoice(kind, tier, { base: { provider: p }, overrides });
+          const effQ = qf.field ? eff[qf.field] ?? "" : "";
+          const price = prices[p][eff.model]?.[effQ] ?? prices[p][eff.model]?.[""] ?? 0;
+          const isChanged = !!(ov.model || ov.quality || ov.imageSize);
+          if (isChanged) changed++;
+          const dModel = tier === "good" ? L("AIIMG.Tiers.TypeModel") : modelLabel(p, d.model);
+          return {
+            tier, kind, price,
+            name: `tier.${p}.${kind}.${tier}`,
+            changed: isChanged,
+            // "good" keeps the type's model: its price is shown for the provider's first model (said in the tooltip)
+            defaultModelId: d.model, defaultQ: dq, typeModel: tier === "good",
+            defaultModel: F("AIIMG.Tiers.Default", { v: dModel }),
+            defaultQuality: qf.field ? F("AIIMG.Tiers.Default", { v: dq ? HubApp.#qLabel(dq) : L("AIIMG.Tiers.TypeQuality") }) : "",
+            models: models.map((m) => ({ value: m.id, label: m.label ?? m.id, selected: m.id === ov.model })),
+            qField: qf.field,
+            qualities: qf.options.map((q) => ({ id: q, label: HubApp.#qLabel(q), selected: q === (ov.quality ?? ov.imageSize) })),
+            priceText: price > 0 ? F("AIIMG.Gen.UpTo", { usd: fmtMoney(price) }) : "?",
+            priceTip: tier === "good" && !ov.model ? F("AIIMG.Tiers.GoodPriceTip", { model: modelLabel(p, d.model) }) : L("AIIMG.Tiers.PriceTip")
+          };
+        });
+        const order = tierPriceOrder(Object.fromEntries(cells.map((c) => [c.tier, c.price])));
+        return { kind, label: L(`AIIMG.Tiers.Kind.${kind}`), cells, warn: HubApp.#orderWarning(order) };
+      });
+      const hasKey = !!String(vaultKey(p) ?? "").trim();
+      return {
+        id: p, label: providers.PROVIDERS[p]?.label ?? p, active: p === shown, hasKey,
+        noKey: hasKey ? "" : F("AIIMG.Tiers.NoKey", { provider: providers.PROVIDERS[p]?.label ?? p }),
+        used: F("AIIMG.Tiers.UsedBy", { n: usedBy[p] ?? 0 }),
+        qHead: qf.field === "imageSize" ? L("AIIMG.Config.ImageSize") : qf.field ? L("AIIMG.Config.Quality") : "",
+        rows
+      };
+    });
     return {
       heads: TIERS.map((t) => L(`AIIMG.Tiers.Tier.${t}`)),
-      // what "default" means per tier (OpenAI type), under the column heads: the selects stay short
-      headDefaults: TIERS.map((t) => {
-        const d = tierChoice("portrait", t, { base: { provider: "openai" }, overrides: {} });
-        return `${t === "good" ? L("AIIMG.Tiers.TypeModel") : modelLabel(d.provider, d.model)} · ${quality(d.quality)}`;
-      }),
-      rows,
-      changed: rows.reduce((n, r) => n + r.cells.filter((c) => c.changed).length, 0),
-      providerHint: F("AIIMG.Tiers.ProviderHint", {
-        gemini: `${modelLabel("gemini", PROVIDER_TIERS.gemini.draft.model)} / ${modelLabel("gemini", PROVIDER_TIERS.gemini.best.model)}`,
-        openrouter: `${modelLabel("openrouter", PROVIDER_TIERS.openrouter.draft.model)} / ${modelLabel("openrouter", PROVIDER_TIERS.openrouter.best.model)}`
-      })
+      panels,
+      changed,
+      prices: JSON.stringify(prices)
     };
+  }
+
+  /** The warning under a tier row whose prices are out of order (R-1) or equal (R-13); "" when fine. */
+  static #orderWarning(order) {
+    const parts = [];
+    if (order.draftNotCheaper) parts.push(L(order.same.draft ? "AIIMG.Tiers.DraftSame" : "AIIMG.Tiers.DraftDearer"));
+    if (order.bestNotDearer) parts.push(L(order.same.best ? "AIIMG.Tiers.BestSame" : "AIIMG.Tiers.BestCheaper"));
+    return parts.join(" ");
   }
 
   #thContext() {
     const p = thPrefs();
     if (!p) return null;
     const cap = Number.isFinite(Number(p.cap)) ? Math.max(0, Number(p.cap)) : TH_CAP_DEFAULT;
+    this.thCapShown = cap;
     return { cap, id: `${this.id}-thcap`, on: cap > 0 };
   }
 
@@ -251,26 +327,130 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const el = this.element;
     el.querySelector("details.aiimg-hub-extra")?.addEventListener("toggle", (ev) => { this.extraOpen = ev.target.open; });
     el.querySelector("details.aiimg-hub-tiers")?.addEventListener("toggle", (ev) => { this.tiersOpen = ev.target.open; });
-    // the meter follows the main limit while it is typed (no re-render)
-    el.querySelector(`[name="${settingId(`limit.${MAIN_LIMIT}`)}"]`)?.addEventListener("input", (ev) => this.#updateMeter(Number(ev.target.value)));
-    if (this.#focus) {
-      const f = el.querySelector(`[name="${CSS.escape(this.#focus)}"]`);
-      this.#focus = null;
-      // after Foundry's own post-render focus (it would take the focus back to the window)
-      if (f) setTimeout(() => { f.scrollIntoView?.({ block: "center" }); f.focus(); }, 60);
-    }
+    // the meter follows the main limit while it is typed (no re-render); empty = no limit, as Save treats it (R-9)
+    el.querySelector(`[name="${settingId(`limit.${MAIN_LIMIT}`)}"]`)?.addEventListener("input", (ev) => {
+      const c = cleanLimitInput(ev.target.value);
+      this.#updateMeter(c.ok ? c.value : NaN);
+    });
+    this.#wireTierTable(el);
+    // R-9: what the form holds now, to tell unsaved edits on close
+    this.#baseline = this.#formSignature();
+    this.#focusField();
+  }
+
+  /** Focus the field asked for by open({focus}) (R-2: the limit that blocked), once. */
+  #focusField() {
+    if (!this.#focus) return;
+    const f = this.element?.querySelector(`[name="${CSS.escape(this.#focus)}"]`);
+    this.#focus = null;
+    // after Foundry's own post-render focus (it would take the focus back to the window)
+    if (f) setTimeout(() => { f.scrollIntoView?.({ block: "center" }); f.focus(); }, 60);
   }
 
   #updateMeter(cap) {
     const el = this.element;
+    const line = el.querySelector("[data-role=budgetLine]");
+    const meter = el.querySelector("[data-role=budgetMeter]");
+    if (Number.isNaN(cap)) { // R-9: not a number: say so instead of pretending there is no limit
+      if (meter) meter.hidden = true;
+      if (line) line.textContent = L("AIIMG.Hub.LimitInvalid");
+      return;
+    }
     const usage = getUsage();
     const v = budgetView({ spent: usage.month, committed: committedCost(), cap });
-    const meter = el.querySelector("[data-role=budgetMeter]");
-    const line = el.querySelector("[data-role=budgetLine]");
     if (meter) { meter.hidden = !v.cap; meter.value = v.pct; meter.dataset.state = v.state; }
-    if (line) line.textContent = v.cap
-      ? F("AIIMG.Hub.Budget.Line", { spent: fmtMoney(v.spent), cap: fmtMoney(v.cap), remaining: fmtMoney(v.remaining) })
-      : F("AIIMG.Hub.Budget.LineNoCap", { spent: fmtMoney(v.spent) });
+    if (line) line.textContent = HubApp.#budgetLine(v, usage);
+  }
+
+  /** R-1: switch provider panels of the tier table and keep each cell's price and each row's warning live. */
+  #wireTierTable(el) {
+    const table = el.querySelector("[data-role=tierPanels]");
+    if (!table) return;
+    let prices = {};
+    try { prices = JSON.parse(table.dataset.prices || "{}"); } catch { /* no live prices */ }
+    el.querySelectorAll("input[name=tierView]").forEach((r) => r.addEventListener("change", (ev) => {
+      if (!ev.target.checked) return;
+      this.tierProvider = ev.target.value;
+      for (const p of el.querySelectorAll(".aiimg-hub-tierpanel")) p.hidden = p.dataset.provider !== this.tierProvider;
+    }));
+    const cellPrice = (cell) => {
+      const p = cell.dataset.provider;
+      const model = cell.querySelector("select[data-part=model]")?.value || cell.dataset.defaultModel;
+      const q = cell.querySelector("select[data-part=q]")?.value || cell.dataset.defaultQ || "";
+      return prices[p]?.[model]?.[q] ?? prices[p]?.[model]?.[""] ?? 0;
+    };
+    const refreshRow = (row) => {
+      const out = {};
+      for (const cell of row.querySelectorAll("[data-tier]")) {
+        const v = cellPrice(cell);
+        out[cell.dataset.tier] = v;
+        const s = cell.querySelector("[data-role=price]");
+        if (s) s.textContent = v > 0 ? F("AIIMG.Gen.UpTo", { usd: fmtMoney(v) }) : "?";
+        const sel = cell.querySelectorAll("select");
+        cell.classList.toggle("changed", [...sel].some((x) => !!x.value));
+      }
+      const w = row.querySelector("[data-role=tierWarn]");
+      if (w) { w.textContent = HubApp.#orderWarning(tierPriceOrder(out)); w.hidden = !w.textContent; }
+    };
+    el.querySelectorAll(".aiimg-hub-tierrow[data-kind]").forEach((row) => {
+      row.querySelectorAll("select").forEach((s) => s.addEventListener("change", () => refreshRow(row)));
+    });
+  }
+
+  /** R-9: the form's values as one string (the provider-panel switch is a view choice, not a setting). */
+  #formSignature() {
+    const form = this.element;
+    if (!(form instanceof HTMLFormElement)) return null;
+    try {
+      const data = new foundry.applications.ux.FormDataExtended(form).object;
+      delete data.tierView;
+      return stableStringify(data);
+    } catch { return null; }
+  }
+
+  /**
+   * R-3: the Talking Heads workshop changed its cap while the hub is open: an untouched cap field shows the new value
+   * (so a later hub Save cannot write the old one back); a field the GM has edited is left as typed.
+   */
+  syncThCap(stored) {
+    const cap = Number(stored?.cap);
+    const input = this.element?.querySelector?.("input[name=thCap]");
+    if (!input || !Number.isFinite(cap)) return;
+    const untouched = Number(input.value) === this.thCapShown;
+    this.thCapShown = cap;
+    if (!untouched) return;
+    const wasDirty = this.isDirty();
+    input.value = String(cap);
+    if (!wasDirty) this.#baseline = this.#formSignature();
+  }
+
+  /** R-9: unsaved edits in any section? */
+  isDirty() {
+    if (!this.rendered || this.#baseline === null) return false;
+    const now = this.#formSignature();
+    return now !== null && now !== this.#baseline;
+  }
+
+  /** R-9: closing with unsaved edits asks first (Zapisz / Odrzuć / Anuluj), like the type editor. */
+  async close(options = {}) {
+    if (this.rendered && !options.discard && this.isDirty()) {
+      this.#asking ??= foundry.applications.api.DialogV2.wait({
+        window: { title: L("AIIMG.Config.UnsavedTitle"), icon: "fa-solid fa-floppy-disk" },
+        content: `<p>${L("AIIMG.Hub.UnsavedBody")}</p>`,
+        buttons: [
+          { action: "save", label: L("AIIMG.Config.Save"), icon: "fa-solid fa-floppy-disk", default: true },
+          { action: "discard", label: L("AIIMG.Config.Discard"), icon: "fa-solid fa-trash-can" },
+          { action: "cancel", label: L("AIIMG.Config.Cancel"), icon: "fa-solid fa-xmark" }
+        ],
+        rejectClose: false
+      }).finally(() => { this.#asking = null; });
+      const choice = await this.#asking;
+      if (choice === "save") {
+        await this.submit();
+        if (this.saveFailed) return this; // the save refused something: stay open with the message
+      } else if (choice !== "discard") return this;
+    }
+    return super.close(options);
   }
 
   /** Switch section without a re-render (unsaved edits elsewhere stay in the form). Arrow keys move along the tabs. */
@@ -339,7 +519,13 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (!s || s.scope === "client" || !s.type) continue;
       const before = safeGet(MODULE_ID, key);
       let next = value;
-      try { next = s.type.clean(value); } catch { /* set() validates */ }
+      if (key.startsWith("limit.")) {
+        // R-9: empty = no limit (0), as the line under the field says; not a number = refused by name, nothing saved
+        const c = cleanLimitInput(value);
+        if (!c.ok) { errors.push(`${L(s.name ?? key)}: ${L("AIIMG.Hub.LimitInvalid")}`); continue; }
+        next = c.value;
+      }
+      else try { next = s.type.clean(value); } catch { /* set() validates */ }
       if (stableStringify(before) === stableStringify(next)) continue;
       try { await game.settings.set(MODULE_ID, key, next); changed++; }
       catch (e) { errors.push(`${L(s.name ?? key)}: ${e.message}`); }
@@ -355,18 +541,30 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (th && "thCap" in data) {
       const cap = Math.max(0, Number(data.thCap) || 0);
       const before = Number.isFinite(Number(th.cap)) ? Number(th.cap) : TH_CAP_DEFAULT;
-      if (cap !== before) {
+      // R-3: only a cap edited HERE is written; an untouched field never puts back a value the workshop changed since
+      if (cap !== before && cap !== this.thCapShown) {
         try { await game.settings.set(TH_ID, TH_PREFS, { ...th, cap }); changed++; }
         catch (e) { errors.push(e.message); }
       }
     }
     if (errors.length) ui.notifications.error(errors.join(" · "));
     else ui.notifications.info(L(changed ? "AIIMG.Hub.Saved" : "AIIMG.Hub.NothingChanged"));
-    this.render();
+    this.saveFailed = errors.length > 0;
+    // R-8: open generate windows show the new limits, keys and tiers at once
+    if (changed) import("./generate-dialog.mjs").then((m) => m.refreshGenerateDialogs?.()).catch(() => {});
+    // a refused field keeps what was typed (no re-render), so it can be corrected
+    if (!this.saveFailed) await this.render();
   }
 }
 
 export const openHub = (o) => HubApp.open(o);
+
+// R-3: Talking Heads' prefs changed (its workshop saved them): an open hub follows the cap
+Hooks.on("clientSettingChanged", (key, value) => {
+  if (key !== `${TH_ID}.${TH_PREFS}`) return;
+  const app = foundry.applications.instances.get(APP_ID);
+  if (app?.rendered) app.syncThCap(value);
+});
 
 // API (GM): other modules and macros open the hub with game.modules.get("moinens-ai-gen").api.openHub({tab})
 Hooks.on("aiImageGen.ready", (api) => {

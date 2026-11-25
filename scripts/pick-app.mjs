@@ -6,9 +6,17 @@ import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
 import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards } from "./pick-logic.mjs";
+import { moneyDecimals } from "./gen-rules.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const t = (k, d) => game.i18n.format(k, d ?? {});
+/** p2fix R-11: "1 version" / "3 wersje" / "5 wersji": the key's .one/.few/.many/.other form for n in the client language. */
+const tn = (base, n, d = {}) => {
+  let form = "other";
+  try { form = new Intl.PluralRules(game.i18n.lang).select(n); } catch { /* unknown locale */ }
+  const key = game.i18n.has(`${base}.${form}`) ? `${base}.${form}` : `${base}.other`;
+  return t(key, { ...d, n });
+};
 
 /**
  * Wybór jednej z kilku wersji obrazu.
@@ -76,7 +84,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.commitFn = commit ?? null;
     this.onPicked = onPicked ?? null;
     this.onCancel = onCancel ?? null;
-    this.document = document;
+    this.doc = document;
     this.meta = meta;
     this.source = source;
     this.batchId = batchId;
@@ -85,8 +93,12 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.cands = [];
     this.#add(candidates);
     // F10: what one more round costs (the first run's count and cost unless the caller knows better)
-    this.regen = regenEstimate(candidates, regenerateInfo);
+    this.firstCands = [...(candidates ?? [])];
+    this.regenerateInfo = regenerateInfo ?? null;
   }
+
+  /** p2fix R-4/R-7: asked fresh at each render and at the confirmation, from the caller's own count and limit estimate. */
+  get regen() { return regenEstimate(this.firstCands, this.regenerateInfo); }
 
   /** Cost already paid for the versions on screen (0 = unknown). */
   get paid() { return paidOf(this.cands); }
@@ -107,7 +119,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   get title() {
     if (this.customTitle) return this.customTitle;
-    const name = this.document?.name ?? this.meta?.name ?? "";
+    const name = this.doc?.name ?? this.meta?.name ?? "";
     return t(this.preview ? "AIIMG.Pick.PreviewTitleFor" : "AIIMG.Pick.TitleFor", { name });
   }
 
@@ -126,6 +138,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _prepareContext() {
     const preview = this.preview;
+    // R-14: the version cards and the buttons share one number of decimals
+    const dec = moneyDecimals([...this.cands.map((c) => c.cost), this.regen.cost, this.paid]);
     return {
       preview,
       current: this.#currentCards(),
@@ -134,13 +148,13 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       discardLabel: t(preview ? "AIIMG.Pick.Discard" : "AIIMG.Pick.DiscardAll"),
       cands: this.cands.map((c) => ({
         uid: c.uid, index: c.index, src: c.src,
-        cost: c.cost != null && c.cost > 0 ? `$${Number(c.cost).toFixed(3)}` : "",
+        cost: c.cost != null && c.cost > 0 ? money(c.cost, dec) : "",
         size: PickApp.#sizeText(c)
       })),
       memory: this.source === "memory",
       handoff: !!this.commitFn, // another module asked for the image: no document is involved
       canRegenerate: this.source === "memory" && !!this.regenerate,
-      regenLabel: preview ? PickApp.#againLabel(this.regen) : PickApp.#regenLabel(this.regen),
+      regenLabel: preview ? PickApp.#againLabel(this.regen, dec) : PickApp.#regenLabel(this.regen, dec),
       keep: this.#keep,
       busy: this.#busy,
       error: this.#error,
@@ -148,12 +162,12 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
-  static #againLabel({ cost }) {
-    return cost > 0 ? t("AIIMG.Pick.AgainCost", { cost: money(cost) }) : t("AIIMG.Pick.Again");
+  static #againLabel({ cost }, dec) {
+    return cost > 0 ? t("AIIMG.Pick.AgainCost", { cost: money(cost, dec) }) : t("AIIMG.Pick.Again");
   }
 
-  static #regenLabel({ count, cost }) {
-    return cost > 0 ? t("AIIMG.Pick.RegenerateCost", { n: count, cost: money(cost) }) : t("AIIMG.Pick.RegenerateN", { n: count });
+  static #regenLabel({ count, cost }, dec) {
+    return cost > 0 ? t("AIIMG.Pick.RegenerateCost", { n: count, cost: money(cost, dec) }) : t("AIIMG.Pick.RegenerateN", { n: count });
   }
 
   /** Rozmiar pliku: oryginał, a po zmierzeniu optymalizacji „przed → po” (tak zapisze się wybrany obraz). */
@@ -247,7 +261,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async #saveCandidates(list, { apply }) {
     const paths = [];
-    for (const c of list) paths.push(this.commitFn ? await this.commitFn(c) : await commitCandidate(this.document, c, this.meta, { apply }));
+    for (const c of list) paths.push(this.commitFn ? await this.commitFn(c) : await commitCandidate(this.doc, c, this.meta, { apply }));
     return paths;
   }
 
@@ -273,7 +287,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       let applied;
       if (this.source === "memory") {
-        await commitCandidate(this.document, chosen, this.meta, { apply: true, targets: this.targets, source: this.preview ? "fast" : "pick" });
+        await commitCandidate(this.doc, chosen, this.meta, { apply: true, targets: this.targets, source: this.preview ? "fast" : "pick" });
         applied = chosen.applied;
         if (this.#keep) await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false });
       } else {
@@ -283,7 +297,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
         await this.#finishBatch({ status: "done", picked: chosen.path, parked: undefined });
       }
       this.#decided = true;
-      notifyApplied(applied, { name: this.document.name });
+      notifyApplied(applied, { name: this.doc.name });
       return this.close({ force: true });
     } catch (e) {
       console.error(`${MODULE_ID} |`, e);
@@ -297,12 +311,12 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const Popout = foundry.applications.apps.ImagePopout;
     if (target.dataset.current) {
       const cur = this.#currentCards().find((x) => x.slot === target.dataset.current);
-      if (cur?.src) new Popout({ src: cur.src, window: { title: `${this.document?.name ?? ""}: ${cur.label}` } }).render({ force: true });
+      if (cur?.src) new Popout({ src: cur.src, window: { title: `${this.doc?.name ?? ""}: ${cur.label}` } }).render({ force: true });
       return;
     }
     const c = this.cands.find((x) => x.uid === target.dataset.uid);
     if (!c) return;
-    new Popout({ src: c.src, window: { title: `${this.document?.name ?? ""} #${c.index}` } }).render({ force: true });
+    new Popout({ src: c.src, window: { title: `${this.doc?.name ?? ""} #${c.index}` } }).render({ force: true });
   }
 
   static async #onDiscard() {
@@ -310,10 +324,10 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // F10: paid images: say how many and what they cost, and make "keep choosing" the default
     const paid = this.paid;
     const ok = await DialogV2.confirm({
-      window: { title: t("AIIMG.Pick.DiscardTitle"), icon: "fa-solid fa-trash" },
-      content: `<p>${t(paid > 0 ? "AIIMG.Pick.DiscardBodyCost" : "AIIMG.Pick.DiscardBody", { n: this.cands.length, cost: money(paid) })}</p>`
-        + `<p class="notes">${t(this.source === "disk" ? "AIIMG.Pick.DiscardDiskNote" : "AIIMG.Pick.DiscardMemoryNote")}</p>`,
-      yes: { label: t("AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash", default: false },
+      window: { title: tn("AIIMG.Pick.DiscardTitle", this.cands.length), icon: "fa-solid fa-trash" },
+      content: `<p>${tn(paid > 0 ? "AIIMG.Pick.DiscardBodyCost" : "AIIMG.Pick.DiscardBody", this.cands.length, { cost: money(paid) })}</p>`
+        + `<p class="notes">${t(this.source === "disk" ? "AIIMG.Pick.DiscardDiskNote" : this.cands.length === 1 ? "AIIMG.Pick.DiscardMemoryNoteOne" : "AIIMG.Pick.DiscardMemoryNote")}</p>`,
+      yes: { label: t(this.cands.length === 1 ? "AIIMG.Pick.Discard" : "AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash", default: false },
       no: { label: t("AIIMG.Pick.KeepChoosing"), icon: "fa-solid fa-arrow-left", default: true },
       rejectClose: false
     });
@@ -337,7 +351,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       ok = await DialogV2.confirm({
         window: { title: t("AIIMG.Pick.RegenTitle"), icon: "fa-solid fa-rotate" },
-        content: `<p>${t(cost > 0 ? "AIIMG.Pick.RegenBodyCost" : "AIIMG.Pick.RegenBody", { n: count, cost: money(cost) })}</p>`,
+        content: `<p>${tn(cost > 0 ? "AIIMG.Pick.RegenBodyCost" : "AIIMG.Pick.RegenBody", count, { cost: money(cost) })}</p>`,
         yes: { default: false },
         no: { default: true },
         rejectClose: false

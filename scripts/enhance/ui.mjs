@@ -112,7 +112,7 @@ function paint(store) {
     }
     parts.push(busy
       ? button({ action: "cancel", icon: "fa-solid fa-spinner fa-spin", label: L("Cancel"), primary: true })
-      : button({ action: "run", icon: "fa-solid fa-wand-magic-sparkles", label: L("Run"), primary: true, disabled: store.disabled }));
+      : button({ action: "run", icon: "fa-solid fa-wand-magic-sparkles", label: L(store.shortcut === false ? "RunNoShortcut" : "Run"), primary: true, disabled: store.disabled }));
     slot.replaceChildren(...parts);
     slot.classList.toggle("is-busy", busy);
   }
@@ -244,10 +244,12 @@ export function resetEnhance(store) {
  * @param {boolean} [opts.disabled]
  * @param {() => {name?:string, type?:string}} [opts.getContext]
  */
-export function mountEnhance(store, { textarea, slot, statusEl, scope = null, disabled = false, getContext } = {}) {
+export function mountEnhance(store, { textarea, slot, statusEl, scope = null, disabled = false, getContext, shortcut = true } = {}) {
   if (!textarea || !slot) return;
   if (store.scope !== scope) { resetEnhance(store); store.scope = scope; }
-  Object.assign(store, { textarea, slot, statusEl: statusEl ?? null, disabled: !!disabled });
+  // p2fix R-15: `shortcut: false` = Ctrl+Enter belongs to the window's main button (the generate dialog), not to the
+  // paid enhance; the button's tooltip then does not name the shortcut
+  Object.assign(store, { textarea, slot, statusEl: statusEl ?? null, disabled: !!disabled, shortcut: !!shortcut });
   slot.addEventListener("click", (ev) => {
     const b = ev.target.closest("button[data-enhance]");
     if (!b || b.disabled) return;
@@ -256,8 +258,8 @@ export function mountEnhance(store, { textarea, slot, statusEl, scope = null, di
     else if (b.dataset.enhance === "cancel") cancelEnhance(store, { focus: true });
     else if (b.dataset.enhance === "undo") undo(store);
   });
-  // Ctrl/Cmd+Enter w polu opisu = ulepsz.
-  textarea.addEventListener("keydown", (ev) => {
+  // Ctrl/Cmd+Enter w polu opisu = ulepsz (chyba że okno daje ten skrót głównemu przyciskowi).
+  if (shortcut) textarea.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey) {
       ev.preventDefault();
       run(store, getContext);
