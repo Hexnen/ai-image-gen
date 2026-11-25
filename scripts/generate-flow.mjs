@@ -4,7 +4,7 @@ import { resolveTypeKey } from "./image-types.mjs";
 import { getConfig, isConfigured, renderPrompt, fitConfig, DEFAULT_CONFIG } from "./config-store.mjs";
 import * as providers from "./providers/index.mjs";
 import { reserveBudget, recordCost } from "./limits.mjs";
-import { saveImageBlobEx, applyImage } from "./save-image.mjs";
+import { saveImageBlobEx } from "./save-image.mjs";
 import { submitBatch } from "./batch/index.mjs";
 import { estimateSyncCost, estimateBatchCost } from "./batch/cost.mjs";
 import { lookupLearned, learnedLimit } from "./cost-learning.mjs";
@@ -12,6 +12,8 @@ import { logCall, updateCall, tokensFrom } from "./call-log.mjs";
 import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
 import { prepareRefs, purposeOverride, estimateSettings } from "./ref-convert.mjs";
 import { outputFamily, outputTokens } from "./image-cost.mjs";
+import { applyTargets, snapshotTargets } from "./history.mjs";
+import { resolveTargets, isTokenKey } from "./history-core.mjs";
 
 /** Localized text (English fallback when Foundry's i18n is not there, e.g. in Node tests). */
 const tr = (key, data, fallback) => {
@@ -23,8 +25,6 @@ const tr = (key, data, fallback) => {
 };
 /** A pre-flight error with a stable `code` (the dialog classifies it; nothing is logged). */
 const preflight = (code, key, data, fallback) => Object.assign(new Error(tr(key, data, fallback)), { code });
-
-const FIELD = "img";
 
 export const MAX_VERSIONS = 8;
 export const MAX_EXTRA_REF_BYTES = 20 * 1024 * 1024;
@@ -119,15 +119,19 @@ export function maxRefsFor(provider, model) {
   return 14;
 }
 
-/** Stan gotowości dla dialogu: klucz, konfiguracja, możliwość batcha. */
-export function readiness(document) {
-  const key = resolveTypeKey(document);
+/**
+ * Stan gotowości dla dialogu: klucz, konfiguracja, możliwość batcha. `typeKey` (UX F3): the token sub-type of an actor
+ * run; a token sub-type with nothing saved counts as configured when its portrait type is (it reuses those settings).
+ */
+export function readiness(document, typeKey) {
+  const key = typeKey ?? resolveTypeKey(document);
   const cfg = getConfig(key);
   const provider = providers.PROVIDERS[cfg.provider];
   return {
     key,
     cfg,
-    configured: isConfigured(key),
+    configured: isConfigured(key) || (isTokenKey(key) && isConfigured(resolveTypeKey(document))),
+    derivedToken: !!cfg.derivedToken,
     hasKey: !!getKey(cfg.provider),
     providerLabel: provider?.label ?? cfg.provider,
     modelLabel: providers.listModels(cfg.provider).find((m) => m.id === cfg.model)?.label ?? cfg.model,
@@ -146,8 +150,8 @@ export function buildPrompt(document, description, cfg = getConfig(resolveTypeKe
   });
 }
 
-function describe(document, description, overrides = {}) {
-  const key = resolveTypeKey(document);
+function describe(document, description, overrides = {}, typeKey) {
+  const key = typeKey ?? resolveTypeKey(document);
   if (!key) throw new Error("Unsupported document.");
   // One-off overrides from the dialog (e.g. transparent background) go through fitConfig: unsupported values are dropped.
   const cfg = Object.keys(overrides ?? {}).length ? fitConfig({ ...getConfig(key), ...overrides }) : getConfig(key);
@@ -155,7 +159,7 @@ function describe(document, description, overrides = {}) {
   const meta = {
     system: document.documentName === "Macro" ? "core" : game.system.id,
     docType: [document.documentName, document.type].filter(Boolean).join("-"),
-    name: document.name ?? "image",
+    name: isTokenKey(key) ? `${document.name ?? "image"} token` : document.name ?? "image",
     typeKey: key,
     description: description.trim(),
     ...(cfg.transparent ? { transparent: true } : {})
@@ -201,8 +205,8 @@ export function estimateFast(cfg, refCount) {
  * `cfg` (optional): the effective config of this run (one-off overrides applied); default the type's saved config.
  * @returns {{cost:number, perImage:number, source:string, n:number}}
  */
-export function estimateTotalInfo(document, { count = 1, extraRefs = 0, mode = "fast", cfg } = {}) {
-  const key = resolveTypeKey(document);
+export function estimateTotalInfo(document, { count = 1, extraRefs = 0, mode = "fast", cfg, typeKey } = {}) {
+  const key = typeKey ?? resolveTypeKey(document);
   if (!key) return { cost: 0, perImage: 0, source: "table", n: 0 };
   const c = cfg ?? getConfig(key);
   const refs = (c.refs?.length ?? 0) + extraRefs;
@@ -289,9 +293,9 @@ function failure(e, startMs, estShare) {
  * @returns {Promise<{candidates:{index:number, blob:Blob, cost:number, logId?:string}[],
  *   failed:{index:number, error:string}[], cost:number, meta:object, prompt:string, key:string}>}
  */
-export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], signal, overrides } = {}) {
+export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], signal, overrides, typeKey } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
-  const { key, cfg, prompt, meta } = describe(document, description, overrides);
+  const { key, cfg, prompt, meta } = describe(document, description, overrides, typeKey);
   return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, signal, runKind: "fast" });
 }
 
@@ -458,32 +462,42 @@ export async function generateTest(draft, key, { description = "", name = "", ty
   return executeGeneration({ doc, description, key, cfg, prompt, meta, count, extraRefs: [], signal, runKind: "test" });
 }
 
-/** Zapisz kandydata (Blob) do folderu typu; opcjonalnie podepnij pod dokument. @returns {Promise<string>} ścieżka */
-export async function commitCandidate(document, candidate, meta, { apply = true } = {}) {
+/**
+ * Zapisz kandydata (Blob) do folderu typu; opcjonalnie podepnij pod dokument. UX phase 1: the apply goes through the
+ * history (old path kept, undo possible); `targets` = [{uuid, field, slot}] (default: the document's own image), what
+ * was applied lands in `candidate.applied`. @returns {Promise<string>} ścieżka
+ */
+export async function commitCandidate(document, candidate, meta, { apply = true, targets, source = "fast" } = {}) {
   // Rozmiar/format zapisu z konfiguracji typu (sekcja Output); obraz do API jest już wysłany, to dotyczy tylko pliku.
   // Alpha travels with the image (candidate/meta), not with the saved config: a one-off override may differ from it.
   const optimize = { ...outputOptsFromConfig(meta?.typeKey ? getConfig(meta.typeKey) : {}), ...(candidate.transparent || meta?.transparent ? { alpha: true } : {}) };
   const { path, stats } = await saveImageBlobEx(candidate.blob, { ...meta, optimize, preOptimized: candidate.opt });
   candidate.saved = stats;
   if (candidate.logId) await updateCall(candidate.logId, statsPatch(stats));
-  if (apply) await applyImage(document.uuid, path, FIELD);
+  if (apply) candidate.applied = await applyTargets(targets ?? defaultTargets(document), path, { source });
   return path;
 }
 
-/** Fast dla jednej wersji: generuj, zapisz plik i podmień obraz dokumentu. @returns {Promise<string>} ścieżka */
-export async function runFast(document, description, { signal, extraRefs = [], extraRefPurposes = [], onSaved, overrides } = {}) {
-  const res = await generateCandidates(document, description, { count: 1, extraRefs, extraRefPurposes, signal, overrides });
+/** The document's own image (portrait slot). */
+export const defaultTargets = (document) => resolveTargets("portrait", { uuid: document.uuid, documentName: document.documentName });
+
+/**
+ * Fast dla jednej wersji bez podglądu: generuj, zapisz plik i podmień obraz dokumentu (z historią). The dialog no longer
+ * uses this (owner decision B: Teraz always previews); kept for callers that apply directly. @returns {Promise<string>}
+ */
+export async function runFast(document, description, { signal, extraRefs = [], extraRefPurposes = [], onSaved, overrides, typeKey, targets } = {}) {
+  const res = await generateCandidates(document, description, { count: 1, extraRefs, extraRefPurposes, signal, overrides, typeKey });
   const cand = res.candidates[0];
   try {
-    const path = await commitCandidate(document, cand, res.meta);
-    onSaved?.(cand.saved);
+    const path = await commitCandidate(document, cand, res.meta, { targets });
+    onSaved?.(cand.saved, cand.applied);
     return path;
   } catch (e) {
     if (cand.logId) await updateCall(cand.logId, { status: "error", error: `After generation: ${e.message}` });
     // Obraz jest już opłacony: nie gubimy go, tylko oddajemy do okna wyboru (zapis można powtórzyć stamtąd).
     try {
       const { PickApp } = await import("./pick-app.mjs"); // dynamicznie: pick-app importuje ten plik
-      PickApp.open({ document, candidates: [cand], meta: res.meta, source: "memory" });
+      PickApp.open({ document, candidates: [cand], meta: res.meta, source: "memory", targets });
       e.message += ` ${tr("AIIMG.Err.KeptInPicker", null, "The generated image was kept in the picker window: save it from there.")}`;
     } catch { /* okno niedostępne: zostaje oryginalny błąd */ }
     throw e;
@@ -493,21 +507,25 @@ export async function runFast(document, description, { signal, extraRefs = [], e
 /**
  * Batch: zakolejkuj `count` wersji jako N pozycji jednego zlecenia. Dla count > 1 rekord dostaje
  * `pick: true` — wyniki lądują w _candidates/<batchId>/ i czekają na wybór ("awaiting-pick").
+ * UX phase 1: each item carries its targets with the image they show NOW (`expect`): a 1-version result applies by
+ * itself only while the document still shows that image (else it waits for a pick), and the old image goes to history.
  * @returns {Promise<object>} rekord batcha
  */
-export async function runBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], overrides } = {}) {
+export async function runBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], overrides, typeKey, targets } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
-  const { cfg, prompt, meta } = describe(document, description, overrides);
+  const { cfg, prompt, meta } = describe(document, description, overrides, typeKey);
   if (!prompt.trim()) throw preflight("empty-prompt", "AIIMG.Err.EmptyPrompt", null, "Empty prompt.");
   validateRun(cfg, count, extraRefs);
   const extra = [];
   for (const [i, b] of extraRefs.entries()) extra.push(await normalizeRef(b, `#${i + 1}`));
   const { refs } = await sendableRefs(cfg, await loadRefs(cfg.refs), extra, extraRefPurposes);
+  const [main, ...also] = await snapshotTargets(targets ?? defaultTargets(document));
+  const target = { ...main, ...(also.length ? { also } : {}) };
   const items = Array.from({ length: count }, (_, i) => ({
     id: foundry.utils.randomID(),
     prompt, refs, width: cfg.width, height: cfg.height, quality: cfg.quality, transparent: !!cfg.transparent,
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel,
-    target: { uuid: document.uuid, field: FIELD },
+    target,
     meta: { ...meta, ...(count > 1 ? { variant: i + 1, variants: count } : {}) }
   }));
   return submitBatch({ provider: cfg.provider, model: cfg.model, items, pick: count > 1 });

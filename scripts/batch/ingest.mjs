@@ -53,7 +53,7 @@ export const retryableOf = (failed) => (failed ?? []).filter((f) => f?.retry);
  * Pozycja ma ostateczny wynik: marker najpierw, koszt dopiero potem (crash = niedoliczenie, nie podwójne).
  * `saveFailed`: obraz JEST u dostawcy, zawiódł tylko zapis/podpięcie -> wpis z `retry: true` (W6-K), nie strata.
  */
-async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidate, stats, saveFailed = false, reason }) {
+async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidate, parked = false, stats, saveFailed = false, reason }) {
   st.done.add(id);
   if (!ok) {
     st.failed.push({
@@ -61,7 +61,7 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
       ...(saveFailed ? { stage: "save", retry: true, cost, ...(reason ? { reason } : {}), ...(path ? { path } : {}) } : {}),
     });
   }
-  else if (candidate) st.candidates.push({ id, path, cost });
+  else if (candidate) st.candidates.push({ id, path, cost, ...(parked ? { parked: true } : {}) });
   st.cost += cost;
   delete st.attempts[id];
   delete st.saved[id];
@@ -80,7 +80,7 @@ async function handleRow(rec, st, item, row) {
   // W6-K: odstęp między próbami (nie trzy próby w 30 s); obraz czeka u dostawcy
   if ((st.nextTry[id] ?? 0) > Date.now()) { st.incomplete = true; return true; }
   const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id], { cost: row.cost ?? 0 });
-  if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
+  if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) st.saved[id] = r.path;
   const n = (st.attempts[id] ?? 0) + 1;
   st.attempts[id] = n;
@@ -132,7 +132,7 @@ export function finishBatch(cur, st, { terminalStatus = "done", error, extra } =
   const r = resultOf(st);
   let patch;
   if (terminalStatus === "done") patch = finishPatch(cur, r);
-  else if (cur.pick && r.candidates.length) patch = { ...finishPatch(cur, r), error };
+  else if ((cur.pick || r.candidates.some((c) => c.parked)) && r.candidates.length) patch = { ...finishPatch(cur, r), error };
   else patch = {
     status: terminalStatus, error, completedAt: Date.now(),
     applied: r.applied, failed: r.failed, cost: r.cost, ingest: undefined, lease: undefined,

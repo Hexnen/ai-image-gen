@@ -1,7 +1,8 @@
 // Zastosowanie jednego wyniku batcha: zapis pliku + podpięcie pod dokument.
 // Koszt NIE jest tu księgowany: robi to ingest.mjs dopiero po zapisaniu markera postępu
 // (inaczej crash między kosztem a markerem liczył koszt drugi raz po wznowieniu).
-import { saveImageBlobEx, applyImage } from "../save-image.mjs";
+import { saveImageBlobEx } from "../save-image.mjs";
+import { applyTargets, changedTargets, itemTargets } from "../history.mjs";
 import { getConfig } from "../config-store.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { DATA_ROOT } from "../constants.mjs";
@@ -32,10 +33,14 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
   }
   let path = savedPath, stats = null;
   try {
+    const targets = itemTargets(item.target);
+    // UX phase 1 (owner decision A): a 1-version result applies by itself only while the document still shows the image
+    // it had when the batch was sent. Changed meanwhile: it is NOT applied; it waits for a pick (`parked`), with the reason.
+    const parked = !rec?.pick && (await changedTargets(targets)).length > 0;
     if (!path) {
       // Zapisujemy to, co zapisałby Fast: rozmiar/format z konfiguracji typu (Output).
       const optimize = { ...outputOptsFromConfig(item.meta?.typeKey ? getConfig(item.meta.typeKey) : {}), ...(item.meta?.transparent ? { alpha: true } : {}) };
-      const r = rec?.pick
+      const r = rec?.pick || parked
         ? await saveImageBlobEx(blob, { name: item.meta?.name ?? item.id, dir: candidateDir(rec.id), optimize })
         : await saveImageBlobEx(blob, {
             system: item.meta?.system,
@@ -47,7 +52,9 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
       stats = r.stats;
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };
-    await applyImage(item.target.uuid, path, item.target.field ?? "img");
+    if (parked) return { ok: true, path, candidate: true, parked: true, stats };
+    // the old image goes to the document's history; the digest / notification offers "Cofnij" (ref = batch id)
+    await applyTargets(targets, path, { source: "batch", ref: rec?.id });
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e), path, permanent: isPermanentApplyError(e), ...(e?.reason ? { reason: e.reason } : {}) };
   }
@@ -89,5 +96,7 @@ async function applyExternal(item, blob, rec, savedPath, info) {
 export function finishPatch(rec, r) {
   const base = { completedAt: Date.now(), applied: r.applied, failed: r.failed, cost: r.cost, ingest: undefined, lease: undefined };
   if (rec.pick && r.candidates?.length) return { ...base, status: "awaiting-pick", candidates: r.candidates };
+  // UX phase 1: a 1-version result not applied because the image changed since submission waits for a pick
+  if (r.candidates?.some((c) => c.parked)) return { ...base, status: "awaiting-pick", candidates: r.candidates, parked: "changed" };
   return { ...base, status: "done" };
 }

@@ -7,7 +7,7 @@
   </div>
   {{/if}}
   <div class="aiimg-log-summary">
-    <span><b>{{summary.count}}</b> {{localize "AIIMG.Log.Calls"}}</span>
+    <span><b>{{summary.count}}</b> {{summary.countWord}}</span>
     <span data-tooltip="AIIMG.Log.SpentTip">{{localize "AIIMG.Log.Spent"}}: <b>{{summary.spent}}</b></span>
     <span data-tooltip="AIIMG.Log.QueuedTip">{{localize "AIIMG.Log.Queued"}}: <b>{{summary.queued}}</b></span>
     <span data-tooltip="AIIMG.Log.AvgTip">{{localize "AIIMG.Log.Avg"}}: <b>{{summary.avg}}</b></span>

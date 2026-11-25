@@ -7,6 +7,7 @@ import { depthButtonFor, registerDepth } from "./depth/entry.mjs";
 import { parallaxButtonFor, registerParallax } from "./parallax/entry.mjs";
 import { registerPortraitParallax } from "./parallax/portrait.mjs";
 import { registerTokenParallax } from "./parallax/token-parallax.mjs";
+import { hasHistory } from "./history.mjs";
 
 /** Selektory obrazka profilu — od najbardziej do najmniej pewnych. */
 const DEFAULT_SELECTORS = [
@@ -81,12 +82,15 @@ function inject(app, html) {
   // W6-I: "Dodaj głębię" next to the wand when the type has depth switched on (Depth tab) and the image is a real file
   const depthBtn = depthButtonFor(doc);
   if (depthBtn) btn.after(depthBtn);
+  // UX phase 1: "Historia" (the last versions of the portrait/token, restorable) once the document has any
+  const histBtn = hasHistory(doc) ? historyButton(doc) : null;
+  if (histBtn) (depthBtn ?? btn).after(histBtn);
   // W6-L: "Pokaż paralaksę" when `<name>_depth.png` exists next to the image (async check, cached)
   let plxBtn = null;
   parallaxButtonFor(doc).then((b) => {
     if (!b || !btn.isConnected || host.querySelector(":scope > .aiimg-parallax-btn")) return;
     plxBtn = b;
-    (depthBtn?.isConnected ? depthBtn : btn).after(b);
+    (histBtn?.isConnected ? histBtn : depthBtn?.isConnected ? depthBtn : btn).after(b);
     settle();
   }).catch(() => {});
 
@@ -100,14 +104,13 @@ function inject(app, html) {
     const o = op.getBoundingClientRect();
     btn.style.left = `${a.right - o.left + op.scrollLeft - op.clientLeft - btn.offsetWidth - 2}px`;
     btn.style.top = `${a.bottom - o.top + op.scrollTop - op.clientTop - btn.offsetHeight - 2}px`;
-    if (depthBtn?.isConnected) {
-      depthBtn.style.left = `${parseFloat(btn.style.left) - depthBtn.offsetWidth - 3}px`;
-      depthBtn.style.top = btn.style.top;
-    }
-    if (plxBtn?.isConnected) {
-      const left = depthBtn?.isConnected ? depthBtn : btn;
-      plxBtn.style.left = `${parseFloat(left.style.left) - plxBtn.offsetWidth - 3}px`;
-      plxBtn.style.top = btn.style.top;
+    // the small buttons line up to the left of the wand: depth, history, parallax
+    let prev = btn;
+    for (const b of [depthBtn, histBtn, plxBtn]) {
+      if (!b?.isConnected) continue;
+      b.style.left = `${parseFloat(prev.style.left) - b.offsetWidth - 3}px`;
+      b.style.top = btn.style.top;
+      prev = b;
     }
   };
   // One placement loop at a time: each trigger only extends its end. (A new 700 ms rAF chain per trigger meant a window
@@ -141,6 +144,48 @@ function inject(app, html) {
   watchers.set(root, () => { ac.abort(); for (const o of obs) o.disconnect(); if (settleRaf) cancelAnimationFrame(settleRaf); settleRaf = 0; watchers.delete(root); });
 }
 
+/** UX phase 1: small "Historia" button next to the wand (same look as the depth button). */
+function historyButton(doc) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "aiimg-btn aiimg-history-sheet-btn";
+  b.dataset.tooltip = game.i18n.localize("AIIMG.History.Button");
+  b.setAttribute("aria-label", b.dataset.tooltip);
+  b.innerHTML = '<i class="fa-solid fa-clock-rotate-left"></i>';
+  b.addEventListener("click", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const { HistoryApp } = await import("./history-app.mjs");
+    HistoryApp.open(doc);
+  });
+  return b;
+}
+
+/**
+ * UX F3: "Generuj obraz AI" in the token HUD (GM): the generate dialog for the token's actor with the target "Token"
+ * (prototype token + this placed token). An unlinked token generates for its base actor (the prototype lives there).
+ */
+function tokenHudButton(hud, html) {
+  if (!game.user.isGM) return;
+  const root = html instanceof HTMLElement ? html : html?.[0];
+  const tok = hud?.document ?? hud?.object?.document;
+  const actor = tok?.baseActor ?? (tok?.actorId ? game.actors?.get(tok.actorId) : null) ?? tok?.actor;
+  if (!root || !tok || !actor || !canGenerate(actor)) return;
+  try { if (tok.canUserModify && !tok.canUserModify(game.user, "update")) return; } catch { return; }
+  const col = root.querySelector(".col.right") ?? root.querySelector(".col.left");
+  if (!col || col.querySelector(".aiimg-token-gen")) return;
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "control-icon aiimg-token-gen";
+  const label = game.i18n.localize("AIIMG.Target.HudButton");
+  b.dataset.tooltip = label;
+  b.setAttribute("aria-label", label);
+  b.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles" inert></i>';
+  b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); GenerateDialog.open(actor, { token: tok }); });
+  const depth = col.querySelector(".aiimg-token-depth");
+  if (depth) depth.before(b); else col.append(b);
+}
+
 /** root element -> cleanup of the watchers of the button placed in it by the last inject. */
 const watchers = new WeakMap();
 
@@ -152,5 +197,6 @@ export function registerSheetButtons() {
   registerParallax(); // W6-L: api.parallax (the window loads on first use)
   registerPortraitParallax(); // W6-N: depth parallax on actor sheet portraits + "Generate depth" header control (GM)
   registerTokenParallax(); // W6-O: depth parallax on canvas tokens + token HUD "Generate depth" (GM)
+  Hooks.on("renderTokenHUD", tokenHudButton); // UX F3: token image flow from the map
   console.log(`${MODULE_ID} | sheet buttons registered`);
 }

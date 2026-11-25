@@ -101,10 +101,10 @@ export function buildJobPrompt(job, description) {
 
 export { INPUT_IMAGES };
 
-/** Szacunek kosztu (USD) dla UI. */
+/** Szacunek kosztu (USD) dla UI: ta sama cena co w oknie generowania i w sprawdzaniu limitów (`.limit`, N4/F8). */
 export function estimateJob(job, count = 1, mode = "fast") {
   const refs = (job.cfg.refs?.length ?? 0) + INPUT_IMAGES;
-  return estimateInfo(job.cfg, refs, mode === "batch" ? "batch" : "sync").display * count;
+  return estimateInfo(job.cfg, refs, mode === "batch" ? "batch" : "sync").limit * count;
 }
 
 export function readinessFor(cfg) {

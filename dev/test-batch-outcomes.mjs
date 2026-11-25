@@ -6,7 +6,7 @@ import { outcomeOf, attentionList, countStates, markSeen, diffOutcomes, timingOf
   subjectOf, shortDuration, reasonOf, HOUR, GEMINI_TTL_MS, LOCAL_ABANDON_MS, WARN_BEFORE_MS } from "../scripts/batch/outcome.mjs";
 import { settlePlan, isStalePending, isPreflightRefusal, itemStatus } from "../scripts/batch/settle.mjs";
 import { regenEstimate, paidOf, money, closeButtons } from "../scripts/pick-logic.mjs";
-import { budgetChips } from "../scripts/log-logic.mjs";
+import { budgetChips, pluralForm } from "../scripts/log-logic.mjs";
 
 let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log(`ok ${n} - ${name}`); };
@@ -200,6 +200,16 @@ await test("budget chips: spent + in-flight batches vs limits; 0 = no limit", ()
   const over = budgetChips({ day: 1.2, dailyLimit: 1 })[0];
   assert.equal(over.level, "over");
   assert.equal(over.pct, 100);
+});
+
+// ---------- call count word: Polish plural forms ----------
+await test("call log count: Polish 1 / 2-4 / 5+ forms (wywołanie / wywołania / wywołań), English one/other", () => {
+  const pl = (n) => ({ one: "wywołanie", few: "wywołania", many: "wywołań", other: "wywołania" })[pluralForm(n, "pl")];
+  assert.deepEqual([0, 1, 2, 4, 5, 11, 12, 21, 22, 25, 112, 122].map(pl),
+    ["wywołań", "wywołanie", "wywołania", "wywołania", "wywołań", "wywołań", "wywołań", "wywołań", "wywołania", "wywołań", "wywołań", "wywołania"]);
+  assert.equal(pluralForm(1, "en"), "one"); assert.equal(pluralForm(5, "en"), "other");
+  assert.equal(pluralForm(3, "pl", (f) => f !== "few"), "other", "a missing form falls back to other");
+  assert.equal(pluralForm(2, "xx-not-a-lang"), "other");
 });
 
 // ---------- integration: patchBatch -> local hook -> settleBatchLog (fake Foundry) ----------

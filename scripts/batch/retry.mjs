@@ -89,7 +89,7 @@ async function retryLocked(batchId, rec, key, apply) {
         if (!r.ok) { failed.push({ id: row.id, error: r.error, reason: r.reason, path: r.path, final: !!r.permanent }); continue; }
         saved.push(row.id);
         paths[row.id] = r.path;
-        if (r.candidate && apply) candidates.push({ id: row.id, path: r.path, cost: f.cost ?? row.cost ?? 0 });
+        if (r.candidate && apply) candidates.push({ id: row.id, path: r.path, cost: f.cost ?? row.cost ?? 0, ...(r.parked ? { parked: true } : {}) });
         await logRecovered(cur, row, f, r);
       }
     } catch (e) {
@@ -119,6 +119,8 @@ async function retryLocked(batchId, rec, key, apply) {
       lastRetry: { at: Date.now(), saved: saved.length, failed: failed.length },
     };
     if (cur.pick && candidates.length) { patch.candidates = candidates; patch.status = "awaiting-pick"; }
+    // UX phase 1: the document's image changed since submission: the recovered result waits for a pick
+    else if (candidates.some((c) => c.parked)) { patch.candidates = candidates; patch.status = "awaiting-pick"; patch.parked = "changed"; }
     if (!apply && saved.length) patch.recovered = [...(fresh.recovered ?? []), ...saved.map((id) => ({ id, path: paths[id] }))];
     const record = await patchBatch(batchId, patch);
     // Nic już nie czeka na ponowienie: plik wyników u OpenAI może zniknąć (prywatność, jak po zwykłym ingeście).

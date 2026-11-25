@@ -2,7 +2,7 @@ import { MODULE_ID } from "./constants.mjs";
 import { optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { redact } from "./redact.mjs";
 import {
-  readiness, runFast, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, MAX_VERSIONS, MAX_EXTRA_REF_BYTES
+  readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, MAX_VERSIONS, MAX_EXTRA_REF_BYTES
 } from "./generate-flow.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { ImageConfigApp } from "./config-app.mjs";
@@ -16,6 +16,8 @@ import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estima
 import { PURPOSE_IDS, REF_PURPOSES, usd } from "./image-cost.mjs";
 import { limitStatus, limitMessage, budgetSnapshot, openLimitSettings } from "./limits.mjs";
 import { runBlockers, runOutcome, classifyError, fmtMoney } from "./gen-rules.mjs";
+import { targetChoices, defaultTarget, resolveTargets, configKeyFor, portraitKeyOf } from "./history-core.mjs";
+import { hasHistory } from "./history.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -77,7 +79,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       errorAction: GenerateDialog.#onErrorAction,
       blockAction: GenerateDialog.#onBlockAction,
       addRefs: GenerateDialog.#onAddRefs,
-      removeRef: GenerateDialog.#onRemoveRef
+      removeRef: GenerateDialog.#onRemoveRef,
+      openHistory: GenerateDialog.#onOpenHistory
     }
   };
 
@@ -85,8 +88,11 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     body: { template: `modules/${MODULE_ID}/templates/generate.hbs` }
   };
 
-  /** Open (or focus) the dialog for a document. */
-  static open(document) {
+  /**
+   * Open (or focus) the dialog for a document. `token` (UX F3): the placed TokenDocument when opened from the token HUD:
+   * the run then targets the token (prototype + this placed token) by default.
+   */
+  static open(document, { token = null } = {}) {
     // An unsaved document has no uuid: the image would be paid for and then have nowhere to go.
     if (!document?.uuid || !document.id) {
       ui.notifications.warn(game.i18n.localize("AIIMG.Gen.Unsaved"));
@@ -95,8 +101,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const key = document.uuid;
     const id = `${MODULE_ID}-generate-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
     const existing = foundry.applications.instances.get(id);
-    if (existing) { existing.bringToFront?.(); return existing; }
-    const app = new this({ id, document });
+    if (existing) {
+      if (token && !existing.busy) { existing.token = token; existing.target = "token"; existing.render(); }
+      existing.bringToFront?.();
+      return existing;
+    }
+    const app = new this({ id, document, token });
     app.render({ force: true });
     return app;
   }
@@ -116,9 +126,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** F24: what the buttons depend on besides the description (from the last render; the description is live). */
   #gate = null;
 
-  constructor({ document, ...options }) {
+  constructor({ document, token = null, ...options }) {
     super(options);
     this.document = document;
+    /** UX F3: a placed token (token HUD) and the target: "portrait" | "token" | "both" (actors only). */
+    this.token = token;
+    this.target = defaultTarget(document.documentName, { fromToken: !!token });
     this.description = "";
     this.busy = null; // "fast" | "batch" | null
     /** @type {null|{kind:string, title:string, hint:string, action:string, actionLabel:string, detail:string}} */
@@ -129,11 +142,20 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     this.count = key && isConfigured(key)
       ? clampCount(getConfig(key).defaultCount)
       : Math.min(MAX_VERSIONS, Math.max(1, Math.floor(Number(prefs.count)) || 1));
-    this.preview = !!prefs.preview;
     this.promptOpen = !!prefs.promptOpen;
     this.saveRef = false;
     // One-off override of the type's transparent background; starts from the type's own setting.
     this.transparent = !!(key && getConfig(key).transparent);
+  }
+
+  /** The image type of this run: the token sub-type for "token", the document's own type otherwise. */
+  #typeKey() {
+    return configKeyFor(resolveTypeKey(this.document), this.target);
+  }
+
+  /** Where the result goes: [{uuid, field, slot}] (portrait, prototype token, the placed token from the HUD). */
+  #targets() {
+    return resolveTargets(this.target, { uuid: this.document.uuid, documentName: this.document.documentName, tokenUuid: this.token?.uuid });
   }
 
   /** Overrides sent with this run (only for models that support them). */
@@ -174,13 +196,14 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   async _prepareContext() {
-    const r = readiness(this.document);
+    const typeKey = this.#typeKey();
+    const r = readiness(this.document, typeKey);
     const refsTotal = (r.cfg.refs?.length ?? 0) + this.extraRefs.length;
     const canTransparent = supportsTransparent(r.cfg.provider, r.cfg.model);
     const effCfg = canTransparent ? fitConfig({ ...r.cfg, transparent: this.transparent }) : r.cfg;
     // N4/F8: ONE price. The run's estimate exactly as the limits check it (same function, config and reference count);
     // the summary, the buttons and the limit refusal all show this number.
-    const est = (mode) => estimateTotalInfo(this.document, { count: this.count, extraRefs: this.extraRefs.length, mode, cfg: effCfg });
+    const est = (mode) => estimateTotalInfo(this.document, { count: this.count, extraRefs: this.extraRefs.length, mode, cfg: effCfg, typeKey });
     const fastI = est("fast"), batchI = est("batch");
     const fast = fastI.cost, batch = batchI.cost;
     this.#gate = {
@@ -231,8 +254,16 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       batchDisabled: !r.canBatch || !!this.busy,
       fastDefault: r.cfg.defaultMode === "fast",
       batchDefault: r.cfg.defaultMode === "batch" && r.canBatch,
-      fastOutcome: game.i18n.localize(`AIIMG.Gen.Outcome.${runOutcome("fast", this.count, this.preview)}`),
+      fastOutcome: game.i18n.localize(`AIIMG.Gen.Outcome.${runOutcome("fast", this.count)}`),
       batchOutcome: game.i18n.localize(`AIIMG.Gen.Outcome.${r.canBatch ? runOutcome("batch", this.count) : "noBatch"}`),
+      // F29: what the version count means, in plain words, right under it
+      versionsNote: game.i18n.localize(this.count === 1 ? "AIIMG.Gen.VersionsNote.one" : "AIIMG.Gen.VersionsNote.many"),
+      // UX F3: Portret / Token / Oba for actors
+      targets: targetChoices(this.document.documentName).length > 1
+        ? targetChoices(this.document.documentName).map((id) => ({ id, label: game.i18n.localize(`AIIMG.Target.${id}`), checked: id === this.target }))
+        : null,
+      targetNote: this.#targetNote(r),
+      canHistory: hasHistory(this.document) || hasHistory(this.token),
       budget,
       error: this.error,
       extraRefs: ri.extra,
@@ -241,8 +272,6 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       refsOver: refsTotal > r.maxRefs,
       count: this.count,
       maxVersions: MAX_VERSIONS,
-      preview: this.preview,
-      showPreview: this.count === 1,
       estFast: upTo(fast),
       estBatch: r.canBatch ? upTo(batch) : "",
       estTag: sameSource ? sourceTag(fastI.source, fastI.n) : "",
@@ -255,6 +284,15 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       canSaveRef: game.user.isGM && !!resolveTypeKey(this.document) && this.extraRefs.length > 0,
       saveRef: this.saveRef
     };
+  }
+
+  /** One line under the target choice: what gets replaced and which settings the run uses. */
+  #targetNote(r) {
+    if (this.document.documentName !== "Actor") return "";
+    const L = (k, d) => game.i18n.format(k, d ?? {});
+    const where = L(`AIIMG.Target.Note.${this.target}${this.token && this.target !== "portrait" ? "Placed" : ""}`);
+    const cfgNote = this.target === "token" ? L(r.derivedToken ? "AIIMG.Target.Derived" : "AIIMG.Target.OwnConfig") : "";
+    return [where, cfgNote].filter(Boolean).join(" ");
   }
 
   #paste = (ev) => {
@@ -331,14 +369,14 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     });
     el.querySelector("input[name=count]")?.addEventListener("change", (ev) => {
       this.count = Math.min(MAX_VERSIONS, Math.max(1, Math.floor(Number(ev.target.value)) || 1));
-      savePrefs({ count: this.count, preview: this.preview });
+      savePrefs({ count: this.count });
       this.render();
     });
-    el.querySelector("input[name=preview]")?.addEventListener("change", (ev) => {
-      this.preview = ev.target.checked;
-      savePrefs({ count: this.count, preview: this.preview });
-      this.render(); // the Teraz button says whether it applies at once or opens the picker
-    });
+    el.querySelectorAll("input[name=target]").forEach((inp) => inp.addEventListener("change", (ev) => {
+      if (!ev.target.checked) return;
+      this.target = ev.target.value;
+      this.render(); // price, size, prompt and the summary follow the target's settings
+    }));
     el.querySelector("input[name=transparent]")?.addEventListener("change", (ev) => { this.transparent = ev.target.checked; this.render(); });
     el.querySelector("input[name=saveRef]")?.addEventListener("change", (ev) => { this.saveRef = ev.target.checked; });
     el.querySelectorAll("select[data-ref-purpose]").forEach((sel) => sel.addEventListener("change", () => {
@@ -434,7 +472,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #currentPrompt() {
-    return buildPrompt(this.document, this.description, readiness(this.document).cfg);
+    return buildPrompt(this.document, this.description, readiness(this.document, this.#typeKey()).cfg);
   }
 
   /** Update the Final prompt block in place (no re-render: keeps focus, caret and uploaded refs). */
@@ -472,7 +510,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const extraRefPurposes = this.extraRefs.map((r) => r.purpose || "");
     const refsFiles = this.saveRef ? [...refs] : [];
     const count = this.count;
-    const overrides = this.#overrides(readiness(this.document).cfg);
+    const typeKey = this.#typeKey();
+    const targets = this.#targets();
+    const overrides = this.#overrides(readiness(this.document, typeKey).cfg);
     const name = esc(this.document.name);
     this.busy = mode;
     this.#detached = false;
@@ -485,29 +525,23 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     await this.render();
     try {
       if (mode === "fast") {
-        if (count === 1 && !this.preview) {
-          let saved = null;
-          await runFast(this.document, this.description, { extraRefs: refs, extraRefPurposes, overrides, signal, onSaved: (st) => { saved = st; } });
-          ui.notifications.info(saved?.changed
-            ? game.i18n.format("AIIMG.Gen.DoneSized", { name, before: fmtBytes(saved.bytesBefore), after: fmtBytes(saved.bytesAfter) })
-            : game.i18n.format("AIIMG.Gen.Done", { name }));
-        } else {
-          const description = this.description;
-          const res = await generateCandidates(this.document, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal });
-          if (res.failed.length) {
-            const d = describeError({ message: res.failed[0].error });
-            ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(d.title) }));
-          }
-          PickApp.open({
-            document: this.document, candidates: res.candidates, meta: res.meta, source: "memory",
-            regenerate: () => generateCandidates(this.document, description, { count, extraRefs: refs, extraRefPurposes, overrides })
-          });
+        // Owner decision B: nothing is applied unseen. One version opens as a preview next to the current image
+        // (Use / Discard / Again); more versions open the picker. "Use" keeps the old image in the history.
+        const description = this.description;
+        const res = await generateCandidates(this.document, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey });
+        if (res.failed.length) {
+          const d = describeError({ message: res.failed[0].error });
+          ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(d.title) }));
         }
+        PickApp.open({
+          document: this.document, candidates: res.candidates, meta: res.meta, source: "memory", targets,
+          regenerate: () => generateCandidates(this.document, description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey })
+        });
       } else {
-        await runBatch(this.document, this.description, { count, extraRefs: refs, extraRefPurposes, overrides });
+        await runBatch(this.document, this.description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey, targets });
         ui.notifications.info(game.i18n.format(count > 1 ? "AIIMG.Gen.QueuedMany" : "AIIMG.Gen.Queued", { name, n: count }));
       }
-      savePrefs({ count: this.count, preview: this.preview });
+      savePrefs({ count: this.count });
       await this.#persistRefs(refsFiles);
       this.#endRun();
       return this.#detached ? undefined : this.close();
@@ -538,7 +572,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** After a successful run: upload the extra references to _refs/ and append them to the type config. */
   async #persistRefs(files) {
     if (!files.length || !game.user.isGM) return;
-    const key = resolveTypeKey(this.document);
+    // the run's own type; a token that still borrows the portrait's settings keeps them there (no frozen copy)
+    const own = this.#typeKey();
+    const key = own && readiness(this.document, own).derivedToken ? portraitKeyOf(own) : own;
     if (!key) return;
     try {
       const paths = [];
@@ -555,7 +591,13 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   static #onFast() { return this.#run("fast"); }
   static #onBatch() { return this.#run("batch"); }
   /** F13: open the settings on THIS document's type. */
-  static #onOpenConfig() { ImageConfigApp.open({ typeKey: resolveTypeKey(this.document) }); }
+  static #onOpenConfig() { ImageConfigApp.open({ typeKey: this.#typeKey() }); }
+
+  /** UX phase 1: the last versions of this document's images (portrait, token), any one restorable. */
+  static async #onOpenHistory() {
+    const { HistoryApp } = await import("./history-app.mjs");
+    HistoryApp.open(this.document, { token: this.token });
+  }
 
   /** F9: stop waiting for the Teraz run (the provider may still bill a request already sent). */
   static #onCancel(event, target) {

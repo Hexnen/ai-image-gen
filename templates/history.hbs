@@ -1,0 +1,33 @@
+<section class="aiimg-history-body">
+  <p class="aiimg-pick-hint">{{note}}</p>
+  {{#each slots}}
+  <section class="aiimg-history-slot" data-slot="{{id}}">
+    <h4>{{label}}</h4>
+    <div class="aiimg-pick-grid">
+      <figure class="aiimg-pick-card aiimg-pick-current">
+        {{#if current}}
+        <button type="button" class="aiimg-pick-thumb" data-action="zoom" data-src="{{current}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}}" data-tooltip-text="{{currentPath}}">
+          <img src="{{current}}" alt="{{localize 'AIIMG.Pick.CurrentImage'}}">
+        </button>
+        {{/if}}
+        <figcaption><span class="aiimg-current-tag">{{localize "AIIMG.Pick.CurrentImage"}}</span></figcaption>
+      </figure>
+      {{#each versions}}
+      <figure class="aiimg-pick-card">
+        <button type="button" class="aiimg-pick-thumb" data-action="zoom" data-src="{{src}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}}" data-tooltip-text="{{path}}">
+          <img src="{{src}}" alt="{{when}}">
+        </button>
+        <figcaption>
+          <span><small>{{when}}{{#if source}} · {{source}}{{/if}}</small></span>
+          <button type="button" data-action="restore" data-slot="{{../id}}" data-index="{{index}}" {{#if @root.busy}}disabled{{/if}}>
+            <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.History.Restore"}}
+          </button>
+        </figcaption>
+      </figure>
+      {{/each}}
+    </div>
+    {{#if empty}}<p class="notes">{{localize "AIIMG.History.Empty"}}</p>{{/if}}
+  </section>
+  {{/each}}
+  {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{error}}</p>{{/if}}
+</section>

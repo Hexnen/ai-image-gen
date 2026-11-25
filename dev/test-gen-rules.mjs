@@ -98,8 +98,9 @@ test("blockers: description present but the template renders empty", () => {
 
 // ---------- what the button will do (today's behaviour) ----------
 test("run outcome", () => {
-  assert.equal(runOutcome("fast", 1, false), "applyNow");
-  assert.equal(runOutcome("fast", 1, true), "pickNow");
+  // UX phase 1 (owner decision B): Teraz with one version always previews; nothing is applied unseen
+  assert.equal(runOutcome("fast", 1, false), "previewNow");
+  assert.equal(runOutcome("fast", 1, true), "previewNow");
   assert.equal(runOutcome("fast", 3, false), "pickNow");
   assert.equal(runOutcome("batch", 1), "applyLater");
   assert.equal(runOutcome("batch", 4), "pickLater");
@@ -173,9 +174,12 @@ test("pre-flight refusals are not logged (no preFail for empty prompt / no key /
 });
 test("dialog: buttons are gated and the run gets the abort signal", () => {
   const d = src("generate-dialog.mjs");
-  assert.match(d, /runFast\(this\.document, this\.description, \{[^}]*signal/);
-  assert.match(d, /generateCandidates\(this\.document, description, \{ count, extraRefs: refs, extraRefPurposes, overrides, signal \}\)/);
-  assert.match(d, /ImageConfigApp\.open\(\{ typeKey: resolveTypeKey\(this\.document\) \}\)/);
+  // UX phase 1 (owner decision B): Teraz never applies directly; every run goes through the preview / picker
+  assert.doesNotMatch(d, /runFast\(/);
+  assert.doesNotMatch(d, /name=preview|this\.preview/);
+  assert.match(d, /generateCandidates\(this\.document, description, \{ count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey \}\)/);
+  // F13 + F3: the settings open on the type this run uses (the token sub-type for a token run)
+  assert.match(d, /ImageConfigApp\.open\(\{ typeKey: this\.#typeKey\(\) \}\)/);
 });
 
 console.log(`\n${passed} passed`);

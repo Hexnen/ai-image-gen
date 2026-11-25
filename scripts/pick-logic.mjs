@@ -31,3 +31,25 @@ export function closeButtons({ handoff = false, label = (k) => k } = {}) {
     { action: "discard", label: label("AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash" }
   ];
 }
+
+/**
+ * UX phase 1 (owner decision B): a Teraz run with one version opens as a PREVIEW (the fresh version next to the
+ * current image, Use / Discard / Again). Batch results ("disk") and other modules' requests (handoff) keep the picker.
+ */
+export function isPreview({ source = "memory", handoff = false, count = 0 } = {}) {
+  return source === "memory" && !handoff && count === 1;
+}
+
+/**
+ * F30: "current image" cards of the pick window, one per slot in target order (a placed token and the prototype token
+ * share the "token" slot: the first one is shown). `valueOf(target)` = the path the target shows now ("" = none).
+ * @returns {{slot:string, path:string}[]}
+ */
+export function currentCards(targets, valueOf) {
+  const out = [];
+  for (const t of targets ?? []) {
+    if (!t?.slot || out.some((c) => c.slot === t.slot)) continue;
+    out.push({ slot: t.slot, path: String(valueOf?.(t) ?? "") });
+  }
+  return out;
+}

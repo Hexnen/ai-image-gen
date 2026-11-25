@@ -1,6 +1,19 @@
 // Call-log summary rules that do not need Foundry (F20). Testable in Node.
 
 /**
+ * The plural category of a count in a language ("one" / "few" / "many" / "other", Intl.PluralRules), for lang keys
+ * like `AIIMG.Log.CallsN.<form>`: Polish 1 wywołanie, 2-4 / 22-24 wywołania, 0 / 5-21 / 25+ wywołań.
+ * @param {number} n
+ * @param {string} lang  e.g. "pl", "en"
+ * @param {(form:string) => boolean} [has]  is there a text for this form? (missing "few"/"many" fall back to "other")
+ */
+export function pluralForm(n, lang = "en", has = () => true) {
+  let form = "other";
+  try { form = new Intl.PluralRules(lang || "en").select(Number(n) || 0); } catch { form = Number(n) === 1 ? "one" : "other"; }
+  return has(form) ? form : "other";
+}
+
+/**
  * Spend chips "Dziś $X / $Y", "Miesiąc $X / $Y": booked spend (the counters the limits check) against each limit.
  * `committed` (batches in flight) is part of what the limit check adds, so `left` subtracts it too.
  * A limit of 0 means "no limit" (then pct/left are null).

@@ -4,6 +4,21 @@
     <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Gen.OpenConfig"}}</button></p>
   {{/unless}}
 
+  {{#if targets}}
+  <fieldset class="aiimg-target">
+    <legend>{{localize "AIIMG.Target.Label"}}</legend>
+    <div class="aiimg-target-row">
+      {{#each targets}}
+      <label class="aiimg-target-opt"><input type="radio" name="target" value="{{id}}" {{#if checked}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}> {{label}}</label>
+      {{/each}}
+      {{#if canHistory}}<button type="button" class="aiimg-history-btn" data-action="openHistory"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.History.Button"}}</button>{{/if}}
+    </div>
+    {{#if targetNote}}<p class="notes aiimg-target-note">{{targetNote}}</p>{{/if}}
+  </fieldset>
+  {{else}}
+  {{#if canHistory}}<div class="aiimg-target-row"><button type="button" class="aiimg-history-btn" data-action="openHistory"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.History.Button"}}</button></div>{{/if}}
+  {{/if}}
+
   <div class="form-group stacked aiimg-desc">
     <div class="aiimg-desc-head">
       <label for="{{descId}}">{{localize "AIIMG.Gen.Description"}}</label>
@@ -53,10 +68,8 @@
     {{#if canTransparent}}
     <label class="aiimg-preview-opt"><input type="checkbox" name="transparent" {{#if transparent}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.Transparent"}}</label>
     {{/if}}
-    {{#if showPreview}}
-    <label class="aiimg-preview-opt"><input type="checkbox" name="preview" {{#if preview}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.PreviewFirst"}}</label>
-    {{/if}}
   </div>
+  <p class="notes aiimg-versions-note">{{versionsNote}}</p>
 
   <details class="aiimg-prompt" {{#if promptOpen}}open{{/if}}>
     <summary>{{localize "AIIMG.Gen.FinalPrompt"}} <span class="aiimg-prompt-chars">{{localize "AIIMG.Gen.PromptChars" n=promptChars}}</span></summary>

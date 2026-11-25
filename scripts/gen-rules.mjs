@@ -59,14 +59,16 @@ export function runBlockers({ hasKey = true, description = "", prompt = "", refs
 }
 
 /**
- * What a run button will do today, so the label can say it.
- * Teraz: 1 version without preview applies at once; otherwise the picker opens. Batch: 1 version applies by itself
- * when the batch ends; more versions wait for a pick.
- * @returns {"applyNow"|"pickNow"|"applyLater"|"pickLater"}
+ * What a run button will do, so the label can say it (F29).
+ * Teraz (owner decision B): 1 version always opens a preview next to the current image (nothing is applied before
+ * "Use"); more versions open the picker. Batch (owner decision A): 1 version applies by itself when the batch ends
+ * (old image to history, undo offered; if the image changed meanwhile it waits for a pick); more versions wait for a pick.
+ * The third argument (the old "preview first" option) is ignored.
+ * @returns {"previewNow"|"pickNow"|"applyLater"|"pickLater"}
  */
-export function runOutcome(mode, count = 1, preview = false) {
+export function runOutcome(mode, count = 1) {
   if (mode === "batch") return count > 1 ? "pickLater" : "applyLater";
-  return count === 1 && !preview ? "applyNow" : "pickNow";
+  return count === 1 ? "previewNow" : "pickNow";
 }
 
 const MODERATION = /moderation|safety[ _]system|content[ _]policy|\bSAFETY\b|IMAGE_SAFETY|PROHIBITED_CONTENT|BLOCKLIST|RECITATION|content_filter|flagged|blocked \(/i;

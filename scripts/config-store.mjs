@@ -6,6 +6,7 @@ import { virtualDefaults } from "./image-types.mjs";
 import { DEFAULTS as EST, fitPurpose, clampMaxEdge, PURPOSE_IDS } from "./image-cost.mjs";
 import { normalizeDepth } from "./depth-settings.mjs";
 import { fillPromptTemplate } from "./config-ui-model.mjs";
+import { isTokenKey, portraitKeyOf, deriveTokenConfig } from "./history-core.mjs";
 
 // The default model is the provider's first catalogue entry (W6-F: gpt-image-2.6-flare). It only fills types with no
 // saved model: setConfig always stores the chosen model, so existing saves keep theirs (no migration needed).
@@ -169,6 +170,8 @@ export const isConfigured = (key) => sk(key) in all();
 /** Config for a type key, merged over defaults (so unconfigured types still work). */
 export function getConfig(key) {
   const store = all();
+  // UX F3: an actor's token sub-type with nothing saved reuses the portrait's settings (square, smaller file, framing hint)
+  if (isTokenKey(key) && !(sk(key) in store)) return fitConfig(deriveTokenConfig(getConfig(portraitKeyOf(key))));
   const saved = store[sk(key)] ?? {};
   // A type with no saved configuration gets the saved-file limit that fits its kind (Actor 1024, Item 256, Macro 128);
   // an existing save keeps whatever it has (old saves without the field stay at the general default).

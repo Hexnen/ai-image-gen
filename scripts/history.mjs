@@ -1,0 +1,220 @@
+// UX phase 1: nothing gets overwritten unseen. Every apply of a generated image goes through here: the old path is
+// kept in the document's history flag (one list per slot, last 5), the apply notification offers "Cofnij", and the
+// Historia window (history-app.mjs) restores any kept version. Files are never deleted.
+import { MODULE_ID } from "./constants.mjs";
+import {
+  HISTORY_FLAG, getProp, pushHistory, restorePlan, undoState, samePath, changedSince
+} from "./history-core.mjs";
+
+const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
+const tr = (key, data, fallback) => {
+  try {
+    const i = globalThis.game?.i18n;
+    if (i?.has?.(key)) return data ? i.format(key, data) : i.localize(key);
+  } catch { /* i18n not ready */ }
+  return fallback;
+};
+
+/** The raw (stored) value of a field: `_source` when there is one (no derived data), else the document itself. */
+export const fieldValue = (doc, field) => String(getProp(doc?._source ?? doc, field) ?? getProp(doc, field) ?? "");
+
+/** Kept versions of one slot, newest first (a copy). */
+export function historyOf(doc, slot) {
+  const raw = doc?.getFlag?.(MODULE_ID, `${HISTORY_FLAG}.${slot}`) ?? doc?.flags?.[MODULE_ID]?.[HISTORY_FLAG]?.[slot];
+  return Array.isArray(raw) ? raw.map((e) => ({ ...e })) : [];
+}
+
+/** Has the document any kept version (any slot)? */
+export function hasHistory(doc) {
+  const h = doc?.getFlag?.(MODULE_ID, HISTORY_FLAG) ?? doc?.flags?.[MODULE_ID]?.[HISTORY_FLAG];
+  return !!h && Object.values(h).some((l) => Array.isArray(l) && l.length);
+}
+
+const flagKey = (slot) => `flags.${MODULE_ID}.${HISTORY_FLAG}.${slot}`;
+
+/**
+ * Write `path` into `field` and keep the old value in the slot's history (one update). @returns {{uuid, field, slot,
+ * prev, path, name}} what was done, for an undo.
+ */
+export async function applyWithHistory({ uuid, field = "img", slot = "portrait" }, path, { source = "", ref } = {}) {
+  const doc = await fromUuid(uuid);
+  if (!doc) throw new Error(`Document not found: ${uuid}`);
+  const prev = fieldValue(doc, field);
+  const upd = { [field]: path };
+  if (!samePath(prev, path)) upd[flagKey(slot)] = pushHistory(historyOf(doc, slot), { path: prev, next: path, at: Date.now(), source, ref });
+  await doc.update(upd);
+  return { uuid, field, slot, prev, path, name: doc.name ?? "" };
+}
+
+/** Apply one image to every target (portrait and/or token). @returns {object[]} applied entries */
+export async function applyTargets(targets, path, opts = {}) {
+  const out = [];
+  for (const t of targets ?? []) out.push(await applyWithHistory(t, path, opts));
+  return out;
+}
+
+/**
+ * Targets whose image changed since the batch was sent (`expect` stored at submission). A missing document is not
+ * "changed" here: the apply itself reports it (a permanent error).
+ */
+export async function changedTargets(targets) {
+  const out = [];
+  for (const t of targets ?? []) {
+    if (t?.expect === undefined) continue;
+    const doc = await fromUuid(t.uuid).catch(() => null);
+    if (doc && changedSince(t.expect, fieldValue(doc, t.field))) out.push({ ...t, current: fieldValue(doc, t.field) });
+  }
+  return out;
+}
+
+/** Targets of a batch item: its main target plus `also` (token targets), each {uuid, field, slot, expect?}. */
+export function itemTargets(target) {
+  if (!target?.uuid) return [];
+  const { also, ...main } = target;
+  return [{ slot: "portrait", field: "img", ...main }, ...(Array.isArray(also) ? also : [])];
+}
+
+/** Current values of the targets (stored on a batch item as `expect`, for the clobber check). */
+export async function snapshotTargets(targets) {
+  const out = [];
+  for (const t of targets ?? []) {
+    const doc = await fromUuid(t.uuid).catch(() => null);
+    out.push({ ...t, expect: doc ? fieldValue(doc, t.field) : "" });
+  }
+  return out;
+}
+
+/**
+ * Undo applies: each target goes back to the version this apply replaced, only while it still shows the applied image.
+ * @param {{uuid, field, slot, path}[]} applied  (`path` = the applied image)
+ * @param {{ref?:string}} [o]  batch id (entries written by that batch)
+ * @returns {Promise<{restored:number, changed:number, missing:number}>}
+ */
+export async function undoApplied(applied, { ref } = {}) {
+  const r = { restored: 0, changed: 0, missing: 0 };
+  for (const a of applied ?? []) {
+    const doc = await fromUuid(a.uuid).catch(() => null);
+    if (!doc) { r.missing++; continue; }
+    const list = historyOf(doc, a.slot);
+    const cur = fieldValue(doc, a.field);
+    const st = undoState(list, cur, { ref, next: a.path });
+    if (!st.ok) { if (st.why === "changed") r.changed++; else r.missing++; continue; }
+    const plan = restorePlan(list, st.index, cur, { source: "undo" });
+    await doc.update({ [a.field]: plan.path, [flagKey(a.slot)]: plan.list });
+    r.restored++;
+  }
+  return r;
+}
+
+/** Restore version `index` of a slot (Historia). The shown image goes into the list, so it can be restored back. */
+export async function restoreVersion({ uuid, field, slot }, index) {
+  const doc = await fromUuid(uuid);
+  if (!doc) throw new Error(`Document not found: ${uuid}`);
+  const plan = restorePlan(historyOf(doc, slot), index, fieldValue(doc, field), { source: "restore" });
+  if (!plan) return null;
+  await doc.update({ [field]: plan.path, [flagKey(slot)]: plan.list });
+  return plan.path;
+}
+
+/** What a batch auto-apply wrote (entries with `ref` = batch id), for its "Cofnij" in the digest. */
+export function batchApplied(rec) {
+  const out = [];
+  if (!rec?.id || rec.pick || rec.status !== "done") return out;
+  for (const item of rec.items ?? []) {
+    if (item.meta?.apply || item.meta?.tile) continue;
+    for (const t of itemTargets(item.target)) {
+      const doc = syncDoc(t.uuid);
+      if (!doc) continue;
+      const e = historyOf(doc, t.slot).find((x) => x.ref === rec.id);
+      if (e?.next) out.push({ uuid: t.uuid, field: t.field, slot: t.slot, path: e.next, name: doc.name });
+    }
+  }
+  return out;
+}
+
+/** Undo still possible for a batch (the document still shows what the batch applied). */
+export function canUndoBatch(rec) {
+  return batchApplied(rec).some((a) => {
+    const doc = syncDoc(a.uuid);
+    return doc && undoState(historyOf(doc, a.slot), fieldValue(doc, a.field), { ref: rec.id, next: a.path }).ok;
+  });
+}
+
+function syncDoc(uuid) {
+  try { return foundry.utils.fromUuidSync?.(uuid) ?? globalThis.fromUuidSync?.(uuid) ?? null; } catch { return null; }
+}
+
+/** Undo a batch auto-apply (digest / notification). */
+export async function undoBatch(rec) {
+  const r = await undoApplied(batchApplied(rec), { ref: rec.id });
+  reportUndo(r);
+  return r;
+}
+
+/** One toast that says what an undo did. */
+export function reportUndo(r) {
+  if (r.restored) ui.notifications.info(tr("AIIMG.History.Undone", null, "The previous image is back."));
+  if (r.changed) ui.notifications.warn(tr("AIIMG.History.UndoChanged", null, "The image has changed since then; nothing was undone. Use History to restore a version."));
+  if (!r.restored && !r.changed) ui.notifications.warn(tr("AIIMG.History.UndoNone", null, "Nothing to undo."));
+}
+
+/**
+ * A toast with buttons (only the buttons act; a click elsewhere just dismisses it as usual). Built up front when Foundry
+ * has not rendered it yet (queued behind visible toasts), as in batch-ui clickableToast. `html` must be escaped.
+ * @param {{label:string, run:Function}[]} actions
+ */
+export function actionToast(type, html, actions = [], { permanent = true } = {}) {
+  const btns = actions.map((a, i) => `<button type="button" class="aiimg-toast-btn" data-aiimg-act="${i}">${esc(a.label)}</button>`).join(" ");
+  const n = ui.notifications.notify(`${html}${btns ? ` ${btns}` : ""}`, type, { permanent, console: false });
+  try {
+    if (n && !n.element) {
+      const li = document.createElement("li");
+      li.classList.add("notification", n.type ?? type);
+      if (n.permanent) li.classList.add("permanent");
+      li.dataset.id = String(n.id);
+      li.innerHTML = `<p>${n.message}</p> <span class="pct"></span>`;
+      n.element = li;
+    }
+    bindActions(n?.element, actions, n);
+  } catch { /* best effort */ }
+  return n;
+}
+
+/** Bind `[data-aiimg-act]` buttons inside a toast element; a used button removes the toast. */
+export function bindActions(el, actions, note) {
+  el?.querySelectorAll?.("[data-aiimg-act]").forEach((b) => b.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const a = actions[Number(b.dataset.aiimgAct)];
+    if (!a) return;
+    b.disabled = true;
+    try { ui.notifications.remove(note); } catch { /* gone */ }
+    Promise.resolve().then(() => a.run()).catch((e) => console.error(`${MODULE_ID} |`, e));
+  }));
+}
+
+/**
+ * "Obraz dla X zastosowany. [Cofnij] [Historia]": after every apply from the dialog, the preview or the pick window.
+ * @param {object[]} applied  applyTargets() result
+ */
+export function notifyApplied(applied, { name = applied?.[0]?.name ?? "", sized = "" } = {}) {
+  const real = (applied ?? []).filter((a) => !samePath(a.prev, a.path));
+  const text = tr("AIIMG.History.Applied", { name: esc(name) }, `Image for ${esc(name)} applied.`) + (sized ? ` ${esc(sized)}` : "");
+  const actions = [];
+  if (real.length) {
+    actions.push({ label: tr("AIIMG.History.Undo", null, "Undo"), run: async () => reportUndo(await undoApplied(real)) });
+  }
+  const first = applied?.[0];
+  if (first) actions.push({ label: tr("AIIMG.History.Open", null, "History"), run: () => openHistoryFor(first.uuid, applied) });
+  return actionToast("info", text, actions, { permanent: real.length > 0 });
+}
+
+/** Open the Historia window for a document uuid (and the placed token of the targets, if any). */
+export async function openHistoryFor(uuid, targets = []) {
+  const doc = await fromUuid(uuid);
+  if (!doc) return null;
+  const tok = (targets ?? []).find((t) => t.field === "texture.src" && t.uuid !== uuid);
+  const token = tok ? await fromUuid(tok.uuid) : null;
+  const { HistoryApp } = await import("./history-app.mjs");
+  return HistoryApp.open(doc, { token });
+}

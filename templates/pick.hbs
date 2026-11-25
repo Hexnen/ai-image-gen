@@ -1,6 +1,19 @@
 <section class="aiimg-pick-body">
-  <p class="aiimg-pick-hint">{{#if handoff}}{{localize "AIIMG.Pick.HintHandoff"}}{{else}}{{localize "AIIMG.Pick.Hint"}}{{/if}}</p>
-  <div class="aiimg-pick-grid">
+  {{#if parkedNote}}<p class="aiimg-warn aiimg-pick-parked"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{parkedNote}}</p>{{/if}}
+  <p class="aiimg-pick-hint">{{hint}}</p>
+  <div class="aiimg-pick-grid{{#if preview}} aiimg-pick-preview{{/if}}">
+    {{#each current}}
+    <figure class="aiimg-pick-card aiimg-pick-current">
+      {{#if src}}
+      <button type="button" class="aiimg-pick-thumb" data-action="zoom" data-current="{{slot}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}}: {{label}}" data-tooltip-text="{{path}}">
+        <img src="{{src}}" alt="{{label}}">
+      </button>
+      {{else}}
+      <div class="aiimg-pick-thumb aiimg-pick-none">{{localize "AIIMG.Pick.NoImage"}}</div>
+      {{/if}}
+      <figcaption><span class="aiimg-current-tag">{{label}}</span></figcaption>
+    </figure>
+    {{/each}}
     {{#each cands}}
     <figure class="aiimg-pick-card">
       <button type="button" class="aiimg-pick-thumb" data-action="zoom" data-uid="{{uid}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}} #{{index}}" data-tooltip="AIIMG.Pick.Zoom" data-tooltip-direction="UP">
@@ -22,16 +35,16 @@
   {{/unless}}
 
   <footer class="aiimg-footer aiimg-pick-footer">
-    {{#if memory}}
+    {{#if memory}}{{#unless preview}}
     <label class="aiimg-keep"><input type="checkbox" name="keep" {{#if keep}}checked{{/if}}> {{#if handoff}}{{localize "AIIMG.Pick.KeepHandoff"}}{{else}}{{localize "AIIMG.Pick.Keep"}}{{/if}}</label>
-    {{/if}}
+    {{/unless}}{{/if}}
     {{#if canRegenerate}}
     <button type="button" data-action="regenerate" {{#if busy}}disabled{{/if}}>
       <i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}fa-rotate{{/if}}"></i> {{regenLabel}}
     </button>
     {{/if}}
     <button type="button" data-action="discardAll" {{#if busy}}disabled{{/if}}>
-      <i class="fa-solid fa-trash"></i> {{localize "AIIMG.Pick.DiscardAll"}}
+      <i class="fa-solid fa-trash"></i> {{discardLabel}}
     </button>
   </footer>
 </section>

@@ -81,6 +81,17 @@ export function detectImageTypes() {
         label: typeLabel(doc, type),
         group: doc
       });
+      // UX F3: an actor type has a second sub-type for its token (own prompt/size; until saved it reuses the portrait's)
+      if (doc === "Actor") {
+        out.push({
+          key: `${game.system.id}.${doc}.${type}.token`,
+          documentName: doc,
+          type,
+          label: `${typeLabel(doc, type)} · ${loc("AIIMG.Target.token")}`,
+          group: doc,
+          token: true
+        });
+      }
     }
   }
   out.push({

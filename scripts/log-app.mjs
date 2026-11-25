@@ -6,7 +6,7 @@ import { getUsage, pendingBatchCost } from "./limits.mjs";
 import { getLimit } from "./settings.mjs";
 import { getBatch } from "./batch/record.mjs";
 import { isStalePending } from "./batch/settle.mjs";
-import { budgetChips } from "./log-logic.mjs";
+import { budgetChips, pluralForm } from "./log-logic.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -134,6 +134,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const stale = new Set(rows.filter((e) => isStalePending(e, getBatch)).map((e) => e.id));
       context.summary = {
         count: rows.length,
+        countWord: game.i18n.localize(`AIIMG.Log.CallsN.${pluralForm(rows.length, game.i18n.lang, (f) => game.i18n.has(`AIIMG.Log.CallsN.${f}`))}`),
         spent: money(spentRows.reduce((s, e) => s + (e.cost ?? 0), 0)),
         queued: money(rows.filter((e) => e.kind === "batch-submit" && e.status === "pending" && !stale.has(e.id)).reduce((s, e) => s + (e.cost ?? 0), 0), true),
         avg: fast.length ? dur(fast.reduce((s, e) => s + e.durationMs, 0) / fast.length) : "—"

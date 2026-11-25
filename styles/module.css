@@ -508,3 +508,24 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-types li small { font-size: var(--font-size-12, 12px); opacity: .8; }
 .aiimg-depth-model-body small { font-size: var(--font-size-12, 12px); }
 .aiimg-extra-refs .notes, .aiimg-ref-typeline, .aiimg-extra-info, .aiimg-tile-facts, .aiimg-tile-previews figcaption, .aiimg-tile-prompt p, .aiimg-tile-rev-card span, .aiimg-tile-rev-card .aiimg-tile-expanded { font-size: var(--font-size-12, 12px); }
+
+/* ---------- UX phase 1: history, undo, targets, preview ---------- */
+.aiimg-target { margin: 0 0 8px; padding: 4px 8px 6px; border: 1px solid var(--color-border-dark-4, #333); border-radius: 6px; }
+.aiimg-target legend { padding: 0 4px; font-size: var(--font-size-12); opacity: .85; }
+.aiimg-target-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
+.aiimg-target-opt { display: flex; align-items: center; gap: 4px; }
+.aiimg-target-opt input { margin: 0; }
+.aiimg-history-btn { width: auto; flex: 0 0 auto; margin-left: auto; padding: 2px 8px; font-size: var(--font-size-12); }
+.aiimg-target-note, .aiimg-versions-note { margin: 4px 0 0; font-size: var(--font-size-12); }
+.aiimg-pick-current { border-style: dashed; opacity: .92; }
+.aiimg-pick-current figcaption { justify-content: center; }
+.aiimg-current-tag { font-weight: bold; letter-spacing: .02em; }
+.aiimg-pick-none { display: flex; align-items: center; justify-content: center; line-height: 1.2; font-size: var(--font-size-12); cursor: default; }
+.aiimg-pick-preview { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.aiimg-pick-parked { margin: 0 0 8px; }
+.aiimg-history .window-content { padding: 10px 14px; overflow: auto; }
+.aiimg-history-slot + .aiimg-history-slot { margin-top: 10px; }
+.aiimg-history-slot h4 { margin: 0 0 6px; border-bottom: 1px solid var(--color-border-dark-4, #333); }
+.aiimg-history-slot .aiimg-pick-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.aiimg-history-slot figcaption { flex-direction: column; align-items: stretch; }
+#notifications .notification .aiimg-toast-btn { display: inline-block; width: auto; margin: 2px 0 0 6px; padding: 0 8px; line-height: 20px; font-size: var(--font-size-12); cursor: pointer; }

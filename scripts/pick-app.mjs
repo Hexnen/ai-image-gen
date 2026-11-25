@@ -1,15 +1,14 @@
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
-import { commitCandidate } from "./generate-flow.mjs";
-import { applyImage } from "./save-image.mjs";
+import { commitCandidate, defaultTargets } from "./generate-flow.mjs";
+import { applyTargets, notifyApplied, itemTargets, fieldValue } from "./history.mjs";
 import { getBatch, patchBatch } from "./batch/record.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
 import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
-import { regenEstimate, paidOf, money, closeButtons } from "./pick-logic.mjs";
+import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards } from "./pick-logic.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const t = (k, d) => game.i18n.format(k, d ?? {});
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 
 /**
  * Wybór jednej z kilku wersji obrazu.
@@ -44,12 +43,15 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * @param {() => Promise<{candidates:object[]}>} [p.regenerate]  dogenerowanie kolejnych wersji (Fast)
    * @param {{count?:number, cost?:number}} [p.regenerateInfo]  F10: how many versions "Generate more" makes and their
    *   estimated cost (shown on the button and in its confirmation); default: as many as the first run, at its cost
+   * @param {{uuid:string, field:string, slot:string}[]} [p.targets]  UX phase 1: where "Use" writes (portrait and/or
+   *   token); default the document's own image. The current image of each slot is shown first (F30).
+   * @param {string} [p.parked]  why a batch result waits here instead of applying by itself ("changed")
    */
-  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title }) {
+  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked }) {
     const id = `${MODULE_ID}-pick-${batchId ?? foundry.utils.randomID()}`;
     const existing = foundry.applications.instances.get(id);
     if (existing) { existing.bringToFront?.(); return existing; }
-    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title });
+    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked });
     app.render({ force: true });
     return app;
   }
@@ -62,9 +64,12 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #nextIndex = 0;
   #error = "";
   #closed = false;
+  #hooks = [];
+  #focused = false;
 
-  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, ...options }) {
+  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, ...options }) {
     super(options);
+    this.parked = parked ?? "";
     this.outOpts = outOpts ?? null; // saved-file settings of the caller (handoff mode); measured and used at commit
     this.customTitle = title ?? "";
     // "Handoff" mode (module API): no document; the caller saves the chosen blob (commit) and learns the result.
@@ -76,6 +81,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.source = source;
     this.batchId = batchId;
     this.regenerate = regenerate;
+    this.targets = !commit && document ? (targets?.length ? targets : defaultTargets(document)) : [];
     this.cands = [];
     this.#add(candidates);
     // F10: what one more round costs (the first run's count and cost unless the caller knows better)
@@ -94,12 +100,38 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
   }
 
+  /** Owner decision B: one fresh Teraz version next to the current image, with Use / Discard / Again. */
+  get preview() {
+    return isPreview({ source: this.source, handoff: !!this.commitFn, count: this.cands.length });
+  }
+
   get title() {
-    return this.customTitle || t("AIIMG.Pick.TitleFor", { name: this.document?.name ?? this.meta?.name ?? "" });
+    if (this.customTitle) return this.customTitle;
+    const name = this.document?.name ?? this.meta?.name ?? "";
+    return t(this.preview ? "AIIMG.Pick.PreviewTitleFor" : "AIIMG.Pick.TitleFor", { name });
+  }
+
+  /** F30: the image(s) the choice would replace, one card per slot (portrait / token), not selectable. */
+  #currentCards() {
+    const docs = new Map();
+    const valueOf = (tg) => {
+      const d = docs.get(tg.uuid) ?? foundry.utils.fromUuidSync?.(tg.uuid) ?? null;
+      if (d) docs.set(tg.uuid, d);
+      return d ? fieldValue(d, tg.field) : "";
+    };
+    return currentCards(this.targets, valueOf).map((c) => ({
+      ...c, src: c.path ? foundry.utils.getRoute(c.path) : "", label: t(`AIIMG.Pick.Current.${c.slot}`)
+    }));
   }
 
   async _prepareContext() {
+    const preview = this.preview;
     return {
+      preview,
+      current: this.#currentCards(),
+      parkedNote: this.parked ? t("AIIMG.Pick.ParkedNote") : "",
+      hint: t(this.commitFn ? "AIIMG.Pick.HintHandoff" : preview ? "AIIMG.Pick.HintPreview" : "AIIMG.Pick.Hint"),
+      discardLabel: t(preview ? "AIIMG.Pick.Discard" : "AIIMG.Pick.DiscardAll"),
       cands: this.cands.map((c) => ({
         uid: c.uid, index: c.index, src: c.src,
         cost: c.cost != null && c.cost > 0 ? `$${Number(c.cost).toFixed(3)}` : "",
@@ -108,12 +140,16 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       memory: this.source === "memory",
       handoff: !!this.commitFn, // another module asked for the image: no document is involved
       canRegenerate: this.source === "memory" && !!this.regenerate,
-      regenLabel: PickApp.#regenLabel(this.regen),
+      regenLabel: preview ? PickApp.#againLabel(this.regen) : PickApp.#regenLabel(this.regen),
       keep: this.#keep,
       busy: this.#busy,
       error: this.#error,
       folder: this.batchId ? `${DATA_ROOT}/_candidates/${this.batchId}` : ""
     };
+  }
+
+  static #againLabel({ cost }) {
+    return cost > 0 ? t("AIIMG.Pick.AgainCost", { cost: money(cost) }) : t("AIIMG.Pick.Again");
   }
 
   static #regenLabel({ count, cost }) {
@@ -141,15 +177,32 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
   }
 
+  _onFirstRender(context, options) {
+    super._onFirstRender?.(context, options);
+    // the "current" cards follow edits made elsewhere (another apply, an undo, the GM's own change)
+    if (this.targets.length) {
+      const uuids = new Set(this.targets.map((x) => x.uuid));
+      const re = (doc) => { if (uuids.has(doc?.uuid) && !this.#busy) this.render(); };
+      for (const h of ["updateActor", "updateItem", "updateMacro", "updateToken"]) this.#hooks.push([h, Hooks.on(h, re)]);
+    }
+  }
+
   _onRender(context, options) {
     super._onRender?.(context, options);
     this.#measure();
+    // F2: with one version, Enter = "Use" (the default button); discarding is never the default
+    if (!this.#focused && this.cands.length === 1 && !this.#busy) {
+      this.#focused = true;
+      this.element.querySelector("button[data-action=use]")?.focus();
+    }
     this.element.querySelector("input[name=keep]")
       ?.addEventListener("change", (ev) => { this.#keep = ev.target.checked; });
   }
 
   _onClose(options) {
     super._onClose?.(options);
+    for (const [h, id] of this.#hooks) Hooks.off(h, id);
+    this.#hooks = [];
     this.#closed = true;
     for (const c of this.cands) if (c.blob) URL.revokeObjectURL(c.src);
   }
@@ -218,29 +271,37 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
         this.onPicked?.({ path, others, candidate: chosen });
         return this.close({ force: true });
       }
+      let applied;
       if (this.source === "memory") {
-        await commitCandidate(this.document, chosen, this.meta, { apply: true });
+        await commitCandidate(this.document, chosen, this.meta, { apply: true, targets: this.targets, source: this.preview ? "fast" : "pick" });
+        applied = chosen.applied;
         if (this.#keep) await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false });
       } else {
         if (!(await this.#stillAwaiting())) return;
-        await applyImage(this.document.uuid, chosen.path, "img");
-        await this.#finishBatch({ status: "done", picked: chosen.path });
+        // UX phase 1: the old image goes to history; the notification offers "Cofnij"
+        applied = await applyTargets(this.targets, chosen.path, { source: "pick", ref: this.batchId });
+        await this.#finishBatch({ status: "done", picked: chosen.path, parked: undefined });
       }
       this.#decided = true;
-      ui.notifications.info(t("AIIMG.Gen.Done", { name: esc(this.document.name) }));
+      notifyApplied(applied, { name: this.document.name });
       return this.close({ force: true });
     } catch (e) {
       console.error(`${MODULE_ID} |`, e);
-      this.#error = e?.message ?? String(e);
+      this.#error = safeMessage(e?.message ?? String(e)); // F31
       this.#busy = false;
       return this.render();
     }
   }
 
   static #onZoom(event, target) {
+    const Popout = foundry.applications.apps.ImagePopout;
+    if (target.dataset.current) {
+      const cur = this.#currentCards().find((x) => x.slot === target.dataset.current);
+      if (cur?.src) new Popout({ src: cur.src, window: { title: `${this.document?.name ?? ""}: ${cur.label}` } }).render({ force: true });
+      return;
+    }
     const c = this.cands.find((x) => x.uid === target.dataset.uid);
     if (!c) return;
-    const Popout = foundry.applications.apps.ImagePopout;
     new Popout({ src: c.src, window: { title: `${this.document?.name ?? ""} #${c.index}` } }).render({ force: true });
   }
 
@@ -291,7 +352,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const res = await this.regenerate();
       this.#add(res.candidates);
     } catch (e) {
-      this.#error = e?.message ?? String(e);
+      this.#error = safeMessage(e?.message ?? String(e)); // F31
     }
     this.#busy = false;
     return this.render();
@@ -317,7 +378,7 @@ export async function openPickForBatch(batchId) {
     return null;
   }
   return PickApp.open({
-    document: doc, source: "disk", batchId,
+    document: doc, source: "disk", batchId, targets: itemTargets(first.target), parked: rec.parked,
     candidates: rec.candidates.map((c) => ({ path: c.path, cost: c.cost }))
   });
 }

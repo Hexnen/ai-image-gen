@@ -7,6 +7,7 @@ import { MODULE_ID } from "./constants.mjs";
 import { listBatches } from "./batch/record.mjs";
 import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, STATE_ORDER } from "./batch/outcome.mjs";
 import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "./batch-ui.mjs";
+import { canUndoBatch, undoBatch, bindActions } from "./history.mjs";
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const AWAY_MS = 5 * 60_000;           // a tab hidden at least this long gets a digest on return
@@ -57,12 +58,33 @@ function lineFor(rec, state, h) {
   let tail = "";
   if (state === "error" || state === "partial" || state === "cancelled") tail = recordReason(rec).text;
   if (state === "retry") tail = tfmt("AIIMG.Notify.RetryTail", { n: o.retryable }, "");
+  // UX phase 1: a 1-version result that was NOT applied because the image changed since it was sent
+  if (state === "pick" && rec.parked) tail = tloc("AIIMG.Notify.ParkedTail", "the image changed since it was sent; not replaced");
   if (state === "expiring" && o.deadline) {
     tail = tfmt(o.deadline.kind === "gemini" ? "AIIMG.Notify.ExpiresGemini" : "AIIMG.Notify.ExpiresLocal",
       { time: new Date(o.deadline.at).toLocaleString() }, "");
   }
   const st = tloc(`AIIMG.Notify.One.${state}`, state);
-  return `<b>${esc(what)}</b>: ${esc(st)}${tail ? ` (${esc(tail)})` : ""}`;
+  // UX phase 1 (owner decision A): an auto-applied result offers "Cofnij" while the document still shows it
+  const undo = undoable(rec, state) ? ` <button type="button" class="aiimg-toast-btn" data-aiimg-undo="${esc(rec.id)}">${esc(tloc("AIIMG.History.Undo", "Undo"))}</button>` : "";
+  return `<b>${esc(what)}</b>: ${esc(st)}${tail ? ` (${esc(tail)})` : ""}${undo}`;
+}
+
+function undoable(rec, state) {
+  if (state !== "done" && state !== "partial") return false;
+  try { return canUndoBatch(rec); } catch { return false; }
+}
+
+/** Bind the "Cofnij" buttons of a batch toast (only the button acts; the rest of the toast still opens the list). */
+function bindUndo(note, list) {
+  const el = note?.element;
+  if (!el) return;
+  const recs = new Map(list.map((x) => [x.rec.id, x.rec]));
+  el.querySelectorAll("[data-aiimg-undo]").forEach((b, i) => {
+    b.dataset.aiimgAct = String(i);
+  });
+  const actions = [...el.querySelectorAll("[data-aiimg-undo]")].map((b) => ({ run: () => undoBatch(recs.get(b.dataset.aiimgUndo)) }));
+  bindActions(el, actions, note);
 }
 
 const TYPE = { error: "error", retry: "warning", expiring: "warning", partial: "warning", cancelled: "info", pick: "info", done: "success" };
@@ -91,7 +113,9 @@ function showToast(list, { title = "", permanent = false } = {}) {
   const head = title ? `<b>${esc(title)}</b> ` : "";
   const html = `${head}${list.length > 1 ? `${esc(countsText(countStates(list).counts))}:<br>` : ""}${lines.join("<br>")}`;
   const action = list.length === 1 && list[0].state === "pick" ? tloc("AIIMG.Notify.OpenPick", "Pick a version") : tloc("AIIMG.Notify.OpenBatches", "Open batches");
-  return clickableToast(typeFor(list), html, () => openFor(list), { permanent, action: esc(action) });
+  const note = clickableToast(typeFor(list), html, () => openFor(list), { permanent: permanent || list.some((x) => undoable(x.rec, x.state)), action: esc(action) });
+  bindUndo(note, list);
+  return note;
 }
 
 /** "Gdy cię nie było…": everything that needs attention now (or just the given list), as ONE toast. */

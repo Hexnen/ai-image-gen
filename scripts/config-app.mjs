@@ -75,20 +75,39 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /**
    * Open (or focus) the single config window. UX F13: `typeKey` opens it on that type (e.g. the Generate dialog's
-   * document type). A window that is already open switches through its own type button, so it behaves exactly like a
-   * click on the type in the list (unsaved edits are handled there).
+   * document type). A window that is already open switches like a click on the type in the list (unsaved edits are
+   * asked about first). A group filter that hides the type is cleared, so the list always shows the type being edited.
    */
   static open({ typeKey } = {}) {
     this.#instance ??= new this();
     const app = this.#instance;
-    if (typeKey && typeKey !== app.selectedKey && !app.rendered) { app.selectedKey = typeKey; app.draft = null; }
-    const shown = app.render({ force: true });
-    if (typeKey && app.rendered && typeKey !== app.selectedKey) {
-      Promise.resolve(shown).then(() => {
-        if (app.selectedKey !== typeKey) app.element?.querySelector(`[data-action="selectType"][data-key="${CSS.escape(typeKey)}"]`)?.click();
-      });
+    const wasOpen = app.rendered;
+    if (typeKey && !wasOpen) {
+      if (typeKey !== app.selectedKey) { app.selectedKey = typeKey; app.draft = null; }
+      app.#unfilterFor(typeKey);
     }
+    const shown = app.render({ force: true });
+    if (typeKey && wasOpen && typeKey !== app.selectedKey) Promise.resolve(shown).then(() => app.#showType(typeKey));
     return app;
+  }
+
+  /** The group filter hides this type: show all groups. */
+  #unfilterFor(key) {
+    const type = detectImageTypes().find((t) => t.key === key);
+    if (type && this.groupFilter !== "all" && type.group !== this.groupFilter) this.groupFilter = "all";
+    return type;
+  }
+
+  /** open({typeKey}) on an open window: the same as a click on the type (F7 question first), filter cleared if needed. */
+  async #showType(key) {
+    if (key === this.selectedKey || !detectImageTypes().some((t) => t.key === key)) return;
+    this.#readForm();
+    this.#readTest();
+    if (!(await this.#confirmLeave())) return; // F7: unsaved edits: Zapisz / Odrzuć / Anuluj
+    this.#unfilterFor(key);
+    this.selectedKey = key;
+    this.draft = null;
+    this.render();
   }
 
   selectedKey = null;
