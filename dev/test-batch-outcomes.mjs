@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { outcomeOf, attentionList, countStates, markSeen, diffOutcomes, timingOf, deadlineOf, describeItem, groupItems,
   subjectOf, shortDuration, reasonOf, HOUR, GEMINI_TTL_MS, LOCAL_ABANDON_MS, WARN_BEFORE_MS } from "../scripts/batch/outcome.mjs";
 import { settlePlan, isStalePending, isPreflightRefusal, itemStatus } from "../scripts/batch/settle.mjs";
-import { regenEstimate, paidOf, money, closeButtons } from "../scripts/pick-logic.mjs";
+import { regenEstimate, paidOf, money, closeButtons, discardNoteKey, closePromptOf } from "../scripts/pick-logic.mjs";
 import { budgetChips, pluralForm } from "../scripts/log-logic.mjs";
 
 let n = 0;
@@ -197,6 +197,39 @@ await test("pick: regenerate estimate, paid, close buttons default to keep choos
 });
 
 // ---------- budget chips (F20) ----------
+await test("p4fix2 R-20: discard note says 'saved, stays' only when every version on screen is already on disk", async () => {
+  const en = JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../lang/en.json", import.meta.url), "utf8"));
+  const pl = JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../lang/pl.json", import.meta.url), "utf8"));
+  assert.equal(discardNoteKey({ source: "disk", cands: [{ savedPath: "a.webp" }] }), "AIIMG.Pick.DiscardDiskNote");
+  assert.equal(discardNoteKey({ source: "memory", cands: [{}] }), "AIIMG.Pick.DiscardMemoryNoteOne", "a plain Now preview: never saved");
+  assert.equal(discardNoteKey({ source: "memory", cands: [{}, {}] }), "AIIMG.Pick.DiscardMemoryNote");
+  assert.equal(discardNoteKey({ source: "memory", cands: [{ savedPath: "p/a.webp" }] }), "AIIMG.Pick.DiscardSavedNoteOne", "a plan's preview: on disk");
+  assert.equal(discardNoteKey({ source: "memory", cands: [{ savedPath: "p/a.webp" }, { savedPath: "p/b.webp" }] }), "AIIMG.Pick.DiscardSavedNote");
+  assert.equal(discardNoteKey({ source: "memory", cands: [{ savedPath: "p/a.webp" }, {}] }), "AIIMG.Pick.DiscardMemoryNote", "an 'Again' version is not on disk");
+  assert.equal(discardNoteKey({ source: "memory", cands: [] }), "AIIMG.Pick.DiscardMemoryNote");
+  for (const k of ["DiscardSavedNote", "DiscardSavedNoteOne", "DiscardMemoryNote", "DiscardMemoryNoteOne", "DiscardDiskNote"]) {
+    assert.ok(en[`AIIMG.Pick.${k}`] && pl[`AIIMG.Pick.${k}`], `${k} in en + pl`);
+  }
+  assert.ok(!/never saved/i.test(en["AIIMG.Pick.DiscardSavedNote"]) && /saved/i.test(en["AIIMG.Pick.DiscardSavedNoteOne"]));
+});
+
+await test("X-close of a pick window: no 'Unsaved versions' prompt when every version is on disk (p4fix3)", async () => {
+  const fs = await import("node:fs/promises");
+  const en = JSON.parse(await fs.readFile(new URL("../lang/en.json", import.meta.url), "utf8"));
+  const pl = JSON.parse(await fs.readFile(new URL("../lang/pl.json", import.meta.url), "utf8"));
+  const saved = [{ savedPath: "p/a.webp" }, { savedPath: "p/b.webp" }];
+  assert.deepEqual(closePromptOf({ source: "memory", cands: saved }), { mode: "saved", notice: "AIIMG.Pick.DiscardedKept" });
+  assert.deepEqual(closePromptOf({ source: "memory", cands: [{ savedPath: "p/a.webp" }] }), { mode: "saved", notice: "AIIMG.Pick.ClosedSavedOne" });
+  assert.equal(closePromptOf({ source: "memory", cands: [{ savedPath: "p/a.webp" }, {}] }).mode, "ask", "an 'Again' version is not on disk");
+  assert.equal(closePromptOf({ source: "memory", cands: [{}] }).mode, "ask", "a plain Now preview still asks");
+  assert.equal(closePromptOf({ source: "memory", handoff: true, cands: saved }).mode, "ask", "handoff keeps its prompt");
+  assert.equal(closePromptOf({ source: "disk", cands: saved }).mode, "none");
+  assert.equal(closePromptOf({ source: "memory", decided: true, cands: saved }).mode, "none");
+  assert.equal(closePromptOf({ source: "memory", cands: [] }).mode, "none");
+  for (const k of ["ClosedSavedOne", "DiscardedKept"]) assert.ok(en[`AIIMG.Pick.${k}`] && pl[`AIIMG.Pick.${k}`], `${k} in en + pl`);
+  assert.ok(!/unsaved/i.test(en["AIIMG.Pick.ClosedSavedOne"]) && /stays saved/i.test(en["AIIMG.Pick.ClosedSavedOne"]));
+});
+
 await test("budget chips: spent + in-flight batches vs limits; 0 = no limit", () => {
   const [day, month] = budgetChips({ day: 0.4, month: 3, committed: 0.1, dailyLimit: 1, monthlyLimit: 0 });
   assert.equal(day.key, "day");

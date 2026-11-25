@@ -5,7 +5,7 @@ import { getBatch, patchBatch } from "./batch/record.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
 import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
-import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards } from "./pick-logic.mjs";
+import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, discardNoteKey, closePromptOf } from "./pick-logic.mjs";
 import { moneyDecimals } from "./gen-rules.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -227,7 +227,13 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       ui.notifications.warn(t("AIIMG.Pick.BusyClose"));
       return this;
     }
-    if (this.source === "memory" && !this.#decided && this.cands.length && !options.force) {
+    const prompt = options.force ? { mode: "none" }
+      : closePromptOf({ source: this.source, handoff: !!this.commitFn, decided: this.#decided, cands: this.cands });
+    if (prompt.mode === "saved") {
+      // p4fix3: a plan's preview whose versions are all on disk already: nothing is unsaved, so no prompt
+      this.#decided = true;
+      ui.notifications.info(t(prompt.notice));
+    } else if (prompt.mode === "ask") {
       // Handoff (another module asked for ONE image): saving "all" makes no sense, only discard or keep choosing.
       const handoff = !!this.commitFn;
       // F10: Enter / the default button keeps the window open (paid images); discarding is never the default
@@ -326,7 +332,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const ok = await DialogV2.confirm({
       window: { title: tn("AIIMG.Pick.DiscardTitle", this.cands.length), icon: "fa-solid fa-trash" },
       content: `<p>${tn(paid > 0 ? "AIIMG.Pick.DiscardBodyCost" : "AIIMG.Pick.DiscardBody", this.cands.length, { cost: money(paid) })}</p>`
-        + `<p class="notes">${t(this.source === "disk" ? "AIIMG.Pick.DiscardDiskNote" : this.cands.length === 1 ? "AIIMG.Pick.DiscardMemoryNoteOne" : "AIIMG.Pick.DiscardMemoryNote")}</p>`,
+        + `<p class="notes">${t(discardNoteKey({ source: this.source, cands: this.cands }))}</p>`,
       yes: { label: t(this.cands.length === 1 ? "AIIMG.Pick.Discard" : "AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash", default: false },
       no: { label: t("AIIMG.Pick.KeepChoosing"), icon: "fa-solid fa-arrow-left", default: true },
       rejectClose: false

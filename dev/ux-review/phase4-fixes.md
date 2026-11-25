@@ -148,3 +148,12 @@ EN and PL: the plan runs in this browser; keep a Foundry tab of it open; closing
   - `scripts/expr/`: `readiness-status.mjs`, `readiness.mjs`, `recipe.mjs`, `workshop.mjs`
   - `lang/en.json`, `lang/pl.json`
   - `dev/test-expr-readiness.mjs`
+
+## Leftovers (p4fix2)
+- **R-18 (TH): fixed.** The workshop's later depth step now uses ai-gen's plan rule. A map runs unasked only within 2% of its approved per-map price. A dearer one asks the GM with both prices; a "no" ends as `notApproved`, as before.
+  - Code: `APPROVE_SLACK` is 1.02 and `withinApproved` drops the extra $0.005 (`depth-plan.mjs`). New `approveDepthPrice` in `generate.mjs` is used by the sync engine's `confirmPaid` and by the batch submit (`submitDepthBatchCast`, so also the flushes). `readiness.mjs` `PLAN_SLACK` now equals `APPROVE_SLACK`. New lang keys `MTH.Gen.DepthDearer.*`, and the `notApproved` text now says the higher price was not approved (en + pl).
+  - Tests: `dev/test-expr-depth.mjs` (2% edge, old 1.5x and +$0.005 gone). `dev/test-expr-depth-batch.mjs` checks a batch at 1.5x the approval: it asks once with both prices, yes sends, no refuses, within 2% asks nothing. The old code fails it because it never asks.
+- **R-20 (discard note): fixed.** New `discardNoteKey` (`pick-logic.mjs`), used by `pick-app.mjs`. When every version on screen has a `savedPath` (a plan's Now preview), the note says they are already saved in the type's folder and stay there (`AIIMG.Pick.DiscardSavedNote[One]`, en + pl). Other cases are unchanged, including a version made later with "Again", which is not on disk. Test: `dev/test-batch-outcomes.mjs`.
+  - Not changed: closing that preview with X still shows "Unsaved versions … Save or discard?" (`AIIMG.Pick.CloseBody`), which is also untrue there. Saving is harmless because `commitCandidate` reuses `savedPath`.
+- **Verification.** Node only, with no live check. All 56 ai-gen `dev/test-*.mjs` pass, and all Talking Heads `dev/test-*.mjs` pass except the skipped crowd-live, perf and player. No paid calls and no keys were used. Nothing was committed.
+- **p4fix3 (X-close prompt): fixed.** New `closePromptOf` (`pick-logic.mjs`, reuses `discardNoteKey`): when every version in the preview has a `savedPath` (not a handoff), X closes with no "Unsaved versions" prompt and an info note that the file(s) stay in the type's folder (`AIIMG.Pick.ClosedSavedOne` / `DiscardedKept`, en + pl); any unsaved version ("Again") still asks. Test in `dev/test-batch-outcomes.mjs`; all `dev/test-*.mjs` pass, not live-checked, not committed.

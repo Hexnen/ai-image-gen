@@ -47,6 +47,36 @@ export function isPreview({ source = "memory", handoff = false, count = 0 } = {}
 }
 
 /**
+ * The note under "Discard?" (lang key). Disk batch: the files stay in the candidates folder. Memory: the versions were
+ * never saved, EXCEPT a plan's Now preview whose versions were all saved to the type's folder at once (p4fix R-20:
+ * `savedPath` on each; p4fix2): then the files stay there. A version made later with "Again" has no savedPath.
+ */
+export function discardNoteKey({ source = "memory", cands = [] } = {}) {
+  if (source === "disk") return "AIIMG.Pick.DiscardDiskNote";
+  const list = cands ?? [];
+  const one = list.length === 1;
+  if (list.length && list.every((c) => typeof c?.savedPath === "string" && c.savedPath)) return one ? "AIIMG.Pick.DiscardSavedNoteOne" : "AIIMG.Pick.DiscardSavedNote";
+  return one ? "AIIMG.Pick.DiscardMemoryNoteOne" : "AIIMG.Pick.DiscardMemoryNote";
+}
+
+/**
+ * What closing the window with X (no pick) does (p4fix3). "none": nothing to ask (disk batch, decided, empty).
+ * "saved": a plan's Now preview whose versions are all on disk already (same rule as discardNoteKey): nothing is lost,
+ * so no "Unsaved versions" prompt; the window closes and `notice` says the files stay in the type's folder.
+ * "ask": in-memory versions that would be lost: the Save / Discard prompt.
+ * @returns {{mode:"none"|"saved"|"ask", notice?:string}}
+ */
+export function closePromptOf({ source = "memory", handoff = false, decided = false, cands = [] } = {}) {
+  const list = cands ?? [];
+  if (source !== "memory" || decided || !list.length) return { mode: "none" };
+  const key = discardNoteKey({ source, cands: list });
+  if (!handoff && (key === "AIIMG.Pick.DiscardSavedNote" || key === "AIIMG.Pick.DiscardSavedNoteOne")) {
+    return { mode: "saved", notice: list.length === 1 ? "AIIMG.Pick.ClosedSavedOne" : "AIIMG.Pick.DiscardedKept" };
+  }
+  return { mode: "ask" };
+}
+
+/**
  * F30: "current image" cards of the pick window, one per slot in target order (a placed token and the prototype token
  * share the "token" slot: the first one is shown). `valueOf(target)` = the path the target shows now ("" = none).
  * @returns {{slot:string, path:string}[]}
