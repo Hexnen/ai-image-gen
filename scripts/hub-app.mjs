@@ -8,7 +8,8 @@
 import { MODULE_ID, PROVIDER_IDS } from "./constants.mjs";
 import { HUB_SETTINGS } from "./settings.mjs";
 import { keyFieldsContext, revealKey, checkKeyInto, saveKeysFromForm } from "./keys-app.mjs";
-import { getUsage, committedCost } from "./limits.mjs";
+import { moneyMeterHTML } from "./ui-kit/index.mjs";
+import { liveWallet, liveLimits } from "./ui-kit/live.mjs";
 import { fmtMoney } from "./gen-rules.mjs";
 import { detectImageTypes } from "./image-types.mjs";
 import { getConfig, isConfigured, fitConfig, DEFAULT_CONFIG } from "./config-store.mjs";
@@ -19,7 +20,7 @@ import {
 } from "./tiers.mjs";
 import { estimateInfo } from "./generate-flow.mjs";
 import {
-  HUB_TABS, MAIN_LIMIT, EXTRA_LIMITS, groupHubSettings, cleanTab, budgetView, limitTarget, tierOverridesFromForm, startSteps,
+  HUB_TABS, MAIN_LIMIT, EXTRA_LIMITS, groupHubSettings, cleanTab, limitTarget, tierOverridesFromForm, startSteps,
   cleanLimitInput
 } from "./hub-model.mjs";
 import { stableStringify } from "./config-ui-model.mjs";
@@ -161,22 +162,21 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #budgetContext(monthlyCap) {
-    const usage = getUsage();
-    const v = budgetView({ spent: usage.month, committed: committedCost(), cap: monthlyCap });
-    // R-14: the figures sit side by side, so they share one number of decimals
-    const m = HubApp.#moneyFor([usage.day, usage.month, v.committed, v.cap, v.remaining]);
     return {
       main: this.#field(`limit.${MAIN_LIMIT}`),
       cap: monthlyCap,
-      view: v,
-      today: m(usage.day),
-      month: m(usage.month),
-      committed: v.committed > 0 ? m(v.committed) : "",
-      remaining: v.remaining == null ? "" : m(v.remaining),
-      capText: v.cap ? m(v.cap) : "",
-      line: HubApp.#budgetLine(v, usage),
+      meter: HubApp.#meterHTML(monthlyCap),
       extras: EXTRA_LIMITS.map((k) => this.#field(`limit.${k}`)).filter(Boolean)
     };
+  }
+
+  /**
+   * UX phase 3 (I-6): the kit's money meter for the main limit `cap` (the saved one, or the one being typed): spent this
+   * month, committed in running jobs (committedCost, what the limit check counts), what is left; today below it.
+   */
+  static #meterHTML(cap) {
+    const w = liveWallet(0, { limits: { ...liveLimits(), [MAIN_LIMIT]: cap } });
+    return moneyMeterHTML(w, { money: HubApp.#moneyFor(), showDay: true, className: "is-hub" });
   }
 
   /**
@@ -186,14 +186,6 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
    */
   static #moneyFor(_values) {
     return (x) => (Number(x) > 0 && Number(x) < 0.005 ? `<${fmtMoney(0.01, 2)}` : fmtMoney(x, 2));
-  }
-
-  /** "Spent $0.15 of $50.00 …" with the same decimals as today / this month above it. */
-  static #budgetLine(v, usage) {
-    const m = HubApp.#moneyFor([usage.day, usage.month, v.committed, v.cap, v.remaining]);
-    return v.cap
-      ? F("AIIMG.Hub.Budget.Line", { spent: m(v.spent), cap: m(v.cap), remaining: m(v.remaining) })
-      : F("AIIMG.Hub.Budget.LineNoCap", { spent: m(v.spent) });
   }
 
   #typesContext(types) {
@@ -351,15 +343,11 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const el = this.element;
     const line = el.querySelector("[data-role=budgetLine]");
     const meter = el.querySelector("[data-role=budgetMeter]");
-    if (Number.isNaN(cap)) { // R-9: not a number: say so instead of pretending there is no limit
-      if (meter) meter.hidden = true;
-      if (line) line.textContent = L("AIIMG.Hub.LimitInvalid");
-      return;
-    }
-    const usage = getUsage();
-    const v = budgetView({ spent: usage.month, committed: committedCost(), cap });
-    if (meter) { meter.hidden = !v.cap; meter.value = v.pct; meter.dataset.state = v.state; }
-    if (line) line.textContent = HubApp.#budgetLine(v, usage);
+    const invalid = Number.isNaN(cap); // R-9: not a number: say so instead of pretending there is no limit
+    if (line) { line.hidden = !invalid; line.textContent = invalid ? L("AIIMG.Hub.LimitInvalid") : ""; }
+    if (!meter) return;
+    meter.hidden = invalid;
+    if (!invalid) meter.innerHTML = HubApp.#meterHTML(cap);
   }
 
   /** R-1: switch provider panels of the tier table and keep each cell's price and each row's warning live. */

@@ -1,0 +1,345 @@
+// UX phase 3 (I-1): the job registry behind "Pracownia". Pure: no Foundry imports, testable in Node.
+// Every source of generation work is normalised into ONE row shape (describers per source):
+//  - batch records (batch/record.mjs; external batches of other modules included) -> one row per target of a record
+//  - Now runs in flight in this browser (workshop/now-jobs.mjs)
+//  - the call log (history, and recent Now failures that nothing has fixed since)
+//  - sources other modules register (api.jobs.register: Talking Heads' own in-browser work)
+// The window (pracownia-app.mjs) only filters, groups and renders what comes out of here.
+import { outcomeOf, timingOf, describeItem, groupItems, reasonOf } from "../batch/outcome.mjs";
+
+export const HOUR = 3_600_000;
+/** The four views over one list (filter chips). */
+export const VIEWS = Object.freeze(["pick", "running", "errors", "history"]);
+/** Row states (status pill). */
+export const STATES = Object.freeze(["pick", "running", "processing", "expiring", "retry", "error", "partial", "refused", "cancelled", "done"]);
+const VIEW_OF = {
+  pick: "pick", running: "running", processing: "running", expiring: "running",
+  retry: "errors", error: "errors", partial: "errors", refused: "errors",
+  cancelled: "history", done: "history"
+};
+export const viewOf = (state) => VIEW_OF[state] ?? "history";
+/** Group order: what needs the GM first. */
+const VIEW_RANK = { pick: 0, errors: 1, running: 2, history: 3 };
+/** Primary action per state (the app turns codes into buttons; "retry" = make it again, with the price shown first). */
+const ACT_OF = { pick: "pick", running: "check", expiring: "check", processing: "open", retry: "retrySave", error: "retry", partial: "retry", refused: "retry", cancelled: "history", done: "history" };
+/** A Now failure stays in Błędy this long unless a later success for the same target and type resolves it. */
+export const ERROR_WINDOW_MS = 24 * HOUR;
+/** History reads this far back by default, and at most this many runs. */
+export const HISTORY_DAYS = 7;
+export const HISTORY_CAP = 150;
+/** Log kinds that are generation work (builder calls and batch submits are not rows of their own). */
+const LOG_KINDS = new Set(["fast", "test", "batch-result", "limit-blocked"]);
+
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+const str = (v, max = 200) => String(v ?? "").slice(0, max);
+
+/**
+ * What kind of target a uuid is, for the group header: actor, item, tile (an AI Tile on a scene), scene, macro,
+ * journal or other ("" = no document; then the group is the module that asked).
+ */
+export function targetKind(uuid, { tile = false } = {}) {
+  const u = String(uuid ?? "");
+  if (!u) return "";
+  if (tile) return "tile";
+  const parts = u.split(".");
+  const map = { Actor: "actor", Item: "item", Token: "token", Scene: "scene", Macro: "macro", JournalEntry: "journal", JournalEntryPage: "journal", Tile: "tile", RollTable: "table", Cards: "cards", Playlist: "playlist" };
+  // embedded or compendium: the last Document name followed by an id decides (Actor.x.Item.y = item)
+  for (let i = parts.length - 2; i >= 0; i--) if (map[parts[i]]) return map[parts[i]];
+  return "other";
+}
+
+/** Group key of a row: the target document, else the module that asked, else "other". */
+export const groupKeyOf = ({ uuid, caller } = {}) => (uuid ? `doc:${uuid}` : caller ? `caller:${caller}` : "other");
+
+function makeRow(r) {
+  const state = STATES.includes(r.state) ? r.state : "done";
+  const uuid = str(r.uuid, 300);
+  const caller = str(r.caller, 80);
+  return {
+    id: str(r.id, 300),
+    source: str(r.source, 80),
+    state,
+    view: viewOf(state),
+    group: {
+      key: groupKeyOf({ uuid, caller }),
+      uuid,
+      name: str(r.name) || "",
+      img: str(r.img, 500),
+      kind: r.kind ?? targetKind(uuid)
+    },
+    what: str(r.what, 300),
+    detail: str(r.detail, 500),
+    detailRaw: str(r.detailRaw, 1000),
+    caller,
+    cost: num(r.cost),
+    costEstimated: !!r.costEstimated,
+    at: num(r.at) ?? 0,
+    timing: r.timing ?? null,
+    count: Math.max(1, num(r.count) ?? 1),
+    act: r.act === null ? null : str(r.act || ACT_OF[state] || "", 40) || null,
+    attention: !!r.attention,
+    ref: r.ref ?? {}
+  };
+}
+export { makeRow as row };
+
+// ------------------------------------------------------------------------------------------------ batch records
+
+/**
+ * Rows of batch records: one per target (actor, item, scene tile, or the module's own subject for external items).
+ * @param {object[]} records  batch records (listBatches)
+ * @param {{nameOf?, kindLabel?, typeLabel?, imgOf?:(uuid)=>string, canUndo?:(rec)=>boolean, seen?:object,
+ *   retryableIds?:(rec)=>string[]}} [h]
+ */
+export function batchRows(records, h = {}, now = Date.now()) {
+  const out = [];
+  for (const rec of records ?? []) {
+    if (!rec?.id) continue;
+    const o = outcomeOf(rec, now);
+    if (!o.state && rec.status !== "submitting") continue;
+    const items = Array.isArray(rec.items) ? rec.items : [];
+    const total = items.length || 1;
+    const failedIds = new Set((rec.failed ?? []).map((f) => f?.id).filter(Boolean));
+    const retryIds = new Set(h.retryableIds ? h.retryableIds(rec) : []);
+    // one bucket per target: documents by uuid; items without a document by their described name
+    const buckets = new Map();
+    for (const it of items) {
+      const d = describeItem(it, h);
+      const k = d.uuid || `name:${d.caller}|${d.name}`;
+      const b = buckets.get(k);
+      if (b) b.items.push(it); else buckets.set(k, { d, items: [it], tile: !!it?.meta?.tile });
+    }
+    if (!buckets.size) buckets.set("none", { d: { name: "", kind: "", uuid: "", caller: "" }, items: [], tile: false });
+    const timing = timingOf(rec, now);
+    const recCost = num(rec.cost ?? rec.ingest?.cost);
+    const settled = !["pending", "cancelling", "submitting"].includes(rec.status);
+    for (const [k, b] of buckets) {
+      const ids = b.items.map((i) => i.id);
+      const nFailed = ids.filter((id) => failedIds.has(id)).length;
+      const nRetry = ids.filter((id) => retryIds.has(id)).length;
+      let state;
+      if (rec.status === "submitting") state = "running";
+      else if (o.state === "pick") state = "pick";
+      else if (o.state === "active") state = "running";
+      else if (o.state === "expiring") state = "expiring";
+      else if (o.state === "retry") state = nRetry || buckets.size === 1 ? "retry" : nFailed ? "partial" : "done";
+      else if (rec.status === "error") state = "error";
+      else if (rec.status === "cancelled") state = "cancelled";
+      else if (nFailed && nFailed >= ids.length) state = /moderation|SAFETY|PROHIBITED/i.test(reasonForIds(rec, ids)) ? "refused" : "error";
+      else if (nFailed) state = "partial";
+      else state = "done";
+      const share = b.items.length / total;
+      const cost = recCost != null ? recCost * share : num(rec.estimatedCost) != null ? Number(rec.estimatedCost) * share : null;
+      const groups = groupItems(b.items, h);
+      // one kind for one target = versions of the same image ("Portret · 3 wersje"); several kinds are listed with counts
+      const what = groups.length === 1 ? groups[0].kind : groups.map((g) => g.kind + (g.count > 1 ? ` ×${g.count}` : "")).filter(Boolean).join(", ");
+      const failText = state === "error" || state === "partial" || state === "refused" || state === "cancelled" || state === "retry"
+        ? (rec.error ? String(rec.error) : reasonForIds(rec, ids) || reasonOf(rec)) : "";
+      let act = ACT_OF[state];
+      if (state === "done" && h.canUndo?.(rec)) act = "undo";
+      out.push(makeRow({
+        id: `batch:${rec.id}:${k}`,
+        source: "batch",
+        state,
+        uuid: b.d.uuid,
+        name: b.d.name || (b.d.uuid && h.nameOf ? h.nameOf(b.d.uuid) : ""),
+        img: b.d.uuid && h.imgOf ? h.imgOf(b.d.uuid) : "",
+        kind: b.d.uuid ? targetKind(b.d.uuid, { tile: b.tile }) : "",
+        what,
+        detail: failText,
+        caller: b.d.caller,
+        cost,
+        costEstimated: !settled || recCost == null,
+        at: settled ? (rec.completedAt ?? rec.createdAt ?? 0) : (rec.createdAt ?? 0),
+        timing: { ...timing, mode: "batch", provider: rec.provider, model: rec.model },
+        count: groups.length === 1 ? b.items.length : 1,
+        act,
+        // action states always; failures until the GM has seen them (same rule as the badge: batch/outcome.mjs)
+        attention: o.action || (["error", "partial", "refused"].includes(state) && h.seen?.[rec.id] !== o.state &&
+          now - (rec.completedAt ?? rec.createdAt ?? 0) <= 7 * 24 * HOUR),
+        ref: { batchId: rec.id, itemId: ids[0] ?? "", itemIds: ids }
+      }));
+    }
+  }
+  return out;
+}
+
+function reasonForIds(rec, ids) {
+  const set = new Set(ids);
+  const f = (rec?.failed ?? []).find((x) => x?.error && set.has(x.id));
+  return f ? String(f.error) : "";
+}
+
+// ------------------------------------------------------------------------------------------------ Now runs
+
+/**
+ * Rows of Now runs in flight in this browser.
+ * @param {{id, uuid?, name?, img?, typeKey?, typeLabel?, caller?, count?, estimate?, startedAt?}[]} jobs
+ * @param {{ownedCallers?:Set<string>}} [o]  callers whose own registered source describes their Now work (not shown twice)
+ */
+export function nowRows(jobs, { ownedCallers = new Set() } = {}) {
+  const out = [];
+  for (const j of jobs ?? []) {
+    if (!j?.id) continue;
+    if (j.caller && ownedCallers.has(j.caller)) continue;
+    out.push(makeRow({
+      id: `now:${j.id}`, source: "now", state: "running",
+      uuid: j.uuid, name: j.name, img: j.img, kind: j.uuid ? targetKind(j.uuid) : "",
+      what: j.typeLabel || j.typeKey || "", caller: j.caller,
+      cost: j.estimate, costEstimated: true, at: j.startedAt, count: j.count,
+      timing: { mode: "now", startedAt: num(j.startedAt) },
+      act: j.uuid ? "open" : null, ref: { nowId: j.id }
+    }));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------ call log
+
+/**
+ * History rows from the call log, one per RUN (the versions of one Now run share a timestamp; batch results are one
+ * row per batch and target). Batch results of records that are still listed are skipped (the record row covers them).
+ * A Now failure is in Błędy while it is recent and no later success for the same target and type exists.
+ * @param {object[]} entries  log entries, newest first
+ * @param {{now?:number, days?:number, cap?:number, listedBatchIds?:Set<string>, typeLabel?:(k)=>string,
+ *   imgOf?:(uuid)=>string, nameOf?:(uuid)=>string, ownedCallers?:Set<string>}} [o]
+ */
+export function logRows(entries, o = {}) {
+  const now = o.now ?? Date.now();
+  const from = now - (o.days ?? HISTORY_DAYS) * 24 * HOUR;
+  const cap = o.cap ?? HISTORY_CAP;
+  const listed = o.listedBatchIds ?? new Set();
+  const runs = new Map();
+  for (const e of entries ?? []) {
+    if (!e || !LOG_KINDS.has(e.kind)) continue;
+    if (e.status === "pending") continue;
+    const t = Date.parse(e.ts);
+    if (!Number.isFinite(t) || t < from || t > now + 60_000) continue;
+    if (e.kind === "batch-result" && e.batchId && listed.has(e.batchId)) continue;
+    const who = e.docUuid || `name:${e.caller ?? ""}|${e.docName ?? ""}`;
+    const key = e.kind === "batch-result" ? `b|${e.batchId}|${who}` : `${e.kind}|${who}|${e.typeKey ?? ""}|${e.ts}`;
+    let r = runs.get(key);
+    if (!r) {
+      if (runs.size >= cap) continue;
+      runs.set(key, r = { key, entries: [], t, kind: e.kind, uuid: e.docUuid ?? "", name: e.docName ?? "", typeKey: e.typeKey ?? "", caller: e.caller ?? "" });
+    }
+    r.entries.push(e);
+    r.t = Math.max(r.t, t);
+  }
+  // latest success per target+type (resolves earlier failures)
+  const okAt = new Map();
+  for (const r of runs.values()) {
+    if (r.entries.some((e) => e.status === "ok")) {
+      const k = `${r.uuid || r.name}|${r.typeKey}`;
+      okAt.set(k, Math.max(okAt.get(k) ?? 0, r.t));
+    }
+  }
+  const out = [];
+  for (const r of runs.values()) {
+    const ok = r.entries.filter((e) => e.status === "ok").length;
+    const blocked = r.entries.some((e) => e.status === "blocked");
+    const cancelled = r.entries.length && r.entries.every((e) => e.status === "cancelled");
+    let state = ok ? (ok < r.entries.length ? "partial" : "done") : cancelled ? "cancelled" : "error";
+    const firstErr = r.entries.find((e) => e.error)?.error ?? "";
+    if (state === "error" && /moderation|SAFETY|PROHIBITED|safety system/i.test(firstErr)) state = "refused";
+    const resolved = (okAt.get(`${r.uuid || r.name}|${r.typeKey}`) ?? 0) > r.t;
+    const recent = now - r.t <= ERROR_WINDOW_MS;
+    const owned = r.caller && o.ownedCallers?.has(r.caller);
+    // a failure counts in Błędy only while recent and unresolved; owned callers report their own failures
+    const failing = state === "error" || state === "refused" || state === "partial";
+    const viewState = failing && (!recent || resolved || owned) ? "done" : state;
+    const cost = r.entries.reduce((s, e) => s + (Number(e.cost) || 0), 0);
+    const estimated = r.entries.some((e) => e.costKind === "estimated");
+    const typeLabel = r.typeKey && o.typeLabel ? o.typeLabel(r.typeKey) : r.typeKey;
+    const row = makeRow({
+      id: `log:${r.key}`, source: "log", state,
+      uuid: r.uuid, name: (r.uuid && o.nameOf?.(r.uuid)) || r.name, img: r.uuid && o.imgOf ? o.imgOf(r.uuid) : "",
+      kind: r.uuid ? targetKind(r.uuid) : "",
+      what: typeLabel, detail: failing ? firstErr : "", caller: r.caller,
+      cost, costEstimated: estimated, at: r.t, count: r.entries.length,
+      timing: { mode: r.kind === "batch-result" ? "batch" : "now", finishedAt: r.t, provider: r.entries[0]?.provider, model: r.entries[0]?.model,
+        durationMs: r.kind === "batch-result" ? null : Math.max(...r.entries.map((e) => Number(e.durationMs) || 0)) },
+      act: failing && viewState !== "done" ? (r.uuid ? "retry" : "log") : r.uuid ? "history" : "log",
+      attention: false,
+      ref: { logIds: r.entries.map((e) => e.id).filter(Boolean), blocked, kind: r.kind }
+    });
+    // keep the real outcome on the pill but move settled failures to Historia
+    if (failing && viewState === "done") row.view = "history";
+    out.push(row);
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+
+// ------------------------------------------------------------------------------------------------ registered sources
+
+/**
+ * Normalise what a registered source returned (api.jobs.register). Unknown states become "running" when `busy`
+ * is set, else "done"; a source can only point at its own `act` handler ("source"), never at ai-gen's actions.
+ * @param {string} sourceId
+ * @param {object[]} raw  [{id, uuid?, name?, img?, kind?, what, state, detail?, cost?, at?, actionLabel?}]
+ */
+export function sourceRows(sourceId, raw) {
+  const out = [];
+  if (!Array.isArray(raw)) return out;
+  for (const r of raw.slice(0, 200)) {
+    if (!r || r.id == null) continue;
+    const state = STATES.includes(r.state) ? r.state : r.busy ? "processing" : "done";
+    out.push(makeRow({
+      id: `src:${sourceId}:${r.id}`, source: sourceId, state,
+      uuid: r.uuid, name: r.name, img: r.img, kind: r.kind ?? (r.uuid ? targetKind(r.uuid) : ""),
+      what: r.what, detail: r.detail, caller: sourceId, cost: r.cost, costEstimated: r.costEstimated !== false,
+      at: r.at, count: r.count, timing: { mode: str(r.mode, 20) || "now", startedAt: num(r.at) },
+      act: r.actionLabel ? "source" : null, attention: !!r.attention || ["error", "refused", "retry"].includes(state),
+      ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80) }
+    }));
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------ board
+
+/** Count of rows per view (the chip numbers). */
+export function viewCounts(rows) {
+  const c = { pick: 0, running: 0, errors: 0, history: 0 };
+  for (const r of rows ?? []) c[r.view] = (c[r.view] ?? 0) + 1;
+  return c;
+}
+
+/** The view to open on: the first that needs the GM (pick, errors), else running, else history. */
+export function defaultView(counts) {
+  if (counts.pick) return "pick";
+  if (counts.errors) return "errors";
+  if (counts.running) return "running";
+  return "history";
+}
+
+/**
+ * Rows of one view grouped by target, groups sorted by need (pick, errors, running, history) then recency.
+ * @returns {{key, uuid, name, img, kind, caller, rows:object[], cost:number, costEstimated:boolean, at:number}[]}
+ */
+export function groupRows(rows, view = null, { query = "" } = {}) {
+  const q = String(query ?? "").trim().toLowerCase();
+  const map = new Map();
+  for (const r of rows ?? []) {
+    if (view && r.view !== view) continue;
+    if (q && !`${r.group.name}\n${r.what}\n${r.detail}\n${r.caller}`.toLowerCase().includes(q)) continue;
+    let g = map.get(r.group.key);
+    if (!g) map.set(r.group.key, g = { key: r.group.key, uuid: r.group.uuid, name: r.group.name, img: r.group.img, kind: r.group.kind, caller: r.caller, rows: [], cost: 0, costEstimated: false, at: 0, rank: 9 });
+    if (!g.name && r.group.name) g.name = r.group.name;
+    if (!g.img && r.group.img) g.img = r.group.img;
+    g.rows.push(r);
+    if (r.cost != null) { g.cost += r.cost; if (r.costEstimated) g.costEstimated = true; }
+    g.at = Math.max(g.at, r.at);
+    g.rank = Math.min(g.rank, VIEW_RANK[r.view] ?? 9);
+  }
+  const groups = [...map.values()];
+  for (const g of groups) g.rows.sort((a, b) => (VIEW_RANK[a.view] - VIEW_RANK[b.view]) || (b.at - a.at));
+  return groups.sort((a, b) => (a.rank - b.rank) || (b.at - a.at));
+}
+
+/** Summary of the history rows: runs, spend. */
+export function historySummary(rows) {
+  let n = 0, cost = 0;
+  for (const r of rows ?? []) if (r.view === "history") { n++; cost += r.cost ?? 0; }
+  return { runs: n, cost };
+}

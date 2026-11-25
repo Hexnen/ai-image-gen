@@ -19,7 +19,8 @@
   "styles": [
     "styles/module.css",
     "styles/builder-drawer.css",
-    "styles/parallax.css"
+    "styles/parallax.css",
+    "styles/pracownia.css"
   ],
   "languages": [
     {

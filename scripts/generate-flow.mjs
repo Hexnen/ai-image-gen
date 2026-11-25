@@ -1,4 +1,5 @@
 // Logika generacji dla jednego dokumentu (Fast i Batch), bez UI.
+import { startNowJob } from "./workshop/registry.mjs";
 import { getKey } from "./settings.mjs";
 import { resolveTypeKey } from "./image-types.mjs";
 import { getConfig, isConfigured, renderPrompt, fitConfig, DEFAULT_CONFIG } from "./config-store.mjs";
@@ -340,10 +341,14 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   try {
     release = reserveBudget(est, { count, perRequest: one });
   } catch (e) { throw await preFail(e, "limit-blocked", "blocked", est, "estimated"); }
+  // UX phase 3 (I-1): the run is listed in Pracownia ("W toku") while it is in flight (memory only, this browser)
+  const endJob = startNowJob({ uuid: document?.uuid, name: document?.name, img: document?.img ?? document?.texture?.src,
+    typeKey: key, caller: caller ?? "", count, estimate: est });
   try {
     return await runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, signal, ts, base, est, apiKey, editImage, mask });
   } finally {
     release();
+    endJob();
   }
 }
 

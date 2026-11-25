@@ -20,7 +20,9 @@ import { gcd } from "./aspect.mjs";
 import { createEnhanceStore, mountEnhance, resetEnhance, cancelEnhance } from "./enhance/ui.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { PURPOSE_IDS, REF_PURPOSES, usd } from "./image-cost.mjs";
-import { limitStatus, limitMessage, budgetSnapshot, openLimitSettings } from "./limits.mjs";
+import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
+import { moneyMeterHTML } from "./ui-kit/index.mjs";
+import { liveWallet } from "./ui-kit/live.mjs";
 import { runBlockers, runOutcome, classifyError, fmtMoney } from "./gen-rules.mjs";
 import { targetChoices, defaultTarget, resolveTargets, configKeyFor, portraitKeyOf } from "./history-core.mjs";
 import { hasHistory } from "./history.mjs";
@@ -304,12 +306,10 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     const L = (k) => game.i18n.localize(k);
     const F = (k, d) => game.i18n.format(k, d);
-    const b = budgetSnapshot();
-    const budget = [
-      Number.isFinite(b.dailyCap) ? F("AIIMG.Gen.BudgetDay", { spent: fmtMoney(b.day), cap: fmtMoney(b.dailyCap) }) : F("AIIMG.Gen.BudgetDayNoCap", { spent: fmtMoney(b.day) }),
-      Number.isFinite(b.monthlyCap) ? F("AIIMG.Gen.BudgetMonth", { spent: fmtMoney(b.month), cap: fmtMoney(b.monthlyCap) }) : F("AIIMG.Gen.BudgetMonthNoCap", { spent: fmtMoney(b.month) }),
-      ...(b.committed > 0 ? [F("AIIMG.Gen.BudgetPending", { c: fmtMoney(b.committed) })] : [])
-    ].join(" · ");
+    // UX phase 3 (I-6): the money meter in the footer: spent this month / committed / this order vs the main limit, the
+    // same numbers the limit check uses (liveWallet: getUsage + committedCost; the order = this run's one price)
+    const wallet = moneyMeterHTML(liveWallet({ cost: runI.cost, perImage: runI.perImage, count: this.count,
+      mode: mode === "batch" ? "batch" : "fast", source: runI.source, n: runI.n }), { compact: true });
     const prompt = buildPrompt(this.doc, this.description, effCfg);
     const ri = await this.#refsInfo(effCfg);
     let breakdown = null;
@@ -382,7 +382,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         : null,
       targetNote: this.#targetNote(r),
       canHistory: hasHistory(this.doc) || hasHistory(this.token),
-      budget,
+      wallet,
       error: this.error,
       extraRefs: ri.extra,
       count: this.count,

@@ -1,8 +1,8 @@
 // F4 + F25 + I-2: every batch outcome is announced (done, failed, cancelled, retry available, expiring, ready to pick).
 // - Live, while the GM is here: ONE short toast per wave of changes (not one permanent toast per batch).
 // - "Gdy cię nie było…": ONE digest toast at load and when the tab comes back after a while, replacing the previous one.
-// - A count badge on the toolbar (category button + Batches tool): action states until resolved, other outcomes until
-//   the Batches window has been opened (seen). Seen states live in this browser only (localStorage).
+// - A count badge on the toolbar (category button + Pracownia tool): action states until resolved, other outcomes until
+//   Pracownia (or the old Batches window) has been opened (seen). Seen states live in this browser only (localStorage).
 import { MODULE_ID } from "./constants.mjs";
 import { listBatches } from "./batch/record.mjs";
 import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, STATE_ORDER } from "./batch/outcome.mjs";
@@ -31,7 +31,7 @@ function writeSeen(v) {
   try { localStorage.setItem(seenKey(), JSON.stringify(v)); } catch { /* storage blocked: badge just stays */ }
 }
 
-/** The Batches window was opened: informational outcomes count as seen; the digest goes away. */
+/** Pracownia (or the Batches window) was opened: informational outcomes count as seen; the digest goes away. */
 export function markBatchesSeen() {
   writeSeen(markSeen(listBatches(), readSeen()));
   if (digestNote) { try { ui.notifications.remove(digestNote); } catch { /* gone */ } digestNote = null; }
@@ -95,14 +95,22 @@ const typeFor = (list) => {
   return TYPE[list[0]?.state] ?? "info";
 };
 
+/** UX phase 3: the Pracownia view that fits what a toast/digest talks about. */
+const VIEW_OF_STATE = { pick: "pick", retry: "errors", error: "errors", partial: "errors", expiring: "running", cancelled: "history", done: "history" };
+export function viewFor(list) {
+  const states = new Set(list.map((x) => x.state));
+  for (const s of ["pick", "retry", "error", "partial", "expiring"]) if (states.has(s)) return VIEW_OF_STATE[s];
+  return list.length ? VIEW_OF_STATE[list[0].state] ?? null : null;
+}
+
 async function openFor(list) {
-  const { BatchesApp } = await import("./batch-app.mjs");
-  // exactly one batch that waits for a pick: straight to the pick window; anything else: the batches window
+  // exactly one batch that waits for a pick: straight to the pick window; anything else: Pracownia (UX phase 3)
   if (list.length === 1 && list[0].state === "pick") {
     const { openPickForBatch } = await import("./pick-app.mjs");
     return openPickForBatch(list[0].rec.id);
   }
-  return BatchesApp.open({ focus: list.length === 1 ? list[0].rec.id : null });
+  const { PracowniaApp } = await import("./workshop/pracownia-app.mjs");
+  return PracowniaApp.open({ view: viewFor(list), focus: list.length === 1 ? list[0].rec.id : null });
 }
 
 function showToast(list, { title = "", permanent = false } = {}) {
@@ -112,7 +120,7 @@ function showToast(list, { title = "", permanent = false } = {}) {
   if (list.length > 4) lines.push(esc(tfmt("AIIMG.Notify.More", { n: list.length - 4 }, `+${list.length - 4}`)));
   const head = title ? `<b>${esc(title)}</b> ` : "";
   const html = `${head}${list.length > 1 ? `${esc(countsText(countStates(list).counts))}:<br>` : ""}${lines.join("<br>")}`;
-  const action = list.length === 1 && list[0].state === "pick" ? tloc("AIIMG.Notify.OpenPick", "Pick a version") : tloc("AIIMG.Notify.OpenBatches", "Open batches");
+  const action = list.length === 1 && list[0].state === "pick" ? tloc("AIIMG.Notify.OpenPick", "Pick a version") : tloc("AIIMG.Notify.OpenPracownia", "Open the workshop");
   const note = clickableToast(typeFor(list), html, () => openFor(list), { permanent: permanent || list.some((x) => undoable(x.rec, x.state)), action: esc(action) });
   bindUndo(note, list);
   return note;
@@ -146,7 +154,8 @@ function flushLive() {
   liveNote = showToast(list, { permanent: sticky });
 }
 
-const batchesOpen = () => !!foundry.applications.instances.get(`${MODULE_ID}-batches`)?.rendered;
+// the GM is looking at the work list: the old Batches window or Pracownia (UX phase 3)
+const batchesOpen = () => [`${MODULE_ID}-batches`, `${MODULE_ID}-pracownia`].some((id) => !!foundry.applications.instances.get(id)?.rendered);
 
 function evaluate() {
   const old = last;
@@ -184,7 +193,7 @@ export function paintBadge() {
   const root = ui.controls?.element;
   if (!root) return;
   const title = n ? tfmt("AIIMG.Notify.Badge", { n }, `${n}`) : "";
-  for (const sel of [`button[data-control="${MODULE_ID}"]`, `button[data-tool="${MODULE_ID}-batches"]`]) {
+  for (const sel of [`button[data-control="${MODULE_ID}"]`, `button[data-tool="${MODULE_ID}-pracownia"]`]) {
     const btn = root.querySelector(sel);
     if (!btn) continue;
     btn.classList.add("aiimg-badge-host");

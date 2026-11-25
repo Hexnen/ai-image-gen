@@ -50,13 +50,9 @@
     <section class="aiimg-hub-panel" id="aiimg-hub-panel-budget" data-tab="budget" role="tabpanel" aria-labelledby="aiimg-hub-tab-budget" {{#unless active.budget}}hidden{{/unless}}>
       <h2>{{localize "AIIMG.Hub.Budget.Heading"}}</h2>
       <div class="aiimg-hub-budget">
-        <dl class="aiimg-hub-spend">
-          <div><dt>{{localize "AIIMG.Hub.Budget.Today"}}</dt><dd>{{budget.today}}</dd></div>
-          <div><dt>{{localize "AIIMG.Hub.Budget.Month"}}</dt><dd>{{budget.month}}</dd></div>
-          {{#if budget.committed}}<div><dt>{{localize "AIIMG.Hub.Budget.Pending"}}</dt><dd>{{budget.committed}}</dd></div>{{/if}}
-        </dl>
-        <meter class="aiimg-hub-meter" data-role="budgetMeter" min="0" max="100" low="80" high="99" optimum="0" value="{{budget.view.pct}}" data-state="{{budget.view.state}}" {{#unless budget.view.cap}}hidden{{/unless}} aria-labelledby="aiimg-hub-budget-line"></meter>
-        <p class="aiimg-hub-budget-line" id="aiimg-hub-budget-line" data-role="budgetLine">{{budget.line}}</p>
+        {{!-- UX phase 3 (I-6): the kit's money meter (Portfel): this month / in progress vs the main limit, today --}}
+        <div class="aiimg-hub-wallet" data-role="budgetMeter">{{{budget.meter}}}</div>
+        <p class="aiimg-hub-budget-line aiimg-error" data-role="budgetLine" role="status" hidden></p>
         {{#with budget.main}}{{> setting}}{{/with}}
         <p class="hint">{{localize "AIIMG.Hub.Budget.MainHint"}}</p>
         <p class="aiimg-hub-links">

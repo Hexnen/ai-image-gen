@@ -131,7 +131,6 @@
       <dt>{{localize "AIIMG.Gen.SavedAs"}}</dt><dd>{{outputSummary}}</dd>
       <dt>{{localize "AIIMG.Gen.Estimate"}}</dt>
       <dd>{{estLine}}<small class="aiimg-est-note">{{localize "AIIMG.Gen.EstNote"}}</small></dd>
-      <dt>{{localize "AIIMG.Gen.Budget"}}</dt><dd>{{budget}}</dd>
       {{#if breakdown}}
       <dt>{{localize "AIIMG.Est.Tokens"}}</dt>
       <dd class="aiimg-est-detail">{{tokensLine}}
@@ -161,6 +160,7 @@
   {{/if}}
 
   <footer class="aiimg-footer aiimg-run-footer">
+    <div class="aiimg-run-wallet">{{{wallet}}}</div>
     <span class="aiimg-btnwrap" data-role="btnwrap">
       <button type="button" data-action="run" class="aiimg-run-btn primary" aria-keyshortcuts="Control+Enter" {{#if busy}}disabled{{/if}}>
         <span class="aiimg-run-main"><i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}{{run.icon}}{{/if}}" aria-hidden="true"></i> {{run.label}} · {{run.price}}</span>

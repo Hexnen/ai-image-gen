@@ -1,6 +1,7 @@
 import { MODULE_ID } from "./constants.mjs";
 import { getLimit } from "./settings.mjs";
-import { listBatches, isActive } from "./batch/record.mjs";
+import { listBatches } from "./batch/record.mjs";
+import { committedFromBatches } from "./ui-kit/wallet.mjs";
 import { LIMIT_ORDER, capOf, evaluateLimits, fmtMoney } from "./gen-rules.mjs";
 
 // Doba i miesiąc liczone w czasie LOKALNYM (nie UTC), żeby "dzienny" limit resetował się o północy użytkownika.
@@ -29,14 +30,9 @@ const inflightTotal = () => [...inflight].reduce((s, r) => s + r.cost, 0);
  * Koszt już zaksięgowany w trakcie trwającego ingestu (`ingest.cost`) jest odejmowany.
  */
 export function pendingBatchCost() {
-  let sum = 0;
-  try {
-    for (const r of listBatches()) {
-      if (!isActive(r) && r.status !== "submitting") continue; // "submitting": zapisane, jeszcze bez odpowiedzi dostawcy
-      sum += Math.max(0, (Number(r.estimatedCost) || 0) - (Number(r.ingest?.cost) || 0));
-    }
-  } catch { /* ustawienie niedostępne */ }
-  return sum;
+  // UX phase 3: one rule, shared with the money meter (ui-kit/wallet.mjs committedFromBatches; "submitting" = saved,
+  // no provider answer yet)
+  try { return committedFromBatches(listBatches()); } catch { return 0; } // ustawienie niedostępne
 }
 
 /** Raw limit settings (0 = no limit). */

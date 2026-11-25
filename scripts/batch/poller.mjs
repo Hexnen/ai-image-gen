@@ -7,14 +7,17 @@ import { listBatches, getBatch, patchBatch, isActive, pruneBatches } from "./rec
 import { checkOpenAI, cancelOpenAI } from "./openai.mjs";
 import { checkGemini, cancelGemini } from "./gemini.mjs";
 import { LOCAL_ABANDON_MS } from "./outcome.mjs";
+import { nextPollDelay, FAST_MS, SLOW_MS } from "./poll-plan.mjs";
 
-export const CHECK_EVERY_MS = 5 * 60 * 1000;
+/** The slow interval (kept for callers that read it); the poller itself is adaptive (poll-plan.mjs). */
+export const CHECK_EVERY_MS = SLOW_MS;
 /** Rekord aktywny dłużej niż to jest porzucany (OpenAI wygasza batch po 24 h, pliki Gemini po 48 h). */
 export const MAX_AGE_MS = LOCAL_ABANDON_MS;
 let timer = null;
 let running = false;
 /** This client's last finished check and the next timer tick (shown in the batches window; nothing is stored). */
-export const pollState = { lastCheckAt: 0, nextCheckAt: 0 };
+export const pollState = { lastCheckAt: 0, nextCheckAt: 0, adaptive: true, fastMs: FAST_MS, slowMs: SLOW_MS };
+let kickedAt = 0;
 const warnedNoKey = new Set();
 
 const IMPL = {
@@ -68,17 +71,49 @@ async function enforceMaxAge(id) {
   }, { onlyActive: true });
 }
 
+/**
+ * UX phase 3 (I-14): one adaptive poller (30 s while a young batch is out, else 5 min). Other modules (Talking Heads)
+ * no longer run their own timer when `pollState.adaptive` is there; they call kickPoller() after a submit instead.
+ */
+function schedule() {
+  if (!started) return;
+  clearTimeout(timer);
+  let delay = SLOW_MS;
+  try { delay = nextPollDelay(listBatches(), Date.now(), { kickedAt }); } catch { /* settings not ready: slow */ }
+  pollState.nextCheckAt = Date.now() + delay;
+  timer = setTimeout(async () => {
+    timer = null;
+    try { await checkBatches(); } finally { schedule(); }
+  }, delay);
+}
+let started = false;
+
 export function startPoller() {
-  if (timer || !game.user?.isGM) return;
+  if (started || !game.user?.isGM) return;
+  started = true;
   pruneBatches().catch((e) => console.warn("moinens-ai-gen | prune failed", e));
   checkBatches();
-  pollState.nextCheckAt = Date.now() + CHECK_EVERY_MS;
-  timer = setInterval(() => { pollState.nextCheckAt = Date.now() + CHECK_EVERY_MS; checkBatches(); }, CHECK_EVERY_MS);
+  schedule();
+  // a batch was just sent (here or by another GM): switch to the fast pace now instead of after the slow wait
+  Hooks.on("aiImageGen.batchUpdate", (rec) => {
+    if (!rec || !["pending", "submitting", "cancelling"].includes(rec.status)) return;
+    if (pollState.nextCheckAt - Date.now() <= FAST_MS) return;
+    let fast = false;
+    try { fast = nextPollDelay(listBatches(), Date.now(), { kickedAt }) === FAST_MS; } catch { /* not ready */ }
+    if (fast) schedule();   // only ever brings the next check forward, never pushes it back
+  });
+}
+
+/** Ask at the fast pace for the next FAST_WINDOW (e.g. right after a submit); the timer is rescheduled at once. */
+export function kickPoller() {
+  kickedAt = Date.now();
+  if (started && pollState.nextCheckAt - Date.now() > FAST_MS) schedule();
 }
 
 export function stopPoller() {
-  if (timer) clearInterval(timer);
+  clearTimeout(timer);
   timer = null;
+  started = false;
 }
 
 /** Anuluj u dostawcy. Rekord przechodzi w "cancelling"; końcowy stan ustawia kolejny check. */

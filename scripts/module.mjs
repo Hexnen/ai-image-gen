@@ -22,9 +22,12 @@ import { syncOptimizerProfile } from "./optimize.mjs";
 import { generateImage, estimateGeneration, submitImageBatch } from "./api.mjs";
 import { registerBatchApply, registerBatchUi } from "./batch/external.mjs";
 import { startBatchNotify } from "./batch-notify.mjs";
+import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
+import { buildUiApi } from "./ui-kit/index.mjs";
+import { liveWallet } from "./ui-kit/live.mjs";
 
 /**
  * The old module (id "ai-image-gen") is enabled at the same time: this one stays dormant (no API, no poller, no buttons,
@@ -65,7 +68,9 @@ Hooks.once("ready", async () => {
   }
   // Every client: only what is needed to register image types (harmless; the registry lives in memory).
   const api = {
-    apiVersion: 1,
+    apiVersion: 2, // 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version)
+    // UX phase 3 (I-13/I-6): the shared gen kit on every client; wallet(order) = the money meter's live numbers
+    ui: buildUiApi({ wallet: (order, overrides) => liveWallet(order, overrides) }),
     registerImageType: imageTypes.registerImageType,
     unregisterImageType: imageTypes.unregisterImageType
   };
@@ -77,6 +82,13 @@ Hooks.once("ready", async () => {
       openKeys,
       openBatches: () => BatchesApp.open(),
       openLog: () => LogApp.open(),
+      // UX phase 3 (I-1): Pracownia + the job registry (other modules list their own work: api.jobs.register)
+      openPracownia: (o) => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open(o)),
+      jobs: {
+        register: jobsRegistry.registerJobSource,
+        changed: jobsRegistry.jobsChanged,
+        list: () => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.collectRows())
+      },
       generate: (document) => GenerateDialog.open(document),
       openPick: (batchId) => openPickForBatch(batchId),
       listImageTypes: () => imageTypes.detectImageTypes(),
@@ -169,8 +181,8 @@ Hooks.on("getSceneControlButtons", (controls) => {
   // UX phase 2 (F21/F5): the hub (keys, budget, image types, advanced) first; the type editor stays one click away
   add("hub", "AIIMG.Controls.Hub", "fa-solid fa-gear", () => import("./hub-app.mjs").then((m) => m.HubApp.open()));
   add("config", "AIIMG.Controls.Open", "fa-solid fa-wand-magic-sparkles", () => ImageConfigApp.open());
-  add("batches", "AIIMG.Controls.Batches", "fa-solid fa-layer-group", () => BatchesApp.open());
-  add("log", "AIIMG.Controls.Log", "fa-solid fa-clipboard-list", () => LogApp.open());
+  // UX phase 3 (I-1/I-14): ONE entry for all generation work (Batches and Log live inside it and on the API)
+  add("pracownia", "AIIMG.Controls.Pracownia", "fa-solid fa-swatchbook", () => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open()));
   // W7-A: draw a shape on the map, the model changes it, the result is pasted as a Tile
   add("tile", "AIIMG.Controls.Tile", "fa-solid fa-vector-square", () => import("./tile/tile-app.mjs").then((m) => m.startAiTile()).catch((e) => console.error(`${MODULE_ID} | AI Tile`, e)));
 });

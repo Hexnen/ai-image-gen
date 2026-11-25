@@ -1,0 +1,385 @@
+// UX phase 3 (I-1, I-14): "Pracownia" — one window for ALL generation work of ai-gen and the modules that use it.
+// Rows come from jobs-model.mjs (batch records, Now runs in flight, the call log, registered sources such as Talking
+// Heads), grouped by what they are for (actor, item, AI Tile…), with four views over one list: Do wyboru / W toku /
+// Błędy / Historia. One primary action per row; the old Batches and Log windows stay one click away (and on the API).
+import { MODULE_ID } from "../constants.mjs";
+import { listBatches, getBatch, checkBatches, pollState, retryBatchSave, retryableItems } from "../batch/index.mjs";
+import { itemHelpers, openerFor, reasonFor } from "../batch-ui.mjs";
+import { markBatchesSeen } from "../batch-notify.mjs";
+import { canUndoBatch, undoBatch, reportUndo, openHistoryFor, hasHistory } from "../history.mjs";
+import { openPickForBatch } from "../pick-app.mjs";
+import { readLog } from "../call-log.mjs";
+import { detectImageTypes } from "../image-types.mjs";
+import { fmtMoney, moneyDecimals } from "../gen-rules.mjs";
+import { safeMessage } from "../redact.mjs";
+import { statusPillHTML } from "../ui-kit/index.mjs";
+import { moneyMeterHTML } from "../ui-kit/meter.mjs";
+import { liveWallet } from "../ui-kit/live.mjs";
+import { batchRows, nowRows, logRows, sourceRows, groupRows, viewCounts, defaultView, historySummary, VIEWS, HISTORY_DAYS } from "./jobs-model.mjs";
+import { listNowJobs, jobSources, jobSource, ownedCallers } from "./registry.mjs";
+import { shortDuration } from "../batch/outcome.mjs";
+
+const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
+const P = "AIIMG.Pracownia";
+const tx = (key, fallback, data = {}) => {
+  if (game.i18n.has(key)) return game.i18n.format(key, data);
+  return fallback.replace(/\{(\w+)\}/g, (_, k) => String(data[k] ?? ""));
+};
+/** Polish-safe plural: `${key}.one|few|many|other` with {n}. */
+const plural = (key, n, en) => {
+  let form = "other";
+  try { form = new Intl.PluralRules(game.i18n.lang || "en").select(n); } catch { /* unknown */ }
+  for (const f of [form, "other"]) if (game.i18n.has(`${key}.${f}`)) return game.i18n.format(`${key}.${f}`, { n });
+  return (n === 1 ? en.one : en.other).replace("{n}", n);
+};
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const when = (t) => {
+  const d = new Date(t);
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return clock(t);
+  const y = new Date(today); y.setDate(today.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return tx(`${P}.Yesterday`, "yesterday {time}", { time: clock(t) });
+  return d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+const secs = (ms) => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+/** Row state -> kit pill state + our own word. */
+const PILL = { pick: "pick", running: "running", processing: "running", expiring: "warn", retry: "warn", error: "error", partial: "warn", refused: "error", cancelled: "none", done: "ok" };
+const KIND_ICON = { actor: "fa-solid fa-user", item: "fa-solid fa-suitcase", tile: "fa-solid fa-vector-square", scene: "fa-solid fa-map", token: "fa-solid fa-circle-user",
+  macro: "fa-solid fa-code", journal: "fa-solid fa-book-open", table: "fa-solid fa-table-list", other: "fa-solid fa-image", "": "fa-solid fa-puzzle-piece" };
+const ACT_ICON = { pick: "fa-solid fa-hand-pointer", check: "fa-solid fa-arrows-rotate", retrySave: "fa-solid fa-floppy-disk", retry: "fa-solid fa-rotate-right",
+  undo: "fa-solid fa-rotate-left", history: "fa-solid fa-clock-rotate-left", open: "fa-solid fa-up-right-from-square", source: "fa-solid fa-up-right-from-square", log: "fa-solid fa-clipboard-list" };
+const ACT_EN = { pick: "Pick", check: "Check now", retrySave: "Save again", retry: "Try again", undo: "Undo", history: "History", open: "Open", source: "Open", log: "Show in the log" };
+const STATE_EN = { pick: "To pick", running: "In progress", processing: "Processing", expiring: "Expiring", retry: "Not saved", error: "Failed", partial: "Partly failed", refused: "Refused", cancelled: "Cancelled", done: "Done" };
+
+const docOf = (uuid) => { try { return uuid ? foundry.utils.fromUuidSync(uuid) : null; } catch { return null; } };
+/** Thumbnail of a target: its image (actor, item, token), a scene's thumbnail. */
+const imgOf = (uuid) => {
+  const d = docOf(uuid);
+  return d?.img ?? d?.texture?.src ?? d?.thumb ?? "";
+};
+
+export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
+  static DEFAULT_OPTIONS = {
+    id: `${MODULE_ID}-pracownia`,
+    classes: ["aiimg-pracownia"],
+    tag: "div",
+    window: { title: "AIIMG.Pracownia.Title", icon: "fa-solid fa-swatchbook", resizable: true },
+    position: { width: 820, height: 640 },
+    actions: {
+      view: PracowniaApp.#onView,
+      row: PracowniaApp.#onRow,
+      more: PracowniaApp.#onMore,
+      openDoc: async (event, target) => { const d = await fromUuid(target.dataset.uuid).catch(() => null); d?.sheet?.render(true); },
+      checkAll: PracowniaApp.#onCheckAll,
+      openBatches: () => import("../batch-app.mjs").then((m) => m.BatchesApp.open()),
+      openLog: () => import("../log-app.mjs").then((m) => m.LogApp.open()),
+      openLimits: () => import("../hub-app.mjs").then((m) => (m.HubApp.openLimits ? m.HubApp.openLimits("monthly") : m.HubApp.open({ tab: "budget" })))
+    }
+  };
+
+  static PARTS = {
+    body: { template: `modules/${MODULE_ID}/templates/pracownia.hbs`, scrollable: [".aiimg-prac-list"] }
+  };
+
+  /** The search field survives re-renders (a record change while typing must not steal the caret). */
+  #qFocus = null;
+  _preRender(context, options) {
+    const q = this.element?.querySelector?.('input[name="q"]');
+    this.#qFocus = q && document.activeElement === q ? { start: q.selectionStart, end: q.selectionEnd } : null;
+    return super._preRender?.(context, options);
+  }
+
+  static #instance;
+
+  /** @param {{view?:"pick"|"running"|"errors"|"history", focus?:string}} [o] focus: a batch id to scroll to */
+  static open({ view = null, focus = null } = {}) {
+    if (!game.user.isGM) { ui.notifications.warn(tx(`${P}.GMOnly`, "Only a GM can open the workshop.")); return null; }
+    this.#instance ??= new this();
+    if (view && VIEWS.includes(view)) this.#instance.view = view;
+    else if (!this.#instance.rendered) this.#instance.view = null;   // pick the view that needs the GM
+    this.#instance.focusId = focus;
+    this.#instance.render({ force: true });
+    return this.#instance;
+  }
+
+  static get instance() { return this.#instance ?? null; }
+
+  view = null;
+  focusId = null;
+  query = "";
+  #rows = [];
+  #checking = false;
+  #timer = null;
+  #tick = null;
+  #hooks = [];
+
+  get title() {
+    const n = this.#rows.filter((r) => r.view === "pick" || r.view === "errors").length;
+    const base = game.i18n.localize("AIIMG.Pracownia.Title");
+    return n ? `${base} (${n})` : base;
+  }
+
+  #later = () => {
+    if (this.state < ApplicationV2.RENDER_STATES.RENDERING) return;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.render(), 200);
+  };
+
+  _onFirstRender(context, options) {
+    super._onFirstRender?.(context, options);
+    for (const h of ["aiImageGen.batchUpdate", "aiImageGen.logUpdate", "moinensAiGen.jobsUpdate", "moinens-talking-heads.genProgress"]) {
+      this.#hooks.push([h, Hooks.on(h, this.#later)]);
+    }
+    // elapsed times of running work tick in place (no re-render); the whole list refreshes once a minute
+    let n = 0;
+    this.#tick = setInterval(() => {
+      if (!this.rendered) return;
+      for (const el of this.element.querySelectorAll("[data-since]")) el.textContent = secs(Date.now() - Number(el.dataset.since));
+      if (++n % 60 === 0) this.render();
+    }, 1000);
+    this.element.addEventListener("input", (ev) => {
+      if (ev.target?.name !== "q") return;
+      this.query = ev.target.value;
+      clearTimeout(this.#timer);
+      this.#timer = setTimeout(() => this.render(), 200);
+    });
+  }
+
+  _onRender(context, options) {
+    super._onRender?.(context, options);
+    markBatchesSeen();
+    const q = this.element.querySelector('input[name="q"]');
+    if (q && this.#qFocus) { q.focus(); try { q.setSelectionRange(this.#qFocus.start, this.#qFocus.end); } catch { /* type */ } }
+    if (this.focusId) {
+      const row = this.element.querySelector(`[data-batch="${CSS.escape(this.focusId)}"]`);
+      row?.scrollIntoView?.({ block: "nearest" });
+      row?.classList.add("aiimg-focus");
+      this.focusId = null;
+    }
+    // the window title carries the count of things waiting for the GM
+    const t = this.element.querySelector(".window-title");
+    if (t) t.textContent = this.title;
+  }
+
+  _onClose(options) {
+    super._onClose?.(options);
+    for (const [h, id] of this.#hooks) Hooks.off(h, id);
+    this.#hooks = [];
+    clearInterval(this.#tick);
+    clearTimeout(this.#timer);
+  }
+
+  /** Every row from every source (also used by api.jobs.list). */
+  static async collectRows() {
+    const h = itemHelpers();
+    const now = Date.now();
+    const owned = ownedCallers();
+    let types = null;
+    const typeLabel = (k) => {
+      try { types ??= detectImageTypes(); } catch { types = []; }
+      const t = types.find((x) => x.key === k);
+      return t ? (game.i18n.has(t.label) ? game.i18n.localize(t.label) : t.label) : String(k ?? "").split(".").slice(1).join(" · ");
+    };
+    let seen = {};
+    try { seen = JSON.parse(localStorage.getItem(`${MODULE_ID}.batchSeen.${game.world?.id ?? ""}.${game.user?.id ?? ""}`) ?? "{}") ?? {}; } catch { seen = {}; }
+    const records = listBatches();
+    const rows = [
+      ...batchRows(records, { ...h, imgOf, canUndo: (rec) => { try { return canUndoBatch(rec); } catch { return false; } },
+        seen, retryableIds: (rec) => retryableItems(rec).map((i) => i.id ?? i) }, now),
+      ...nowRows(listNowJobs().map((j) => ({ ...j, typeLabel: typeLabel(j.typeKey), img: j.img || imgOf(j.uuid) })), { ownedCallers: owned })
+    ];
+    let log = [];
+    try { log = await readLog({ from: new Date(now - HISTORY_DAYS * 86_400_000) }); } catch { log = []; }
+    rows.push(...logRows(log, { now, listedBatchIds: new Set(records.map((r) => r.id)), typeLabel, imgOf, nameOf: h.nameOf, ownedCallers: owned }));
+    for (const src of jobSources()) {
+      let raw = [];
+      try { raw = src.list() ?? []; } catch (e) { console.warn(`${MODULE_ID} | job source ${src.id}`, e); }
+      rows.push(...sourceRows(src.id, raw));
+    }
+    return rows;
+  }
+
+  async _prepareContext() {
+    const rows = this.#rows = await PracowniaApp.collectRows();
+    const counts = viewCounts(rows);
+    const view = this.view ?? defaultView(counts);
+    this.view = view;
+    const groups = groupRows(rows, view, { query: this.query });
+    const now = Date.now();
+    const dec = moneyDecimals(rows.map((r) => r.cost ?? 0));
+    const kindLabel = (kind, caller) => {
+      if (!kind) return caller ? game.modules.get(caller)?.title ?? caller : tx(`${P}.Kind.other`, "Other");
+      return tx(`${P}.Kind.${kind}`, kind);
+    };
+    const callerTitle = (c) => (c && c !== MODULE_ID ? game.modules.get(c)?.title ?? c : "");
+    const viewGroups = groups.map((g) => ({
+      key: g.key,
+      name: g.name || (g.uuid ? tx(`${P}.Gone`, "(deleted)") : kindLabel("", g.caller)),
+      img: g.img,
+      icon: KIND_ICON[g.kind] ?? KIND_ICON.other,
+      kind: kindLabel(g.kind, g.caller),
+      canOpen: !!g.uuid && !!docOf(g.uuid),
+      uuid: g.uuid,
+      cost: g.cost && g.rows.length > 1 ? fmtMoney(g.cost, dec) : "",   // one row: its own cost says it
+      costEst: g.costEstimated,
+      rows: g.rows.map((r) => this.#rowContext(r, { now, dec, callerTitle }))
+    }));
+    const wallet = (() => { try { return moneyMeterHTML(liveWallet(0), { compact: true, limitAction: "openLimits" }); } catch (e) { console.warn(`${MODULE_ID} | wallet`, e); return ""; } })();
+    const hist = historySummary(rows);
+    const last = pollState.lastCheckAt, next = pollState.nextCheckAt;
+    const anyBatch = rows.some((r) => r.source === "batch" && r.view === "running");
+    return {
+      views: VIEWS.map((v) => ({ id: v, label: tx(`${P}.View.${v}`, v), count: v === "history" ? 0 : counts[v], active: v === view,
+        tone: v === "errors" && counts.errors ? "error" : v === "pick" && counts.pick ? "accent" : "" })),
+      view,
+      groups: viewGroups,
+      empty: !viewGroups.length,
+      emptyText: this.query ? tx(`${P}.EmptyQuery`, "Nothing matches the search.") : tx(`${P}.Empty.${view}`, "Nothing here."),
+      query: this.query,
+      wallet,
+      checking: this.#checking,
+      anyBatch,
+      pollLine: anyBatch && last ? tx(`${P}.Checked`, "checked {last}{next}", { last: clock(last), next: next > now ? tx(`${P}.NextCheck`, " · next ~{time}", { time: clock(next) }) : "" }) : "",
+      history: tx(`${P}.HistorySummary`, "{runs} in {days} days · {cost}", { runs: plural(`${P}.Runs`, hist.runs, { one: "{n} run", other: "{n} runs" }), days: HISTORY_DAYS, cost: fmtMoney(hist.cost, moneyDecimals([hist.cost])) })
+    };
+  }
+
+  #rowContext(r, { now, dec, callerTitle }) {
+    const t = r.timing ?? {};
+    const mode = t.mode === "batch" ? tx(`${P}.Mode.batch`, "batch") : tx(`${P}.Mode.now`, "now");
+    const parts = [];
+    let since = 0;
+    if (r.view === "running" && t.mode === "now") {
+      since = Number(t.startedAt) || r.at;
+    } else if (r.view === "running" && t.mode === "batch") {
+      if (t.submittedAt) parts.push(tx(`${P}.Sent`, "sent {time}", { time: when(t.submittedAt) }));
+      if (t.overdue) parts.push(tx(`${P}.Overdue`, "later than usual (usually within 24 h)"));
+      else if (t.expectedBy) parts.push(tx(`${P}.ExpectedBy`, "usually ready by {time}", { time: when(t.expectedBy) }));
+      if (r.state === "expiring" && t.deadline?.at) parts.push(tx(`${P}.Deadline`, "dropped at {time}", { time: when(t.deadline.at) }));
+    } else if (r.at) {
+      parts.push(when(r.at));
+      if (t.tookMs) parts.push(tx(`${P}.Took`, "after {took}", { took: shortDuration(t.tookMs) }));
+      else if (t.durationMs >= 1000) parts.push(tx(`${P}.Took`, "after {took}", { took: secs(t.durationMs) }));
+    }
+    const caller = callerTitle(r.caller);
+    const reason = r.detail ? (r.source === "batch" || r.source === "log" ? reasonFor(r.detail) : { text: r.detail, raw: "" }) : { text: "", raw: "" };
+    const label = tx(`${P}.State.${r.state}`, STATE_EN[r.state] ?? r.state);
+    const act = this.#actionOf(r);
+    return {
+      id: r.id,
+      batch: r.ref.batchId ?? "",
+      pill: statusPillHTML(PILL[r.state] ?? "none", { label }),
+      what: [r.what || tx(`${P}.Image`, "Image"), r.count > 1 ? plural(`${P}.Versions`, r.count, { one: "{n} version", other: "{n} versions" }) : ""].filter(Boolean).join(" · "),
+      meta: [mode, caller, ...parts].filter(Boolean).join(" · "),
+      since: since || 0,
+      sinceText: since ? secs(now - since) : "",
+      cost: r.cost ? `${r.costEstimated ? "~" : ""}${fmtMoney(r.cost, dec)}` : "",
+      costTip: r.costEstimated ? tx(`${P}.CostEst`, "Estimate (booked when the result arrives)") : tx(`${P}.CostReal`, "Real cost"),
+      reason: reason.text,
+      reasonRaw: reason.raw && reason.raw !== reason.text ? reason.raw : "",
+      tone: r.view,
+      act,
+      more: r.source === "batch"
+    };
+  }
+
+  #actionOf(r) {
+    let a = r.act;
+    if (!a) return null;
+    // "Historia" only where there is a history; otherwise open the document
+    if (a === "history") {
+      const d = docOf(r.group.uuid);
+      if (!d) return null;
+      if (!hasHistory(d)) a = "open";
+    }
+    if ((a === "open" || a === "retry") && r.source !== "batch" && !docOf(r.group.uuid)) return null;
+    const label = a === "source" ? r.ref.actionLabel || tx(`${P}.Act.open`, "Open") : tx(`${P}.Act.${a}`, ACT_EN[a] ?? a);
+    return { code: a, label, icon: ACT_ICON[a] ?? "", primary: ["pick", "retry", "retrySave", "undo"].includes(a), busy: a === "check" && this.#checking };
+  }
+
+  // ---------------------------------------------------------------------------------------------- actions
+
+  static #onView(event, target) {
+    this.view = target.dataset.view;
+    this.render();
+  }
+
+  static async #onCheckAll() { return this.#check(); }
+
+  async #check() {
+    if (this.#checking) return;
+    this.#checking = true;
+    this.render();
+    try { await checkBatches({ force: true }); }
+    catch (e) { ui.notifications.error(safeMessage(e.message)); }
+    this.#checking = false;
+    this.render();
+  }
+
+  static async #onMore(event, target) {
+    const { BatchesApp } = await import("../batch-app.mjs");
+    BatchesApp.open({ focus: target.dataset.batch || null });
+  }
+
+  static async #onRow(event, target) {
+    const row = this.#rows.find((r) => r.id === target.closest("[data-row]")?.dataset.row);
+    if (!row) return;
+    const code = target.dataset.act;
+    try {
+      await this.#run(row, code);
+    } catch (e) {
+      console.error(`${MODULE_ID} | Pracownia ${code}`, e);
+      ui.notifications.error(safeMessage(e?.message ?? String(e)));
+    }
+  }
+
+  async #run(row, code) {
+    const rec = row.ref.batchId ? getBatch(row.ref.batchId) : null;
+    const doc = row.group.uuid ? await fromUuid(row.group.uuid).catch(() => null) : null;
+    switch (code) {
+      case "pick": return openPickForBatch(row.ref.batchId);
+      case "check": return this.#check();
+      case "retrySave": {
+        const r = await retryBatchSave(row.ref.batchId);
+        if (r.saved.length) ui.notifications.info(tx("AIIMG.Batches.RetrySaved", "Saved {n} recovered image(s).", { n: r.saved.length }));
+        if (r.failed.length) ui.notifications.warn(tx("AIIMG.Batches.RetryFailed", "{n} image(s) still not saved: {error}", { n: r.failed.length, error: safeMessage(r.failed[0].error) }));
+        return this.render();
+      }
+      case "undo": {
+        if (!rec) return null;
+        reportUndo(await undoBatch(rec));
+        return this.render();
+      }
+      case "history": return doc ? openHistoryFor(doc.uuid) : null;
+      case "open": return doc?.sheet?.render(true);
+      case "log": { const { LogApp } = await import("../log-app.mjs"); return LogApp.open(); }
+      case "source": {
+        const src = jobSource(row.ref.sourceId);
+        return src?.act?.(row.ref.rowId);
+      }
+      case "retry": return this.#retry(row, rec, doc);
+      default: return null;
+    }
+  }
+
+  /** "Ponów": make it again through the place that can (the generate dialog shows the price first; nothing is paid here). */
+  async #retry(row, rec, doc) {
+    const item = rec?.items?.find((i) => i.id === row.ref.itemId);
+    // another module's item (Talking Heads) or an AI Tile: its own place
+    if (item?.meta?.tile) {
+      const m = await import("../tile/tile-app.mjs");
+      return m.startAiTile();
+    }
+    if (item?.meta?.apply) {
+      const op = openerFor(rec, item);
+      return op?.run();
+    }
+    if (!doc) { ui.notifications.warn(tx("AIIMG.Pick.DocMissing", "The target document no longer exists.")); return null; }
+    const { GenerateDialog } = await import("../generate-dialog.mjs");
+    return GenerateDialog.open(doc);
+  }
+}

@@ -1,0 +1,71 @@
+<section class="aiimg-prac">
+  <header class="aiimg-prac-head">
+    <nav class="aiimg-prac-views" aria-label="{{localize "AIIMG.Pracownia.ViewsLabel"}}">
+      {{#each views}}
+      <button type="button" class="aiimg-prac-view{{#if active}} is-active{{/if}}" data-action="view" data-view="{{id}}" aria-pressed="{{#if active}}true{{else}}false{{/if}}"{{#if tone}} data-tone="{{tone}}"{{/if}}>
+        <span>{{label}}</span>{{#if count}}<span class="aiimg-prac-count">{{count}}</span>{{/if}}
+      </button>
+      {{/each}}
+    </nav>
+    <div class="aiimg-prac-wallet">{{{wallet}}}</div>
+  </header>
+  <div class="aiimg-prac-tools">
+    <label class="aiimg-prac-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+      <input type="search" name="q" value="{{query}}" placeholder="{{localize "AIIMG.Pracownia.Search"}}" aria-label="{{localize "AIIMG.Pracownia.Search"}}" autocomplete="off">
+    </label>
+    {{#if pollLine}}<span class="aiimg-prac-poll">{{pollLine}}</span>{{/if}}
+    <button type="button" class="aiimg-prac-check" data-action="checkAll" {{#if checking}}disabled{{/if}} data-tooltip="AIIMG.Pracownia.CheckTip">
+      <i class="fa-solid {{#if checking}}fa-spinner fa-spin{{else}}fa-arrows-rotate{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.Pracownia.Act.check"}}
+    </button>
+  </div>
+
+  <div class="aiimg-prac-list">
+    {{#if empty}}
+    <p class="aiimg-prac-empty">{{emptyText}}</p>
+    {{else}}
+    {{#each groups}}
+    <article class="aiimg-prac-group" data-group="{{key}}">
+      <header class="aiimg-prac-ghead">
+        <span class="aiimg-prac-thumb">{{#if img}}<img src="{{img}}" alt="" loading="lazy">{{else}}<i class="{{icon}}" aria-hidden="true"></i>{{/if}}</span>
+        <span class="aiimg-prac-gname">
+          {{#if canOpen}}<a class="aiimg-prac-gopen" data-action="openDoc" data-uuid="{{uuid}}" data-tooltip="AIIMG.Pracownia.OpenDoc"><b>{{name}}</b></a>{{else}}<b>{{name}}</b>{{/if}}
+          <small><i class="{{icon}}" aria-hidden="true"></i> {{kind}}</small>
+        </span>
+        {{#if cost}}<span class="aiimg-prac-gcost">{{#if costEst}}~{{/if}}{{cost}}</span>{{/if}}
+      </header>
+      <ol class="aiimg-prac-rows">
+        {{#each rows}}
+        <li class="aiimg-prac-row" data-row="{{id}}" data-tone="{{tone}}"{{#if batch}} data-batch="{{batch}}"{{/if}}>
+          <span class="aiimg-prac-pill">{{{pill}}}</span>
+          <span class="aiimg-prac-what">
+            <span class="aiimg-prac-title">{{what}}</span>
+            <span class="aiimg-prac-meta">{{meta}}{{#if since}} · <span class="aiimg-prac-elapsed" data-since="{{since}}">{{sinceText}}</span>{{/if}}</span>
+            {{#if reason}}<span class="aiimg-prac-reason">{{reason}}{{#if reasonRaw}} <details><summary>{{localize "AIIMG.Batches.Details"}}</summary><code>{{reasonRaw}}</code></details>{{/if}}</span>{{/if}}
+          </span>
+          <span class="aiimg-prac-cost" data-tooltip="{{costTip}}">{{cost}}</span>
+          <span class="aiimg-prac-acts">
+            {{#if act}}
+            <button type="button" class="aiimg-prac-act{{#if act.primary}} is-primary{{/if}}" data-action="row" data-act="{{act.code}}" {{#if act.busy}}disabled{{/if}}>
+              <i class="{{act.icon}}" aria-hidden="true"></i> {{act.label}}
+            </button>
+            {{/if}}
+            {{#if more}}
+            <button type="button" class="aiimg-prac-more" data-action="more" data-batch="{{batch}}" data-tooltip="AIIMG.Pracownia.MoreTip" aria-label="{{localize "AIIMG.Pracownia.MoreTip"}}"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>
+            {{/if}}
+          </span>
+        </li>
+        {{/each}}
+      </ol>
+    </article>
+    {{/each}}
+    {{/if}}
+  </div>
+
+  <footer class="aiimg-prac-foot">
+    <span class="aiimg-prac-hist"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{history}}</span>
+    <span class="aiimg-prac-links">
+      <button type="button" class="aiimg-prac-link" data-action="openBatches"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {{localize "AIIMG.Pracownia.OpenBatches"}}</button>
+      <button type="button" class="aiimg-prac-link" data-action="openLog"><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i> {{localize "AIIMG.Pracownia.OpenLog"}}</button>
+    </span>
+  </footer>
+</section>
