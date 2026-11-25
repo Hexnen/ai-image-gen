@@ -95,6 +95,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       openDoc: async (event, target) => { const d = await fromUuid(target.dataset.uuid).catch(() => null); d?.sheet?.render(true); },
       checkAll: PracowniaApp.#onCheckAll,
       openBatches: () => import("../batch-app.mjs").then((m) => m.BatchesApp.open()),
+      // UX phase 4 (I-3): the cast's readiness board, one click from the work list
+      readiness: () => import("../readiness/board-app.mjs").then((m) => m.ReadinessApp.open()),
       // the log opens on Pracownia's history days, so its "spent" is the same money (R-02/R-11)
       openLog: () => import("../log-app.mjs").then((m) => m.LogApp.open({ from: historyFromDate() })),
       openLimits: () => import("../hub-app.mjs").then((m) => (m.HubApp.openLimits ? m.HubApp.openLimits("monthly") : m.HubApp.open({ tab: "budget" })))

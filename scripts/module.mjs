@@ -28,6 +28,7 @@ import { installTileFade } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
+import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
 
 /**
  * The old module (id "ai-image-gen") is enabled at the same time: this one stays dormant (no API, no poller, no buttons,
@@ -48,6 +49,7 @@ Hooks.once("init", () => {
   if (runningUnderOldId()) return;   // nothing under the new namespace until the server knows the new id
   registerSettings();   // always: the settings must exist for the later copy and for the config window
   registerKeysMenu();   // GM-only window for the API keys (they are config:false: client settings would show to players)
+  registerRecipeSetting(); // UX phase 4 (I-4): recipes (world setting, no secrets)
   if (oldModuleActive()) return;
   registerSheetButtons();
   registerContextMenus();
@@ -68,7 +70,7 @@ Hooks.once("ready", async () => {
   }
   // Every client: only what is needed to register image types (harmless; the registry lives in memory).
   const api = {
-    apiVersion: 2, // 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version)
+    apiVersion: 3, // 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM)
     // UX phase 3 (I-13/I-6): the shared gen kit on every client; wallet(order) = the money meter's live numbers, GM only
     // (R-13: a player gets the builders but no spend/limit figures through the API)
     ui: buildUiApi(game.user?.isGM ? { wallet: (order, overrides) => liveWallet(order, overrides) } : {}),
@@ -91,6 +93,8 @@ Hooks.once("ready", async () => {
         list: () => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.collectRows())
       },
       generate: (document) => GenerateDialog.open(document),
+      // UX phase 4 (I-3/I-4): readiness registry (other modules register their asset columns), recipes, the board
+      ...buildReadinessApi(),
       openPick: (batchId) => openPickForBatch(batchId),
       listImageTypes: () => imageTypes.detectImageTypes(),
       estimateGeneration,
@@ -184,6 +188,8 @@ Hooks.on("getSceneControlButtons", (controls) => {
   add("config", "AIIMG.Controls.Open", "fa-solid fa-wand-magic-sparkles", () => ImageConfigApp.open());
   // UX phase 3 (I-1/I-14): ONE entry for all generation work (Batches and Log live inside it and on the API)
   add("pracownia", "AIIMG.Controls.Pracownia", "fa-solid fa-swatchbook", () => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open()));
+  // UX phase 4 (I-3): the cast's readiness board
+  add("readiness", "AIIMG.Controls.Readiness", "fa-solid fa-table-cells", () => import("./readiness/board-app.mjs").then((m) => m.ReadinessApp.open()));
   // W7-A: draw a shape on the map, the model changes it, the result is pasted as a Tile
   add("tile", "AIIMG.Controls.Tile", "fa-solid fa-vector-square", () => import("./tile/tile-app.mjs").then((m) => m.startAiTile()).catch((e) => console.error(`${MODULE_ID} | AI Tile`, e)));
 });

@@ -127,7 +127,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
    * Open (or focus) the dialog for a document. `token` (UX F3): the placed TokenDocument when opened from the token HUD:
    * the run then targets the token (prototype + this placed token) by default.
    */
-  static open(document, { token = null } = {}) {
+  static open(document, { token = null, target = null } = {}) {
     // An unsaved document has no uuid: the image would be paid for and then have nowhere to go.
     if (!document?.uuid || !document.id) {
       ui.notifications.warn(game.i18n.localize("AIIMG.Gen.Unsaved"));
@@ -138,10 +138,13 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const existing = foundry.applications.instances.get(id);
     if (existing) {
       if (token && !existing.busy) { existing.token = token; existing.#setTarget("token"); existing.render(); }
+      // UX phase 4: the readiness board opens the dialog at a slot (portrait / token)
+      else if (target && !existing.busy && targetChoices(document.documentName).includes(target)) { existing.#setTarget(target); existing.render(); }
       existing.bringToFront?.();
       return existing;
     }
     const app = new this({ id, document, token });
+    if (target && !token && targetChoices(document.documentName).includes(target)) app.#setTarget(target);
     app.render({ force: true });
     return app;
   }

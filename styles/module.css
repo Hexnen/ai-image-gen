@@ -1,5 +1,7 @@
 /* UX phase 3: the shared gen kit (scripts/ui-kit), also used by Talking Heads; its own file, loaded with this sheet */
 @import url("./ui-kit.css");
+/* UX phase 4: the readiness board and the recipe editor (own file, no manifest change) */
+@import url("./readiness.css");
 .aiimg-config .window-content { padding: 0; overflow: hidden; }
 .aiimg-layout { display: flex; height: 100%; min-height: 0; }
 .aiimg-types { flex: 0 0 230px; display: flex; flex-direction: column; border-right: 1px solid var(--color-border-dark-4, #333); background: rgba(0, 0, 0, .25); min-height: 0; }

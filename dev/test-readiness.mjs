@@ -1,0 +1,244 @@
+// UX phase 4 (I-3, I-4): the readiness registry, cell statuses, plan ordering, rows and recipes (pure parts of
+// scripts/readiness/*). Node, no Foundry. Run from the module folder: node dev/test-readiness.mjs
+import assert from "node:assert/strict";
+import { createRegistry, cellStatus, cleanStatus, cleanEntry, isStale, GAP_STATES, KIT_OF, STATES } from "../scripts/readiness/registry.mjs";
+import { cleanSpec, orderPlan, gapCells, selectable, rangeCells, toggleCells, priceRange, cellKey, splitCell } from "../scripts/readiness/plan.mjs";
+import {
+  normalizeStore, normalizeRecipe, recipeFor, upsertRecipe, removeRecipe, setDefault, mergeCustom, getRecipe, wants, tierOf, optionsOf,
+  newRecipeId, STARTERS, CUSTOM_ID, TH_ID
+} from "../scripts/readiness/recipes.mjs";
+import { collapseRows, sortRows, plainText, sheetDescription } from "../scripts/readiness/rows.mjs";
+import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage } from "../scripts/readiness/aigen-status.mjs";
+
+let passed = 0;
+const test = async (name, fn) => {
+  try { await fn(); passed++; console.log(`ok   ${name}`); }
+  catch (e) { console.error(`FAIL ${name}\n`, e); process.exitCode = 1; }
+};
+
+const col = (key, extra = {}) => ({ key, module: "m", status: () => ({ state: "ready" }), open: () => {}, ...extra });
+
+// ------------------------------------------------------------------------------------------------ registry
+
+await test("registry: register validates, orders, replaces, unregisters only its own registration", () => {
+  let emits = 0;
+  const reg = createRegistry({ emit: () => emits++ });
+  assert.throws(() => reg.register({ key: "Bad Key", status: () => {}, open: () => {} }), /bad column key/);
+  assert.throws(() => reg.register({ key: "x" }), /needs status/);
+  assert.throws(() => reg.register({ key: "x", status: () => {} }), /needs open/);
+  reg.register(col("anchor", { order: 100 }));
+  const offPortrait = reg.register(col("portrait", { order: 10 }));
+  reg.register(col("token", { order: 20 }));
+  assert.deepEqual(reg.list().map((c) => c.key), ["portrait", "token", "anchor"]);
+  const offNew = reg.register(col("portrait", { order: 15, label: "P2" }));   // replaces
+  assert.equal(reg.list().length, 3);
+  offPortrait();   // the old registration's unregister does not remove the new one
+  assert.equal(reg.get("portrait").label, "P2");
+  offNew();
+  assert.equal(reg.get("portrait"), null);
+  assert.ok(emits >= 5);
+});
+
+await test("registry: entry cleaning (deps, manual has no plan/run, recipe options filtered)", () => {
+  const e = cleanEntry(col("eyes", { manual: true, plan: () => [], run: () => {}, deps: ["anchor", "eyes", "BAD", "anchor"],
+    recipe: { tiers: 1, options: [{ key: "levels", type: "levels" }, { key: "keyColor", type: "select" }, { key: "x", type: "nope" }, { key: "1bad", type: "select" }, null] } }));
+  assert.equal(e.plan, null); assert.equal(e.run, null);
+  assert.deepEqual(e.deps, ["anchor"]);
+  assert.equal(e.recipe.tiers, true);
+  assert.deepEqual(e.recipe.options.map((o) => o.key), ["levels", "keyColor"]);
+  assert.equal(e.order, 500);
+});
+
+await test("registry: cellStatus never throws, n-a when not applicable, junk states cleaned", async () => {
+  assert.equal((await cellStatus(cleanEntry(col("a", { applies: () => false })), {})).state, "n-a");
+  const err = await cellStatus(cleanEntry(col("a", { status: () => { throw new Error("boom"); } })), {});
+  assert.equal(err.state, "error"); assert.equal(err.title, "boom");
+  const asy = await cellStatus(cleanEntry(col("a", { status: async () => ({ state: "stale", detail: "6/8" }) })), {});
+  assert.deepEqual([asy.state, asy.detail], ["stale", "6/8"]);
+  assert.equal(cleanStatus({ state: "weird" }).state, "error");
+  assert.deepEqual(STATES.map((s) => KIT_OF[s]), ["ok", "missing", "running", "warn", "error", "none"]);
+});
+
+await test("isStale: newer base = stale; unknown times never", () => {
+  assert.equal(isStale(100, 200), true);
+  assert.equal(isStale(200, 100), false);
+  assert.equal(isStale(0, 200), false);
+  assert.equal(isStale(100, undefined), false);
+});
+
+// ------------------------------------------------------------------------------------------------ statuses
+
+await test("aigen statuses: portrait / token / depth / parallax", () => {
+  assert.equal(realImage("icons/svg/mystery-man.svg"), false);
+  assert.equal(portraitState({ img: "icons/svg/mystery-man.svg" }).state, "missing");
+  assert.equal(portraitState({ img: "a/p.webp" }).state, "ready");
+  assert.deepEqual(tokenState({ img: "a/p.webp", tokenImg: "a/p.webp" }), { state: "ready", detail: "same" });
+  assert.deepEqual(tokenState({ img: "a/p2.webp", tokenImg: "a/p.webp", portraitHistory: [{ path: "a/p.webp" }] }), { state: "stale", detail: "oldPortrait" });
+  assert.equal(tokenState({ img: "a/p.webp", tokenImg: "a/t.webp" }).state, "ready");
+  assert.equal(tokenState({ img: "a/p.webp", tokenImg: "" }).state, "missing");
+  assert.deepEqual(depthState({ enabled: false, img: "a/p.webp" }), { state: "n-a", detail: "off" });
+  assert.equal(depthState({ enabled: true, img: "a/p.webp", map: null }).state, "missing");
+  assert.equal(depthState({ enabled: true, img: "a/p.webp", map: { t: 100 }, imageAt: 50 }).state, "ready");
+  assert.deepEqual(depthState({ enabled: true, img: "a/p.webp", map: { t: 100 }, imageAt: 500 }), { state: "stale", detail: "older" });
+  assert.deepEqual(parallaxState({ enabled: true, img: "a/p.webp", tokenImg: "a/p.webp" }), { state: "n-a", detail: "same" });
+  assert.equal(parallaxState({ enabled: true, img: "a/p.webp", tokenImg: "a/t.webp", map: null }).state, "missing");
+});
+
+await test("slotActivity: now job, live batch item, awaiting pick, failed only while the field is unchanged", () => {
+  const uuid = "Actor.a", field = "img";
+  assert.deepEqual(slotActivity({ nowJobs: [{ uuid, typeKey: "x.Actor.hero" }], uuid, field }), { state: "running", detail: "now" });
+  assert.equal(slotActivity({ nowJobs: [{ uuid, typeKey: "x.Actor.hero.token" }], uuid, field }), null);   // the token's job
+  const item = { id: "i1", target: { uuid, field, expect: "old.webp" } };
+  assert.equal(slotActivity({ records: [{ status: "pending", items: [item] }], uuid, field }).detail, "batch");
+  assert.equal(slotActivity({ records: [{ status: "pending", items: [item], ingest: { ids: ["i1"] } }], uuid, field }), null);
+  assert.equal(slotActivity({ records: [{ status: "awaiting-pick", items: [item] }], uuid, field }).detail, "pick");
+  const failed = { status: "done", createdAt: 5, items: [item], ingest: { failed: [{ id: "i1", error: "refused" }] } };
+  assert.deepEqual(slotActivity({ records: [failed], uuid, field, current: "old.webp" }), { state: "error", title: "refused" });
+  assert.equal(slotActivity({ records: [failed], uuid, field, current: "new.webp" }), null);   // changed since: no alarm
+  const also = { status: "pending", items: [{ id: "i2", target: { uuid: "Actor.b", field: "img", also: [{ uuid, field }] } }] };
+  assert.equal(slotActivity({ records: [also], uuid, field }).state, "running");
+});
+
+// ------------------------------------------------------------------------------------------------ plan
+
+const spec = (actor, column, deps = [], cost = 0.1, extra = {}) => ({ actorUuid: actor, actorName: actor, column, deps, est: { cost, low: cost / 2 }, count: 1, ...extra });
+
+await test("cleanSpec: defaults, numbers, low never above cost, junk -> null", () => {
+  assert.equal(cleanSpec(null), null);
+  assert.equal(cleanSpec({ column: "x" }), null);
+  const s = cleanSpec({ est: { cost: "0.5", low: 9 }, mode: "weird", tier: "best", needs: "description" }, { column: "portrait", module: "m", actorUuid: "A" });
+  assert.equal(s.id, "A|portrait");
+  assert.deepEqual([s.est.cost, s.est.low, s.mode, s.tier, s.needs, s.count], [0.5, 0.5, "batch", "best", "description", 1]);
+  assert.deepEqual(splitCell(cellKey("Scene.x.Token.y.Actor.z", "anchor")), { actorUuid: "Scene.x.Token.y.Actor.z", column: "anchor" });
+});
+
+await test("orderPlan: stages by deps in the plan, satisfied deps, blocked reasons, sums", () => {
+  const specs = [
+    spec("A", "portrait", [], 0.2, { needs: undefined }),
+    spec("A", "anchor", ["portrait"], 0.03),
+    spec("A", "expressions", ["anchor"], 0.08),
+    spec("B", "anchor", ["portrait"], 0.03),          // B's portrait is ready
+    spec("C", "anchor", ["portrait"], 0.03),          // C's portrait is being made
+    spec("D", "anchor", ["portrait"], 0.03),          // D has no portrait and none planned
+    spec("E", "portrait", [], 0.2, { needs: "description" }),
+    spec("E", "token", ["portrait"], 0.1)
+  ].map((s) => cleanSpec(s));
+  const status = { "B|portrait": "ready", "C|portrait": "running", "D|portrait": "missing", "A|portrait": "missing" };
+  const p = orderPlan(specs, (u, c) => status[`${u}|${c}`]);
+  const j = Object.fromEntries(p.jobs.map((x) => [x.id, x]));
+  assert.equal(j["A|portrait"].stage, 1); assert.equal(j["A|portrait"].runnable, true);
+  assert.equal(j["A|anchor"].stage, 2); assert.deepEqual(j["A|anchor"].waitsFor, ["A|portrait"]);
+  assert.equal(j["A|expressions"].stage, 3);
+  assert.equal(j["B|anchor"].runnable, true);
+  assert.deepEqual(j["C|anchor"].blocked, [{ column: "portrait", reason: "running" }]);
+  assert.deepEqual(j["D|anchor"].blocked, [{ column: "portrait", reason: "missing" }]);
+  assert.deepEqual(j["E|portrait"].blocked, [{ column: "portrait", reason: "description" }]);
+  assert.deepEqual(j["E|token"].blocked, [{ column: "portrait", reason: "blocked" }]);
+  assert.deepEqual(p.stages.map((s) => s.stage), [1, 2, 3]);
+  assert.deepEqual(p.runnable.ids.sort(), ["A|portrait", "B|anchor"]);
+  assert.equal(p.runnable.cost, 0.23);
+  assert.equal(p.total.cost, 0.7);
+  assert.equal(p.total.low, 0.35);
+  assert.deepEqual(p.waiting.sort(), ["A|anchor", "A|expressions"]);
+  assert.deepEqual(p.blocked.sort(), ["C|anchor", "D|anchor", "E|portrait", "E|token"]);
+  // stale counts as a usable source
+  const q = orderPlan([cleanSpec(spec("F", "expressions", ["anchor"]))], () => "stale");
+  assert.equal(q.jobs[0].runnable, true);
+});
+
+await test("orderPlan: a cycle is blocked, not an endless loop", () => {
+  const p = orderPlan([cleanSpec(spec("A", "x", ["y"])), cleanSpec(spec("A", "y", ["x"]))], () => "missing");
+  assert.ok(p.jobs.every((j) => !j.runnable));
+  assert.ok(p.jobs.some((j) => j.blocked.some((b) => b.reason === "cycle" || b.reason === "blocked")));
+});
+
+await test("selection: only gap cells of planned columns; gaps follow the recipe; range and toggle", () => {
+  const cols = [{ key: "portrait", plan: () => [] }, { key: "eyes", manual: true, plan: null }, { key: "depth", plan: () => [] }];
+  assert.equal(selectable(cols[0], "missing"), true);
+  assert.equal(selectable(cols[0], "stale"), true);
+  assert.equal(selectable(cols[0], "ready"), false);
+  assert.equal(selectable(cols[0], "running"), false);
+  assert.equal(selectable(cols[0], "n-a"), false);
+  assert.equal(selectable(cols[1], "missing"), false);
+  assert.deepEqual(GAP_STATES, ["missing", "stale", "error"]);
+  const rows = [{ actorUuid: "A" }, { actorUuid: "B" }];
+  const st = { "A|portrait": "missing", "A|eyes": "missing", "A|depth": "ready", "B|portrait": "ready", "B|depth": "error" };
+  assert.deepEqual(gapCells(rows, cols, (u, c) => st[`${u}|${c}`]), ["A|portrait", "B|depth"]);
+  assert.deepEqual(gapCells(rows, cols, (u, c) => st[`${u}|${c}`], (r, c) => c.key !== "depth"), ["A|portrait"]);
+  assert.deepEqual(rangeCells(["A", "B", "C"], ["p", "t", "d"], "A|t", "C|d"), ["A|t", "A|d", "B|t", "B|d", "C|t", "C|d"]);
+  assert.deepEqual(rangeCells(["A"], ["p"], "A|p", "Z|p"), []);
+  let sel = toggleCells(new Set(["A|p"]), ["A|p", "B|p"]);
+  assert.deepEqual([...sel].sort(), ["A|p", "B|p"]);
+  sel = toggleCells(sel, ["A|p", "B|p"]);
+  assert.equal(sel.size, 0);
+  assert.deepEqual(priceRange({ cost: 2.4, low: 1.9 }), { low: 1.9, high: 2.4, same: false });
+  assert.equal(priceRange({ cost: 1, low: 0.995 }).same, true);
+});
+
+// ------------------------------------------------------------------------------------------------ rows
+
+await test("rows: unlinked tokens of one actor collapse; sort; sheet description", () => {
+  const rows = collapseRows([
+    { actorId: "a", tokenId: "t1", actorLink: false }, { actorId: "a", tokenId: "t2", actorLink: false },
+    { actorId: "b", tokenId: "t3", actorLink: true }, { actorId: "a", tokenId: "t4", actorLink: false }, { actorId: "c" }, {}
+  ]);
+  assert.deepEqual(rows, [{ actorId: "a", tokens: 3, unlinked: 3 }, { actorId: "b", tokens: 1, unlinked: 0 }, { actorId: "c", tokens: 0, unlinked: 0 }]);
+  assert.deepEqual(sortRows([{ name: "Żbik" }, { name: "anna" }, { name: "Zenon" }], "pl").map((r) => r.name), ["anna", "Zenon", "Żbik"]);
+  assert.equal(plainText("<p>A <b>tall</b>&nbsp;man</p><p>with @UUID[Actor.x]{a hat}</p>"), "A tall man with a hat");
+  assert.deepEqual(sheetDescription({ biography: { value: "<p>A tall man in a grey coat.</p>" } }), { text: "A tall man in a grey coat.", path: "biography.value" });
+  assert.deepEqual(sheetDescription({ notes: "short" }), { text: "", path: "" });
+  const long = sheetDescription({ description: "One sentence here. ".repeat(60) }, { max: 100 });
+  assert.ok(long.text.length <= 101 && long.text.endsWith("…"));
+});
+
+// ------------------------------------------------------------------------------------------------ recipes
+
+await test("recipes: an empty store gets the starters once; a deleted starter stays deleted", () => {
+  const s = normalizeStore(null);
+  assert.deepEqual(s.list.map((r) => r.id), STARTERS.map((r) => r.id));
+  assert.equal(s.seeded, true);
+  const without = removeRecipe(s, "extra");
+  assert.equal(getRecipe(normalizeStore(without), "extra"), null);
+  const v = getRecipe(s, "villain-vs");
+  assert.equal(optionsOf(v, TH_ID).levels.angry, 3);
+  assert.equal(optionsOf(v, TH_ID).levels.smile, 0);
+  assert.equal(wants(v, "token"), false);
+  assert.equal(tierOf(getRecipe(s, "hero"), "portrait"), "best");
+  assert.equal(tierOf(getRecipe(s, "hero"), "nothing"), "type");
+});
+
+await test("recipes: normalize drops junk; defaults per actor type; fallback npc", () => {
+  assert.equal(normalizeRecipe({ id: "Bad Id!" }), null);
+  const r = normalizeRecipe({ id: "x", mode: "weird", assets: { portrait: { on: 1, tier: "ultra" }, "BAD": { on: true } }, options: { [TH_ID]: { a: { __proto__: 1, b: 2 } } } });
+  assert.deepEqual(r.assets, { portrait: { on: true, tier: "type" } });
+  assert.equal(r.mode, "batch");
+  let s = upsertRecipe(normalizeStore(null), r);
+  s = setDefault(s, "character", "x");
+  s = setDefault(s, "npc", "nope");   // unknown recipe: no default
+  assert.equal(recipeFor(s, "character").id, "x");
+  assert.equal(recipeFor(s, "npc").id, "npc");
+  assert.equal(recipeFor(s, undefined).id, "npc");
+  s = removeRecipe(s, "x");
+  assert.equal(s.defaults.character, undefined);
+  assert.equal(newRecipeId(s, "npc"), "npc-2");
+  assert.equal(newRecipeId(s, "Nowy przepis"), "nowy-przepis");
+});
+
+await test("recipes migration: Własny from TH keeps the GM's ai-gen part, gets defaults the first time, never removable", () => {
+  const th = { id: "whatever", name: "", mode: "fast", assets: { anchor: { on: true, tier: "type" }, expressions: { on: true, tier: "type" } },
+    options: { [TH_ID]: { keyColor: "magenta", levels: { smile: 2 } } } };
+  let s = mergeCustom(normalizeStore(null), th);
+  const c = getRecipe(s, CUSTOM_ID);
+  assert.equal(c.mode, "fast");
+  assert.deepEqual(Object.keys(c.assets).sort(), ["anchor", "depth", "expressions", "portrait", "token"]);
+  assert.equal(c.assets.portrait.tier, "type");
+  // the GM turns the token off in the editor; the next TH sync keeps that
+  s = upsertRecipe(s, { ...c, assets: { ...c.assets, token: { on: false, tier: "type" } } });
+  s = mergeCustom(s, { ...th, options: { [TH_ID]: { keyColor: "green" } } });
+  const c2 = getRecipe(s, CUSTOM_ID);
+  assert.equal(c2.assets.token.on, false);
+  assert.equal(c2.options[TH_ID].keyColor, "green");
+  assert.equal(getRecipe(removeRecipe(s, CUSTOM_ID), CUSTOM_ID)?.id, CUSTOM_ID);
+});
+
+console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);
