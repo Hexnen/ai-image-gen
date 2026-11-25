@@ -3,20 +3,7 @@
   <p class="hint aiimg-keys-lead"><i class="fa-solid fa-lock" aria-hidden="true"></i> {{localize "AIIMG.Keys.Lead"}}</p>
   <p class="hint aiimg-keys-store"><i class="fa-solid fa-globe" aria-hidden="true"></i> {{localize "AIIMG.KeyStore.Hint"}}</p>
   {{#if storeNote}}<p class="hint aiimg-keys-bad" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{storeNote}}</p>{{/if}}
-  {{#each keys}}
-  <div class="form-group">
-    <label for="{{id}}">{{label}}</label>
-    <div class="form-fields">
-      <input type="password" id="{{id}}" name="{{name}}" value="{{value}}" autocomplete="off" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore{{#if bad}} aria-invalid="true" aria-describedby="{{id}}-bad"{{/if}}>
-      <button type="button" class="aiimg-keys-reveal icon fa-solid fa-eye" data-action="reveal" data-target="{{name}}" aria-label="{{../show}}" aria-pressed="false" aria-controls="{{id}}" data-tooltip="{{../show}}"></button>
-      {{#if canCheck}}<button type="button" class="aiimg-keys-check" data-action="check" data-target="{{name}}" aria-describedby="{{id}}-check" data-tooltip="{{../checkTip}}"><i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> {{../checkLabel}}</button>{{/if}}
-    </div>
-    {{#if canCheck}}<p class="hint aiimg-keys-result" id="{{id}}-check" data-role="check-{{provider}}" role="status" aria-live="polite" hidden></p>{{/if}}
-    {{#if bad}}<p class="hint aiimg-keys-bad" id="{{id}}-bad" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{../badText}}</p>{{/if}}
-    {{#if conflict}}<p class="hint aiimg-keys-bad" role="status"><i class="fa-solid fa-code-compare" aria-hidden="true"></i> {{../conflictText}}</p>{{/if}}
-    {{#if hint}}<p class="hint">{{hint}}</p>{{/if}}
-  </div>
-  {{/each}}
+  {{> "modules/moinens-ai-gen/templates/key-rows.hbs"}}
   {{#if prewarm}}
   <div class="form-group">
     <label for="{{prewarm.id}}">{{prewarm.label}}</label>

@@ -1,102 +1,143 @@
 <section class="aiimg-gen">
   {{#unless configured}}
-  <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.NotConfigured"}}
+  <p class="aiimg-gen-note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> {{localize "AIIMG.Gen.NotConfigured"}}
     <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Gen.OpenConfig"}}</button></p>
   {{/unless}}
 
   {{#if targets}}
-  <fieldset class="aiimg-target">
-    <legend>{{localize "AIIMG.Target.Label"}}</legend>
-    <div class="aiimg-target-row">
+  <div class="aiimg-gen-row aiimg-target" role="radiogroup" aria-labelledby="{{descId}}-target">
+    <span class="aiimg-gen-label" id="{{descId}}-target">{{localize "AIIMG.Target.Label"}}</span>
+    <div class="aiimg-seg">
       {{#each targets}}
-      <label class="aiimg-target-opt"><input type="radio" name="target" value="{{id}}" {{#if checked}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}> {{label}}</label>
+      <label class="aiimg-seg-opt"><input type="radio" name="target" value="{{id}}" {{#if checked}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}><span>{{label}}</span></label>
       {{/each}}
-      {{#if canHistory}}<button type="button" class="aiimg-history-btn" data-action="openHistory"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.History.Button"}}</button>{{/if}}
     </div>
-    {{#if targetNote}}<p class="notes aiimg-target-note">{{targetNote}}</p>{{/if}}
-  </fieldset>
+    {{#if canHistory}}<button type="button" class="aiimg-history-btn" data-action="openHistory" data-tooltip="{{localize 'AIIMG.History.Button'}}" aria-label="{{localize 'AIIMG.History.Button'}}"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i></button>{{/if}}
+  </div>
+  {{#if targetNote}}<p class="aiimg-gen-hint aiimg-target-note">{{targetNote}}</p>{{/if}}
   {{else}}
-  {{#if canHistory}}<div class="aiimg-target-row"><button type="button" class="aiimg-history-btn" data-action="openHistory"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.History.Button"}}</button></div>{{/if}}
+  {{#if canHistory}}<div class="aiimg-gen-row aiimg-gen-row-end"><button type="button" class="aiimg-history-btn" data-action="openHistory"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.History.Button"}}</button></div>{{/if}}
   {{/if}}
 
   <div class="form-group stacked aiimg-desc">
     <div class="aiimg-desc-head">
       <label for="{{descId}}">{{localize "AIIMG.Gen.Description"}}</label>
+      {{#if descOrigin}}<span class="aiimg-desc-origin">{{descOrigin}}</span>{{/if}}
       <div class="aiimg-enhance" data-role="enhance"></div>
     </div>
-    <textarea id="{{descId}}" name="description" rows="5" placeholder="{{localize 'AIIMG.Gen.Placeholder'}}" {{#if busy}}disabled{{/if}}>{{description}}</textarea>
+    <textarea id="{{descId}}" name="description" rows="3" placeholder="{{localize 'AIIMG.Gen.Placeholder'}}" {{#if busy}}disabled{{/if}}>{{description}}</textarea>
     <p class="aiimg-enhance-status" data-role="enhanceStatus" role="status" aria-live="polite" hidden></p>
   </div>
 
-  <div class="aiimg-extra-refs">
-    <div class="aiimg-extra-head">
-      <label>{{localize "AIIMG.Gen.ExtraRefs"}}</label>
-      <button type="button" data-action="addRefs" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-image"></i> {{localize "AIIMG.Gen.AddImages"}}</button>
-      <input type="file" name="refFiles" accept="image/*" multiple hidden>
-    </div>
-    {{#if refTypeLine}}<p class="aiimg-ref-typeline">{{refTypeLine}}</p>{{/if}}
-    {{#if extraRefs.length}}
-    <div class="aiimg-extra-list">
-      {{#each extraRefs}}
-      <div class="aiimg-extra-row">
-        <div class="aiimg-extra-ref" data-tooltip-text="{{name}}">
-          <img src="{{url}}" alt="{{name}}">
-          <button type="button" data-action="removeRef" data-uid="{{uid}}" aria-label="{{localize 'AIIMG.Gen.RemoveRef'}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <div class="aiimg-extra-info">
-          <span class="aiimg-ref-size">{{text}}</span>
-          {{#if warn}}<span class="aiimg-ref-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{warn}}</span>{{/if}}
-          {{#if @root.refTiles}}
-          <select data-ref-purpose data-uid="{{uid}}" aria-label="{{localize 'AIIMG.RefPurpose.PerImage'}}: {{name}}" {{#if ../busy}}disabled{{/if}}>
-            {{#each options}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-          </select>
-          {{/if}}
-        </div>
-      </div>
+  <div class="aiimg-gen-row aiimg-tiers" role="radiogroup" aria-labelledby="{{descId}}-tier">
+    <span class="aiimg-gen-label" id="{{descId}}-tier">{{localize "AIIMG.GenUi.Quality"}}</span>
+    <div class="aiimg-seg aiimg-seg-priced">
+      {{#each tiers}}
+      <label class="aiimg-seg-opt{{#if custom}} aiimg-seg-custom{{/if}}" data-tooltip="{{tip}}"><input type="radio" name="tier" value="{{id}}" {{#if checked}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}><span><b>{{label}}</b><small>{{price}}</small></span></label>
       {{/each}}
     </div>
-    {{/if}}
-    {{#if canSaveRef}}
-    <label class="aiimg-saveref"><input type="checkbox" name="saveRef" {{#if saveRef}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.SaveRef"}}</label>
-    {{/if}}
-    <p class="notes">{{localize "AIIMG.Gen.ExtraRefsHint" mb=maxMb}}</p>
   </div>
 
-  <div class="aiimg-versions">
-    <label class="aiimg-versions-count"><span>{{localize "AIIMG.Gen.Versions"}}</span>
-      <input type="number" name="count" min="1" max="{{maxVersions}}" step="1" value="{{count}}" {{#if busy}}disabled{{/if}}></label>
-    {{#if canTransparent}}
-    <label class="aiimg-preview-opt"><input type="checkbox" name="transparent" {{#if transparent}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.Transparent"}}</label>
-    {{/if}}
-  </div>
-  <p class="notes aiimg-versions-note">{{versionsNote}}</p>
-
-  <details class="aiimg-prompt" {{#if promptOpen}}open{{/if}}>
-    <summary>{{localize "AIIMG.Gen.FinalPrompt"}} <span class="aiimg-prompt-chars">{{localize "AIIMG.Gen.PromptChars" n=promptChars}}</span></summary>
-    <pre class="aiimg-prompt-text">{{prompt}}</pre>
-    <p class="aiimg-warn aiimg-prompt-empty" {{#unless promptEmpty}}hidden{{/unless}}><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.EmptyPrompt"}}</p>
-    <div class="aiimg-prompt-meta">
-      <button type="button" data-action="copyPrompt"><i class="fa-solid fa-copy"></i> {{localize "AIIMG.Gen.Copy"}}</button>
+  <div class="aiimg-gen-row aiimg-modes" role="radiogroup" aria-labelledby="{{descId}}-mode">
+    <span class="aiimg-gen-label" id="{{descId}}-mode">{{localize "AIIMG.GenUi.When"}}</span>
+    <div class="aiimg-seg aiimg-seg-priced">
+      {{#each modes}}
+      <label class="aiimg-seg-opt{{#if disabled}} is-disabled{{/if}}" {{#if tip}}data-tooltip="{{tip}}"{{/if}}><input type="radio" name="mode" value="{{id}}" {{#if checked}}checked{{/if}} {{#if disabled}}disabled{{/if}}><span><b>{{label}}</b><small>{{price}}</small></span></label>
+      {{/each}}
     </div>
-  </details>
+  </div>
+  {{#if batchOffNote}}<p class="aiimg-gen-hint">{{batchOffNote}}</p>{{/if}}
 
-  <dl class="aiimg-summary">
-    <dt>{{localize "AIIMG.Config.Provider"}}</dt><dd>{{providerLabel}}</dd>
-    <dt>{{localize "AIIMG.Config.Model"}}</dt><dd>{{modelLabel}}</dd>
-    <dt>{{localize "AIIMG.Config.Resolution"}}</dt><dd>{{cfg.width}}×{{cfg.height}}</dd>
-    <dt>{{localize "AIIMG.Config.Refs"}}</dt><dd>{{refsTotal}} / {{maxRefs}}</dd>
-    <dt>{{localize "AIIMG.Gen.SavedAs"}}</dt><dd>{{outputSummary}}</dd>
-    <dt>{{localize "AIIMG.Gen.Estimate"}}</dt>
-    <dd>{{localize "AIIMG.Fast"}} {{estFast}}{{#if estFastTag}} ({{estFastTag}}){{/if}}{{#if estBatch}} · {{localize "AIIMG.BatchShort"}} {{estBatch}}{{#if estBatchTag}} ({{estBatchTag}}){{/if}}{{/if}}{{#if estTag}} · {{estTag}}{{/if}}
-      <small class="aiimg-est-note">{{localize "AIIMG.Gen.EstNote"}}</small></dd>
-    <dt>{{localize "AIIMG.Gen.Budget"}}</dt><dd>{{budget}}</dd>
-    {{#if breakdown}}
-    <dt>{{localize "AIIMG.Est.Tokens"}}</dt>
-    <dd class="aiimg-est-detail">{{tokensLine}}
-      {{#if breakdown.hint}}<span class="aiimg-est-hint"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i> {{breakdown.hint}}</span>{{/if}}
-      <small class="aiimg-est-src">{{localize "AIIMG.Est.Source"}}</small></dd>
+  <details class="aiimg-more" {{#if moreOpen}}open{{/if}}>
+    <summary><span>{{localize "AIIMG.GenUi.More"}}</span> <span class="aiimg-more-sum">{{moreSummary}}</span></summary>
+
+    <div class="aiimg-more-grid">
+      <label for="{{descId}}-model">{{localize "AIIMG.Config.Model"}}</label>
+      <select id="{{descId}}-model" name="model" {{#if busy}}disabled{{/if}}>
+        {{#each modelGroups}}
+        <optgroup label="{{label}}">
+          {{#each models}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </optgroup>
+        {{/each}}
+      </select>
+
+      {{#if qualityOptions}}
+      <label for="{{descId}}-quality">{{qualityLabel}}</label>
+      <select id="{{descId}}-quality" name="quality" {{#if busy}}disabled{{/if}}>
+        {{#each qualityOptions}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+      </select>
+      {{/if}}
+
+      <label for="{{descId}}-size">{{localize "AIIMG.GenUi.Size"}}</label>
+      <select id="{{descId}}-size" name="size" {{#if busy}}disabled{{/if}}>
+        {{#each sizeOptions}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+      </select>
+
+      <label for="{{descId}}-count">{{localize "AIIMG.Gen.Versions"}}</label>
+      <input id="{{descId}}-count" type="number" name="count" min="1" max="{{maxVersions}}" step="1" value="{{count}}" {{#if busy}}disabled{{/if}}>
+    </div>
+    {{#if canTransparent}}
+    <label class="aiimg-more-check"><input type="checkbox" name="transparent" {{#if transparent}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.Transparent"}}</label>
     {{/if}}
-  </dl>
+    {{#if tierSourceNote}}<p class="aiimg-gen-hint">{{tierSourceNote}}</p>{{/if}}
+
+    <div class="aiimg-extra-refs">
+      <div class="aiimg-extra-head">
+        <label>{{localize "AIIMG.Gen.ExtraRefs"}}</label>
+        <button type="button" data-action="addRefs" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-image" aria-hidden="true"></i> {{localize "AIIMG.Gen.AddImages"}}</button>
+        <input type="file" name="refFiles" accept="image/*" multiple hidden>
+      </div>
+      {{#if refTypeLine}}<p class="aiimg-ref-typeline">{{refTypeLine}}</p>{{/if}}
+      {{#if extraRefs.length}}
+      <div class="aiimg-extra-list">
+        {{#each extraRefs}}
+        <div class="aiimg-extra-row">
+          <div class="aiimg-extra-ref" data-tooltip-text="{{name}}">
+            <img src="{{url}}" alt="{{name}}">
+            <button type="button" data-action="removeRef" data-uid="{{uid}}" aria-label="{{localize 'AIIMG.Gen.RemoveRef'}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="aiimg-extra-info">
+            <span class="aiimg-ref-size">{{text}}</span>
+            {{#if warn}}<span class="aiimg-ref-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{warn}}</span>{{/if}}
+            {{#if @root.refTiles}}
+            <select data-ref-purpose data-uid="{{uid}}" aria-label="{{localize 'AIIMG.RefPurpose.PerImage'}}: {{name}}" {{#if ../busy}}disabled{{/if}}>
+              {{#each options}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+            </select>
+            {{/if}}
+          </div>
+        </div>
+        {{/each}}
+      </div>
+      {{/if}}
+      {{#if canSaveRef}}
+      <label class="aiimg-saveref"><input type="checkbox" name="saveRef" {{#if saveRef}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.SaveRef"}}</label>
+      {{/if}}
+      <p class="notes">{{localize "AIIMG.Gen.ExtraRefsHint" mb=maxMb}}</p>
+    </div>
+
+    <details class="aiimg-prompt" {{#if promptOpen}}open{{/if}}>
+      <summary>{{localize "AIIMG.Gen.FinalPrompt"}} <span class="aiimg-prompt-chars">{{localize "AIIMG.Gen.PromptChars" n=promptChars}}</span></summary>
+      <pre class="aiimg-prompt-text">{{prompt}}</pre>
+      <p class="aiimg-warn aiimg-prompt-empty" {{#unless promptEmpty}}hidden{{/unless}}><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.EmptyPrompt"}}</p>
+      <div class="aiimg-prompt-meta">
+        <button type="button" data-action="copyPrompt"><i class="fa-solid fa-copy"></i> {{localize "AIIMG.Gen.Copy"}}</button>
+        <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Gen.OpenConfig"}}</button>
+      </div>
+    </details>
+
+    <dl class="aiimg-summary">
+      <dt>{{localize "AIIMG.Gen.SavedAs"}}</dt><dd>{{outputSummary}}</dd>
+      <dt>{{localize "AIIMG.Gen.Estimate"}}</dt>
+      <dd>{{estLine}}<small class="aiimg-est-note">{{localize "AIIMG.Gen.EstNote"}}</small></dd>
+      <dt>{{localize "AIIMG.Gen.Budget"}}</dt><dd>{{budget}}</dd>
+      {{#if breakdown}}
+      <dt>{{localize "AIIMG.Est.Tokens"}}</dt>
+      <dd class="aiimg-est-detail">{{tokensLine}}
+        {{#if breakdown.hint}}<span class="aiimg-est-hint"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i> {{breakdown.hint}}</span>{{/if}}
+        <small class="aiimg-est-src">{{localize "AIIMG.Est.Source"}}</small></dd>
+      {{/if}}
+    </dl>
+  </details>
 
   {{#if error}}
   <div class="aiimg-errbox aiimg-errbox-{{error.kind}}" role="alert">
@@ -119,15 +160,9 @@
 
   <footer class="aiimg-footer aiimg-run-footer">
     <span class="aiimg-btnwrap" data-role="btnwrap">
-      <button type="button" data-action="runFast" class="aiimg-run-btn {{#if fastDefault}}primary{{/if}}" {{#if busy}}disabled{{/if}}>
-        <span class="aiimg-run-main"><i class="fa-solid {{#if busyFast}}fa-spinner fa-spin{{else}}fa-bolt{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.Fast"}} · {{estFast}}</span>
-        <span class="aiimg-run-sub">{{fastOutcome}}</span>
-      </button>
-    </span>
-    <span class="aiimg-btnwrap" data-role="btnwrap" {{#unless canBatch}}data-tooltip="{{noBatchTip}}"{{/unless}}>
-      <button type="button" data-action="runBatch" class="aiimg-run-btn {{#if batchDefault}}primary{{/if}}" {{#if batchDisabled}}disabled{{/if}}>
-        <span class="aiimg-run-main"><i class="fa-solid {{#if busyBatch}}fa-spinner fa-spin{{else}}fa-layer-group{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.BatchShort"}}{{#if estBatch}} · {{estBatch}}{{/if}}</span>
-        <span class="aiimg-run-sub">{{batchOutcome}}</span>
+      <button type="button" data-action="run" class="aiimg-run-btn primary" {{#if busy}}disabled{{/if}}>
+        <span class="aiimg-run-main"><i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}{{run.icon}}{{/if}}" aria-hidden="true"></i> {{run.label}} · {{run.price}}</span>
+        <span class="aiimg-run-sub">{{run.outcome}}</span>
       </button>
     </span>
   </footer>

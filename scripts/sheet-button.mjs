@@ -186,6 +186,54 @@ function tokenHudButton(hud, html) {
   if (depth) depth.before(b); else col.append(b);
 }
 
+/**
+ * UX phase 2 (F17, N2): the entry point in the sheet's title bar, on every system: a visible icon button next to the
+ * header menu, plus the same entry in the menu (ApplicationV2), or a header button on legacy v1 sheets. GM only, and only
+ * where the image could be applied (canGenerate), like the portrait button.
+ */
+const HEADER_ACTION = "aiimgGenerate";
+// A picture, not a wand: on some systems the title bar already has other wands (Pixel VFX powers), F16.
+const HEADER_ICON = "fa-solid fa-image";
+const isSheetV2 = (app) => {
+  const S = foundry.applications?.api?.DocumentSheetV2;
+  return S ? app instanceof S : !!app?.document;
+};
+
+function headerControls(app, controls) {
+  if (!Array.isArray(controls) || !isSheetV2(app)) return;
+  const doc = documentOf(app);
+  if (!doc || !canGenerate(doc) || controls.some((c) => c.action === HEADER_ACTION)) return;
+  controls.push({ action: HEADER_ACTION, icon: HEADER_ICON, label: "AIIMG.Sheet.Generate", onClick: () => GenerateDialog.open(doc) });
+}
+
+function headerButton(app, element) {
+  if (!isSheetV2(app)) return;
+  const root = rootOf(element, app);
+  const header = root?.querySelector(":scope > .window-header") ?? root?.querySelector(".window-header");
+  if (!header) return;
+  header.querySelector(".aiimg-header-gen")?.remove(); // the frame survives re-renders; one button, current state
+  const doc = documentOf(app);
+  if (!doc || !canGenerate(doc)) return;
+  const label = game.i18n.localize("AIIMG.Sheet.Generate");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `header-control icon ${HEADER_ICON} aiimg-header-gen`;
+  b.dataset.tooltip = label;
+  b.setAttribute("aria-label", label);
+  b.addEventListener("pointerdown", (ev) => ev.stopPropagation()); // the header is the window's drag handle
+  b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); GenerateDialog.open(doc); });
+  const anchor = header.querySelector('[data-action="toggleControls"]') ?? header.querySelector('[data-action="close"]');
+  if (anchor) anchor.before(b); else header.append(b);
+}
+
+/** Legacy v1 sheets (Application v1 header buttons are visible, with a label). */
+function headerButtonsV1(app, buttons) {
+  if (!Array.isArray(buttons) || buttons.some((x) => x.class === "aiimg-header-gen")) return;
+  const doc = documentOf(app);
+  if (!doc || !canGenerate(doc)) return;
+  buttons.unshift({ label: "AIIMG.GenUi.HeaderShort", class: "aiimg-header-gen", icon: HEADER_ICON, onclick: () => GenerateDialog.open(doc) });
+}
+
 /** root element -> cleanup of the watchers of the button placed in it by the last inject. */
 const watchers = new WeakMap();
 
@@ -193,6 +241,10 @@ export function registerSheetButtons() {
   // ApplicationV2 (arkusze v13/v14, MacroConfig) oraz stare arkusze v1 (np. stonetop).
   Hooks.on("renderApplicationV2", (app, element) => inject(app, element));
   Hooks.on("renderDocumentSheet", (app, html) => inject(app, html));
+  // UX phase 2: the title-bar entry (visible icon + header menu; v1 sheets: a header button)
+  Hooks.on("getHeaderControlsApplicationV2", headerControls);
+  Hooks.on("renderApplicationV2", headerButton);
+  Hooks.on("getDocumentSheetHeaderButtons", headerButtonsV1);
   registerDepth(); // W6-I: api.depth + nothing else at init (the depth code loads on first use)
   registerParallax(); // W6-L: api.parallax (the window loads on first use)
   registerPortraitParallax(); // W6-N: depth parallax on actor sheet portraits + "Generate depth" header control (GM)

@@ -85,3 +85,103 @@ export function dockDrawer({ win, viewportW, open, safeLeft = 0, tab = 32, panel
   left = Math.max(safeLeft, Math.min(left, viewportW - width));
   return { left, width, panelW, flip, overlay };
 }
+
+// ---- UX phase 2 (F26): "Kopiuj z typu…", "Zastosuj do grupy…" and starter templates --------------------------------
+
+/** What can be copied between types, by part (field names of config-store's saved shape). Order = display order. */
+export const CONFIG_PARTS = Object.freeze({
+  model: Object.freeze(["provider", "model", "quality", "imageSize", "thinkingLevel", "transparent"]),
+  size: Object.freeze(["width", "height"]),
+  prompt: Object.freeze(["promptTemplate"]),
+  refs: Object.freeze(["refs", "refPurpose", "refMaxEdge", "refPurposes"]),
+  mode: Object.freeze(["defaultMode", "defaultCount"]),
+  output: Object.freeze(["outMaxEdge", "outFormat", "outQuality"]),
+  depth: Object.freeze(["depth"])
+});
+export const PART_IDS = Object.freeze(Object.keys(CONFIG_PARTS));
+/** Parts ticked by default: a shared house style is the model, the prompt template and the references. */
+export const DEFAULT_PARTS = Object.freeze(["model", "prompt", "refs"]);
+
+const cleanParts = (parts) => PART_IDS.filter((p) => (parts ?? []).includes(p));
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+/** `target` with the fields of the chosen parts taken from `source` (new object; nothing else changes). */
+export function applyParts(target = {}, source = {}, parts = DEFAULT_PARTS) {
+  const out = { ...target };
+  for (const p of cleanParts(parts)) for (const f of CONFIG_PARTS[p]) if (source[f] !== undefined) out[f] = clone(source[f]);
+  // a copied size is a chosen size, not a preset the editor should re-derive
+  if (cleanParts(parts).includes("size")) out.custom = false;
+  return out;
+}
+
+/** What would change: [{part, field, before, after}] for the chosen parts, only fields whose value differs. */
+export function diffParts(before = {}, after = {}, parts = DEFAULT_PARTS) {
+  const out = [];
+  for (const p of cleanParts(parts)) {
+    for (const f of CONFIG_PARTS[p]) {
+      if (after[f] === undefined) continue;
+      if (stableStringify(before[f]) !== stableStringify(after[f])) out.push({ part: p, field: f, before: before[f], after: after[f] });
+    }
+  }
+  return out;
+}
+
+/**
+ * Sibling types for "Zastosuj do grupy": same group, same kind (a portrait goes to portraits, an actor token to actor
+ * tokens), the type itself left out. `types` = detectImageTypes() entries ({key, group, token?}).
+ */
+export function siblingTypes(types = [], key) {
+  const self = types.find((t) => t.key === key);
+  if (!self) return [];
+  return types.filter((t) => t.key !== key && t.group === self.group && !!t.token === !!self.token);
+}
+
+/**
+ * Starter templates for a fresh type (F26). Prompts are in English (image models follow English best); labels are
+ * localized by id (AIIMG.Starter.<id>). `fields` are config-store fields; transparency is dropped by fitConfig on
+ * models without it.
+ */
+export const STARTERS = Object.freeze([
+  Object.freeze({ id: "portrait", kinds: ["portrait"], fields: Object.freeze({
+    promptTemplate: "Character portrait of {name}, {description}. Head and upper body, face clearly visible, expressive, consistent soft lighting, painted illustration, plain muted background, no text.",
+    width: 1024, height: 1536, outMaxEdge: 1024, transparent: false }) }),
+  Object.freeze({ id: "token", kinds: ["token", "portrait"], fields: Object.freeze({
+    promptTemplate: "Top-down map token of {name}, {description}. Head and shoulders centred in a square frame, strong silhouette, readable at small size, plain simple background, no text.",
+    width: 1024, height: 1024, outMaxEdge: 512, transparent: false }) }),
+  Object.freeze({ id: "item", kinds: ["item"], fields: Object.freeze({
+    promptTemplate: "Game inventory icon of {name}: {description}. A single object, centred, clean readable silhouette, soft rim light, no background, no text.",
+    width: 1024, height: 1024, outMaxEdge: 256, outFormat: "webp", transparent: true }) }),
+  Object.freeze({ id: "macro", kinds: ["macro"], fields: Object.freeze({
+    promptTemplate: "Flat symbolic icon for \"{name}\": {description}. One bold symbol, high contrast, simple shapes, centred, no text.",
+    width: 1024, height: 1024, outMaxEdge: 128, outFormat: "webp", transparent: true }) })
+]);
+
+/** Starters, the ones made for this kind first (kind from tiers.mjs kindOfTypeKey). */
+export function startersFor(kind) {
+  const mine = STARTERS.filter((s) => s.kinds.includes(kind));
+  return [...mine, ...STARTERS.filter((s) => !mine.includes(s))].map((s) => ({ ...s, recommended: mine.includes(s) }));
+}
+
+/** A draft with a starter applied (prompt, size, output, transparency); provider, model, refs and depth stay. */
+export function applyStarter(draft = {}, id) {
+  const s = STARTERS.find((x) => x.id === id);
+  if (!s) return { ...draft };
+  return { ...draft, ...clone(s.fields), custom: false };
+}
+
+/**
+ * Two short excerpts of a changed text that show WHERE it differs: when the start is the same, both excerpts begin
+ * a little before the first different character ("…ckground, no text." → "…ckground, no text. Edited."). `max` = length.
+ */
+export function diffSnippets(before, after, max = 48) {
+  const a = String(before ?? "").replace(/\s+/g, " ").trim();
+  const b = String(after ?? "").replace(/\s+/g, " ").trim();
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  const from = p > max - 12 ? p - 12 : 0;
+  const cut = (s) => {
+    const part = s.slice(from, from + max);
+    return `${from > 0 ? "…" : ""}${part}${from + max < s.length ? "…" : ""}`;
+  };
+  return [cut(a), cut(b)];
+}

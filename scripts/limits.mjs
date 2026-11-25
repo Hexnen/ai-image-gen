@@ -100,18 +100,16 @@ function check(estimatedCost, opts = {}) {
 }
 
 /**
- * Open Foundry's settings on this module's tab (the limits live there). GM only (the limits are restricted).
+ * UX phase 2: the limits live in the hub's Budżet section (no longer in Foundry's settings list). `which` (from a
+ * LimitError's info) focuses that limit; a non-main limit opens "Dodatkowe limity". GM only (the limits are restricted).
+ * Kept under this name: the generate dialog, gen-rules actions and other modules call it.
  * @returns {Promise<boolean>} false when not allowed or the window could not open
  */
-export async function openLimitSettings() {
+export async function openLimitSettings(which) {
   if (!game.user?.isGM) return false;
   try {
-    const Cls = foundry.applications?.settings?.SettingsConfig;
-    const app = (Cls && foundry.applications.instances.get("settings-config")) ?? (Cls ? new Cls() : game.settings.sheet);
-    await app.render({ force: true });
-    try { app.changeTab?.(MODULE_ID, "categories"); } catch { /* tab id differs: the window is still open */ }
-    app.element?.querySelector?.(`[name^="${MODULE_ID}.limit."]`)?.scrollIntoView?.({ block: "center" });
-    return true;
+    const { HubApp } = await import("./hub-app.mjs");
+    return !!HubApp.openLimits(typeof which === "string" ? which : which?.which);
   } catch (e) {
     console.warn(`${MODULE_ID} | could not open the limits`, e);
     return false;

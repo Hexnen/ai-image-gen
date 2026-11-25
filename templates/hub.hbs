@@ -1,0 +1,151 @@
+{{!-- UX phase 2 (F21, F5): the "Moinens AI Gen" hub. One form; sections switch without a re-render. hub-app.mjs --}}
+{{#*inline "setting"}}
+{{#if textarea}}
+<div class="form-group stacked">
+  <label for="{{id}}">{{label}}</label>
+  <div class="form-fields"><textarea id="{{id}}" name="{{name}}" rows="3" spellcheck="false">{{value}}</textarea></div>
+  {{#if hint}}<p class="hint">{{hint}}</p>{{/if}}
+</div>
+{{else}}
+{{formGroup field value=value localize=true rootId=@root.rootId}}
+{{/if}}
+{{/inline}}
+<div class="aiimg-hub-root">
+<div class="aiimg-hub-layout">
+  <nav class="aiimg-hub-nav" role="tablist" aria-orientation="vertical" aria-label="{{localize 'AIIMG.Hub.Title'}}">
+    {{#each tabs}}
+    <button type="button" role="tab" id="aiimg-hub-tab-{{id}}" data-action="hubTab" data-tab="{{id}}" aria-controls="aiimg-hub-panel-{{id}}"
+      aria-selected="{{#if active}}true{{else}}false{{/if}}" tabindex="{{#if active}}0{{else}}-1{{/if}}" class="{{#if active}}active{{/if}}">
+      <i class="{{icon}}" aria-hidden="true"></i> <span>{{label}}</span>
+    </button>
+    {{/each}}
+  </nav>
+
+  <div class="aiimg-hub-main standard-form">
+    {{!-- ───────── Start ───────── --}}
+    <section class="aiimg-hub-panel" id="aiimg-hub-panel-start" data-tab="start" role="tabpanel" aria-labelledby="aiimg-hub-tab-start" {{#unless active.start}}hidden{{/unless}}>
+      <h2>{{localize "AIIMG.Hub.Start.Heading"}}</h2>
+      <ol class="aiimg-hub-steps">
+        {{#each steps}}
+        <li class="{{#if done}}done{{/if}}{{#if info}} info{{/if}}">
+          <i class="fa-solid {{#if info}}fa-wand-magic-sparkles{{else if done}}fa-circle-check{{else}}fa-circle{{/if}}" aria-hidden="true"></i>
+          <div>
+            <strong>{{label}}</strong>
+            <span>{{text}}</span>
+          </div>
+          {{#if tab}}<button type="button" data-action="hubTab" data-tab="{{tab}}">{{localize "AIIMG.Hub.Go"}}</button>{{/if}}
+        </li>
+        {{/each}}
+      </ol>
+      <fieldset class="aiimg-keys">
+        <legend><i class="fa-solid fa-key" aria-hidden="true"></i> {{localize "AIIMG.Hub.Start.Keys"}}</legend>
+        <p class="hint aiimg-keys-lead"><i class="fa-solid fa-lock" aria-hidden="true"></i> {{localize "AIIMG.Keys.Lead"}}</p>
+        <p class="hint aiimg-keys-store"><i class="fa-solid fa-globe" aria-hidden="true"></i> {{localize "AIIMG.KeyStore.Hint"}}</p>
+        {{#if storeNote}}<p class="hint aiimg-keys-bad" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{storeNote}}</p>{{/if}}
+        {{> "modules/moinens-ai-gen/templates/key-rows.hbs"}}
+      </fieldset>
+    </section>
+
+    {{!-- ───────── Budżet ───────── --}}
+    <section class="aiimg-hub-panel" id="aiimg-hub-panel-budget" data-tab="budget" role="tabpanel" aria-labelledby="aiimg-hub-tab-budget" {{#unless active.budget}}hidden{{/unless}}>
+      <h2>{{localize "AIIMG.Hub.Budget.Heading"}}</h2>
+      <div class="aiimg-hub-budget">
+        <dl class="aiimg-hub-spend">
+          <div><dt>{{localize "AIIMG.Hub.Budget.Today"}}</dt><dd>{{budget.today}}</dd></div>
+          <div><dt>{{localize "AIIMG.Hub.Budget.Month"}}</dt><dd>{{budget.month}}</dd></div>
+          {{#if budget.committed}}<div><dt>{{localize "AIIMG.Hub.Budget.Pending"}}</dt><dd>{{budget.committed}}</dd></div>{{/if}}
+        </dl>
+        <meter class="aiimg-hub-meter" data-role="budgetMeter" min="0" max="100" low="80" high="99" optimum="0" value="{{budget.view.pct}}" data-state="{{budget.view.state}}" {{#unless budget.view.cap}}hidden{{/unless}} aria-labelledby="aiimg-hub-budget-line"></meter>
+        <p class="aiimg-hub-budget-line" id="aiimg-hub-budget-line" data-role="budgetLine">{{budget.line}}</p>
+        {{#with budget.main}}{{> setting}}{{/with}}
+        <p class="hint">{{localize "AIIMG.Hub.Budget.MainHint"}}</p>
+        <p class="aiimg-hub-links">
+          <button type="button" data-action="openLog"><i class="fa-solid fa-clipboard-list" aria-hidden="true"></i> {{localize "AIIMG.Hub.Budget.OpenLog"}}</button>
+          <button type="button" data-action="openBatches"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {{localize "AIIMG.Hub.Budget.OpenBatches"}}</button>
+        </p>
+      </div>
+      <details class="aiimg-hub-extra" {{#if extraOpen}}open{{/if}}>
+        <summary>{{localize "AIIMG.Hub.Budget.Extra"}}</summary>
+        <p class="hint">{{localize "AIIMG.Hub.Budget.ExtraHint"}}</p>
+        {{#each budget.extras}}{{> setting}}{{/each}}
+      </details>
+    </section>
+
+    {{!-- ───────── Typy obrazów ───────── --}}
+    <section class="aiimg-hub-panel" id="aiimg-hub-panel-types" data-tab="types" role="tabpanel" aria-labelledby="aiimg-hub-tab-types" {{#unless active.types}}hidden{{/unless}}>
+      <h2>{{localize "AIIMG.Hub.Types.Heading"}}</h2>
+      <p class="hint">{{localize "AIIMG.Hub.Types.Lead"}}</p>
+      {{#each typeGroups}}
+      <h3>{{label}}</h3>
+      <ul class="aiimg-hub-types">
+        {{#each items}}
+        <li>
+          <button type="button" data-action="openType" data-key="{{key}}">
+            <span class="aiimg-hub-type-name">{{label}}</span>
+            <span class="aiimg-hub-type-sum">{{summary}}</span>
+            <em class="aiimg-hub-badge {{#if configured}}saved{{/if}}">{{#if configured}}{{localize "AIIMG.Hub.Types.Saved"}}{{else}}{{localize "AIIMG.Hub.Types.Default"}}{{/if}}</em>
+          </button>
+        </li>
+        {{/each}}
+      </ul>
+      {{/each}}
+    </section>
+
+    {{!-- ───────── Zaawansowane ───────── --}}
+    <section class="aiimg-hub-panel" id="aiimg-hub-panel-advanced" data-tab="advanced" role="tabpanel" aria-labelledby="aiimg-hub-tab-advanced" {{#unless active.advanced}}hidden{{/unless}}>
+      <h2>{{localize "AIIMG.Hub.Advanced.Heading"}}</h2>
+      <details class="aiimg-hub-tiers" {{#if tiersOpen}}open{{/if}}>
+        <summary>{{localize "AIIMG.Tiers.Heading"}}{{#if tiers.changed}} <em class="aiimg-hub-badge saved">{{tiers.changed}}</em>{{/if}}</summary>
+        <p class="hint">{{localize "AIIMG.Tiers.Lead"}}</p>
+        <div class="aiimg-hub-tiertable" role="table" aria-label="{{localize 'AIIMG.Tiers.Heading'}}">
+          <div class="aiimg-hub-tierrow head" role="row">
+            <span role="columnheader">{{localize "AIIMG.Tiers.KindHead"}}</span>
+            {{#each tiers.heads}}<span role="columnheader">{{this}}<small>{{lookup @root.tiers.headDefaults @index}}</small></span>{{/each}}
+          </div>
+          {{#each tiers.rows}}
+          <div class="aiimg-hub-tierrow" role="row">
+            <span role="rowheader">{{label}}</span>
+            {{#each cells}}
+            <span role="cell" class="aiimg-hub-tiercell{{#if changed}} changed{{/if}}" data-tooltip="{{defaultTip}}">
+              <select name="{{name}}.model" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{localize 'AIIMG.Config.Model'}}">
+                <option value="">{{defaultModel}}</option>
+                {{#each groups}}<optgroup label="{{label}}">{{#each models}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</optgroup>{{/each}}
+              </select>
+              <select name="{{name}}.quality" aria-label="{{../label}} · {{lookup @root.tiers.heads @index}} · {{localize 'AIIMG.Config.Quality'}}">
+                <option value="">{{defaultQuality}}</option>
+                {{#each qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </span>
+            {{/each}}
+          </div>
+          {{/each}}
+        </div>
+        <p class="hint">{{tiers.providerHint}}</p>
+        <p><button type="button" data-action="resetTiers"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.Tiers.Reset"}}</button></p>
+      </details>
+
+      {{#if th}}
+      <fieldset>
+        <legend>{{localize "AIIMG.Hub.TH.Legend"}}</legend>
+        <div class="form-group">
+          <label for="{{th.id}}">{{localize "AIIMG.Hub.TH.Cap"}}</label>
+          <div class="form-fields"><input type="number" id="{{th.id}}" name="thCap" min="0" step="0.05" value="{{th.cap}}"></div>
+          <p class="hint">{{localize "AIIMG.Hub.TH.CapHint"}}</p>
+        </div>
+      </fieldset>
+      {{/if}}
+
+      {{#each groups}}
+      <fieldset class="aiimg-hub-group" data-group="{{id}}">
+        <legend>{{label}}</legend>
+        {{#if hint}}<p class="hint">{{hint}}</p>{{/if}}
+        {{#each fields}}{{> setting}}{{/each}}
+      </fieldset>
+      {{/each}}
+    </section>
+  </div>
+</div>
+<footer class="aiimg-hub-footer">
+  <button type="submit" class="primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {{localize "AIIMG.Hub.Save"}}</button>
+</footer>
+</div>

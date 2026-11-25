@@ -166,6 +166,8 @@ Hooks.on("getSceneControlButtons", (controls) => {
       onChange: open
     };
   };
+  // UX phase 2 (F21/F5): the hub (keys, budget, image types, advanced) first; the type editor stays one click away
+  add("hub", "AIIMG.Controls.Hub", "fa-solid fa-gear", () => import("./hub-app.mjs").then((m) => m.HubApp.open()));
   add("config", "AIIMG.Controls.Open", "fa-solid fa-wand-magic-sparkles", () => ImageConfigApp.open());
   add("batches", "AIIMG.Controls.Batches", "fa-solid fa-layer-group", () => BatchesApp.open());
   add("log", "AIIMG.Controls.Log", "fa-solid fa-clipboard-list", () => LogApp.open());

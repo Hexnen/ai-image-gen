@@ -20,8 +20,12 @@ import { createEnhanceStore, mountEnhance, resetEnhance, cancelEnhance } from ".
 import { generatedSize, outputPreview, edgeIsNoop } from "./output-preview.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { PURPOSE_IDS, REF_PURPOSES, REF_TIERS, usd, outputFamily, outputTokens } from "./image-cost.mjs";
-import { draftSignature, refSendEdge } from "./config-ui-model.mjs";
-import { ApiKeysApp } from "./keys-app.mjs";
+import {
+  draftSignature, refSendEdge, diffSnippets, PART_IDS, DEFAULT_PARTS, applyParts, diffParts, siblingTypes, startersFor, applyStarter
+} from "./config-ui-model.mjs";
+import { pluralForm } from "./log-logic.mjs";
+import { kindOfTypeKey } from "./tiers.mjs";
+import { openKeys } from "./keys-app.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -63,7 +67,10 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       depthStyleRef: ImageConfigApp.#onDepthStyleRef,
       depthStyleClear: ImageConfigApp.#onDepthStyleClear,
       depthPromptDefault: ImageConfigApp.#onDepthPromptDefault,
-      openKeys: ImageConfigApp.#onOpenKeys
+      openKeys: ImageConfigApp.#onOpenKeys,
+      copyFrom: ImageConfigApp.#onCopyFrom,
+      applyGroup: ImageConfigApp.#onApplyGroup,
+      starter: ImageConfigApp.#onStarter
     }
   };
 
@@ -595,6 +602,11 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       keyMissing: game.user.isGM && !getKey(cfg.provider)
         ? game.i18n.format("AIIMG.Config.KeyMissing", { provider: providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider }) : "",
       depthAdvanced: this.depthAdvanced,
+      // F26: copy / apply to the group / starter templates (a fresh type = nothing saved and nothing edited yet)
+      hasSiblings: !!this.selectedKey && siblingTypes(types, this.selectedKey).length > 0,
+      starters: this.selectedKey && !isConfigured(this.selectedKey) && !selected?.virtual && kindOfTypeKey(this.selectedKey) !== "tile"
+        ? startersFor(kindOfTypeKey(this.selectedKey)).map((s) => ({ id: s.id, recommended: s.recommended, label: L(`AIIMG.Starter.${s.id}`), hint: L(`AIIMG.Starter.${s.id}Hint`) }))
+        : null,
       // W6-G: tabs + depth settings
       tabs: TABS.map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
@@ -1108,9 +1120,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.render();
   }
 
-  /** F5: the API keys window, reachable from this window too. */
+  /** F5 / phase 2: the API keys (the hub's Start section), reachable from this window too. */
   static #onOpenKeys() {
-    ApiKeysApp.open();
+    openKeys();
   }
 
   static #onAddRef() {
@@ -1257,6 +1269,199 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#showRun(run.id);
     this.#persistTest();
     this.#drawer?.render();
+  }
+
+  // ---- UX phase 2 (F26): copy from a type, apply to the group, starter templates ------------------------------------
+
+  /** Localized name of a part / field / count (Polish plurals through Intl.PluralRules). */
+  #plural(base, n) {
+    const form = pluralForm(n, game.i18n.lang, (f) => game.i18n.has(`${base}.${f}`));
+    return game.i18n.format(`${base}.${form}`, { n });
+  }
+
+  /** One value of a changed field, short and readable ("GPT Image 2.5 Flare", "3 obrazy", "„Portret …"”). */
+  #fmtValue(field, v, cfg) {
+    const L = (k) => game.i18n.localize(k);
+    if (v === undefined || v === null || v === "") return "—";
+    switch (field) {
+      case "provider": return providers.PROVIDERS[v]?.label ?? String(v);
+      case "model": return providers.listModels(cfg?.provider).find((m) => m.id === v)?.label ?? String(v);
+      case "quality": return game.i18n.has(`AIIMG.Quality.${v}`) ? L(`AIIMG.Quality.${v}`) : String(v);
+      case "transparent": return L(v ? "AIIMG.Copy.Yes" : "AIIMG.Copy.No");
+      case "refs": return this.#plural("AIIMG.Copy.RefsN", v.length);
+      case "refPurposes": return String(v.length);
+      case "depth": return L(v?.enabled ? "AIIMG.Copy.DepthOn" : "AIIMG.Copy.DepthOff");
+      case "outMaxEdge": return v ? `${v} px` : L("AIIMG.Config.OutNoResize");
+      case "outQuality": return `${Math.round(Number(v) * 100)}%`;
+      case "defaultMode": return L(v === "batch" ? "AIIMG.Copy.ModeBatch" : "AIIMG.Copy.ModeFast");
+      case "promptTemplate": { const s = String(v).replace(/\s+/g, " ").trim(); return game.i18n.format("AIIMG.Copy.Quoted", { v: s.length > 48 ? `${s.slice(0, 48)}…` : s }); }
+      default: return String(v);
+    }
+  }
+
+  /** <ul> of what changes, grouped by part ("Model i jakość: model GPT Image 2.6 Flare → GPT Image 2.5 Flare; …"). */
+  #changesHtml(changes, before, after) {
+    const L = (k) => game.i18n.localize(k);
+    if (!changes.length) return `<p class="aiimg-copy-none">${esc(L("AIIMG.Copy.NoChanges"))}</p>`;
+    const byPart = new Map();
+    for (const c of changes) { if (!byPart.has(c.part)) byPart.set(c.part, []); byPart.get(c.part).push(c); }
+    const items = [...byPart].map(([part, list]) => {
+      const fields = list.filter((c) => c.field !== "refPurposes" || list.length === 1).map((c) => {
+        let [b, a] = [this.#fmtValue(c.field, c.before, before), this.#fmtValue(c.field, c.after, after)];
+        // a long text shows the place where it differs, not just its (equal) start
+        if (c.field === "promptTemplate") [b, a] = diffSnippets(c.before, c.after).map((v) => game.i18n.format("AIIMG.Copy.Quoted", { v }));
+        return `${esc(L(`AIIMG.Copy.Field.${c.field}`))}: ${esc(b)} → ${esc(a)}`;
+      });
+      return `<li><strong>${esc(L(`AIIMG.Copy.Part.${part}`))}</strong>: ${fields.join("; ")}</li>`;
+    });
+    return `<ul class="aiimg-copy-changes">${items.join("")}</ul>`;
+  }
+
+  /** Part checkboxes (house style ticked by default). */
+  #partsHtml() {
+    const L = (k) => game.i18n.localize(k);
+    const boxes = PART_IDS.map((p) => `<label class="aiimg-copy-part"><input type="checkbox" name="part" value="${p}"${DEFAULT_PARTS.includes(p) ? " checked" : ""}> ${esc(L(`AIIMG.Copy.Part.${p}`))}</label>`);
+    return `<fieldset class="aiimg-copy-parts"><legend>${esc(L("AIIMG.Copy.What"))}</legend>${boxes.join("")}</fieldset>`;
+  }
+
+  static #checkedParts(root) {
+    return [...root.querySelectorAll("input[name=part]:checked")].map((i) => i.value);
+  }
+
+  /** F26: "Kopiuj z typu…": take parts of another type into the editor (not saved until Save). Lists the changes live. */
+  static async #onCopyFrom() {
+    this.#readForm();
+    const L = (k) => game.i18n.localize(k);
+    const types = detectImageTypes().filter((t) => t.key !== this.selectedKey);
+    if (!types.length) return ui.notifications.warn(L("AIIMG.Copy.NoOther"));
+    const groups = new Map();
+    for (const t of types) { const g = game.i18n.has(`DOCUMENT.${t.group}`) ? L(`DOCUMENT.${t.group}`) : t.group; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
+    // the first saved type of the same group is the likely source
+    const self = detectImageTypes().find((t) => t.key === this.selectedKey);
+    const pick = types.find((t) => t.group === self?.group && !!t.token === !!self?.token && isConfigured(t.key)) ?? types.find((t) => isConfigured(t.key)) ?? types[0];
+    const options = [...groups].map(([g, list]) => `<optgroup label="${esc(g)}">${list.map((t) =>
+      `<option value="${esc(t.key)}"${t.key === pick.key ? " selected" : ""}>${esc(t.label)}${isConfigured(t.key) ? ` · ${esc(L("AIIMG.Copy.SavedTag"))}` : ""}</option>`).join("")}</optgroup>`).join("");
+    const draft = this.draft;
+    const preview = (root) => {
+      const key = root.querySelector("select[name=source]")?.value;
+      const parts = ImageConfigApp.#checkedParts(root);
+      const after = fitConfig(applyParts(draft, getConfig(key), parts));
+      const out = root.querySelector("[data-role=changes]");
+      if (out) out.innerHTML = this.#changesHtml(diffParts(draft, after, parts), draft, after);
+      const btn = root.querySelector("button[data-action=apply]");
+      if (btn) btn.disabled = !parts.length;
+    };
+    const content = `<div class="aiimg-copy">
+      <div class="form-group"><label for="aiimg-copy-src">${esc(L("AIIMG.Copy.From"))}</label><div class="form-fields"><select id="aiimg-copy-src" name="source">${options}</select></div></div>
+      ${this.#partsHtml()}
+      <p class="aiimg-copy-h">${esc(L("AIIMG.Copy.WillChange"))}</p>
+      <div data-role="changes" aria-live="polite"></div>
+      <p class="hint">${esc(L("AIIMG.Copy.NotSaved"))}</p></div>`;
+    const res = await DialogV2.wait({
+      window: { title: game.i18n.format("AIIMG.Copy.Title", { type: self?.label ?? "" }), icon: "fa-solid fa-copy" },
+      position: { width: 520 },
+      content,
+      render: (event, dialog) => {
+        const root = dialog.element;
+        preview(root);
+        root.querySelectorAll("select[name=source], input[name=part]").forEach((i) => i.addEventListener("change", () => preview(root)));
+      },
+      buttons: [
+        { action: "apply", label: L("AIIMG.Copy.Apply"), icon: "fa-solid fa-copy", default: true,
+          callback: (event, button) => ({ key: button.form.elements.source.value, parts: ImageConfigApp.#checkedParts(button.form) }) },
+        { action: "cancel", label: L("AIIMG.Config.Cancel"), icon: "fa-solid fa-xmark" }
+      ],
+      rejectClose: false
+    });
+    if (!res?.key || !res.parts?.length) return;
+    const after = fitConfig(applyParts(this.draft, getConfig(res.key), res.parts));
+    if (!diffParts(this.draft, after, res.parts).length) return ui.notifications.info(L("AIIMG.Copy.NoChanges"));
+    this.draft = Object.assign(this.draft, after);
+    this.render();
+    ui.notifications.info(L("AIIMG.Copy.Done"));
+  }
+
+  /**
+   * F26: "Zastosuj do grupy…": write parts of this type (as it is in the editor) to its sibling types (same group, same
+   * kind). Saves them at once; the dialog lists every type and what changes in it before anything is written.
+   */
+  static async #onApplyGroup() {
+    this.#readForm();
+    const L = (k) => game.i18n.localize(k);
+    const types = detectImageTypes();
+    const self = types.find((t) => t.key === this.selectedKey);
+    const sibs = siblingTypes(types, this.selectedKey);
+    if (!sibs.length) return ui.notifications.warn(L("AIIMG.Copy.NoSiblings"));
+    const source = fitConfig({ ...this.draft });
+    const dirty = this.isDirty();
+    const plan = (root) => {
+      const parts = ImageConfigApp.#checkedParts(root);
+      const chosen = new Set([...root.querySelectorAll("input[name=target]:checked")].map((i) => i.value));
+      return sibs.filter((t) => chosen.has(t.key)).map((t) => {
+        const before = getConfig(t.key);
+        const after = fitConfig(applyParts(before, source, parts));
+        return { t, before, after, changes: diffParts(before, after, parts), saved: isConfigured(t.key) };
+      });
+    };
+    const preview = (root) => {
+      const rows = plan(root);
+      const changing = rows.filter((r) => r.changes.length);
+      const out = root.querySelector("[data-role=changes]");
+      if (out) out.innerHTML = changing.length
+        ? changing.map((r) => `<details class="aiimg-copy-type"><summary><strong>${esc(r.t.label)}</strong> · ${esc(this.#plural("AIIMG.Copy.ChangesN", r.changes.length))}${r.saved ? ` · <em>${esc(L("AIIMG.Copy.Overwrites"))}</em>` : ""}</summary>${this.#changesHtml(r.changes, r.before, r.after)}</details>`).join("")
+        : `<p class="aiimg-copy-none">${esc(L("AIIMG.Copy.NoChanges"))}</p>`;
+      const warn = root.querySelector("[data-role=overwrite]");
+      if (warn) warn.hidden = !changing.some((r) => r.saved);
+      const btn = root.querySelector("button[data-action=apply]");
+      if (btn) {
+        btn.disabled = !changing.length;
+        const span = btn.querySelector("span") ?? btn;
+        span.textContent = changing.length ? this.#plural("AIIMG.Copy.ApplyN", changing.length) : L("AIIMG.Copy.Apply");
+      }
+    };
+    const targets = sibs.map((t) => `<label class="aiimg-copy-part"><input type="checkbox" name="target" value="${esc(t.key)}" checked> ${esc(t.label)}</label>`).join("");
+    const content = `<div class="aiimg-copy">
+      <p>${esc(game.i18n.format("AIIMG.Copy.GroupLead", { type: self?.label ?? "" }))}</p>
+      ${dirty ? `<p class="aiimg-warn" role="status"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> ${esc(L("AIIMG.Copy.GroupDirty"))}</p>` : ""}
+      ${this.#partsHtml()}
+      <fieldset class="aiimg-copy-parts"><legend>${esc(L("AIIMG.Copy.Targets"))}</legend>${targets}</fieldset>
+      <p class="aiimg-copy-h">${esc(L("AIIMG.Copy.WillChange"))}</p>
+      <div data-role="changes" aria-live="polite"></div>
+      <p class="aiimg-warn" data-role="overwrite" role="status" hidden><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> ${esc(L("AIIMG.Copy.OverwriteWarn"))}</p></div>`;
+    let rows = null;
+    const ok = await DialogV2.wait({
+      window: { title: game.i18n.format("AIIMG.Copy.GroupTitle", { type: self?.label ?? "" }), icon: "fa-solid fa-people-group" },
+      position: { width: 560 },
+      content,
+      render: (event, dialog) => {
+        const root = dialog.element;
+        preview(root);
+        root.querySelectorAll("input[name=part], input[name=target]").forEach((i) => i.addEventListener("change", () => preview(root)));
+      },
+      buttons: [
+        { action: "apply", label: L("AIIMG.Copy.Apply"), icon: "fa-solid fa-check", default: false,
+          callback: (event, button) => { rows = plan(button.form).filter((r) => r.changes.length); return true; } },
+        { action: "cancel", label: L("AIIMG.Config.Cancel"), icon: "fa-solid fa-xmark", default: true }
+      ],
+      rejectClose: false
+    });
+    if (ok !== true || !rows?.length) return;
+    let done = 0;
+    const failed = [];
+    for (const r of rows) {
+      try { await setConfig(r.t.key, r.after); done++; }
+      catch (e) { failed.push(`${r.t.label}: ${safeMessage(e.message)}`); }
+    }
+    if (done) ui.notifications.info(this.#plural("AIIMG.Copy.AppliedN", done));
+    if (failed.length) ui.notifications.error(failed.join(" · "));
+    this.render();
+  }
+
+  /** F26: a starter template into the editor of a fresh type (prompt, size, saved file); Save keeps it. */
+  static #onStarter(event, target) {
+    this.#readForm();
+    this.draft = Object.assign(this.draft, fitConfig(applyStarter(this.draft, target.dataset.id)));
+    this.render();
   }
 
   static async #onSave() {

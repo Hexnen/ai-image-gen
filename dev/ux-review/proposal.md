@@ -46,3 +46,7 @@ Sources: adversary-core.md (33), adversary-th-workshop.md (15), ideas.md (15 ide
 - Phases 0 and 1 approved, started.
 - 1-version Batch result: applies automatically, old image goes to history, Undo offered in the digest/notification.
 - "Teraz" with 1 version: always a preview before applying (Use / Discard / Again), next to the current image.
+- Phase 2 started ("Dawaj"). Provisional defaults until the owner decides (record, reversible):
+  - Decision 3: Budżet shows ONE ai-gen limit as the main control; TH's per-run cap is not removed, it moves to Zaawansowane as an optional extra cap (off = use the main limit).
+  - Decision 4: tiers map per job kind to model+quality: Szkic = cheapest model/low, Dobra = default model/medium, Najlepsza = best model/high; the mapping is visible and editable in Zaawansowane, and the button always shows the resulting price.
+  - Decision 5: no PLN yet.

@@ -2,15 +2,21 @@ import { MODULE_ID } from "./constants.mjs";
 import { optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { redact } from "./redact.mjs";
 import {
-  readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, MAX_VERSIONS, MAX_EXTRA_REF_BYTES
+  readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, effectiveConfig, MAX_VERSIONS, MAX_EXTRA_REF_BYTES
 } from "./generate-flow.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { ImageConfigApp } from "./config-app.mjs";
 import { PickApp } from "./pick-app.mjs";
 import { saveRefFile } from "./save-image.mjs";
 import { resolveTypeKey, detectImageTypes } from "./image-types.mjs";
-import { getConfig, setConfig, isConfigured, clampCount, fitConfig } from "./config-store.mjs";
-import { supportsTransparent } from "./providers/index.mjs";
+import { getConfig, setConfig, isConfigured, clampCount, sizePresetsFor } from "./config-store.mjs";
+import { supportsTransparent, supportsBatchFor, noBatchReason, PROVIDERS, listModels, modelCaps } from "./providers/index.mjs";
+import { getKey } from "./settings.mjs";
+import { tierChoice, kindOfTypeKey, TIERS } from "./tiers.mjs";
+import {
+  initialChoices, tierOverrides, choiceOverrides, rememberDescription, initialDescription, templateUsesName, runButton
+} from "./generate-choices.mjs";
+import { gcd } from "./aspect.mjs";
 import { createEnhanceStore, mountEnhance, resetEnhance, cancelEnhance } from "./enhance/ui.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { PURPOSE_IDS, REF_PURPOSES, usd } from "./image-cost.mjs";
@@ -28,10 +34,32 @@ const loadPrefs = () => {
 const savePrefs = (p) => {
   try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...loadPrefs(), ...p })); } catch { /* storage unavailable */ }
 };
+/** UX phase 2: what was used last time for one image type (tier, timing, versions, a custom model). */
+const typePrefs = (key) => loadPrefs().byType?.[key] ?? {};
+const saveTypePrefs = (key, p) => {
+  if (!key) return;
+  const all = loadPrefs().byType ?? {};
+  savePrefs({ byType: { ...all, [key]: { ...(all[key] ?? {}), ...p } } });
+};
+/** UX F15: the last description per document (client storage: no document write, nothing for players to see). */
+const DESC_KEY = `${MODULE_ID}.descriptions`;
+const loadDescs = () => {
+  try { return JSON.parse(localStorage.getItem(DESC_KEY)) ?? {}; } catch { return {}; }
+};
+const saveDesc = (uuid, text) => {
+  try { localStorage.setItem(DESC_KEY, JSON.stringify(rememberDescription(loadDescs(), uuid, text))); } catch { /* storage unavailable */ }
+};
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 /** The one price of a run (the same number the limits check), as "do ~$0.040". */
 const upTo = (v) => (v > 0 ? game.i18n.format("AIIMG.Gen.UpTo", { usd: fmtMoney(v) }) : "?");
+/** "3 wersje" / "5 wersji": the key's .one/.few/.many/.other form for n in the client language. */
+const plural = (base, n) => {
+  let form = "other";
+  try { form = new Intl.PluralRules(game.i18n.lang).select(n); } catch { /* unknown locale */ }
+  const key = game.i18n.has(`${base}.${form}`) ? `${base}.${form}` : `${base}.other`;
+  return game.i18n.format(key, { n });
+};
 const mmss = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -64,7 +92,10 @@ function outputSummary(cfg) {
   return `${o.format.toUpperCase()} · ${edge} · ${Math.round(o.quality * 100)}%`;
 }
 
-/** Modal: opis, dodatkowe referencje, liczba wersji + Fast / Batch dla jednego dokumentu. */
+/**
+ * UX phase 2: one document, four decisions in view (target, description, quality tier, timing) and one main button that
+ * says the price and what happens next; model, quality, size, versions, references and the prompt sit in "Więcej opcji".
+ */
 export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
     classes: ["aiimg-generate"],
@@ -72,8 +103,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     window: { title: "AIIMG.Gen.Title", icon: "fa-solid fa-wand-magic-sparkles", resizable: false },
     position: { width: 460, height: "auto" },
     actions: {
-      runFast: GenerateDialog.#onFast,
-      runBatch: GenerateDialog.#onBatch,
+      run: GenerateDialog.#onRun,
       openConfig: GenerateDialog.#onOpenConfig,
       cancelRun: GenerateDialog.#onCancel,
       errorAction: GenerateDialog.#onErrorAction,
@@ -102,7 +132,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const id = `${MODULE_ID}-generate-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
     const existing = foundry.applications.instances.get(id);
     if (existing) {
-      if (token && !existing.busy) { existing.token = token; existing.target = "token"; existing.render(); }
+      if (token && !existing.busy) { existing.token = token; existing.#setTarget("token"); existing.render(); }
       existing.bringToFront?.();
       return existing;
     }
@@ -132,20 +162,45 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     /** UX F3: a placed token (token HUD) and the target: "portrait" | "token" | "both" (actors only). */
     this.token = token;
     this.target = defaultTarget(document.documentName, { fromToken: !!token });
-    this.description = "";
     this.busy = null; // "fast" | "batch" | null
     /** @type {null|{kind:string, title:string, hint:string, action:string, actionLabel:string, detail:string}} */
     this.error = null;
     const prefs = loadPrefs();
-    // A type with saved settings starts from its own versions-per-run; otherwise the last count used.
-    const key = resolveTypeKey(document);
-    this.count = key && isConfigured(key)
-      ? clampCount(getConfig(key).defaultCount)
-      : Math.min(MAX_VERSIONS, Math.max(1, Math.floor(Number(prefs.count)) || 1));
     this.promptOpen = !!prefs.promptOpen;
+    this.moreOpen = !!prefs.moreOpen;
     this.saveRef = false;
+    // UX F15: the description used last time for this document; else its name (unless the template adds the name itself)
+    const remembered = loadDescs()[document.uuid];
+    const tpl = getConfig(this.#typeKey()).promptTemplate;
+    this.description = initialDescription({ remembered, name: document.name, template: tpl });
+    this.descOrigin = remembered?.t ? "remembered" : this.description ? "name" : "";
+    this.#startChoices({ keepCount: false });
+  }
+
+  /** UX F15: the user typed in the description (it is then remembered on close, run or not). */
+  #descEdited = false;
+
+  /**
+   * UX phase 2: tier, timing and versions for this run's image type, from what was used last time for the type (or the
+   * tier its own settings already are). Called on open and when the target (so the type) changes; the description stays.
+   */
+  #startChoices({ keepCount = true } = {}) {
+    const key = this.#typeKey();
+    const cfg = getConfig(key);
+    const lastCount = Math.floor(Number(loadPrefs().count)) || 1;
+    const start = initialChoices({
+      saved: typePrefs(key), cfg, choices: this.#tierChoices(key),
+      typeCount: key && isConfigured(key) ? clampCount(cfg.defaultCount) : null, lastCount, maxCount: MAX_VERSIONS,
+      batchFor: supportsBatchFor
+    });
+    this.tier = start.tier;
+    this.mode = start.mode;
+    this.custom = start.custom;
+    if (!keepCount) this.count = start.count;
+    /** One-off size for this run ({width, height}) or null = the model's size from the type. */
+    this.size = null;
     // One-off override of the type's transparent background; starts from the type's own setting.
-    this.transparent = !!(key && getConfig(key).transparent);
+    this.transparent = !!cfg.transparent;
   }
 
   /** The image type of this run: the token sub-type for "token", the document's own type otherwise. */
@@ -158,9 +213,28 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return resolveTargets(this.target, { uuid: this.document.uuid, documentName: this.document.documentName, tokenUuid: this.token?.uuid });
   }
 
-  /** Overrides sent with this run (only for models that support them). */
-  #overrides(cfg) {
-    return supportsTransparent(cfg.provider, cfg.model) ? { transparent: this.transparent } : undefined;
+  /** {draft, good, best}: model and quality of each tier for this type (tiers.mjs, world overrides included). */
+  #tierChoices(key = this.#typeKey()) {
+    const base = getConfig(key);
+    const kind = kindOfTypeKey(key);
+    return Object.fromEntries(TIERS.map((t) => [t, tierChoice(kind, t, { base })]));
+  }
+
+  /**
+   * Overrides sent with this run: the tier's (or the custom) model and quality, a one-off size, and the transparent
+   * background where the resulting model takes it. `tier` (optional) = the overrides another tier would give.
+   */
+  #overrides(tier = this.tier) {
+    const key = this.#typeKey();
+    const ov = { ...tierOverrides(tier, this.#tierChoices(key), tier === this.tier ? this.custom : {}), ...(this.size ?? {}) };
+    const c = effectiveConfig(key, ov);
+    if (supportsTransparent(c.provider, c.model)) ov.transparent = this.transparent;
+    return ov;
+  }
+
+  /** The timing this run really uses: "Taniej, później" only when the model has a Batch API. */
+  #effMode(cfg) {
+    return this.mode === "batch" && supportsBatchFor(cfg.provider, cfg.model) ? "batch" : "fast";
   }
 
   get title() {
@@ -195,22 +269,33 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return { extra, typeLine, tiles, refTokens: tiles ? [...typeTok, ...extra.map((e) => e.tokens)] : [] };
   }
 
+  /** Model label and the quality word of a config ("GPT Image 2.5 Flare · Niska" / "Nano Banana 2 · 1K"). */
+  #choiceText(c) {
+    const model = listModels(c.provider).find((m) => m.id === c.model)?.label ?? c.model;
+    const q = c.provider === "openai" ? game.i18n.localize(`AIIMG.Quality.${c.quality}`) : c.provider === "gemini" ? c.imageSize : "";
+    return [model, q].filter(Boolean).join(" · ");
+  }
+
   async _prepareContext() {
     const typeKey = this.#typeKey();
-    const r = readiness(this.document, typeKey);
-    const refsTotal = (r.cfg.refs?.length ?? 0) + this.extraRefs.length;
-    const canTransparent = supportsTransparent(r.cfg.provider, r.cfg.model);
-    const effCfg = canTransparent ? fitConfig({ ...r.cfg, transparent: this.transparent }) : r.cfg;
-    // N4/F8: ONE price. The run's estimate exactly as the limits check it (same function, config and reference count);
-    // the summary, the buttons and the limit refusal all show this number.
-    const est = (mode) => estimateTotalInfo(this.document, { count: this.count, extraRefs: this.extraRefs.length, mode, cfg: effCfg, typeKey });
-    const fastI = est("fast"), batchI = est("batch");
-    const fast = fastI.cost, batch = batchI.cost;
+    const ov = this.#overrides();
+    const r = readiness(this.document, typeKey, ov);
+    const effCfg = r.cfg; // the config this run really uses (tier / custom model, size, transparent), fitted to the model
+    const refsTotal = (effCfg.refs?.length ?? 0) + this.extraRefs.length;
+    const canTransparent = supportsTransparent(effCfg.provider, effCfg.model);
+    const mode = this.#effMode(effCfg);
+    // N4/F8: ONE price. Every number here is estimateTotalInfo (estimateInfo().limit), the amount the limits check, for
+    // exactly the config the run would use: the tiers, the timings and the main button never disagree.
+    const est = (m, cfg = effCfg) => estimateTotalInfo(this.document, { count: this.count, extraRefs: this.extraRefs.length, mode: m, cfg, typeKey });
+    const runI = est(mode);
+    const fastI = mode === "fast" ? runI : est("fast");
+    const batchI = r.canBatch ? (mode === "batch" ? runI : est("batch")) : null;
     this.#gate = {
-      hasKey: r.hasKey, provider: r.providerLabel, refsTotal, maxRefs: r.maxRefs, canBatch: r.canBatch,
-      fastLimit: limitStatus(fast, { count: this.count, perRequest: fastI.perImage }),
-      batchLimit: r.canBatch ? limitStatus(batch, { count: this.count, batch: true, perRequest: batchI.perImage }) : null
+      hasKey: r.hasKey, provider: r.providerLabel, refsTotal, maxRefs: r.maxRefs, canBatch: r.canBatch, mode,
+      template: effCfg.promptTemplate,
+      limit: limitStatus(runI.cost, { count: this.count, ...(mode === "batch" ? { batch: true } : {}), perRequest: runI.perImage })
     };
+    const L = (k) => game.i18n.localize(k);
     const F = (k, d) => game.i18n.format(k, d);
     const b = budgetSnapshot();
     const budget = [
@@ -218,65 +303,72 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       Number.isFinite(b.monthlyCap) ? F("AIIMG.Gen.BudgetMonth", { spent: fmtMoney(b.month), cap: fmtMoney(b.monthlyCap) }) : F("AIIMG.Gen.BudgetMonthNoCap", { spent: fmtMoney(b.month) }),
       ...(b.committed > 0 ? [F("AIIMG.Gen.BudgetPending", { c: fmtMoney(b.committed) })] : [])
     ].join(" · ");
-    // One source note when both numbers come from the same place; otherwise each number says its own.
-    const showBatch = r.canBatch;
-    const sameSource = !showBatch || (fastI.source === batchI.source && fastI.n === batchI.n);
-    const prompt = buildPrompt(this.document, this.description, r.cfg);
-    const ri = await this.#refsInfo(r.cfg);
+    const prompt = buildPrompt(this.document, this.description, effCfg);
+    const ri = await this.#refsInfo(effCfg);
     let breakdown = null;
     try { breakdown = costBreakdown(effCfg, { refTokens: ri.refTokens, count: this.count, mode: "fast" }); } catch { /* no table */ }
-    // Tokens only: the breakdown's own dollar figures would be a second price next to the one on the buttons (N4).
+    // Tokens only: the breakdown's own dollar figures would be a second price next to the one on the button (N4).
     const tokensLine = breakdown ? F("AIIMG.Gen.TokensLine", { out: breakdown.outTokens ?? "?", refs: breakdown.refTokens ?? 0 }) : "";
+
+    // Quality tiers: each with the price of the run it would give (in the timing it would really run in).
+    const choices = this.#tierChoices(typeKey);
+    const tierIds = this.tier === "custom" ? [...TIERS, "custom"] : TIERS;
+    const tiers = tierIds.map((id) => {
+      const c = id === this.tier ? effCfg : effectiveConfig(typeKey, this.#overrides(id));
+      const p = est(this.#effMode(c), c).cost;
+      const tip = id === "custom"
+        ? F(Object.keys(this.custom ?? {}).length ? "AIIMG.GenUi.TierTip.customMore" : "AIIMG.GenUi.TierTip.customType", { choice: this.#choiceText(c) })
+        : F(choices[id]?.source === "override" ? "AIIMG.GenUi.TierTip.override" : "AIIMG.GenUi.TierTip.default", { choice: this.#choiceText(c) });
+      return { id, label: L(`AIIMG.GenUi.Tier.${id}`), price: upTo(p), tip, checked: id === this.tier, custom: id === "custom" };
+    });
+    // Timing: Teraz / Taniej, później (off with the reason when the model has no Batch API).
+    const batchTip = r.canBatch ? "" : F(r.noBatchReason === "model" ? "AIIMG.GenUi.BatchOff.model" : "AIIMG.GenUi.BatchOff.provider", { model: r.modelLabel, provider: r.providerLabel });
+    const modes = [
+      { id: "fast", label: L("AIIMG.GenUi.Mode.fast"), price: upTo(fastI.cost), checked: mode === "fast", disabled: !!this.busy, tip: L("AIIMG.GenUi.ModeTip.fast") },
+      { id: "batch", label: L("AIIMG.GenUi.Mode.batch"), price: batchI ? upTo(batchI.cost) : L("AIIMG.GenUi.ModeOff"), checked: mode === "batch", disabled: !r.canBatch || !!this.busy, tip: batchTip || L("AIIMG.GenUi.ModeTip.batch") }
+    ];
+    const rb = runButton(mode, this.count);
+    const sizeText = `${effCfg.width}×${effCfg.height}`;
     return {
       refTypeLine: ri.typeLine,
       refTiles: ri.tiles,
       breakdown,
       tokensLine,
       description: this.description,
+      descOrigin: this.descOrigin ? L(`AIIMG.GenUi.DescFrom.${this.descOrigin}`) : "",
       descId: `${this.id}-description`,
       prompt,
       promptChars: prompt.length,
       promptEmpty: !prompt.trim(),
       promptOpen: this.promptOpen,
-      promptFromConfig: r.configured,
-      refsExtraSeparate: refsTotal,
-      cfg: r.cfg,
-      providerLabel: r.providerLabel,
-      modelLabel: r.modelLabel,
+      moreOpen: this.moreOpen,
+      moreSummary: [this.#choiceText(effCfg), sizeText, plural("AIIMG.GenUi.Versions", this.count)].join(" · "),
+      tiers,
+      modes,
+      batchOffNote: this.mode === "batch" && mode === "fast" ? batchTip : "",
+      tierSourceNote: this.tier === "custom" && Object.keys(this.custom ?? {}).length ? L("AIIMG.GenUi.CustomNote") : "",
+      modelGroups: this.#modelGroups(effCfg),
+      ...this.#qualityField(effCfg),
+      sizeOptions: this.#sizeOptions(effCfg),
+      run: { icon: rb.icon, label: L(rb.labelKey), outcome: F(rb.outcomeKey, { n: this.count }), price: upTo(runI.cost) },
+      estLine: runI.cost > 0 ? `${upTo(runI.cost)}${sourceTag(runI.source, runI.n) ? ` (${sourceTag(runI.source, runI.n)})` : ""}` : "?",
+      cfg: effCfg,
       configured: r.configured,
       hasKey: r.hasKey,
-      canBatch: r.canBatch,
-      noBatchTip: r.noBatchReason === "model" ? "AIIMG.Gen.NoBatchModelTip" : "AIIMG.Gen.NoBatchTip",
       busy: !!this.busy,
       busyFast: this.busy === "fast",
-      busyBatch: this.busy === "batch",
       cancelling: !!this.#runCtl?.signal.aborted,
-      batchDisabled: !r.canBatch || !!this.busy,
-      fastDefault: r.cfg.defaultMode === "fast",
-      batchDefault: r.cfg.defaultMode === "batch" && r.canBatch,
-      fastOutcome: game.i18n.localize(`AIIMG.Gen.Outcome.${runOutcome("fast", this.count)}`),
-      batchOutcome: game.i18n.localize(`AIIMG.Gen.Outcome.${r.canBatch ? runOutcome("batch", this.count) : "noBatch"}`),
-      // F29: what the version count means, in plain words, right under it
-      versionsNote: game.i18n.localize(this.count === 1 ? "AIIMG.Gen.VersionsNote.one" : "AIIMG.Gen.VersionsNote.many"),
       // UX F3: Portret / Token / Oba for actors
       targets: targetChoices(this.document.documentName).length > 1
-        ? targetChoices(this.document.documentName).map((id) => ({ id, label: game.i18n.localize(`AIIMG.Target.${id}`), checked: id === this.target }))
+        ? targetChoices(this.document.documentName).map((id) => ({ id, label: L(`AIIMG.Target.${id}`), checked: id === this.target }))
         : null,
       targetNote: this.#targetNote(r),
       canHistory: hasHistory(this.document) || hasHistory(this.token),
       budget,
       error: this.error,
       extraRefs: ri.extra,
-      refsTotal,
-      maxRefs: r.maxRefs,
-      refsOver: refsTotal > r.maxRefs,
       count: this.count,
       maxVersions: MAX_VERSIONS,
-      estFast: upTo(fast),
-      estBatch: r.canBatch ? upTo(batch) : "",
-      estTag: sameSource ? sourceTag(fastI.source, fastI.n) : "",
-      estFastTag: sameSource ? "" : sourceTag(fastI.source, fastI.n),
-      estBatchTag: sameSource ? "" : sourceTag(batchI.source, batchI.n),
       outputSummary: outputSummary(effCfg),
       canTransparent,
       transparent: canTransparent && this.transparent,
@@ -284,6 +376,43 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       canSaveRef: game.user.isGM && !!resolveTypeKey(this.document) && this.extraRefs.length > 0,
       saveRef: this.saveRef
     };
+  }
+
+  /** "Więcej opcji" model list: every provider's models, the run's one selected; a provider without a key says so. */
+  #modelGroups(cfg) {
+    return Object.entries(PROVIDERS).map(([id, p]) => ({
+      label: getKey(id) ? p.label : `${p.label} (${game.i18n.localize("AIIMG.GenUi.NoKey")})`,
+      models: listModels(id).map((m) => ({ value: `${id}|${m.id}`, label: m.label, selected: id === cfg.provider && m.id === cfg.model }))
+    }));
+  }
+
+  /** The quality select of "Więcej opcji": OpenAI quality, Gemini image size, nothing for OpenRouter. */
+  #qualityField(cfg) {
+    const caps = modelCaps(cfg.provider, cfg.model);
+    if (cfg.provider === "openai") {
+      const list = (caps?.qualities ?? []).filter((q) => q !== "auto");
+      return {
+        qualityLabel: game.i18n.localize("AIIMG.Config.Quality"),
+        qualityOptions: list.map((q) => ({ id: q, label: game.i18n.localize(`AIIMG.Quality.${q}`), selected: q === cfg.quality }))
+      };
+    }
+    if (cfg.provider === "gemini" && caps?.sizes?.length > 1) {
+      return {
+        qualityLabel: game.i18n.localize("AIIMG.Config.ImageSize"),
+        qualityOptions: caps.sizes.map((s) => ({ id: s, label: s, selected: s === cfg.imageSize }))
+      };
+    }
+    return { qualityOptions: null };
+  }
+
+  /** Size presets of the run's model, the current size always among them. */
+  #sizeOptions(cfg) {
+    const list = sizePresetsFor(cfg.provider, cfg.model).map((p) => ({ width: p.width, height: p.height }));
+    if (!list.some((p) => p.width === cfg.width && p.height === cfg.height)) list.unshift({ width: cfg.width, height: cfg.height });
+    return list.map(({ width, height }) => {
+      const g = gcd(width, height);
+      return { id: `${width}x${height}`, label: `${width}×${height} · ${width / g}:${height / g}`, selected: width === cfg.width && height === cfg.height };
+    });
   }
 
   /** One line under the target choice: what gets replaced and which settings the run uses. */
@@ -329,6 +458,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
+    if (this.#descEdited) saveDesc(this.document.uuid, this.description); // F15: typed, so kept for next time
     // F9: closing does not stop a run; its outcome arrives as a notification.
     if (this.busy) {
       this.#detached = true;
@@ -343,7 +473,13 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     super._onRender?.(context, options);
     const el = this.element;
     el.querySelector("textarea[name=description]")
-      ?.addEventListener("input", (ev) => { this.description = ev.target.value; this.#refreshPrompt(); this.#refreshBlockers(); });
+      ?.addEventListener("input", (ev) => {
+        this.description = ev.target.value;
+        this.#descEdited = true;
+        if (this.descOrigin) { this.descOrigin = ""; el.querySelector(".aiimg-desc-origin")?.remove(); }
+        this.#refreshPrompt();
+        this.#refreshBlockers();
+      });
     mountEnhance(this.#enhance, {
       textarea: el.querySelector("textarea[name=description]"),
       slot: el.querySelector("[data-role=enhance]"),
@@ -359,6 +495,42 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     el.querySelector("details.aiimg-prompt")?.addEventListener("toggle", (ev) => {
       this.promptOpen = ev.target.open;
       savePrefs({ promptOpen: this.promptOpen });
+      this.setPosition({ height: "auto" });
+    });
+    el.querySelector("details.aiimg-more")?.addEventListener("toggle", (ev) => {
+      if (ev.target !== ev.currentTarget) return; // the prompt <details> inside fires its own toggle
+      this.moreOpen = ev.target.open;
+      savePrefs({ moreOpen: this.moreOpen });
+      this.setPosition({ height: "auto" }); // grown past the screen edge: Foundry moves the window back up
+    });
+    // UX phase 2: a tier sets model + quality (the "Więcej opcji" choice is dropped); timing as chosen
+    el.querySelectorAll("input[name=tier]").forEach((inp) => inp.addEventListener("change", (ev) => {
+      if (!ev.target.checked || ev.target.value === "custom") return;
+      this.tier = ev.target.value;
+      this.custom = {};
+      this.render();
+    }));
+    el.querySelectorAll("input[name=mode]").forEach((inp) => inp.addEventListener("change", (ev) => {
+      if (!ev.target.checked) return;
+      this.mode = ev.target.value === "batch" ? "batch" : "fast";
+      this.render();
+    }));
+    // "Więcej opcji": a model or quality chosen here overrides the tier (it then shows "Własne")
+    el.querySelector("select[name=model]")?.addEventListener("change", (ev) => {
+      const [provider, model] = ev.target.value.split("|");
+      const cur = this.#currentCfg();
+      // same provider: keep the quality (OpenAI) or image size (Gemini) the run had; another provider: its model's defaults
+      const keep = provider !== cur.provider ? {} : provider === "gemini" ? { imageSize: cur.imageSize, thinkingLevel: cur.thinkingLevel } : { quality: cur.quality };
+      this.#setCustom({ provider, model, ...keep });
+    });
+    el.querySelector("select[name=quality]")?.addEventListener("change", (ev) => {
+      const cur = this.#currentCfg();
+      this.#setCustom({ provider: cur.provider, model: cur.model, ...(cur.provider === "gemini" ? { imageSize: ev.target.value, thinkingLevel: cur.thinkingLevel } : { quality: ev.target.value }) });
+    });
+    el.querySelector("select[name=size]")?.addEventListener("change", (ev) => {
+      const [width, height] = ev.target.value.split("x").map(Number);
+      this.size = width > 0 && height > 0 ? { width, height } : null;
+      this.render();
     });
     el.querySelector("[data-action=copyPrompt]")?.addEventListener("click", async (ev) => {
       ev.preventDefault();
@@ -374,8 +546,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     });
     el.querySelectorAll("input[name=target]").forEach((inp) => inp.addEventListener("change", (ev) => {
       if (!ev.target.checked) return;
-      this.target = ev.target.value;
-      this.render(); // price, size, prompt and the summary follow the target's settings
+      this.#setTarget(ev.target.value);
+      this.render(); // tier, price, size, prompt and the summary follow the target's settings
     }));
     el.querySelector("input[name=transparent]")?.addEventListener("change", (ev) => { this.transparent = ev.target.checked; this.render(); });
     el.querySelector("input[name=saveRef]")?.addEventListener("change", (ev) => { this.saveRef = ev.target.checked; });
@@ -397,13 +569,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Reasons the buttons are off right now (F24). Live: the description changes without a re-render. */
   #blockers() {
     const g = this.#gate;
-    if (!g) return { fast: [], batch: [] };
-    const common = runBlockers({
-      hasKey: g.hasKey, description: this.description, prompt: this.#currentPrompt(),
-      refsTotal: g.refsTotal, maxRefs: g.maxRefs
-    });
-    const withLimit = (info) => (info ? [...common, { id: "limit", action: "openLimits", info }] : common);
-    return { fast: withLimit(g.fastLimit), batch: withLimit(g.batchLimit) };
+    if (!g) return [];
+    const prompt = this.#currentPrompt();
+    // F15: a template that adds the name itself ("{name}, {description}") runs without a typed description
+    const description = this.description.trim() || (templateUsesName(g.template) ? prompt : "");
+    const list = runBlockers({ hasKey: g.hasKey, description, prompt, refsTotal: g.refsTotal, maxRefs: g.maxRefs });
+    return g.limit ? [...list, { id: "limit", action: "openLimits", info: g.limit }] : list;
   }
 
   /** Text of one blocker. */
@@ -420,22 +591,17 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   #refreshBlockers() {
     const el = this.element;
     if (!el || this.busy) return;
-    const { fast, batch } = this.#blockers();
-    const set = (action, list) => {
-      const btn = el.querySelector(`button[data-action=${action}]`);
-      const wrap = btn?.closest("[data-role=btnwrap]");
-      if (!btn || !wrap) return;
-      if (action === "runBatch" && !this.#gate?.canBatch) return; // stays off with its own "no batch" tooltip
-      btn.disabled = list.length > 0;
-      if (list.length) wrap.dataset.tooltip = list.map((b) => this.#blockText(b)).join(" ");
+    const all = this.#blockers();
+    const btn = el.querySelector("button[data-action=run]");
+    const wrap = btn?.closest("[data-role=btnwrap]");
+    if (btn && wrap) {
+      btn.disabled = all.length > 0;
+      if (all.length) wrap.dataset.tooltip = all.map((b) => this.#blockText(b)).join(" ");
       else delete wrap.dataset.tooltip;
-    };
-    set("runFast", fast);
-    set("runBatch", batch);
-    // One reason line per cause (Teraz's, plus a limit that stops only Batch), each with at most one action button.
+    }
+    // One reason line per cause, each with at most one action button.
     const box = el.querySelector("[data-role=block]");
     if (!box) return;
-    const all = [...fast, ...(this.#gate?.canBatch ? batch.filter((b) => b.id === "limit") : [])];
     const seen = new Set();
     box.replaceChildren();
     for (const b of all) {
@@ -472,7 +638,26 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #currentPrompt() {
-    return buildPrompt(this.document, this.description, readiness(this.document, this.#typeKey()).cfg);
+    return buildPrompt(this.document, this.description, this.#currentCfg());
+  }
+
+  /** The config this run uses right now (tier or custom model, size, transparent). */
+  #currentCfg() {
+    return effectiveConfig(this.#typeKey(), this.#overrides());
+  }
+
+  /** "Więcej opcji" changed model or quality: the run uses that, the tier shows "Własne". */
+  #setCustom(choice) {
+    this.tier = "custom";
+    this.custom = choiceOverrides(choice);
+    return this.render();
+  }
+
+  /** A new target = maybe another image type: its own remembered tier and timing (the description and versions stay). */
+  #setTarget(target) {
+    if (target === this.target) return;
+    this.target = target;
+    this.#startChoices({ keepCount: true });
   }
 
   /** Update the Final prompt block in place (no re-render: keeps focus, caret and uploaded refs). */
@@ -503,7 +688,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.busy) return;
     this.#lastMode = mode;
     // F24: the buttons are off for these; a stray click (keyboard, stale render) does nothing and logs nothing.
-    if (this.#blockers()[mode === "batch" ? "batch" : "fast"].length) return this.#refreshBlockers();
+    if (this.#blockers().length) return this.#refreshBlockers();
     cancelEnhance(this.#enhance); // generujemy z tym, co jest w polu; trwające ulepszanie przerywamy (cofnięcie zostaje)
     this.error = null;
     const refs = this.extraRefs.map((r) => r.blob);
@@ -512,7 +697,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const count = this.count;
     const typeKey = this.#typeKey();
     const targets = this.#targets();
-    const overrides = this.#overrides(readiness(this.document, typeKey).cfg);
+    const overrides = this.#overrides();
+    // UX phase 2: what was chosen is what this type starts with next time; the description is kept for this document
+    saveTypePrefs(typeKey, { tier: this.tier, mode: this.mode, count, custom: this.tier === "custom" ? this.custom : {} });
+    savePrefs({ count });
+    saveDesc(this.document.uuid, this.description);
+    this.#descEdited = false;
     const name = esc(this.document.name);
     this.busy = mode;
     this.#detached = false;
@@ -588,8 +778,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     }
   }
 
-  static #onFast() { return this.#run("fast"); }
-  static #onBatch() { return this.#run("batch"); }
+  /** The one main button: the timing chosen, unless this model has no Batch API (then Teraz, as the button says). */
+  static #onRun() { return this.#run(this.#effMode(this.#currentCfg())); }
   /** F13: open the settings on THIS document's type. */
   static #onOpenConfig() { ImageConfigApp.open({ typeKey: this.#typeKey() }); }
 

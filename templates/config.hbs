@@ -40,7 +40,28 @@
 
   <form class="aiimg-form" autocomplete="off" onsubmit="return false">
     {{#if selected}}
-    <h2>{{selected.label}} <small>{{selected.group}}</small></h2>
+    <div class="aiimg-edit-head">
+      <h2>{{selected.label}} <small>{{selected.group}}</small></h2>
+      {{#if isGM}}
+      <div class="aiimg-edit-tools">
+        <button type="button" data-action="copyFrom" data-tooltip="AIIMG.Copy.FromTip"><i class="fa-solid fa-copy" aria-hidden="true"></i> {{localize "AIIMG.Copy.FromButton"}}</button>
+        {{#if hasSiblings}}<button type="button" data-action="applyGroup" data-tooltip="AIIMG.Copy.GroupTip"><i class="fa-solid fa-people-group" aria-hidden="true"></i> {{localize "AIIMG.Copy.GroupButton"}}</button>{{/if}}
+      </div>
+      {{/if}}
+    </div>
+    {{#if starters}}
+    <section class="aiimg-starters" aria-labelledby="aiimg-starters-h">
+      <h3 id="aiimg-starters-h">{{localize "AIIMG.Starter.Heading"}}</h3>
+      <p class="hint">{{localize "AIIMG.Starter.Lead"}}</p>
+      <div class="aiimg-starters-row">
+        {{#each starters}}
+        <button type="button" data-action="starter" data-id="{{id}}" class="{{#if recommended}}recommended{{/if}}" data-tooltip="{{hint}}">
+          <strong>{{label}}</strong>{{#if recommended}} <em class="aiimg-tag">{{localize "AIIMG.Starter.ForThis"}}</em>{{/if}}
+        </button>
+        {{/each}}
+      </div>
+    </section>
+    {{/if}}
 
     {{!-- W6-G: tabs. Both panels stay in the form (hidden, not removed), so a save always carries image and depth. --}}
     <div class="aiimg-tabs" role="tablist" aria-label="{{localize 'AIIMG.Tabs.Label'}}">

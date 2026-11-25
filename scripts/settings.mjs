@@ -8,6 +8,7 @@ import { vaultKey, MIGRATED_FLAG, FOLLOW_STORE } from "./key-vault.mjs";
 import { registerPortraitSetting } from "./parallax/portrait.mjs";
 import { registerTokenSettings } from "./parallax/token-parallax.mjs";
 import { registerDepthIndexSetting } from "./depth/depth-index.mjs";
+import { TIER_SETTING } from "./tiers.mjs";
 
 const { NumberField, StringField, ObjectField, BooleanField } = foundry.data.fields;
 
@@ -120,6 +121,10 @@ export function registerSettings() {
   game.settings.register(MODULE_ID, "imageTypes", {
     scope: "world", config: false, type: new ObjectField({ initial: {} })
   });
+  // UX phase 2 (decision 4): overrides of the quality tiers of the generate dialog (tiers.mjs), edited in the hub
+  game.settings.register(MODULE_ID, TIER_SETTING, {
+    scope: "world", config: false, type: new ObjectField({ initial: {} })
+  });
   // W7-A: last options of the AI Tile window (margin, feather, tokens, mask, versions, shape); GM writes, harmless to read
   game.settings.register(MODULE_ID, "tileOptions", {
     scope: "world", config: false, type: new ObjectField({ initial: {} })
@@ -159,6 +164,22 @@ export function registerSettings() {
       scope: "world", config: false, type: new ObjectField({ initial: {} }),
       onChange: (v) => Hooks.callAll("aiImageGen.batchUpdate", v?.id ? v : { id: null, removed: true })
     });
+  }
+  moveSettingsToHub();
+}
+
+/**
+ * UX phase 2 (F21): world settings shown in Foundry's list move to the hub (hub-app.mjs: Budżet / Zaawansowane), so the
+ * list keeps only the hub button. Only the `config` flag changes: keys, scopes, types and stored values stay as they
+ * are (no migration). Client settings a player may need ("no parallax extras on this device") stay in Foundry's list.
+ */
+export const HUB_SETTINGS = [];
+function moveSettingsToHub() {
+  HUB_SETTINGS.length = 0;
+  for (const [id, cfg] of game.settings.settings) {
+    if (cfg.namespace !== MODULE_ID || !cfg.config || cfg.scope === "client") continue;
+    cfg.config = false;
+    HUB_SETTINGS.push(cfg.key);
   }
 }
 

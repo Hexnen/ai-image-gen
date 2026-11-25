@@ -123,9 +123,11 @@ export function maxRefsFor(provider, model) {
  * Stan gotowości dla dialogu: klucz, konfiguracja, możliwość batcha. `typeKey` (UX F3): the token sub-type of an actor
  * run; a token sub-type with nothing saved counts as configured when its portrait type is (it reuses those settings).
  */
-export function readiness(document, typeKey) {
+export function readiness(document, typeKey, overrides) {
   const key = typeKey ?? resolveTypeKey(document);
-  const cfg = getConfig(key);
+  // UX phase 2: the dialog's tier / "Więcej opcji" choice changes model and quality for one run; the key, batch and
+  // reference checks follow the config the run will really use (the same one describe() builds).
+  const cfg = effectiveConfig(key, overrides);
   const provider = providers.PROVIDERS[cfg.provider];
   return {
     key,
@@ -141,6 +143,15 @@ export function readiness(document, typeKey) {
   };
 }
 
+/**
+ * The config one run uses: the type's saved settings plus the dialog's one-off overrides (tier model/quality, size,
+ * transparent background), fitted to the model. No overrides = the saved config as it is.
+ */
+export function effectiveConfig(key, overrides) {
+  const base = getConfig(key);
+  return overrides && Object.keys(overrides).length ? fitConfig({ ...base, ...overrides }) : base;
+}
+
 /** The exact prompt text sent to the provider. The dialog preview uses this same function. */
 export function buildPrompt(document, description, cfg = getConfig(resolveTypeKey(document))) {
   return renderPrompt(cfg.promptTemplate, {
@@ -154,7 +165,7 @@ function describe(document, description, overrides = {}, typeKey) {
   const key = typeKey ?? resolveTypeKey(document);
   if (!key) throw new Error("Unsupported document.");
   // One-off overrides from the dialog (e.g. transparent background) go through fitConfig: unsupported values are dropped.
-  const cfg = Object.keys(overrides ?? {}).length ? fitConfig({ ...getConfig(key), ...overrides }) : getConfig(key);
+  const cfg = effectiveConfig(key, overrides);
   const prompt = buildPrompt(document, description, cfg);
   const meta = {
     system: document.documentName === "Macro" ? "core" : game.system.id,
