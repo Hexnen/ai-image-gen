@@ -39,3 +39,8 @@ Każda jest już wdrożona tymczasowo i da się ją odwrócić. Źródła: phase
 
 ## Nie zdecydowane wcześniej
 - Pokazywać złotówki obok $? (na razie nie)
+
+## Nowe po bugfixach (2026-11-26)
+26. **Opisy i prompty partii** są teraz tylko w przeglądarce MG, który wysłał (gracze nie widzą; drugi MG też nie).
+27. **Log wywołań** (`Data/ai-image-gen/_log/*.json`) nadal zawiera prompty i opisy, a Foundry serwuje pliki z Data każdemu, kto zna adres. Do decyzji: usunąć prompty/opisy z pliku logu (zostają tylko w przeglądarce MG) albo zostawić.
+28. Trwałe powiadomienia znikają po 45 s.
