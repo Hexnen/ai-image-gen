@@ -5,6 +5,7 @@ import { getConfig } from "../config-store.mjs";
 import { normalizeDepth, fmtMB } from "../depth-settings.mjs";
 import { runDepth, previewUrl } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
+import { fitHeight } from "../fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const L = (k) => game.i18n.localize(k);
@@ -154,8 +155,10 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
-  _onRender() {
+  _onRender(context, options) {
     const el = this.element;
+    // layout pass: as tall as the content (source preview, later the result and its facts), up to the screen
+    fitHeight(this, { scrollers: [".window-content"], min: 300, growOnly: !options?.isFirstRender, force: !!options?.isFirstRender });
     // W6-R: no path / engine change while a run is busy (the controls are disabled too)
     el.querySelector("input[name=path]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.path; return; } const v = ev.target.value.trim(); if (v !== this.path) { this.#clear(); this.path = v; this.render(); } });
     el.querySelector("select[name=engine]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.engine; return; } this.engine = ev.target.value; this.view = "after"; this.render(); });

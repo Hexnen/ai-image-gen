@@ -6,6 +6,7 @@ import { outcomeOf, timingOf, shortDuration } from "./batch/outcome.mjs";
 import { itemHelpers, groups, callerTitle, openerFor, recordReason, reasonFor } from "./batch-ui.mjs";
 import { markBatchesSeen } from "./batch-notify.mjs";
 import { safeMessage } from "./redact.mjs";
+import { fitHeight } from "./fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
@@ -60,6 +61,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   // also during a render in flight (queued): a record change that lands mid-render must not leave the list stale
   #hook = (rec) => { if (this.state >= ApplicationV2.RENDER_STATES.RENDERING) this.render(); };
   #tick = null;
+  #fitted = false;
 
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
@@ -71,6 +73,9 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onRender(context, options) {
     super._onRender?.(context, options);
     if (!this.minimized && !document.hidden) markBatchesSeen();   // R-04: a minimized window is not a look
+    // layout pass: fit the list on open (up to the screen); live updates only grow the window
+    fitHeight(this, { scrollers: [".aiimg-batch-list"], min: 260, growOnly: this.#fitted, force: options.isFirstRender });
+    this.#fitted = true;
     if (this.focusId) {
       const row = this.element.querySelector(`[data-batch="${CSS.escape(this.focusId)}"]`);
       row?.scrollIntoView?.({ block: "nearest" });
@@ -81,6 +86,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
+    this.#fitted = false;
     Hooks.off("aiImageGen.batchUpdate", this.#hook);
     clearInterval(this.#tick);
   }

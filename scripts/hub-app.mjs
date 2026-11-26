@@ -24,6 +24,7 @@ import {
   cleanLimitInput, syncedLimitText
 } from "./hub-model.mjs";
 import { stableStringify } from "./config-ui-model.mjs";
+import { fitHeight } from "./fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const APP_ID = `${MODULE_ID}-hub`;
@@ -55,6 +56,7 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     form: { handler: HubApp.#onSubmit, closeOnSubmit: false },
     actions: {
       hubTab: HubApp.#onTab,
+      hubJump: HubApp.#onJump,
       reveal: function (event, target) { revealKey(this.element, target); },
       check: function (event, target) { return checkKeyInto(this.element, target); },
       openType: HubApp.#onOpenType,
@@ -332,8 +334,10 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onRender(context, options) {
     super._onRender?.(context, options);
     const el = this.element;
-    el.querySelector("details.aiimg-hub-extra")?.addEventListener("toggle", (ev) => { this.extraOpen = ev.target.open; });
-    el.querySelector("details.aiimg-hub-tiers")?.addEventListener("toggle", (ev) => { this.tiersOpen = ev.target.open; });
+    // layout pass: opening a fold grows the window first (scrolling only once the screen is full)
+    el.querySelector("details.aiimg-hub-extra")?.addEventListener("toggle", (ev) => { this.extraOpen = ev.target.open; this.#fit(true); });
+    el.querySelector("details.aiimg-hub-tiers")?.addEventListener("toggle", (ev) => { this.tiersOpen = ev.target.open; this.#fit(true); });
+    this.#fit(false, options.isFirstRender);
     // the meter follows the main limit while it is typed (no re-render); empty = no limit, as Save treats it (R-9)
     el.querySelector(`[name="${settingId(`limit.${MAIN_LIMIT}`)}"]`)?.addEventListener("input", (ev) => {
       const c = cleanLimitInput(ev.target.value);
@@ -511,6 +515,17 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#showTab(target.dataset.tab, true);
   }
 
+  /** Layout pass: a section link under "Zaawansowane" scrolls that section to the top (the tiers fold opens). */
+  static #onJump(event, target) {
+    if (this.tab !== "advanced") this.#showTab("advanced", false);
+    const sec = this.element.querySelector(`#${CSS.escape(target.dataset.target)}`);
+    if (!sec) return;
+    if (sec.tagName === "DETAILS") sec.open = true;
+    const main = this.element.querySelector(".aiimg-hub-main");
+    if (main) main.scrollTo({ top: main.scrollTop + sec.getBoundingClientRect().top - main.getBoundingClientRect().top - 8 });
+    sec.querySelector("summary, input, select, textarea, button")?.focus({ preventScroll: true });
+  }
+
   #showTab(id, focus) {
     this.tab = cleanTab(id);
     const el = this.element;
@@ -523,7 +538,12 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     for (const p of el.querySelectorAll(".aiimg-hub-panel")) p.hidden = p.dataset.tab !== this.tab;
     el.querySelector(".aiimg-hub-main")?.scrollTo?.({ top: 0 });
+    this.#fit(false);
   }
+
+  /** Layout pass: the window takes the height of the section shown (Budżet is short, Zaawansowane long), up to the
+   *  screen; after the GM resizes it by hand their size stays. */
+  #fit(growOnly, force = false) { fitHeight(this, { scrollers: [".aiimg-hub-main"], min: 340, growOnly, force }); }
 
   _attachFrameListeners() {
     super._attachFrameListeners?.();

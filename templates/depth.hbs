@@ -34,6 +34,11 @@
   </div>
   {{/if}}
 
+  {{!-- layout pass: before a run the window shows the image that will be processed (it was an empty 760 px window) --}}
+  {{#unless result}}{{#if src}}
+  <figure class="aiimg-depthrun-preview aiimg-depthrun-source"><img src="{{src}}" alt="{{localize 'AIIMG.DepthRun.Before'}}"></figure>
+  {{/if}}{{/unless}}
+
   {{#if result}}
   <div class="aiimg-depthrun-views" role="group" aria-label="{{localize 'AIIMG.DepthRun.Views'}}">
     {{#each views}}<button type="button" data-action="view" data-view="{{id}}" aria-pressed="{{#if active}}true{{else}}false{{/if}}" class="{{#if active}}active{{/if}}">{{label}}</button>{{/each}}

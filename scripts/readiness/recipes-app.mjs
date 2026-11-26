@@ -8,6 +8,7 @@ import { esc } from "../ui-kit/index.mjs";
 import { labelOf } from "./registry.mjs";
 import { normalizeRecipe, getRecipe, CUSTOM_ID, newRecipeId } from "./recipes.mjs";
 import { recipeName } from "./recipe-name.mjs";
+import { fitHeight } from "../fit-window.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
@@ -42,7 +43,7 @@ export class RecipesApp extends ApplicationV2 {
     if (!game.user?.isGM) return null;
     const app = foundry.applications.instances.get(`${MODULE_ID}-recipes`) ?? new RecipesApp();
     if (o.id) app.pickId = o.id;
-    app.render({ force: true, position: { height: Math.min(640, window.innerHeight - 60) } });
+    app.render({ force: true });   // height: fitted to the recipe (layout pass)
     if (app.rendered) app.bringToFront();   // an open window comes forward; a new one opens on top anyway
     return app;
   }
@@ -153,6 +154,8 @@ export class RecipesApp extends ApplicationV2 {
 
   _onRender(context, options) {
     super._onRender?.(context, options);
+    // layout pass: as tall as the recipe (or the list) needs on open, up to the screen; later renders only grow it
+    fitHeight(this, { scrollers: [".aiimg-rc-edit", ".aiimg-rc-list ul"], min: 360, growOnly: !options.isFirstRender, force: options.isFirstRender });
     if (!options.isFirstRender) return;
     this.element.addEventListener("change", (ev) => this.#onChange(ev));
     this.element.addEventListener("input", (ev) => { if (ev.target.name === "name" && this.draft) { this.draft.name = ev.target.value; this.#markDirty(); } });

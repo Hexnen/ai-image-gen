@@ -419,9 +419,12 @@ button.link:focus-visible { outline: 2px solid var(--color-warm-2, #c9593f); out
 .aiimg-depthrun .aiimg-depthrun-views button[aria-pressed=true] { outline: 2px solid currentColor; outline-offset: -2px; }
 .aiimg-depthrun .aiimg-depthrun-preview { margin: 0; display: flex; justify-content: center; background: rgba(128, 128, 128, .15); border-radius: 4px; }
 .aiimg-depthrun .aiimg-depthrun-preview img { max-width: 100%; max-height: 52vh; object-fit: contain; border: 0; }
+/* layout pass: images get their height before they load, so the window fit (fit-window.mjs) measures the real size */
+.aiimg-depthrun .aiimg-depthrun-preview img { width: 100%; height: min(52vh, 560px); }
+.aiimg-depthrun .aiimg-depthrun-source img { height: min(40vh, 400px); }
 .aiimg-depthrun .aiimg-depthrun-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .aiimg-depthrun .aiimg-depthrun-compare figure { margin: 0; text-align: center; }
-.aiimg-depthrun .aiimg-depthrun-compare img { max-width: 100%; max-height: 46vh; object-fit: contain; border: 0; }
+.aiimg-depthrun .aiimg-depthrun-compare img { max-width: 100%; max-height: 46vh; width: 100%; height: min(46vh, 480px); object-fit: contain; border: 0; }
 .aiimg-depthrun .aiimg-depthrun-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; }
 .aiimg-depthrun .aiimg-depthrun-facts dd { margin: 0; overflow-wrap: anywhere; }
 .aiimg-depthrun .aiimg-depthrun-t { display: inline-block; margin-right: 10px; white-space: nowrap; }
@@ -688,3 +691,17 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 /* bugfix L-8: the dark theme's 25% black under segmented choices turned the parchment grey (3.9:1 for the prices) */
 .theme-light .aiimg-seg, .theme-light .aiimg-seg.wrap .aiimg-seg-item, .theme-light .aiimg-hub-nav { background: rgba(0, 0, 0, .05); }
 .theme-light .aiimg-hub-tierwarn { color: #6e3c00; }
+
+/* ---- Layout pass (2026-11-26): density where lists ran long; windows also fit their content (scripts/fit-window.mjs) ---- */
+/* N11: the type filters were squeezed into equal boxes ("Moinen's / Talking / Heads" on three lines): chips at their own width, wrapping */
+.aiimg-filters { flex-wrap: wrap; }
+.aiimg-filters button { flex: 0 0 auto; width: auto; white-space: nowrap; padding: 2px 8px; }
+/* hub "Typy obrazów": 24 types were 40 px rows; one tight list (rows touch, hover/border marks each) */
+.aiimg-hub-types { gap: 2px; }
+.aiimg-hub-types button { min-height: 28px; padding: 2px 10px; }
+.aiimg-hub-main h3 { margin: 10px 0 4px; }
+/* hub: section links under "Zaawansowane" (only while that tab is open) */
+.aiimg-hub-sub { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 4px 26px; padding-left: 8px; border-left: 1px solid var(--color-border-dark-4, #444); }
+.aiimg-hub-nav button[aria-selected="false"] + .aiimg-hub-sub { display: none; }
+.aiimg-hub-nav .aiimg-hub-sub button { min-height: 24px; padding: 2px 6px; font-size: var(--font-size-12, 12px); line-height: 1.25; opacity: .88; }
+.aiimg-hub-nav .aiimg-hub-sub button:hover { opacity: 1; background: rgba(127, 127, 127, .14); }

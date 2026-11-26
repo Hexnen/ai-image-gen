@@ -19,6 +19,7 @@ import { collapseRows, sortRows, sheetDescription } from "./rows.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { startPlan, planCell, openPlans, holdText, progressText, runner as PR } from "./plan-engine.mjs";
+import { fitHeight } from "../fit-window.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
@@ -58,7 +59,8 @@ export class ReadinessApp extends ApplicationV2 {
     if (SOURCES.includes(o.source)) app.source = o.source;
     if (o.folder) app.folderId = o.folder;
     if (Array.isArray(o.scenes)) app.sceneIds = o.scenes;
-    app.render({ force: true, position: { width: Math.min(1320, window.innerWidth - 40), height: Math.min(720, window.innerHeight - 50) } });
+    app.fitNext = true;
+    app.render({ force: true, position: { width: Math.min(1320, window.innerWidth - 40) } });   // height: fitted to the table (layout pass)
     if (app.rendered) app.bringToFront();   // an open window comes forward; a new one opens on top anyway
     return app;
   }
@@ -421,8 +423,13 @@ export class ReadinessApp extends ApplicationV2 {
 
   // ---------------------------------------------------------------------------------------------- events
 
+  /** Layout pass: fit the window to the table (or the plan) on open and on the plan switch; live refreshes only grow it. */
+  fitNext = true;
+
   _onRender(context, options) {
     super._onRender?.(context, options);
+    fitHeight(this, { scrollers: [".aiimg-rd-grid", ".aiimg-rd-plan"], min: 340, growOnly: !this.fitNext, force: options.isFirstRender });
+    this.fitNext = false;
     if (!options.isFirstRender) return;
     const el = this.element;
     el.addEventListener("change", (ev) => this.#onChange(ev));
@@ -542,7 +549,7 @@ export class ReadinessApp extends ApplicationV2 {
   }
 
   static #onClear() { this.selected.clear(); this.result = null; this.render(); }
-  static #onTogglePlan() { this.planOpen = !this.planOpen; this.render(); }
+  static #onTogglePlan() { this.planOpen = !this.planOpen; this.fitNext = true; this.render(); }
   static #onRefresh() { this.dirty = true; this.render(); }
 
   static async #onSheetDesc(_ev, t) {

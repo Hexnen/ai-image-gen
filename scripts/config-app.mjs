@@ -27,6 +27,7 @@ import { pluralForm } from "./log-logic.mjs";
 import { kindOfTypeKey } from "./tiers.mjs";
 import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
+import { fitHeight } from "./fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -732,6 +733,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onRender(context, options) {
     super._onRender?.(context, options);
     const el = this.element;
+    // layout pass: the editor is long (Obraz ~1700 px, Głębia longer): open as tall as the screen allows, not at 680
+    fitHeight(this, { scrollers: [".aiimg-form"], min: 420, growOnly: !options.isFirstRender, force: options.isFirstRender });
     this.#wireTabs(el);
     this.#wireDepth(el);
     // Provider change: fall back to that provider's first model (and Fast if no batch).

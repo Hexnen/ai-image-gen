@@ -20,6 +20,7 @@ import { batchRows, nowRows, logRows, sourceRows, foldPlanFailures, groupRows, v
 import { listNowJobs, jobSources, jobSource, ownedCallers, cancelNowJob } from "./registry.mjs";
 import { shortDuration } from "../batch/outcome.mjs";
 import { retryTarget } from "../history-core.mjs";
+import { fitHeight } from "../fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const P = "AIIMG.Pracownia";
@@ -136,6 +137,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (view && VIEWS.includes(view)) this.#instance.view = view;
     else if (!this.#instance.rendered) this.#instance.view = null;   // pick the view that needs the GM
     this.#instance.focusId = focus;
+    this.#instance.#fitNext = true;
     this.#instance.lookPending = true;   // R-04: opening the window is a real look (marked after it is drawn)
     if (this.#instance.minimized) this.#instance.maximize?.();
     this.#instance.render({ force: true });
@@ -222,8 +224,13 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     for (const ev of ["pointerdown", "keydown", "focusin", "wheel"]) this.element.addEventListener(ev, this.#looked, { passive: true });
   }
 
+  /** Layout pass: fit the window to the list when it opens and when the GM picks a view; live updates only grow it. */
+  #fitNext = true;
+
   _onRender(context, options) {
     super._onRender?.(context, options);
+    fitHeight(this, { scrollers: [".aiimg-prac-list"], min: 300, growOnly: !this.#fitNext, force: options.isFirstRender });
+    this.#fitNext = false;
     const q = this.element.querySelector('input[name="q"]');
     if (q && this.#qFocus) { q.focus(); try { q.setSelectionRange(this.#qFocus.start, this.#qFocus.end); } catch { /* type */ } }
     // R-06: open "Szczegóły" stay open, the focused control keeps focus (or its row's first control, if it changed)
@@ -426,6 +433,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static #onView(event, target) {
     this.view = target.dataset.view;
+    this.#fitNext = true;
     this.lookPending = true;   // R-04: choosing a view is a look at what it shows (marked once it is drawn)
     this.render();
   }

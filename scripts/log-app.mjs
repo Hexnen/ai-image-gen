@@ -7,6 +7,7 @@ import { getLimit } from "./settings.mjs";
 import { getBatch } from "./batch/record.mjs";
 import { isStalePending } from "./batch/settle.mjs";
 import { budgetChips, pluralForm, spentOf } from "./log-logic.mjs";
+import { fitHeight } from "./fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -66,6 +67,14 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#timer = setTimeout(() => this.render({ parts: ["table"] }), 150);
   };
 
+  /** Layout pass: fit the window to the table on open (up to the screen); later renders (filters, new rows) only grow it. */
+  #fitted = false;
+  _onRender(context, options) {
+    super._onRender?.(context, options);
+    fitHeight(this, { scrollers: [".aiimg-log-scroll"], min: 320, growOnly: this.#fitted, force: options.isFirstRender });
+    this.#fitted = true;
+  }
+
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
     Hooks.on("aiImageGen.logUpdate", this.#hook);
@@ -93,6 +102,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
+    this.#fitted = false;
     Hooks.off("aiImageGen.logUpdate", this.#hook);
     clearTimeout(this.#timer);
   }

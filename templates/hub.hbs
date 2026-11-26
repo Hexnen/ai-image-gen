@@ -18,6 +18,14 @@
       aria-selected="{{#if active}}true{{else}}false{{/if}}" tabindex="{{#if active}}0{{else}}-1{{/if}}" class="{{#if active}}active{{/if}}">
       <i class="{{icon}}" aria-hidden="true"></i> <span>{{label}}</span>
     </button>
+    {{#if (eq id "advanced")}}
+    {{!-- layout pass: Zaawansowane is ~3700 px of settings; its sections are one click away (shown while the tab is open) --}}
+    <div class="aiimg-hub-sub" role="group" aria-label="{{label}}">
+      <button type="button" data-action="hubJump" data-target="aiimg-hub-sec-tiers">{{localize "AIIMG.Tiers.Heading"}}</button>
+      {{#if @root.th}}<button type="button" data-action="hubJump" data-target="aiimg-hub-sec-th">{{localize "AIIMG.Hub.TH.Legend"}}</button>{{/if}}
+      {{#each @root.groups}}<button type="button" data-action="hubJump" data-target="aiimg-hub-sec-{{id}}">{{label}}</button>{{/each}}
+    </div>
+    {{/if}}
     {{/each}}
   </nav>
 
@@ -91,7 +99,7 @@
     {{!-- ───────── Zaawansowane ───────── --}}
     <section class="aiimg-hub-panel" id="aiimg-hub-panel-advanced" data-tab="advanced" role="tabpanel" aria-labelledby="aiimg-hub-tab-advanced" {{#unless active.advanced}}hidden{{/unless}}>
       <h2>{{localize "AIIMG.Hub.Advanced.Heading"}}</h2>
-      <details class="aiimg-hub-tiers" {{#if tiersOpen}}open{{/if}}>
+      <details class="aiimg-hub-tiers" id="aiimg-hub-sec-tiers" {{#if tiersOpen}}open{{/if}}>
         <summary>{{localize "AIIMG.Tiers.Heading"}}{{#if tiers.changed}} <em class="aiimg-hub-badge saved">{{tiers.changed}}</em>{{/if}}</summary>
         <p class="hint">{{localize "AIIMG.Tiers.Lead"}}</p>
         <div class="aiimg-hub-tierview" role="radiogroup" aria-label="{{localize 'AIIMG.Tiers.ProviderPick'}}">
@@ -142,7 +150,7 @@
       </details>
 
       {{#if th}}
-      <fieldset>
+      <fieldset id="aiimg-hub-sec-th">
         <legend>{{localize "AIIMG.Hub.TH.Legend"}}</legend>
         <div class="form-group">
           <label for="{{th.id}}">{{localize "AIIMG.Hub.TH.Cap"}}</label>
@@ -153,7 +161,7 @@
       {{/if}}
 
       {{#each groups}}
-      <fieldset class="aiimg-hub-group" data-group="{{id}}">
+      <fieldset class="aiimg-hub-group" id="aiimg-hub-sec-{{id}}" data-group="{{id}}">
         <legend>{{label}}</legend>
         {{#if hint}}<p class="hint">{{hint}}</p>{{/if}}
         {{#each fields}}{{> setting}}{{/each}}
