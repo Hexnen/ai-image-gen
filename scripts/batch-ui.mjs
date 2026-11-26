@@ -1,6 +1,6 @@
 // Shared UI helpers for batch records: names/kinds of items, the document to open, readable failure reasons and
 // clickable toasts. Used by the batches window (batch-app.mjs) and the batch notifications (batch-notify.mjs).
-import { MODULE_ID } from "./constants.mjs";
+import { MODULE_ID, expireToast } from "./constants.mjs";
 import { detectImageTypes } from "./image-types.mjs";
 import { batchUi } from "./batch/external.mjs";
 import { describeItem, groupItems, subjectOf, reasonOf } from "./batch/outcome.mjs";
@@ -87,6 +87,9 @@ const REASONS = [
 export function reasonFor(raw) {
   const r = String(raw ?? "").trim();
   if (!r) return { text: "", raw: "" };
+  // bugfix H-12: the module that ordered the picture explained the failure in its own words
+  const own = /^\[module(?::[\w-]{1,40})?\]\s*([\s\S]+)$/.exec(r);
+  if (own) return { text: own[1].trim(), raw: r };
   for (const [re, key] of REASONS) {
     if (re.test(r)) return { text: loc(`AIIMG.Batches.Reason.${key}`, r), raw: r };
   }
@@ -115,7 +118,7 @@ export function clickableToast(type, html, onClick, { permanent = false, action 
     n?.element?.setAttribute?.("role", "button");
     n?.element?.addEventListener?.("click", () => { try { onClick?.(); } catch (e) { console.error(`${MODULE_ID} |`, e); } });
   } catch { /* best effort */ }
-  return n;
+  return expireToast(n);   // bugfix H-15
 }
 
 export { fmt as tfmt, loc as tloc };

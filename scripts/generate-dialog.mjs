@@ -136,15 +136,20 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const key = document.uuid;
     const id = `${MODULE_ID}-generate-${key.replace(/[^A-Za-z0-9]/g, "-")}`;
     const existing = foundry.applications.instances.get(id);
+    // UX phase 4: the readiness board opens the dialog at a slot (portrait / token); bugfix H-01: "Ponów" opens it at
+    // the failed job's slot (and its placed token), so a token retry never lands on the portrait
+    const okTarget = target && targetChoices(document.documentName).includes(target) ? target : null;
     if (existing) {
-      if (token && !existing.busy) { existing.token = token; existing.#setTarget("token"); existing.render(); }
-      // UX phase 4: the readiness board opens the dialog at a slot (portrait / token)
-      else if (target && !existing.busy && targetChoices(document.documentName).includes(target)) { existing.#setTarget(target); existing.render(); }
+      if (!existing.busy && (token || okTarget)) {
+        if (token) existing.token = token;
+        existing.#setTarget(okTarget ?? "token");
+        existing.render();
+      }
       existing.bringToFront?.();
       return existing;
     }
-    const app = new this({ id, document, token });
-    if (target && !token && targetChoices(document.documentName).includes(target)) app.#setTarget(target);
+    // the slot is known before the first choices are made: they are that slot's type's remembered ones
+    const app = new this({ id, document, token, target: okTarget });
     app.render({ force: true });
     return app;
   }
@@ -164,12 +169,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** F24: what the buttons depend on besides the description (from the last render; the description is live). */
   #gate = null;
 
-  constructor({ document, token = null, ...options }) {
+  constructor({ document, token = null, target = null, ...options }) {
     super(options);
     this.doc = document;
     /** UX F3: a placed token (token HUD) and the target: "portrait" | "token" | "both" (actors only). */
     this.token = token;
-    this.target = defaultTarget(document.documentName, { fromToken: !!token });
+    this.target = target && targetChoices(document.documentName).includes(target) ? target : defaultTarget(document.documentName, { fromToken: !!token });
     this.busy = null; // "fast" | "batch" | null
     /** @type {null|{kind:string, title:string, hint:string, action:string, actionLabel:string, detail:string}} */
     this.error = null;
@@ -759,7 +764,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         // Owner decision B: nothing is applied unseen. One version opens as a preview next to the current image
         // (Use / Discard / Again); more versions open the picker. "Use" keeps the old image in the history.
         const description = this.description;
-        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey });
+        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey, targets });
         if (res.failed.length) {
           const d = describeError({ message: res.failed[0].error });
           ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(d.title) }));
@@ -769,7 +774,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         const runCfg = effectiveConfig(typeKey, overrides);
         PickApp.open({
           document: this.doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey }),
+          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey, targets }),
           regenerateInfo: () => ({ count, cost: estimateTotalInfo(this.doc, { count, extraRefs: refs.length, mode: "fast", cfg: runCfg, typeKey }).cost })
         });
       } else {

@@ -9,3 +9,12 @@ export const PROVIDER_IDS = ["openai", "gemini", "openrouter"];
 // Hidden flags of the one-time copy from OLD_MODULE_ID (migrate-id.mjs): per GM browser (client) and per world.
 export const MIGRATED_CLIENT = "migratedFromAiImageGen";
 export const MIGRATED_WORLD = "migratedFromAiImageGenWorld";
+// Bugfix H-15: a toast that must not vanish in 5 s (it holds Cofnij, a pick, a failure) still leaves after this long;
+// everything in it stays in Pracownia (and its badge), so a stack of old toasts never covers the windows.
+export const STICKY_TOAST_MS = 45_000;
+/** Remove a "permanent" toast after STICKY_TOAST_MS (unless it is already gone). */
+export function expireToast(n, ms = STICKY_TOAST_MS) {
+  if (!n?.permanent) return n;
+  setTimeout(() => { try { if (globalThis.ui?.notifications?.has?.(n) !== false) globalThis.ui?.notifications?.remove?.(n); } catch { /* gone */ } }, ms);
+  return n;
+}

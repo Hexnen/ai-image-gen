@@ -111,6 +111,8 @@ Hooks.once("ready", async () => {
   }
   // Settings copied from the old id first (keys, limits, types, batch slots), then the schema migrations on the new namespace.
   if (game.user.isGM) await migrateFromAiImageGen();
+  // bugfix H-06: batch records keep no descriptions / prompts (a world setting reaches the players); this browser keeps them
+  if (game.user.isGM) await batch.migrateBatchSecrets().catch((e) => console.warn(`${MODULE_ID} | batch secrets migration`, e));
   // W6-H: API keys from the GM-only world store into memory + one-time copy of this browser's client keys (never cleared)
   if (game.user.isGM) { listenVault(); await initVault(); }
   // W7-A AI Tile: its own image type (provider, model, size limit, prompt template, output) in the config window

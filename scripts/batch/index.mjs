@@ -13,7 +13,7 @@ import { submitGemini, cancelGemini } from "./gemini.mjs";
 import { logCall, settleBatchLog, readLog } from "../call-log.mjs";
 import { getBatch as getOne } from "./record.mjs";
 
-export { listBatches, getBatch, removeBatch, isActive, pruneBatches } from "./record.mjs";
+export { listBatches, getBatch, removeBatch, isActive, pruneBatches, migrateBatchSecrets } from "./record.mjs";
 export { checkBatches, startPoller, stopPoller, kickPoller, cancelBatch, abandonBatch, CHECK_EVERY_MS, pollState } from "./poller.mjs";
 export { outcomeOf, attentionList, timingOf, describeItem, groupItems, subjectOf } from "./outcome.mjs";
 export { estimateBatchCost } from "./cost.mjs";

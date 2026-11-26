@@ -8,13 +8,14 @@ import * as providers from "../providers/index.mjs";
 import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
 import { submitBatch } from "../batch/index.mjs";
 import { saveImageBlobEx, slug } from "../save-image.mjs";
+import { itemDescription } from "../batch/secrets.mjs";
 import { outputOptsFromConfig, statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
 import {
   TILE_TYPE_KEY, INPUT_IMAGES, planRegion, positionText, inputEstimate, tileData, renderTilePrompt, tilePromptTemplate,
   gridInEdit, packGeometry, unpackGeometry, validShape, normalizeTileOptions
 } from "./tile-core.mjs";
-import { captureRegion, outlinedImage, processResult, canvasToBlob, measureExpansion } from "./tile-image.mjs";
+import { captureRegion, outlinedImage, processResult, canvasToBlob, measureExpansion, sceneLevel } from "./tile-image.mjs";
 
 import { TILE_FLAG } from "./tile-fade.mjs";
 export { TILE_FLAG };
@@ -70,7 +71,9 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
   const cfg = requestConfig(plan, base);
   const tileRect = plan.bbox;
   const cap = await captureRegion(plan.region, plan.edit.width, plan.edit.height, { method });
-  const sendCanvas = outlinedImage(cap.canvas, plan.sel, scene.backgroundColor ?? "#000000");
+  // bugfix H-19: the background colour lives on the level in v14 (Scene#backgroundColor is deprecated, removed in v16)
+  const bg = sceneLevel(scene)?.background?.color;
+  const sendCanvas = outlinedImage(cap.canvas, plan.sel, bg ?? "#000000");
   const job = {
     id: foundry.utils.randomID(),
     sceneId: scene.id, sceneUuid: scene.uuid, sceneName: scene.name,
@@ -252,7 +255,7 @@ export async function applyTileBatchItem(item, blob, rec, savedPath, { candidate
       path = r.path; stats = r.stats;
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };
-    await createTile(scene, geom.tileRect, path, { key: `${rec?.id}-${item.id}`, batchId: rec?.id, prompt: String(item.meta?.description ?? "").slice(0, 500), provider: rec?.provider, model: rec?.model });
+    await createTile(scene, geom.tileRect, path, { key: `${rec?.id}-${item.id}`, batchId: rec?.id, prompt: itemDescription(rec?.id, item).slice(0, 500), provider: rec?.provider, model: rec?.model });
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e), path, ...(e?.reason ? { reason: e.reason } : {}) };
   }

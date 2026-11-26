@@ -152,4 +152,17 @@ await test("handler failure / missing handler: the image stays saved, the error 
   assert.equal(r4.ok, false); assert.match(r4.path, /^ai-image-gen\/_candidates\/b4\//, "no saveTo: kept in the candidates folder");
 });
 
+await test("bugfix H-12: a handler's own readable reason (userMessage + code) is what the record keeps, not 'provider error'", async () => {
+  registerBatchApply("mth.cut", async () => { throw Object.assign(new Error("No key colour"), { userMessage: "Brak tła w kolorze klucza.", code: "noKey", permanent: true }); });
+  const r = await applyBatchItem({ id: "z", meta: { apply: "mth.cut", saveTo: { dir: "mth/sets/s3", name: "z.eeeeee_raw" } } }, fakePng("Z"), { id: "b5" });
+  assert.equal(r.ok, false); assert.equal(r.permanent, true);
+  assert.equal(r.error, "[module:noKey] Brak tła w kolorze klucza.");
+  const { reasonFor } = await import("../scripts/batch-ui.mjs");
+  assert.deepEqual(reasonFor(r.error), { text: "Brak tła w kolorze klucza.", raw: r.error });
+  // a plain handler error keeps its old text (and the old "provider error" wording); a bad code is dropped
+  const { moduleErrorText } = await import("../scripts/batch/apply.mjs");
+  assert.equal(moduleErrorText(new Error("x")), "");
+  assert.equal(moduleErrorText({ userMessage: "Tekst", code: "bad code!" }), "[module] Tekst");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

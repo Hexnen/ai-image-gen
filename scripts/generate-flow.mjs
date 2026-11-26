@@ -14,7 +14,7 @@ import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
 import { prepareRefs, purposeOverride, estimateSettings } from "./ref-convert.mjs";
 import { outputFamily, outputTokens } from "./image-cost.mjs";
 import { applyTargets, snapshotTargets } from "./history.mjs";
-import { resolveTargets, isTokenKey } from "./history-core.mjs";
+import { resolveTargets, isTokenKey, targetOfList } from "./history-core.mjs";
 
 /** Localized text (English fallback when Foundry's i18n is not there, e.g. in Node tests). */
 const tr = (key, data, fallback) => {
@@ -305,10 +305,12 @@ function failure(e, startMs, estShare) {
  * @returns {Promise<{candidates:{index:number, blob:Blob, cost:number, logId?:string}[],
  *   failed:{index:number, error:string}[], cost:number, meta:object, prompt:string, key:string}>}
  */
-export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], signal, overrides, typeKey } = {}) {
+export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], signal, overrides, typeKey, targets } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
   const { key, cfg, prompt, meta } = describe(document, description, overrides, typeKey);
-  return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, signal, runKind: "fast" });
+  // bugfix H-01: the log remembers the slot (and placed token), so "Ponów" on a failed run opens at the same target
+  const logExtra = targets ? targetOfList(targets) : null;
+  return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, signal, runKind: "fast", logExtra });
 }
 
 /** Wspólny rdzeń generacji (dokument albo próba z szuflady testu): limity, wywołanie providera, log, koszt. */
@@ -316,10 +318,11 @@ export async function generateCandidates(document, description, { count = 1, ext
  * W7-A: `editImage` (Blob) = obraz do edycji, wysyłany jako PIERWSZY i bez zmniejszania (ref-convert by go zmniejszył,
  * a OpenAI wymaga maski o wymiarach tego obrazu); `mask` (Blob PNG) idzie tylko do OpenAI images/edits.
  */
-export async function executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes = [], signal, runKind, caller, editImage, mask }) {
+export async function executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes = [], signal, runKind, caller, editImage, mask, logExtra }) {
   const ts = new Date().toISOString();
   let refsTotal = (cfg.refs?.length ?? 0) + extraRefs.length + (editImage ? 1 : 0);
   const base = logBase(document, description, key, cfg, prompt, runKind, refsTotal);
+  if (logExtra?.target) { base.target = logExtra.target; if (logExtra.tokenUuid) base.tokenUuid = logExtra.tokenUuid; }
   if (caller) base.caller = String(caller).slice(0, 64); // module that asked (API), shown in the log
   const preFail = async (e, kind = runKind, status = "error", cost = 0, costKind = "actual") => {
     await logCall({ ...base, ts, kind, status, cost, costKind, error: e.message, durationMs: 0 });
@@ -515,7 +518,7 @@ export const defaultTargets = (document) => resolveTargets("portrait", { uuid: d
  * uses this (owner decision B: Teraz always previews); kept for callers that apply directly. @returns {Promise<string>}
  */
 export async function runFast(document, description, { signal, extraRefs = [], extraRefPurposes = [], onSaved, overrides, typeKey, targets } = {}) {
-  const res = await generateCandidates(document, description, { count: 1, extraRefs, extraRefPurposes, signal, overrides, typeKey });
+  const res = await generateCandidates(document, description, { count: 1, extraRefs, extraRefPurposes, signal, overrides, typeKey, targets });
   const cand = res.candidates[0];
   try {
     const path = await commitCandidate(document, cand, res.meta, { targets });

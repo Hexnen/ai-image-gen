@@ -7,7 +7,7 @@ import {
   createKeyStore, encodeStore, decodeStore, randomName, STORE_PREFIX, STORE_FILE, STORE_PROVIDERS
 } from "../scripts/key-store.mjs";
 import {
-  configureVault, initVault, vaultKey, vaultConflicts, vaultStatus, saveVault, reloadVault, MIGRATED_FLAG, FOLLOW_STORE,
+  configureVault, initVault, vaultKey, vaultKeyHereOnly, vaultConflicts, vaultStatus, saveVault, reloadVault, MIGRATED_FLAG, FOLLOW_STORE,
   listenVault, SOCKET_TYPE, PING_GAP_MS
 } from "../scripts/key-vault.mjs";
 
@@ -170,6 +170,18 @@ await test("migration: client keys copied, read back, flag set; client copies un
   await initVault();
   for (const p of STORE_PROVIDERS) assert.equal(vaultKey(p), FAKE[p]);
   assert.deepEqual(c2.clientKeys(), { openai: undefined, gemini: undefined, openrouter: undefined, anthropic: undefined });
+});
+
+await test("bugfix H-18: a key only in this browser's copy is told apart from one in the world store", async () => {
+  const srv = fakeServer();
+  await createKeyStore(srv.adapter()).save({ openai: FAKE.openai });
+  const c = fakeClient({ openai: FAKE.openai, gemini: FAKE.gemini });
+  c.ls.set(MIGRATED_FLAG, true);
+  configureVault(c.deps(srv));
+  await initVault();
+  assert.equal(vaultKeyHereOnly("openai"), false, "in the store");
+  assert.equal(vaultKeyHereOnly("gemini"), true, "only this browser's copy");
+  assert.equal(vaultKeyHereOnly("openrouter"), false, "no key at all");
 });
 
 await test("failed migration: client copies untouched, still used, notice, flag NOT set, retried next load", async () => {

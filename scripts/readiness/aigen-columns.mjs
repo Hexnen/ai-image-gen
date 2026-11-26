@@ -144,7 +144,7 @@ function imageColumn({ key: column, order, target, icon }) {
             continue;
           }
           // owner decision B: Teraz always previews (Use / Discard / Again next to the current image)
-          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs });
+          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs, targets });
           if (!res.candidates.length) throw new Error(res.failed?.[0]?.error ?? "no image");
           // p4fix R-20: a plan waits for this pick, maybe for hours: the paid versions go to disk now (not applied), so a
           // reload or a closed preview loses nothing; the plan reopens them from disk for free. Use reuses the saved file.
@@ -157,7 +157,7 @@ function imageColumn({ key: column, order, target, icon }) {
           const runCfg = effectiveConfig(key, overrides);
           const app = PickApp.open({
             document: doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs }),
+            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs, targets }),
             regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, extraRefs: extraRefs.length, mode: "fast", cfg: runCfg, typeKey: key }).cost })
           });
           // p4fix R-15: the plan waits on this window: it comes on top of the board (which may be in front)

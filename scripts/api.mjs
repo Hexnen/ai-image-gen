@@ -232,13 +232,17 @@ export async function generateImage(o = {}) {
  * Nothing is applied to a document: each result is saved (provider bytes untouched, `saveTo` names exactly) and handed
  * to the caller's handler registered with `registerBatchApply(apply, fn)`. Handlers live in memory: register them at
  * every start (results that arrive while no handler is registered stay saved and are retried / retryable).
+ * A handler that throws is retried, unless its error has `permanent: true`; an error with `userMessage` (the module's own
+ * readable, localised reason; optional short `code`) is what the GM sees instead of "the provider returned an error".
  * @param {object} o
  * @param {string} o.typeKey                      image type (prompt template, refs, size rules)
  * @param {string} o.apply                        id of a registered handler (e.g. "my-module.thing")
  * @param {{id:string, description?:string, name?:string, refs?:(Blob|string)[], editImage?:(Blob|string), width?:number,
  *   height?:number, quality?:string, saveTo?:{dir:string, name:string}, payload?:object}[]} o.items
  *   id: [A-Za-z0-9_-]{1,64}, unique; editImage: the picture to edit, sent first at full size (refs are shrunk);
- *   payload: small JSON for the handler (kept in the batch record, a world setting: no secrets)
+ *   payload: small JSON for the handler (kept in the batch record, a world setting every client reads: no secrets);
+ *   secret: JSON for the handler kept only in the sending GM's browser (handler arg `secret`, null in another browser).
+ *   The description is never stored in the record either (bugfix H-06).
  * @param {string} [o.provider] [o.model] [o.quality]  overrides for all items
  * @param {string} [o.caller]
  * @returns {Promise<object>} the batch record ({id, status: "pending", estimatedCost, ...})
@@ -281,7 +285,10 @@ export async function submitImageBatch(o = {}) {
       meta: {
         typeKey, name: it.name || it.id, description: String(it.description ?? "").trim().slice(0, 2000), apply, caller,
         ...(it.saveTo ? { saveTo: { dir: String(it.saveTo.dir ?? ""), name: String(it.saveTo.name ?? "") } } : {}),
-        ...(it.payload ? { payload: it.payload } : {})
+        ...(it.payload ? { payload: it.payload } : {}),
+        // bugfix H-06: JSON the handler gets back as `secret` ONLY in the browser that sent the partia (never in the world
+        // setting; null elsewhere): for the GM's own words a handler needs (custom texts); the description is kept the same way
+        ...(it.secret && typeof it.secret === "object" ? { secret: JSON.parse(JSON.stringify(it.secret)) } : {})
       }
     });
   }

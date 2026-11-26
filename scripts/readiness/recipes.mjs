@@ -137,6 +137,14 @@ export function recipeFor(store, actorType) {
 
 /** Does the recipe make this asset? */
 export const wants = (recipe, column) => !!recipe?.assets?.[column]?.on;
+/**
+ * Bugfix H-14: a gap the row's recipe does not make ("Rzecz (bez twarzy)" makes no anchor, no expressions) is not a
+ * gap on the board: it reads "Poza przepisem", not "Brak" / "0/8", and is not offered for selection. Only planned
+ * columns (the ones recipes cover); a manual column, a ready / running / failed cell and a row without a recipe show as
+ * they are. Pure.
+ */
+export const unwanted = (column, recipe, state) =>
+  !!recipe && !column?.manual && !!column?.plan && !wants(recipe, column.key) && (state === "missing" || state === "stale");
 /** The tier of an asset under the recipe ("type" = Własne). */
 export const tierOf = (recipe, column) => recipe?.assets?.[column]?.tier ?? "type";
 /** The module options of a recipe ({} when none). */

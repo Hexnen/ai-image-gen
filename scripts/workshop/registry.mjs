@@ -63,7 +63,9 @@ export function registerJobSource(src = {}) {
   if (typeof src.list !== "function") throw new Error("jobs.register: `list` must be a function.");
   const entry = {
     id, title: String(src.title ?? ""), list: src.list,
-    act: typeof src.act === "function" ? src.act : null, ownsNow: !!src.ownsNow
+    act: typeof src.act === "function" ? src.act : null, ownsNow: !!src.ownsNow,
+    // bugfix H-05: failures the source's user already decided ([{uuid, since, until}]): those owner rows leave Błędy
+    settled: typeof src.settled === "function" ? src.settled : null
   };
   sources.set(id, entry);
   emit();

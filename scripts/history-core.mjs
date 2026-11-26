@@ -37,6 +37,12 @@ export function normPath(p) {
 
 export const samePath = (a, b) => normPath(a) === normPath(b);
 
+/** Bugfix H-04: is `path` a file inside `folder` (any depth)? Both compared in normPath form. */
+export function inFolder(path, folder) {
+  const p = normPath(path), f = normPath(folder).replace(/\/+$/, "");
+  return !!p && !!f && p.startsWith(`${f}/`);
+}
+
 /**
  * Keep `entry.path` (the image being replaced) at the front of the list. Nothing to keep (empty path) or no change
  * (path equals `entry.next`) leaves the list as it is. The same path already in the list moves to the front (no
@@ -123,6 +129,33 @@ export function resolveTargets(target, { uuid, documentName, tokenUuid } = {}) {
   const token = [{ uuid, field: FIELD.token, slot: "token" }];
   if (tokenUuid) token.push({ uuid: tokenUuid, field: FIELD.placedToken, slot: "token" });
   return target === "token" ? token : [portrait, ...token];
+}
+
+/**
+ * Bugfix H-01: where a retry ("Ponów") of a failed run goes. A batch item knows its targets (`item.target` + `also`);
+ * a Teraz run's log entry carries `target` / `tokenUuid` (older entries only the type key: a token sub-type key means
+ * the token). @returns {{target:string|null, tokenUuid:string}} target null = the dialog's default.
+ */
+export function retryTarget({ item, typeKey, target, tokenUuid } = {}) {
+  const t = item?.target;
+  if (t && typeof t === "object") {
+    const all = [t, ...(Array.isArray(t.also) ? t.also : [])].filter((x) => x && typeof x === "object");
+    const slots = new Set(all.map((x) => x.slot ?? (x.field === FIELD.portrait ? "portrait" : "token")));
+    const placed = all.find((x) => x.field === FIELD.placedToken)?.uuid ?? "";
+    const tg = slots.has("token") ? (slots.has("portrait") ? "both" : "token") : "portrait";
+    return { target: tg, tokenUuid: String(placed) };
+  }
+  if (TARGETS.includes(target)) return { target, tokenUuid: target !== "portrait" ? String(tokenUuid ?? "") : "" };
+  if (isTokenKey(typeKey)) return { target: "token", tokenUuid: String(tokenUuid ?? "") };
+  return { target: null, tokenUuid: "" };
+}
+
+/** The slot word a run's targets add up to ("portrait" | "token" | "both"), and the placed token among them. */
+export function targetOfList(targets) {
+  const list = Array.isArray(targets) ? targets : [];
+  if (!list.length) return { target: "", tokenUuid: "" };
+  const r = retryTarget({ item: { target: { ...list[0], also: list.slice(1) } } });
+  return { target: r.target, tokenUuid: r.tokenUuid };
 }
 
 // ---------- the token's image type ----------

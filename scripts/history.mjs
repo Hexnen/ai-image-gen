@@ -1,9 +1,9 @@
 // UX phase 1: nothing gets overwritten unseen. Every apply of a generated image goes through here: the old path is
 // kept in the document's history flag (one list per slot, last 5), the apply notification offers "Cofnij", and the
 // Historia window (history-app.mjs) restores any kept version. Files are never deleted.
-import { MODULE_ID } from "./constants.mjs";
+import { MODULE_ID, expireToast } from "./constants.mjs";
 import {
-  HISTORY_FLAG, getProp, pushHistory, restorePlan, undoState, samePath, changedSince
+  HISTORY_FLAG, getProp, pushHistory, restorePlan, undoState, samePath, changedSince, inFolder
 } from "./history-core.mjs";
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
@@ -122,7 +122,9 @@ export async function restoreVersion({ uuid, field, slot }, index) {
  */
 export function batchApplied(rec, { itemIds } = {}) {
   const out = [];
-  if (!rec?.id || rec.pick || rec.status !== "done") return out;
+  // bugfix H-17: a version picked from a partia is applied with the partia as its ref (pick-app), so it is undone the
+  // same way as an auto-applied one (the record only reaches "done" after the pick)
+  if (!rec?.id || rec.status !== "done") return out;
   const only = Array.isArray(itemIds) ? new Set(itemIds) : null;
   for (const item of rec.items ?? []) {
     if (item.meta?.apply || item.meta?.tile) continue;
@@ -185,7 +187,7 @@ export function actionToast(type, html, actions = [], { permanent = true } = {})
     }
     bindActions(n?.element, actions, n);
   } catch { /* best effort */ }
-  return n;
+  return expireToast(n);   // bugfix H-15
 }
 
 /** Bind `[data-aiimg-act]` buttons inside a toast element; a used button removes the toast. */
@@ -225,4 +227,23 @@ export async function openHistoryFor(uuid, targets = []) {
   const token = tok ? await fromUuid(tok.uuid) : null;
   const { HistoryApp } = await import("./history-app.mjs");
   return HistoryApp.open(doc, { token });
+}
+
+/**
+ * Bugfix H-04: documents that still show an image from `folder` (actors' portraits and prototype tokens, items, placed
+ * tokens and tiles): their names, so the GM is never told to delete a folder a used image lives in.
+ * @returns {string[]}
+ */
+export function candidateUsers(folder) {
+  const out = [];
+  const add = (name, ...paths) => { if (paths.some((p) => inFolder(p, folder))) out.push(String(name ?? "?")); };
+  try {
+    for (const a of game.actors ?? []) add(a.name, a._source?.img, a._source?.prototypeToken?.texture?.src);
+    for (const i of game.items ?? []) add(i.name, i._source?.img);
+    for (const sc of game.scenes ?? []) {
+      for (const tk of sc.tokens ?? []) add(`${tk.name} (${sc.name})`, tk._source?.texture?.src);
+      for (const tl of sc.tiles ?? []) add(`${sc.name}: Tile`, tl._source?.texture?.src);
+    }
+  } catch (e) { console.warn(`${MODULE_ID} | candidateUsers`, e); }
+  return [...new Set(out)];
 }

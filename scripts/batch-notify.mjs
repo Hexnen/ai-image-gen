@@ -4,7 +4,7 @@
 // - A count badge on the toolbar (category button + Pracownia tool): action states until resolved, other outcomes until
 //   Pracownia (or the old Batches window) has been opened (seen). Seen states live in this browser only (localStorage).
 import { MODULE_ID } from "./constants.mjs";
-import { listBatches } from "./batch/record.mjs";
+import { listBatches, getBatch } from "./batch/record.mjs";
 import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, STATE_ORDER } from "./batch/outcome.mjs";
 import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "./batch-ui.mjs";
 import { canUndoBatch, undoBatch, bindActions } from "./history.mjs";
@@ -69,7 +69,9 @@ function countsText(counts) {
 
 /** One line for one record: "Miny · Mina: Uśmiech ×2: błąd (Dostawca odrzucił opis)". */
 function lineFor(rec, state, h) {
-  const what = subject(rec, h);
+  // bugfix H-11: a partly failed partia names what failed, not the pictures that came
+  const failed = new Set(state === "partial" ? (rec.failed ?? []).map((f) => f?.id) : []);
+  const what = subject(failed.size ? { ...rec, items: (rec.items ?? []).filter((i) => failed.has(i.id)) } : rec, h);
   const o = outcomeOf(rec);
   let tail = "";
   if (state === "error" || state === "partial" || state === "cancelled") tail = recordReason(rec).text;
@@ -120,13 +122,33 @@ export function viewFor(list) {
 }
 
 async function openFor(list) {
-  // exactly one batch that waits for a pick: straight to the pick window; anything else: Pracownia (UX phase 3)
-  if (list.length === 1 && list[0].state === "pick") {
+  // exactly one batch that waits for a pick: straight to the pick window; anything else: Pracownia (UX phase 3).
+  // Bugfix H-15: only while it still waits (picked elsewhere since: Pracownia's Historia shows the outcome)
+  if (list.length === 1 && list[0].state === "pick" && getBatch(list[0].rec.id)?.status === "awaiting-pick") {
     const { openPickForBatch } = await import("./pick-app.mjs");
     return openPickForBatch(list[0].rec.id);
   }
   const { PracowniaApp } = await import("./workshop/pracownia-app.mjs");
   return PracowniaApp.open({ view: viewFor(list), focus: list.length === 1 ? list[0].rec.id : null });
+}
+
+let digestList = [];          // what the digest toast shows (bugfix H-15: a pick made elsewhere leaves it)
+
+/**
+ * Bugfix H-15: a partia that no longer waits for a pick (picked or discarded in Pracownia / the pick window) leaves the
+ * toasts that offered it: the live toast and the digest are shown again without it, or removed when it was all they held.
+ */
+function forget(id) {
+  if (liveShown.has(id)) {
+    liveShown.delete(id);
+    dropNote(liveNote);
+    const list = [...liveShown.values()].sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state));
+    liveNote = list.length ? showToast(list, { permanent: list.some((x) => x.state !== "done" && x.state !== "cancelled") }) : null;
+  }
+  if (digestNote && digestList.some((x) => x.rec.id === id)) {
+    const rest = digestList.filter((x) => x.rec.id !== id);
+    showDigest(rest);
+  }
 }
 
 function showToast(list, { title = "", permanent = false } = {}) {
@@ -145,6 +167,7 @@ function showToast(list, { title = "", permanent = false } = {}) {
 /** "Gdy cię nie było…": everything that needs attention now (or just the given list), as ONE toast. */
 export function showDigest(list = attention()) {
   if (digestNote) { try { ui.notifications.remove(digestNote); } catch { /* gone */ } digestNote = null; }
+  digestList = list;
   if (!list.length) return null;
   digestNote = showToast(list, { title: tloc("AIIMG.Notify.WhileAway", "While you were away:"), permanent: true });
   return digestNote;
@@ -188,6 +211,7 @@ function evaluate() {
   last = d.last;
   const open = oldBatchesOpen();
   for (const c of d.changed) {
+    if (old[c.rec.id] === "pick" && c.state !== "pick") forget(c.rec.id);   // bugfix H-15: its "pick a version" toast goes
     if (old[c.rec.id] === "pick" && c.state === "done") continue;   // the GM's own pick (or discard): nothing to tell
     if (open || pracowniaShows(c.state)) continue;                  // the GM is looking at it right now
     if (document.hidden) awayQueue.set(c.rec.id, c);

@@ -1,12 +1,15 @@
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
 import { commitCandidate, defaultTargets } from "./generate-flow.mjs";
-import { applyTargets, notifyApplied, itemTargets, fieldValue } from "./history.mjs";
+import { applyTargets, notifyApplied, itemTargets, fieldValue, candidateUsers } from "./history.mjs";
 import { getBatch, patchBatch } from "./batch/record.mjs";
+import { keepPicked, candidateDir } from "./batch/apply.mjs";
+import { inFolder } from "./history-core.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
 import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, discardNoteKey, closePromptOf } from "./pick-logic.mjs";
 import { moneyDecimals } from "./gen-rules.mjs";
+import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const t = (k, d) => game.i18n.format(k, d ?? {});
@@ -35,7 +38,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       use: PickApp.#onUse,
       zoom: PickApp.#onZoom,
       discardAll: PickApp.#onDiscard,
-      regenerate: PickApp.#onRegenerate
+      regenerate: PickApp.#onRegenerate,
+      openLimits: PickApp.#onOpenLimits
     }
   };
 
@@ -155,12 +159,17 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       handoff: !!this.commitFn, // another module asked for the image: no document is involved
       canRegenerate: this.source === "memory" && !!this.regenerate,
       regenLabel: preview ? PickApp.#againLabel(this.regen, dec) : PickApp.#regenLabel(this.regen, dec),
+      // bugfix H-08: "Again" / "Generate more" is checked against the limits up front, like the dialog's button
+      regenLimit: this.#regenLimitText(),
       keep: this.#keep,
       busy: this.#busy,
       error: this.#error,
-      folder: this.batchId ? `${DATA_ROOT}/_candidates/${this.batchId}` : ""
+      folder: this.#folder()
     };
   }
+
+  /** The partia's candidates folder ("" outside a partia). */
+  #folder() { return this.batchId ? candidateDir(this.batchId) : ""; }
 
   static #againLabel({ cost }, dec) {
     return cost > 0 ? t("AIIMG.Pick.AgainCost", { cost: money(cost, dec) }) : t("AIIMG.Pick.Again");
@@ -298,9 +307,17 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (this.#keep) await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false });
       } else {
         if (!(await this.#stillAwaiting())) return;
+        // bugfix H-04: the picked version is copied out of the candidates folder (the GM may delete that folder) into the
+        // image type's folder; only if the copy fails is the candidate itself used (and the GM told to keep the folder)
+        let path = chosen.path;
+        if (inFolder(path, `${DATA_ROOT}/_candidates`)) try { path = await keepPicked(chosen.path, this.meta ?? {}); }
+        catch (e) {
+          console.warn(`${MODULE_ID} | pick: copying the chosen version out of the candidates folder failed`, e);
+          ui.notifications.warn(t("AIIMG.Pick.KeepFailed", { folder: this.#folder() }));
+        }
         // UX phase 1: the old image goes to history; the notification offers "Cofnij"
-        applied = await applyTargets(this.targets, chosen.path, { source: "pick", ref: this.batchId });
-        await this.#finishBatch({ status: "done", picked: chosen.path, parked: undefined });
+        applied = await applyTargets(this.targets, path, { source: "pick", ref: this.batchId });
+        await this.#finishBatch({ status: "done", picked: path, parked: undefined });
       }
       this.#decided = true;
       notifyApplied(applied, { name: this.doc.name });
@@ -342,15 +359,30 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (!(await this.#stillAwaiting())) return;
       await this.#finishBatch({ status: "done", picked: null, discarded: true });
       // a plan's kept versions (no batch record): they stay in the image type's folder (p4fix R-20)
-      if (this.batchId) ui.notifications.info(t("AIIMG.Pick.DiscardedDisk", { folder: `${DATA_ROOT}/_candidates/${this.batchId}` }));
+      if (this.batchId) discardedDiskNote(this.#folder());
       else ui.notifications.info(t("AIIMG.Pick.DiscardedKept"));
     }
     this.#decided = true;
     return this.close({ force: true }); // close() tells the handoff caller "cancelled" (once)
   }
 
+  /** Bugfix H-08: the limit that would stop "Again" / "Generate more" now ("" = it fits, or nothing to make). */
+  #regenLimitText() {
+    if (this.source !== "memory" || !this.regenerate) { this.#regenBlock = null; return ""; }
+    const { count, cost } = this.regen;
+    try { this.#regenBlock = cost > 0 ? limitStatus(cost, { count: Math.max(1, count) }) : null; } catch { this.#regenBlock = null; }
+    return this.#regenBlock ? limitMessage(this.#regenBlock) : "";
+  }
+
+  /** @type {object|null} the limit check of the last render (which limit to focus) */
+  #regenBlock = null;
+
+  static #onOpenLimits() { openLimitSettings(this.#regenBlock?.which ?? "monthly"); }
+
   static async #onRegenerate() {
     if (this.#busy || !this.regenerate) return;
+    // bugfix H-08: a run the limits would stop is not offered (no confirm for something that cannot be sent)
+    if (this.#regenLimitText()) return this.render();
     // F10/F12: a paid action gets the same confirmation as the other paid runs (count + estimate, "No" by default).
     // Lock BEFORE the dialog opens so a second click cannot stack another confirmation (and another paid call).
     this.#busy = true;
@@ -374,7 +406,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const res = await this.regenerate();
       this.#add(res.candidates);
     } catch (e) {
-      this.#error = safeMessage(e?.message ?? String(e)); // F31
+      // a limit reached meanwhile (another run, another GM) shows as the limit line with "Otwórz limity", not as an error
+      if (!e?.aiimgLimit) this.#error = safeMessage(e?.message ?? String(e)); // F31
     }
     this.#busy = false;
     return this.render();
@@ -401,6 +434,19 @@ export async function openPickForBatch(batchId) {
   }
   return PickApp.open({
     document: doc, source: "disk", batchId, targets: itemTargets(first.target), parked: rec.parked,
+    // bugfix H-04: where the picked version is copied (the image type's folder, as a 1-version partia saves)
+    meta: { system: first.meta?.system, docType: first.meta?.docType, name: first.meta?.name, typeKey: first.meta?.typeKey },
     candidates: rec.candidates.map((c) => ({ path: c.path, cost: c.cost }))
   });
+}
+
+/**
+ * Bugfix H-04: after a partia's versions are discarded: the folder may be deleted, unless documents still show an image
+ * from it (a version picked before this fix was used straight from the candidates folder): then say which, and keep it.
+ */
+export function discardedDiskNote(folder) {
+  const users = candidateUsers(folder);
+  if (!users.length) return ui.notifications.info(t("AIIMG.Pick.DiscardedDisk", { folder }));
+  const names = users.slice(0, 5).join(", ") + (users.length > 5 ? ", …" : "");
+  return ui.notifications.warn(t("AIIMG.Pick.DiscardedDiskInUse", { folder, n: users.length, names }), { permanent: true });
 }

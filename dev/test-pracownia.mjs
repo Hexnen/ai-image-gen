@@ -7,6 +7,8 @@ import { batchRows, nowRows, logRows, sourceRows, foldPlanFailures, row, groupRo
 import { spentOf } from "../scripts/log-logic.mjs";
 import { nextPollDelay, FAST_MS, SLOW_MS, FAST_WINDOW_MS } from "../scripts/batch/poll-plan.mjs";
 import { startNowJob, listNowJobs, registerJobSource, ownedCallers, jobSource, cancelNowJob } from "../scripts/workshop/registry.mjs";
+import * as R from "../scripts/readiness/runner.mjs";
+import { orderPlan, cleanSpec } from "../scripts/readiness/plan.mjs";
 
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log(`ok ${n} - ${name}`); };
@@ -166,6 +168,15 @@ test("log: versions of one Now run are one row; batch results of listed records 
   assert.equal(historySummary(rows).runs, 2);
 });
 
+test("bugfix H-01: a failed Teraz token run keeps its slot and placed token on the row", () => {
+  const fail = { id: "f", kind: "fast", status: "error", ts: iso(NOW - HOUR), docUuid: "Actor.a1", typeKey: "sys.Actor.npc.token", target: "token", tokenUuid: "Scene.s.Token.t", error: "moderation_blocked" };
+  const [r] = logRows([fail], { now: NOW });
+  assert.equal(r.act, "retry");
+  assert.equal(r.ref.target, "token");
+  assert.equal(r.ref.tokenUuid, "Scene.s.Token.t");
+  assert.equal(r.ref.typeKey, "sys.Actor.npc.token");
+});
+
 test("log: a recent Now failure is in Błędy until a later success resolves it; old ones go to Historia", () => {
   const fail = { id: "f", kind: "fast", status: "error", ts: iso(NOW - HOUR), docUuid: "Actor.a1", typeKey: "actor.character", error: "HTTP 500" };
   let [r] = logRows([fail], { now: NOW });
@@ -235,6 +246,60 @@ test("p4fix R-08: a plan's failure and the owner's own row for it are ONE row; t
 });
 
 // ---------- board ----------
+test("bugfix H-05: a failure the GM decided in a plan (paid again / skipped) never comes back in Błędy", () => {
+
+
+  const sp = (a, col, deps) => cleanSpec({ column: col, module: "th", actorUuid: a, actorName: a, deps, count: 1, mode: "batch", est: { cost: 0.1, low: 0.1, source: "learned" } });
+  const plan = R.newPlan({ id: "p", now: NOW - 3 * HOUR, jobs: orderPlan([sp("Actor.a", "anchor", []), sp("Actor.b", "anchor", [])], () => "missing").jobs });
+  const sent = NOW - 2 * HOUR;
+  for (const id of ["Actor.a|anchor", "Actor.b|anchor"]) { R.markSent(plan, id, { cost: 0.1, now: sent }); R.markFailed(plan, id, "failed", sent + 30 * MIN); }
+  // the owner's failure rows (the TH partia record), one per actor
+  const owner = (u) => row({ id: `batch:B1:${u}`, source: "batch", state: "error", uuid: u, at: sent + 20 * MIN, act: "retry", attention: true, ref: { batchId: "B1" } });
+  R.retry(plan, "Actor.a|anchor", NOW - HOUR);          // Zapłać ponownie i spróbuj
+  R.skipJob(plan, "Actor.b|anchor", NOW - HOUR);        // Pomiń to
+  R.markSent(plan, "Actor.a|anchor", { cost: 0.1, now: NOW - HOUR + MIN });
+  R.observe(plan, () => ({ state: "ready" }), NOW - 30 * MIN);   // the new anchor landed: the job is done, no fold any more
+  const settled = R.settledFailures([plan]);
+  assert.equal(settled.length, 2);
+  const rows = foldPlanFailures([owner("Actor.a"), owner("Actor.b"), row({ id: "log:new", source: "log", state: "error", uuid: "Actor.a", at: NOW - 5 * MIN })], settled);
+  const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(by["batch:B1:Actor.a"].view, "history", "paid again: the old row is settled");
+  assert.equal(by["batch:B1:Actor.b"].view, "history", "skipped: the old row is settled");
+  assert.equal(by["batch:B1:Actor.a"].attention, false);
+  assert.equal(by["log:new"].view, "errors", "a NEW failure after the decision still shows");
+  assert.equal(viewCounts(rows).errors, 1);
+  // cancelling the rest settles too; a job that never failed settles nothing
+  const p2 = R.newPlan({ id: "q", now: NOW, jobs: orderPlan([sp("Actor.c", "anchor", [])], () => "missing").jobs });
+  R.cancelPlan(p2, NOW);
+  assert.equal(R.settledFailures([p2]).length, 0);
+});
+
+test("bugfix H-11: one refused picture of a TH partia is ONE Błędy row, named by the item, timed as a partia", () => {
+  const rec = { id: "BX", status: "done", createdAt: NOW - HOUR, completedAt: NOW - 30 * MIN, cost: 0.2,
+    items: [thItem("u", "Actor.a1", "expr", "Uśmiech"), thItem("z", "Actor.a1", "expr", "Złość")],
+    failed: [{ id: "z", error: "moderation_blocked" }] };
+  const batch = batchRows([rec], h, NOW);
+  assert.equal(batch.length, 1);
+  assert.equal(batch[0].state, "partial");
+  assert.ok(!/Uśmiech/.test(batch[0].what), `the partia row names only what failed: ${batch[0].what}`);
+  // TH's own row for the refused key (jobs-source thJobRows with progressFrom)
+  const src = sourceRows("moinens-talking-heads", [{ id: "Actor.a1|Złość", uuid: "Actor.a1", name: "Omni-Man", kind: "actor", what: "Mina: Złość",
+    state: "refused", detail: "Odrzucona", actionLabel: "Otwórz miny", mode: "batch", at: NOW - 30 * MIN,
+    fold: { uuid: "Actor.a1", since: NOW - 30 * MIN, batchId: "BX" } }]);
+  assert.equal(src[0].timing.mode, "batch", "a partia, not teraz");
+  // another partia's failure for the same actor and a Now failure stay
+  const other = batchRows([{ ...rec, id: "BY", failed: [{ id: "u", error: "HTTP 500" }, { id: "z", error: "HTTP 500" }] }], h, NOW);
+  const rows = foldPlanFailures([...batch, ...src, ...other], []);
+  const errors = rows.filter((r) => r.view === "errors");
+  assert.deepEqual(errors.map((r) => r.id).sort(), ["batch:BY:Actor.a1", "src:moinens-talking-heads:Actor.a1|Złość"].sort());
+  // a plan's fold still absorbs the owner's row (one failure, the plan's decision)
+  const planRow = row({ id: "plan:p:Actor.a1|anchor", source: "readiness", state: "error", uuid: "Actor.a1", at: NOW - 10 * MIN, act: "source",
+    ref: { fold: { uuid: "Actor.a1", since: NOW - 2 * HOUR } } });
+  const rows2 = foldPlanFailures([planRow, ...batchRows([rec], h, NOW), ...sourceRows("moinens-talking-heads", [{ id: "k", uuid: "Actor.a1", what: "Mina: Złość", state: "refused",
+    mode: "batch", at: NOW - 30 * MIN, fold: { uuid: "Actor.a1", since: NOW - 30 * MIN, batchId: "BX" } }])], []);
+  assert.deepEqual(rows2.filter((r) => r.view === "errors").map((r) => r.id), ["plan:p:Actor.a1|anchor"]);
+});
+
 test("grouping: by target, groups that need the GM first, chips count rows per view", () => {
   const rows = [
     ...batchRows([{ id: "p", status: "pending", createdAt: NOW - MIN, items: [docItem("i", "Actor.a2")] }], h, NOW),

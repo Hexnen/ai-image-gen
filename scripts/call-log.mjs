@@ -7,6 +7,7 @@ import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
 import { redact } from "./redact.mjs";
 import { ensureDir, uploadOrThrow } from "./save-image.mjs";
 import { settlePlan, isPreflightRefusal } from "./batch/settle.mjs";
+import { itemDescription } from "./batch/secrets.mjs";
 
 export { redact };
 
@@ -19,7 +20,8 @@ export const LOG_FIELDS = [
   "docUuid", "docName", "typeKey", "batchId", "itemId", "error", "user",
   "bytesBefore", "bytesAfter", "optimizedVia", "caller", "transparent",
   "cacheRead", "cacheWrite",  // AI builder (kind "build"): prompt-cache tokens read / written per request
-  "estTokens"                 // W6-D: estimate {refs, out} (third-party token tables) shown next to the real `tokens`
+  "estTokens",                // W6-D: estimate {refs, out} (third-party token tables) shown next to the real `tokens`
+  "target", "tokenUuid"       // bugfix H-01: the slot a Teraz run was for (portrait / token / both) and its placed token
 ];
 
 const months = new Map();   // "YYYY-MM" -> entry[]
@@ -53,7 +55,7 @@ export function tokensFrom(obj) {
 }
 
 /** Limity długości pól tekstowych (plik miesiąca jest przepisywany w całości przy każdym wpisie). */
-const FIELD_MAX = { prompt: 8000, description: 2000, docName: 200, docUuid: 200, typeKey: 200, route: 200, model: 120, caller: 64 };
+const FIELD_MAX = { prompt: 8000, description: 2000, docName: 200, docUuid: 200, typeKey: 200, target: 20, tokenUuid: 300, route: 200, model: 120, caller: 64 };
 
 function clean(entry) {
   const e = {};
@@ -272,7 +274,7 @@ export function logBatchResult(rec, itemId, { ok, status, error, cost = 0, token
     model: rec.model,
     route: rec.endpoint,
     prompt: sub?.prompt,
-    description: sub?.description ?? item?.meta?.description,
+    description: sub?.description ?? (item ? itemDescription(rec.id, item) : undefined),
     size: sub?.size, quality: sub?.quality, imageSize: sub?.imageSize, thinkingLevel: sub?.thinkingLevel,
     refsCount: sub?.refsCount,
     cost, costKind: "actual",
@@ -316,7 +318,7 @@ export async function settleBatchLog(rec) {
       const e = clean({
         kind: "batch-result", status: r.status, ts: now,
         provider: rec.provider, model: rec.model, route: rec.endpoint,
-        prompt: sub?.prompt, description: sub?.description ?? item?.meta?.description,
+        prompt: sub?.prompt, description: sub?.description ?? (item ? itemDescription(rec.id, item) : undefined),
         size: sub?.size, quality: sub?.quality, imageSize: sub?.imageSize, thinkingLevel: sub?.thinkingLevel, refsCount: sub?.refsCount,
         cost: 0, costKind: "actual",
         durationMs: rec.createdAt ? Date.now() - rec.createdAt : undefined,

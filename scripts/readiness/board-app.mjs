@@ -14,7 +14,7 @@ import { liveWallet } from "../ui-kit/live.mjs";
 import { fmtMoney } from "../gen-rules.mjs";
 import { KIT_OF, GAP_STATES, cellStatus, labelOf } from "./registry.mjs";
 import { cleanSpec, orderPlan, cellKey, splitCell, gapCells, rangeCells, toggleCells, selectable, priceRange, jobLabel, planTextKeys } from "./plan.mjs";
-import { recipeFor, getRecipe, wants } from "./recipes.mjs";
+import { recipeFor, getRecipe, wants, unwanted } from "./recipes.mjs";
 import { collapseRows, sortRows, sheetDescription } from "./rows.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { recipeName } from "./recipe-name.mjs";
@@ -144,7 +144,10 @@ export class ReadinessApp extends ApplicationV2 {
   #state(uuid, col) { return this.statuses.get(uuid)?.get(col)?.state; }
 
   /** A selectable cell: a gap of a planned column that no open plan owns yet (a plan's cell is never planned twice). */
-  #canSelect(column, uuid) { return selectable(column, this.#state(uuid, column?.key)) && !planCell(uuid, column?.key); }
+  #canSelect(column, uuid) {
+    const state = this.#state(uuid, column?.key);
+    return selectable(column, state) && !planCell(uuid, column?.key) && !unwanted(column, this.rows.find((r) => r.actorUuid === uuid)?.recipe, state);
+  }
 
   /** The description a portrait / token run would use for a row: typed here, else the remembered one. */
   #descFor(actor) { return String(this.descDraft.get(actor.uuid) ?? descriptionOf(actor.uuid)).trim(); }
@@ -297,23 +300,24 @@ export class ReadinessApp extends ApplicationV2 {
     const state = st?.state ?? "error";
     const key = cellKey(r.actorUuid, c.key);
     // R-16: a manual gap reads as a gap ("Missing · by hand"), not as a state of its own
-    const word = c.manual && state === "missing" ? L("AIIMG.Ready.State.manualMissing") : L(`AIIMG.Ready.State.${state}`);
-    let shown = st?.detail || word;
+    const off = unwanted(c, r.recipe, state);   // bugfix H-14
+    const word = off ? L("AIIMG.Ready.State.unwanted") : c.manual && state === "missing" ? L("AIIMG.Ready.State.manualMissing") : L(`AIIMG.Ready.State.${state}`);
+    let shown = off ? word : st?.detail || word;
     const sel = this.selected.has(key);
     const pc = c.manual ? null : planCell(r.actorUuid, c.key);
-    const can = selectable(c, state) && !pc;
+    const can = selectable(c, state) && !pc && !off;
     // a cell an open plan owns: the plan's word (waits / to approve / to pick / failed), the reason in the tooltip
-    let kit = KIT_OF[state] ?? "none", planTip = "";
+    let kit = off ? "none" : KIT_OF[state] ?? "none", planTip = "";
     if (pc && pc.job.state !== "sent") {
       const j = pc.job;
       kit = j.state === "approval" || j.state === "pick" ? "pick" : j.state === "failed" ? "error" : "running";
       shown = L(`AIIMG.Plan.Cell.${j.state}`);
       planTip = j.state === "waiting" ? holdText(pc.plan, j) : j.state === "failed" ? L("AIIMG.Plan.Cell.failedTip") : L(`AIIMG.Plan.Cell.${j.state}Tip`);
     } else if (pc) planTip = L("AIIMG.Plan.Cell.sentTip");
-    const tip = [`${labelOf(c)}: ${word}${st?.detail && st.detail !== word ? ` (${st.detail})` : ""}`, planTip, st?.title, L(c.manual ? "AIIMG.Ready.ClickManual" : "AIIMG.Ready.ClickOpen")].filter(Boolean).join(" · ");
+    const tip = [`${labelOf(c)}: ${word}${st?.detail && st.detail !== word ? ` (${st.detail})` : ""}`, off ? L("AIIMG.Ready.UnwantedTip") : "", planTip, st?.title, L(c.manual ? "AIIMG.Ready.ClickManual" : "AIIMG.Ready.ClickOpen")].filter(Boolean).join(" · ");
     const pill = statusPillHTML(kit, { label: shown });
     const box = can ? `<input type="checkbox" class="aiimg-rd-cellsel" data-cell="${esc(key)}"${sel ? " checked" : ""} aria-label="${esc(L("AIIMG.Ready.SelectCell", { name: r.name, col: labelOf(c) }))}" data-focus="sel-${esc(key)}">` : "";
-    return `<td class="aiimg-rd-cell${sel ? " is-selected" : ""}${pc ? " is-planned" : ""}" data-state="${state}"${pc ? ` data-plan="${esc(pc.job.state)}"` : ""}>
+    return `<td class="aiimg-rd-cell${sel ? " is-selected" : ""}${pc ? " is-planned" : ""}" data-state="${off ? "n-a" : state}"${pc ? ` data-plan="${esc(pc.job.state)}"` : ""}>
       <div class="aiimg-rd-cellin">${box}<button type="button" class="aiimg-rd-open" data-action="openCell" data-cell="${esc(key)}" data-tooltip="${esc(tip)}" aria-label="${esc(tip)}" data-focus="open-${esc(key)}">${pill}</button></div></td>`;
   }
 
@@ -372,7 +376,8 @@ export class ReadinessApp extends ApplicationV2 {
     const run = { cost: live.reduce((a, j) => a + j.est.cost, 0), count: live.reduce((a, j) => a + j.count, 0), ids: live.map((j) => j.id) };
     const runMode = live.every((j) => j.mode === "batch") ? "batch" : "fast";
     const chip = run.ids.length ? costChipHTML({ cost: run.cost, mode: runMode, source: live.some((j) => j.est.source === "table") ? "table" : "learned" }, { showMode: false }) : "";
-    const wallet = moneyMeterHTML(liveWallet({ cost: run.cost, count: run.count, mode: runMode }), { compact: true, line: true, limitAction: "" });
+    // bugfix H-02: the per-image and batch-size limits are checked per partia / request, like the send (never the plan sum)
+    const wallet = moneyMeterHTML(liveWallet({ cost: run.cost, count: 1, mode: runMode, requests: PR.planRequests(live) }), { compact: true, line: true, limitAction: "" });
     const result = this.#resultHTML();
     const plansLine = this.#plansHTML();
     // "Uzupełnij braki · do ~$0.09" (the kit's chip carries the price and where it comes from; free work says so)
@@ -566,12 +571,12 @@ export class ReadinessApp extends ApplicationV2 {
     const colLabel = (k) => labelOf(cols.find((x) => x.key === k) ?? { key: k });
     const ceiling = jobs.reduce((a, j) => a + j.est.cost, 0);
     const low = jobs.reduce((a, j) => a + j.est.low, 0);
-    const count = jobs.reduce((a, j) => a + j.count, 0);
-    const [{ limitStatus, limitMessage, openLimitSettings }, { listBatches, SLOTS }] = await Promise.all([import("../limits.mjs"), import("../batch/record.mjs")]);
+    const [{ limitMessage, openLimitSettings }, { listBatches, SLOTS }] = await Promise.all([import("../limits.mjs"), import("../batch/record.mjs")]);
     // the whole plan against the limits first: a plan that cannot finish today is refused up front, not half-built;
-    // with what the other open plans may still spend on top (R-17: else the second plan is held half-way instead)
+    // with what the other open plans may still spend on top (R-17: else the second plan is held half-way instead).
+    // bugfix H-02: daily / monthly on the whole plan, per image and batch size per partia (the same check as the meter)
     const others = PR.openCeiling(openPlans());
-    const lim = ceiling > 0 ? limitStatus(ceiling + others, { count: Math.max(1, count), batch: jobs.every((j) => j.mode === "batch") }) : null;
+    const lim = ceiling > 0 ? liveWallet({ cost: ceiling + others, count: 1, requests: PR.planRequests(jobs) }).block : null;
     if (lim) {
       const c = await DialogV2.wait({
         window: { title: L("AIIMG.Plan.Confirm.Title") },

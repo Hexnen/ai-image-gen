@@ -77,12 +77,20 @@ export function renderRegion(region, w, h) {
   }
 }
 
+/** The level the canvas shows (v14 Levels), else the scene's first one; null on a scene without levels. */
+export function sceneLevel(scene) {
+  if (!scene) return null;
+  const viewed = globalThis.canvas?.scene === scene ? globalThis.canvas?.level : null;
+  return viewed ?? scene.firstLevel ?? null;
+}
+
 /** Dzieci canvas.primary rozpoznane po obiektach Foundry: tło, pierwszy plan, kafelki, tokeny, pogoda. */
 function captureKinds() {
   const P = canvas.primary, map = new Map();
   if (P.background) map.set(P.background, { kind: "background" });
   if (P.foreground) map.set(P.foreground, { kind: "foreground" });
-  const fg = canvas.scene?.foregroundElevation ?? Infinity;
+  // bugfix H-19: v14 keeps it on the level (Scene#foregroundElevation is deprecated, removed in v16)
+  const fg = sceneLevel(canvas.scene)?.elevation?.top ?? Infinity;
   for (const t of canvas.tiles?.placeables ?? []) {
     if (t.mesh) map.set(t.mesh, { kind: "tile", overhead: (t.document.elevation ?? 0) >= fg, alpha: t.document.alpha ?? 1 });
   }
@@ -114,14 +122,16 @@ export async function composeRegion(region, w, h) {
   const ctx = c.getContext("2d");
   const sx = w / region.width, sy = h / region.height;
   ctx.setTransform(sx, 0, 0, sy, -region.x * sx, -region.y * sy);
-  ctx.fillStyle = scene.backgroundColor ?? "#999999";
+  // bugfix H-19: colour, picture and the overhead line live on the level in v14 (the Scene getters are deprecated)
+  const lvl = sceneLevel(scene);
+  ctx.fillStyle = lvl?.background?.color ?? "#999999";
   ctx.fillRect(region.x, region.y, region.width, region.height);
-  const bg = scene.background?.src;
+  const bg = lvl?.background?.src;
   if (bg) {
     try { const img = await loadImg(bg); ctx.drawImage(img, d.sceneX, d.sceneY, d.sceneWidth, d.sceneHeight); }
     catch (e) { console.warn("moinens-ai-gen | AI Tile: background", e); }
   }
-  const fg = scene.foregroundElevation ?? Infinity;
+  const fg = lvl?.elevation?.top ?? Infinity;
   const tiles = scene.tiles.contents.filter((t) => t.texture?.src && (t.elevation ?? 0) < fg)   // W8: ukryte też (jak w renderRegion)
     .sort((a, b) => (a.elevation - b.elevation) || (a.sort - b.sort));
   for (const t of tiles) {

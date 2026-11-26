@@ -40,6 +40,8 @@
     <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Tile.TypeSettings"}}</button>
   </p>
   {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid fa-coins"></i> <span data-role="estimate">{{estimate}}</span></p>{{/if}}
+  <div class="aiimg-tile-wallet" data-role="wallet">{{{wallet}}}</div>
+  <p class="aiimg-error aiimg-tile-limit" data-role="limit" role="status" {{#unless limitText}}hidden{{/unless}}><i class="fa-solid fa-sack-dollar"></i> <span data-role="limitText">{{limitText}}</span> <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>
 
   <details class="aiimg-tile-prompt" data-sync="prompt">
     <summary>{{localize "AIIMG.Tile.PromptSent"}}</summary>
@@ -53,7 +55,7 @@
     {{#if busy}}
     <button type="button" data-action="cancelRun"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Tile.Cancel"}}</button>
     {{else}}
-    <button type="submit" class="primary" {{#unless send}}disabled{{/unless}}><i class="fa-solid fa-wand-magic-sparkles"></i> {{#if (eq mode "batch")}}{{localize "AIIMG.Tile.SendBatch"}}{{else}}{{localize "AIIMG.Tile.Generate"}}{{/if}}</button>
+    <button type="submit" class="primary" {{#unless send}}disabled{{/unless}}{{#if limitText}} disabled{{/if}}><i class="fa-solid fa-wand-magic-sparkles"></i> {{#if (eq mode "batch")}}{{localize "AIIMG.Tile.SendBatch"}}{{else}}{{localize "AIIMG.Tile.Generate"}}{{/if}}</button>
     {{/if}}
   </footer>
 </section>

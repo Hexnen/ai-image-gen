@@ -19,6 +19,7 @@ import { liveWallet } from "../ui-kit/live.mjs";
 import { batchRows, nowRows, logRows, sourceRows, foldPlanFailures, groupRows, viewCounts, defaultView, historySummary, historyFrom, historyFromDate, VIEWS, HISTORY_DAYS } from "./jobs-model.mjs";
 import { listNowJobs, jobSources, jobSource, ownedCallers, cancelNowJob } from "./registry.mjs";
 import { shortDuration } from "../batch/outcome.mjs";
+import { retryTarget } from "../history-core.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const P = "AIIMG.Pracownia";
@@ -284,12 +285,14 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     rows.push(...logRows(log ?? [], { now, from, listedBatchIds: new Set(records.map((r) => r.id)), typeLabel, imgOf, nameOf: h.nameOf, ownedCallers: owned }));
     // the history summary's money comes from the same log entries (the call log's own spend rule)
     Object.defineProperty(rows, "logEntries", { value: log, enumerable: false });
+    const settled = [];
     for (const src of jobSources()) {
       let raw = [];
       try { raw = src.list() ?? []; } catch (e) { console.warn(`${MODULE_ID} | job source ${src.id}`, e); }
       rows.push(...sourceRows(src.id, raw));
+      try { if (src.settled) settled.push(...(src.settled() ?? [])); } catch (e) { console.warn(`${MODULE_ID} | job source ${src.id} settled`, e); }
     }
-    return foldPlanFailures(rows);   // p4fix R-08: a plan's failure and the owner's row for it are one row
+    return foldPlanFailures(rows, settled);   // p4fix R-08: a plan's failure and the owner's row for it are one row
   }
 
   async _prepareContext() {
@@ -334,7 +337,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       anyBatch,
       pollLine: anyBatch && last ? tx(`${P}.Checked`, "checked {last}{next}", { last: clock(last), next: next > now ? tx(`${P}.NextCheck`, " · next ~{time}", { time: clock(next) }) : "" }) : "",
       history: tx(`${P}.HistorySummary`, "{runs} in {days} days · {cost}", { runs: plural(`${P}.Runs`, hist.runs, { one: "{n} run", other: "{n} runs" }), days: HISTORY_DAYS, cost: fmtMoney(hist.cost, moneyDecimals([hist.cost])) }),
-      historyTip: tx(`${P}.HistoryTip`, "Spent on images from {from}: the call log's total for the same days, without builder (text) calls. Estimates, limit blocks and cancelled work are not spend.", { from: new Date(historyFrom(now)).toLocaleDateString(game.i18n?.lang || [], { day: "numeric", month: "long" }) })
+      historyTip: tx(`${P}.HistoryTip`, "Spent on images from {from}: the call log's total for the same days, without builder (text) calls. Estimates, limit blocks and cancelled work are not spend. The meter at the top is the limits' own counter (today / this month, added at each purchase), so it can differ from this sum by a few cents.", { from: new Date(historyFrom(now)).toLocaleDateString(game.i18n?.lang || [], { day: "numeric", month: "long" }) })
     };
   }
 
@@ -513,7 +516,10 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return op?.run();
     }
     if (!doc) { ui.notifications.warn(tx("AIIMG.Pick.DocMissing", "The target document no longer exists.")); return null; }
+    // bugfix H-01: the failed run's own slot (a token retry must never overwrite the portrait) and its placed token
+    const rt = retryTarget({ item, typeKey: row.ref.typeKey ?? item?.meta?.typeKey, target: row.ref.target, tokenUuid: row.ref.tokenUuid });
+    const token = rt.tokenUuid ? await fromUuid(rt.tokenUuid).catch(() => null) : null;
     const { GenerateDialog } = await import("../generate-dialog.mjs");
-    return GenerateDialog.open(doc);
+    return GenerateDialog.open(doc, { target: rt.target, token });
   }
 }

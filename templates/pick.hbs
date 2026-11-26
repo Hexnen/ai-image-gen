@@ -30,6 +30,7 @@
   </div>
 
   {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{error}}</p>{{/if}}
+  {{#if regenLimit}}<p class="aiimg-error aiimg-pick-limit" role="status"><i class="fa-solid fa-sack-dollar"></i> {{regenLimit}} <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>{{/if}}
   {{#unless memory}}
   <p class="notes"><i class="fa-solid fa-circle-info"></i> {{localize "AIIMG.Pick.DiskNote"}} <code>{{folder}}</code></p>
   {{/unless}}
@@ -39,7 +40,7 @@
     <label class="aiimg-keep"><input type="checkbox" name="keep" {{#if keep}}checked{{/if}}> {{#if handoff}}{{localize "AIIMG.Pick.KeepHandoff"}}{{else}}{{localize "AIIMG.Pick.Keep"}}{{/if}}</label>
     {{/unless}}{{/if}}
     {{#if canRegenerate}}
-    <button type="button" data-action="regenerate" {{#if busy}}disabled{{/if}}>
+    <button type="button" data-action="regenerate" {{#if busy}}disabled{{/if}}{{#if regenLimit}} disabled data-tooltip="{{regenLimit}}"{{/if}}>
       <i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}fa-rotate{{/if}}"></i> {{regenLabel}}
     </button>
     {{/if}}

@@ -332,6 +332,7 @@ export function resumeFitting(plan, now = Date.now()) {
 export function retry(plan, id, now = Date.now()) {
   const j = jobOf(plan, id);
   if (!j || !["failed", "cancelled", "pick"].includes(j.state)) return false;
+  settle(j, now);
   j.state = "waiting";
   delete j.error; delete j.detail; delete j.note; delete j.code; delete j.cancel; delete j.pick;
   for (const d of descendants(plan, id)) {
@@ -349,18 +350,46 @@ export function retry(plan, id, now = Date.now()) {
 export function skipJob(plan, id, now = Date.now()) {
   const j = jobOf(plan, id);
   if (!j || ["done", "skipped", "sent"].includes(j.state)) return false;
+  settle(j, now);
   j.state = "cancelled"; j.cancel = { by: "gm" };
   for (const d of descendants(plan, id)) {
     const x = jobOf(plan, d);
-    if (x && ["waiting", "approval", "failed"].includes(x.state)) { x.state = "cancelled"; x.cancel = { by: id }; }
+    if (x && ["waiting", "approval", "failed"].includes(x.state)) { settle(x, now); x.state = "cancelled"; x.cancel = { by: id }; }
   }
   return touch(plan, now);
+}
+
+/** Settled failures kept per job (the newest), so Pracownia knows which owner failure rows the GM already decided. */
+export const SETTLED_MAX = 5;
+
+/**
+ * Bugfix H-05: the GM decided a failed job (Zapłać ponownie / Pomiń / Anuluj resztę): the owner's failure rows of that
+ * attempt (from when it was sent until now) are settled and leave Błędy for good, whatever the job does next.
+ */
+function settle(j, now) {
+  if (j.state !== "failed") return;
+  const since = Number(j.sentAt ?? j.failedAt) || 0;
+  j.settled = [...(Array.isArray(j.settled) ? j.settled : []), { since, until: now }].slice(-SETTLED_MAX);
+}
+
+/**
+ * Bugfix H-05: every settled failure of the plans: [{uuid, since, until}] (the actor, from when the failed attempt was
+ * sent until the GM decided). Pracownia's foldPlanFailures moves the owner's failure rows of those windows to Historia.
+ */
+export function settledFailures(plans = []) {
+  const out = [];
+  for (const p of plans ?? []) for (const j of p?.jobs ?? []) {
+    for (const s of Array.isArray(j.settled) ? j.settled : []) {
+      if (j.actorUuid && Number.isFinite(Number(s?.until))) out.push({ uuid: String(j.actorUuid), since: Number(s.since) || 0, until: Number(s.until) });
+    }
+  }
+  return out;
 }
 
 /** Cancel the rest: nothing more is sent. What is already out (a partia at the provider, a pick) is not touched. */
 export function cancelPlan(plan, now = Date.now()) {
   let n = 0;
-  for (const j of plan.jobs) if (["waiting", "approval", "failed"].includes(j.state)) { j.state = "cancelled"; j.cancel = { by: "plan" }; n++; }
+  for (const j of plan.jobs) if (["waiting", "approval", "failed"].includes(j.state)) { settle(j, now); j.state = "cancelled"; j.cancel = { by: "plan" }; n++; }
   plan.cancelled = true;
   return touch(plan, now) && n >= 0;
 }
@@ -437,6 +466,46 @@ export function slotPlan(jobs = []) {
     prevDepth = s.depth.size;
   }
   return { total, peak };
+}
+
+/**
+ * Bugfix H-02: how many of a job's images are depth maps ordered through their own partia after it (Talking Heads:
+ * `params.depthN`; older specs: half the count when `depthPerMap` is set, one map per picture).
+ */
+export function depthCountOf(j) {
+  if (!(num(j?.params?.depthPerMap) > 0)) return 0;
+  const n = Math.floor(num(j.params.depthN));
+  const count = Math.max(0, Math.floor(num(j.count)));
+  return n > 0 ? Math.min(n, count) : Math.floor(count / 2);
+}
+
+/**
+ * Bugfix H-02: the requests a plan really sends, for the per-image and batch-size limits (which are per request / per
+ * partia, never the whole plan). Batch jobs are grouped like slotPlan: stage + module + column + tier = one partia
+ * across the actors, its depth maps one more partia; every Teraz job is its own request(s) (cost / count per image).
+ * The daily and monthly limits stay on the whole plan (the caller passes the whole cost).
+ * @returns {{cost:number, count:number, batch:boolean}[]}
+ */
+export function planRequests(jobs = []) {
+  const groups = new Map();
+  const out = [];
+  for (const j of jobs) {
+    if (!j || j.blocked?.length || !(num(j.est?.cost) > 0) || !(j.count > 0)) continue;
+    const count = Math.max(1, Math.floor(num(j.count)));
+    const dn = depthCountOf(j);
+    const depthCost = Math.min(num(j.est.cost), num(j.params?.depthPerMap) * dn);
+    if (j.mode !== "batch") { out.push({ cost: r6(num(j.est.cost)), count, batch: false }); continue; }
+    const key = `${j.stage ?? 1}|${j.module}|${j.column}|${j.tier}`;
+    const add = (k, cost, n) => {
+      if (!(n > 0)) return;
+      const g = groups.get(k) ?? { cost: 0, count: 0, batch: true };
+      g.cost = r6(g.cost + cost); g.count += n;
+      groups.set(k, g);
+    };
+    add(key, num(j.est.cost) - depthCost, count - dn);
+    add(`${key}|depth`, depthCost, dn);
+  }
+  return [...out, ...groups.values()];
 }
 
 /** Free batch slots: empty or finished records (finished ones are evicted for a new partia; never active or awaiting a pick). */

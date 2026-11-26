@@ -69,6 +69,12 @@ export function vaultKey(provider) {
   return stored || client;
 }
 
+/** Bugfix H-18: this browser has the provider's key only in its own copy (not in the world store). */
+export function vaultKeyHereOnly(provider) {
+  if (!D().isGM() || !state.loaded) return false;
+  return !!String(D().getClient(provider) ?? "").trim() && !String(state.keys[provider] ?? "").trim();
+}
+
 /** Providers whose client copy differs from the store (and this browser has not chosen the store). Names only. */
 export function vaultConflicts() {
   if (!D().isGM() || !state.loaded) return [];

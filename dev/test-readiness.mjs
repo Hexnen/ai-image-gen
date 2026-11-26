@@ -5,7 +5,7 @@ import { createRegistry, cellStatus, cleanStatus, cleanEntry, isStale, GAP_STATE
 import { cleanSpec, orderPlan, gapCells, selectable, rangeCells, toggleCells, priceRange, cellKey, splitCell, jobLabel, labelRef, planTextKeys } from "../scripts/readiness/plan.mjs";
 import * as R from "../scripts/readiness/runner.mjs";
 import {
-  normalizeStore, normalizeRecipe, recipeFor, upsertRecipe, removeRecipe, setDefault, mergeCustom, getRecipe, wants, tierOf, optionsOf,
+  normalizeStore, normalizeRecipe, recipeFor, upsertRecipe, removeRecipe, setDefault, mergeCustom, getRecipe, wants, unwanted, tierOf, optionsOf,
   newRecipeId, STARTERS, CUSTOM_ID, TH_ID
 } from "../scripts/readiness/recipes.mjs";
 import { collapseRows, sortRows, plainText, sheetDescription } from "../scripts/readiness/rows.mjs";
@@ -247,6 +247,18 @@ await test("recipes: normalize drops junk; defaults per actor type; fallback npc
   assert.equal(s.defaults.character, undefined);
   assert.equal(newRecipeId(s, "npc"), "npc-2");
   assert.equal(newRecipeId(s, "Nowy przepis"), "nowy-przepis");
+});
+
+await test("bugfix H-14: a gap the row's recipe does not make is 'not in recipe', not 'Brak' / '0/8'", () => {
+  const thing = recipeFor(normalizeStore(null), "challenge");
+  const col = (key, o = {}) => ({ key, plan: true, ...o });
+  assert.equal(unwanted(col("anchor"), thing, "missing"), true);
+  assert.equal(unwanted(col("expressions"), thing, "stale"), true);
+  assert.equal(unwanted(col("portrait"), thing, "missing"), false, "the recipe makes it: a real gap");
+  assert.equal(unwanted(col("anchor"), thing, "ready"), false, "what exists shows as it is");
+  assert.equal(unwanted(col("anchor"), thing, "error"), false, "a failure still shows");
+  assert.equal(unwanted(col("notes", { manual: true, plan: false }), thing, "missing"), false, "manual columns are not the recipe's business");
+  assert.equal(unwanted(col("anchor"), null, "missing"), false, "no recipe: as before");
 });
 
 await test("p4fix R-09: a challenge or a vehicle gets the thing recipe (no faces, strip or anchor), never NPC", () => {

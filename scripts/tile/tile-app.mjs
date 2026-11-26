@@ -6,9 +6,14 @@ import { patchBatch, getBatch } from "../batch/record.mjs";
 import { drawShape } from "./tile-draw.mjs";
 import {
   prepareJob, tileOptions, saveTileOptions, estimateJob, readinessFor, generateTileVariants, acceptVariant,
-  submitTileBatch, createTile, geomFromMeta, buildJobPrompt
+  submitTileBatch, createTile, geomFromMeta, buildJobPrompt, tileDir
 } from "./tile-flow.mjs";
+import { keepPicked, candidateDir } from "../batch/apply.mjs";
+import { itemDescription } from "../batch/secrets.mjs";
 import { TILE_TYPE_KEY, CONTEXT_FACTORS, normalizeTileOptions } from "./tile-core.mjs";
+import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
+import { moneyMeterHTML } from "../ui-kit/meter.mjs";
+import { liveWallet } from "../ui-kit/live.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const L = (k) => game.i18n.localize(k);
@@ -37,7 +42,8 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     actions: {
       redraw: TileDialog.#onRedraw,
       openConfig: TileDialog.#onOpenConfig,
-      cancelRun: TileDialog.#onCancelRun
+      cancelRun: TileDialog.#onCancelRun,
+      openLimits: TileDialog.#onOpenLimits
     }
   };
 
@@ -88,6 +94,41 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return F("AIIMG.Tile.Estimate", { cost: money(estimateJob(this.job, n, this.mode)), n });
   }
 
+  /**
+   * Bugfix H-09: the money of this run like the generate dialog: the meter (spent / committed / this run against the
+   * main limit) and the limit that stops it now (the button is off with the reason and "Otwórz limity").
+   */
+  #money() {
+    if (!this.job) return { wallet: "", limitText: "" };
+    const n = this.opts.count;
+    const cost = estimateJob(this.job, n, this.mode);
+    let lim = null, wallet = "";
+    try { lim = cost > 0 ? limitStatus(cost, { count: n, batch: this.mode === "batch" }) : null; } catch { lim = null; }
+    try { wallet = moneyMeterHTML(liveWallet({ cost, count: n, mode: this.mode }), { compact: true, line: true, limitAction: lim ? "openLimits" : "" }); } catch { wallet = ""; }
+    this.#limit = lim;
+    return { wallet, limitText: lim ? limitMessage(lim) : "" };
+  }
+
+  /** @type {object|null} the limit that stops the run as last checked */
+  #limit = null;
+
+  /** The count changed: estimate, meter, limit line and button in place (no re-render: see the change handler). */
+  #refreshMoney() {
+    const el = this.element;
+    if (!el || !this.job) return;
+    const est = el.querySelector("[data-role=estimate]");
+    if (est) est.textContent = this.#estimateText();
+    const m = this.#money();
+    const w = el.querySelector("[data-role=wallet]");
+    if (w) w.innerHTML = m.wallet;
+    const line = el.querySelector("[data-role=limit]");
+    if (line) { line.hidden = !m.limitText; const t = line.querySelector("[data-role=limitText]"); if (t) t.textContent = m.limitText; }
+    const go = el.querySelector("button[type=submit]");
+    if (go && !this.busy) go.disabled = !this.job || !!m.limitText;
+  }
+
+  static #onOpenLimits() { openLimitSettings(this.#limit?.which ?? "monthly"); }
+
   #url(blob) { if (!blob) return ""; const u = URL.createObjectURL(blob); this.urls.push(u); return u; }
 
   async _prepareContext() {
@@ -117,6 +158,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         ? F("AIIMG.Tile.InputsTokens", { w: job.input.sent.width, h: job.input.sent.height, t: job.input.tokens })
         : F("AIIMG.Tile.Inputs", { w: job.input.sent.width, h: job.input.sent.height })) : "",
       estimate: job ? this.#estimateText() : "",
+      ...this.#money(),
       prompt: job ? buildJobPrompt(job, this.description || "…") : ""
     };
   }
@@ -139,8 +181,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         // no re-render any more, so show the clamped value (1-8) the job will use; an out-of-range value
         // left in the field would also fail the browser's min/max check when Generate is clicked
         if (ev.target.value !== String(this.opts.count)) ev.target.value = this.opts.count;
-        const est = this.element.querySelector("[data-role=estimate]");
-        if (est && this.job) est.textContent = this.#estimateText();
+        this.#refreshMoney();
       }
       else if (n === "expand") { if (this.job) this.job.opts = { ...this.job.opts, expand: this.opts.expand }; saveTileOptions(this.opts); }
     });
@@ -219,6 +260,8 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!this.description.trim()) { ui.notifications.warn(L("AIIMG.Tile.ErrPrompt")); return; }
     await this.prepared;
     if (!this.job) return;
+    // bugfix H-09: a run the limits stop is not sent (the button is off; this catches a count typed just before the click)
+    if (this.#money().limitText) { this.#refreshMoney(); return; }
     this.job.description = this.description;
     this.job.opts = { ...this.job.opts, expand: this.opts.expand };
     this.job.prompt = buildJobPrompt(this.job, this.description);
@@ -241,7 +284,9 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       this.busy = false;
       return this.close({ force: true });
     } catch (e) {
-      console.error(`${MODULE_ID} | AI Tile`, e);
+      // a limit refusal is an answer, not a crash: no stack in the console; the line with "Otwórz limity" shows it
+      if (e?.aiimgLimit) console.warn(`${MODULE_ID} | AI Tile: ${e.message}`);
+      else console.error(`${MODULE_ID} | AI Tile`, e);
       this.error = e?.name === "AbortError" ? L("AIIMG.Tile.Cancelled") : safeMessage(e?.message ?? String(e));
       this.busy = false;
       return this.render();
@@ -455,8 +500,15 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
         const { rec, geom } = this.batch;
         if (getBatch(rec.id)?.status !== "awaiting-pick") throw new Error(L("AIIMG.Pick.AlreadyDecided"));
         const scene = game.scenes.get(geom.sceneId);
-        tile = await createTile(scene, geom.tileRect, this.active.path, { key: `${rec.id}-pick`, batchId: rec.id, prompt: String(rec.items?.[0]?.meta?.description ?? "").slice(0, 500), provider: rec.provider, model: rec.model });
-        await patchBatch(rec.id, { candidates: undefined, status: "done", picked: this.active.path }, { onlyStatus: "awaiting-pick" });
+        // bugfix H-04: the picked variant is copied to the scene's tile folder (the candidates folder may be deleted)
+        let path = this.active.path;
+        try { path = await keepPicked(this.active.path, { dir: tileDir(scene), name: "ai-tile" }); }
+        catch (e) {
+          console.warn(`${MODULE_ID} | AI Tile: copying the chosen variant out of the candidates folder failed`, e);
+          ui.notifications.warn(F("AIIMG.Pick.KeepFailed", { folder: candidateDir(rec.id) }));
+        }
+        tile = await createTile(scene, geom.tileRect, path, { key: `${rec.id}-pick`, batchId: rec.id, prompt: itemDescription(rec.id, rec.items?.[0]).slice(0, 500), provider: rec.provider, model: rec.model });
+        await patchBatch(rec.id, { candidates: undefined, status: "done", picked: path }, { onlyStatus: "awaiting-pick" });
         ui.notifications.info(F("AIIMG.Tile.PastedHidden", { id: tile?.id ?? "" }));
       }
       this.decided = true;
@@ -501,7 +553,8 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.busy) return;
     if (this.batch) {
       await patchBatch(this.batch.rec.id, { candidates: undefined, status: "done", picked: null, discarded: true }, { onlyStatus: "awaiting-pick" });
-      ui.notifications.info(F("AIIMG.Pick.DiscardedDisk", { folder: `${DATA_ROOT}/_candidates/${this.batch.rec.id}` }));
+      const { discardedDiskNote } = await import("../pick-app.mjs");
+      discardedDiskNote(candidateDir(this.batch.rec.id));
     }
     this.decided = true;
     return this.close({ force: true });

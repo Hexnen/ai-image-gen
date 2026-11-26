@@ -7,9 +7,39 @@ import { getConfig } from "../config-store.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { DATA_ROOT } from "../constants.mjs";
 import { batchApplyHandler } from "./external.mjs";
+import { itemSecret } from "./secrets.mjs";
 
 /** Katalog kandydatów batcha z wieloma wersjami (Foundry nie pozwala modułowi kasować plików). */
 export const candidateDir = (batchId) => `${DATA_ROOT}/_candidates/${batchId}`;
+
+/**
+ * Bugfix H-04: the version picked from a partia leaves the candidates folder (which the GM is told they may delete):
+ * its file is copied as it is (already saved with the type's output settings) into the image type's own folder (or
+ * `dir`), and the documents point at the copy. The candidate stays where it was (nothing is moved or deleted).
+ * @returns {Promise<string>} the new path
+ */
+export async function keepPicked(path, { system, docType, name, dir } = {}) {
+  const url = globalThis.foundry?.utils?.getRoute ? foundry.utils.getRoute(path) : path;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${path}`);
+  const blob = await res.blob();
+  const stem = String(path).split("/").pop().replace(/\.[a-z0-9]+$/i, "").replace(/-[a-z0-9]{8,12}$/i, "");
+  const r = await saveImageBlobEx(blob, { system, docType, name: name || stem || "image", dir, passthrough: true });
+  return r.path;
+}
+
+/**
+ * Bugfix H-12: a module's handler that knows WHY it could not use a result (its own readable words, e.g. "the picture has
+ * no key-colour background to cut out") throws an error with `userMessage` (and optionally a short `code`). That text is
+ * what the GM sees in place of "the provider returned an error"; it is stored as "[module:<code>] <text>" so the
+ * module can still tell its codes apart in the record. Pure.
+ */
+export function moduleErrorText(e) {
+  const msg = typeof e?.userMessage === "string" ? e.userMessage.trim() : "";
+  if (!msg) return "";
+  const code = typeof e.code === "string" && /^[\w-]{1,40}$/.test(e.code) ? `:${e.code}` : "";
+  return `[module${code}] ${msg.slice(0, 400)}`;
+}
 
 /** Trwały błąd: dokument docelowy już nie istnieje, ponowienie nic nie da. */
 export const isPermanentApplyError = (e) => /Document not found/i.test(String(e?.message ?? e));
@@ -67,7 +97,7 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
  * błąd: obraz zostaje na dysku, pozycja jest ponawiana (ingest: odstępy, potem „retry available").
  */
 async function applyExternal(item, blob, rec, savedPath, info) {
-  let path = savedPath, stats = null;
+  let path = savedPath, stats = null, called = false;
   try {
     if (!path) {
       const to = item.meta.saveTo ?? {};
@@ -79,12 +109,16 @@ async function applyExternal(item, blob, rec, savedPath, info) {
     }
     const handler = batchApplyHandler(item.meta.apply);
     if (!handler) throw new Error(`No handler "${item.meta.apply}" is registered (is its module active?); the image is saved at ${path}.`);
+    called = true;
     await handler({
       path, item: { id: item.id, meta: item.meta }, payload: item.meta.payload ?? null, cost: Number(info?.cost) || 0,
+      // bugfix H-06: the item's `secret` (api.submitImageBatch) from this browser; null when another browser sent it
+      secret: (rec?.id && itemSecret(rec.id, item.id)?.secret) ?? null,
       batch: { id: rec?.id ?? "", provider: rec?.provider ?? "", model: rec?.model ?? "" }
     });
   } catch (e) {
-    return { ok: false, error: String(e?.message ?? e), path, permanent: !!e?.permanent, ...(e?.reason ? { reason: e.reason } : {}) };
+    const own = called ? moduleErrorText(e) : "";
+    return { ok: false, error: own || String(e?.message ?? e), path, permanent: !!e?.permanent, ...(e?.reason ? { reason: e.reason } : {}) };
   }
   return { ok: true, path, stats };
 }

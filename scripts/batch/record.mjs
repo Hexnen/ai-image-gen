@@ -4,6 +4,7 @@
 // woła Hooks.callAll("aiImageGen.batchUpdate", rec) na KAŻDYM kliencie (settings.mjs).
 import { MODULE_ID } from "../constants.mjs";
 import { redact } from "../redact.mjs";
+import { stripRecord, saveSecrets, migrateRecordSecrets } from "./secrets.mjs";
 
 export const SLOTS = 32;
 export const slotKey = (i) => `batch.${i}`;
@@ -35,7 +36,16 @@ function readSlot(i) {
   const v = game.settings.get(MODULE_ID, slotKey(i));
   return v && typeof v === "object" && v.id ? structuredClone(v) : null;
 }
-const writeSlot = (i, rec) => game.settings.set(MODULE_ID, slotKey(i), rec ?? {});
+/**
+ * Bugfix H-06: every write goes through here: a description / prompt / module secret never reaches the world setting
+ * (players get every world setting); it stays in this browser (batch/secrets.mjs).
+ */
+function writeSlot(i, rec) {
+  if (!rec) return game.settings.set(MODULE_ID, slotKey(i), {});
+  const { rec: clean, secrets } = stripRecord(rec);
+  saveSecrets(rec.id, secrets, Number(rec.createdAt) || Date.now());
+  return game.settings.set(MODULE_ID, slotKey(i), clean);
+}
 
 function findSlot(id) {
   for (let i = 0; i < SLOTS; i++) if (readSlot(i)?.id === id) return i;
@@ -199,6 +209,14 @@ export async function markIngested(id, doneIds, cost, failed = [], candidates = 
  * Sprzątanie: stare zakończone rekordy znikają z listy, przerwane wysyłki (status "submitting" bez
  * odpowiedzi dostawcy) dostają błąd. Czekających na wybór nie usuwamy (kandydaci leżą na dysku).
  */
+/** Bugfix H-06: strip the secrets of records written before the fix (GM, at start; this browser keeps them). */
+export function migrateBatchSecrets() {
+  return serial(() => migrateRecordSecrets({
+    list: () => { const out = []; for (let i = 0; i < SLOTS; i++) { const r = readSlot(i); if (r) out.push(r); } return out; },
+    write: async (rec) => { const i = findSlot(rec.id); if (i >= 0) await writeSlot(i, rec); }
+  }));
+}
+
 export async function pruneBatches({ maxAgeDays = 30, pickMaxAgeDays = 180 } = {}) {
   const now = Date.now();
   const DAY = 86_400_000;

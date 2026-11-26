@@ -316,4 +316,33 @@ await test("p4fix R-04: a failed job whose cell turns ready (saved again for fre
   assert.equal(p.used, 0.1, "nothing paid again");
 });
 
+await test("bugfix H-02: per-image and batch-size limits are per partia, never the whole plan", async () => {
+  const { walletState } = await import("../scripts/ui-kit/wallet.mjs");
+  // 4 NPCs: anchor (+1 depth), 8 expressions (+8 depth) and a strip for 3, a portrait for 1 = 58 images in 13 jobs
+  const specs = [];
+  for (const a of ["a", "b", "c"]) {
+    specs.push(spec(a, "anchor", [], 0.05, { module: "th", count: 2, params: { depthPerMap: 0.01, depthN: 1 } }));
+    specs.push(spec(a, "expressions", ["anchor"], 0.2, { module: "th", count: 16, params: { depthPerMap: 0.01, depthN: 8 } }));
+    specs.push(spec(a, "strip", ["anchor"], 0.02, { module: "th" }));
+  }
+  specs.push(spec("d", "portrait", [], 0.04));
+  const jobs = orderPlan(specs, () => "missing").jobs;
+  assert.equal(jobs.reduce((s, j) => s + j.count, 0), 58);
+  const req = R.planRequests(jobs);
+  assert.equal(Math.max(...req.map((r) => r.count)), 24, "the biggest partia: 3 actors x 8 expressions");
+  const limits = { batchSize: 50, monthly: 100, daily: 50, perRequest: 1 };
+  const total = jobs.reduce((s, j) => s + j.est.cost, 0);
+  assert.equal(walletState({ limits, order: { cost: total, count: 1, requests: req } }).block, null, "a 4-NPC cast fits a batch size of 50");
+  const b = walletState({ limits: { ...limits, batchSize: 20 }, order: { cost: total, count: 1, requests: req } }).block;
+  assert.equal(b.which, "batchSize");
+  assert.equal(b.count, 24);
+  // the daily limit still sees the whole plan
+  assert.equal(walletState({ limits: { ...limits, daily: total - 0.01 }, order: { cost: total, count: 1, requests: req } }).block.which, "daily");
+  // depth: older specs without depthN count half; Teraz jobs are their own requests
+  assert.equal(R.depthCountOf({ count: 16, params: { depthPerMap: 0.01 } }), 8);
+  assert.equal(R.depthCountOf({ count: 3, params: {} }), 0);
+  const fast = R.planRequests([{ ...spec("x", "pose", [], 0.05), mode: "fast", stage: 1 }]);
+  assert.deepEqual(fast, [{ cost: 0.05, count: 1, batch: false }]);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

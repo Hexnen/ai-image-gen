@@ -162,7 +162,9 @@ export function batchRows(records, h = {}, now = Date.now()) {
       const est = num(rec.estimatedCost) != null ? Number(rec.estimatedCost) * share : null;
       const cost = settled ? (booked || (recCost != null || ["cancelled", "error", "refused"].includes(state) ? 0 : null)) : (booked || est);
       const charge = !settled ? "estimate" : booked ? "spent" : cost === 0 ? "none" : "";
-      const groups = groupItems(b.items, h);
+      // bugfix H-11: a partly failed target names only what failed (the pictures that came are in Historia)
+      const failedItems = state === "partial" ? b.items.filter((it) => failedIds.has(it.id)) : [];
+      const groups = groupItems(failedItems.length ? failedItems : b.items, h);
       // one kind for one target = versions of the same image ("Portret · 3 wersje"); several kinds are listed with counts
       const what = groups.length === 1 ? groups[0].kind : groups.map((g) => g.kind + (g.count > 1 ? ` ×${g.count}` : "")).filter(Boolean).join(", ");
       const failText = state === "error" || state === "partial" || state === "refused" || state === "cancelled" || state === "retry"
@@ -190,7 +192,7 @@ export function batchRows(records, h = {}, now = Date.now()) {
         charge,
         at,
         timing: { ...timing, mode: "batch", provider: rec.provider, model: rec.model },
-        count: groups.length === 1 ? b.items.length : 1,
+        count: groups.length === 1 ? (failedItems.length || b.items.length) : 1,
         act,
         // action states always; failures until the GM has seen them (same rule as the badge: batch/outcome.mjs)
         attention: o.action || (["error", "partial", "refused"].includes(state) && h.seen?.[rec.id] !== o.state &&
@@ -308,6 +310,8 @@ export function logRows(entries, o = {}) {
       attention: false,
       // held: estimates the limits keep for cancelled / timed-out requests the provider may still bill (not spend)
       ref: { logIds: r.entries.map((e) => e.id).filter(Boolean), blocked, kind: r.kind,
+        // bugfix H-01: "Ponów" reopens the run's own slot (token / both) and placed token
+        typeKey: r.typeKey, target: r.entries.find((e) => e.target)?.target ?? "", tokenUuid: r.entries.find((e) => e.tokenUuid)?.tokenUuid ?? "",
         held: r.entries.reduce((s, e) => s + (!spentOf(e) && e.costKind === "estimated" && e.status !== "blocked" && e.kind !== "limit-blocked" ? Number(e.cost) || 0 : 0), 0) }
     });
     // keep the real outcome on the pill but move settled failures to Historia
@@ -338,7 +342,8 @@ export function sourceRows(sourceId, raw) {
       at: r.at, count: r.count, timing: { mode: str(r.mode, 20) || "now", startedAt: num(r.at) },
       act: r.actionLabel ? "source" : null, attention: !!r.attention || ["error", "refused", "retry"].includes(state),
       ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80), primary: !!r.primary,
-        ...(r.fold && str(r.fold.uuid, 300) ? { fold: { uuid: str(r.fold.uuid, 300), since: num(r.fold.since) ?? 0 } } : {}) }
+        ...(r.fold && str(r.fold.uuid, 300) ? { fold: { uuid: str(r.fold.uuid, 300), since: num(r.fold.since) ?? 0,
+          ...(str(r.fold.batchId, 80) ? { batchId: str(r.fold.batchId, 80) } : {}) } } : {}) }
     }));
   }
   return out;
@@ -354,13 +359,39 @@ export const FOLD_SLACK_MS = 60 * 1000;
  * The owner's free way out survives: a "Save again" (retrySave) becomes the plan row's second button (`ref.alt`).
  * Changes `rows` in place (it carries extra properties) and returns it.
  */
-export function foldPlanFailures(rows) {
-  const folds = rows.filter((r) => r.ref?.fold && r.view === "errors");
+export function foldPlanFailures(rows, settled = []) {
+  // bugfix H-11: an owner module's own row for an item of a partia (`fold.batchId`: "Odrzucone · Mina: Złość") and the
+  // partia's row for the same target ("Częściowy błąd · …") are one failure: the owner's row (it names the item) stays,
+  // the partia's row goes, keeping its free "Save again" as the second button
+  const ownerFold = (r) => !!r.ref?.fold?.batchId;
+  const planFold = (r) => !!r.ref?.fold && !r.ref.fold.batchId;
+  const gone = new Set();
+  for (const f of rows) {
+    if (!ownerFold(f) || f.view !== "errors") continue;
+    for (const r of rows) {
+      if (r === f || r.source !== "batch" || r.view !== "errors" || r.ref?.batchId !== f.ref.fold.batchId || r.group.uuid !== f.group.uuid) continue;
+      gone.add(r);
+      if (r.act === "retrySave" && !f.ref.alt) f.ref.alt = { act: "retrySave", batchId: r.ref.batchId };
+    }
+  }
+  for (let i = rows.length - 1; i >= 0; i--) if (gone.has(rows[i])) rows.splice(i, 1);
+  // bugfix H-05: a failure the GM already decided in a plan (paid again or skipped) never comes back in Błędy: the
+  // owner's rows of that attempt (same actor, from the send until the decision) move to Historia with their outcome
+  for (const s of Array.isArray(settled) ? settled : []) {
+    for (const r of rows) {
+      if (r.view !== "errors" || planFold(r) || !r.group?.uuid || r.group.uuid !== s.uuid) continue;
+      if (!r.at || r.at < (s.since || 0) - FOLD_SLACK_MS || r.at > s.until + FOLD_SLACK_MS) continue;
+      r.view = "history";
+      r.attention = false;
+      r.settled = true;
+    }
+  }
+  const folds = rows.filter((r) => planFold(r) && r.view === "errors");
   if (!folds.length) return rows;
   const drop = new Set();
   for (const f of folds) {
     for (const r of rows) {
-      if (r === f || drop.has(r) || r.ref?.fold || r.view !== "errors" || r.group.uuid !== f.ref.fold.uuid) continue;
+      if (r === f || drop.has(r) || planFold(r) || r.view !== "errors" || r.group.uuid !== f.ref.fold.uuid) continue;
       if (r.at && r.at < (f.ref.fold.since || 0) - FOLD_SLACK_MS) continue;   // an older failure of its own
       drop.add(r);
       if (r.act === "retrySave" && !f.ref.alt) f.ref.alt = { act: "retrySave", batchId: r.ref?.batchId ?? "" };

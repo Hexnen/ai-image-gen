@@ -32,9 +32,11 @@ function warnNoKey(rec) {
   if (warnedNoKey.has(rec.provider)) return;
   warnedNoKey.add(rec.provider);
   console.warn(`moinens-ai-gen | batch ${rec.id}: no ${rec.provider} API key on this client, results are not collected here`);
-  try {
-    ui.notifications?.warn(game.i18n.format("AIIMG.BatchNoKey", { provider: foundry.utils.escapeHTML(String(rec.provider)) }));
-  } catch { /* UI jeszcze niegotowe */ }
+  // bugfix H-18: the provider's name ("OpenAI"), not its id ("openai")
+  import("../providers/index.mjs").then((m) => m.PROVIDERS?.[rec.provider]?.label ?? rec.provider, () => rec.provider).then((name) => {
+    try { ui.notifications?.warn(game.i18n.format("AIIMG.BatchNoKey", { provider: foundry.utils.escapeHTML(String(name)) })); }
+    catch { /* UI jeszcze niegotowe */ }
+  });
 }
 
 /** `force` (przycisk „Sprawdź teraz") pomija tylko czekanie na timer; ingest i tak wymaga dzierżawy. */

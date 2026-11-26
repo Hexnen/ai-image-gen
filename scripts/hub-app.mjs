@@ -14,7 +14,7 @@ import { fmtMoney } from "./gen-rules.mjs";
 import { detectImageTypes } from "./image-types.mjs";
 import { getConfig, isConfigured, fitConfig, DEFAULT_CONFIG } from "./config-store.mjs";
 import * as providers from "./providers/index.mjs";
-import { vaultKey, reloadVault } from "./key-vault.mjs";
+import { vaultKey, vaultKeyHereOnly, reloadVault } from "./key-vault.mjs";
 import {
   TIER_KINDS, TIER_PROVIDERS, TIERS, TIER_SETTING, tierChoice, normalizeTierOverrides, tierQualityField, tierPriceOrder
 } from "./tiers.mjs";
@@ -135,7 +135,10 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       steps: startSteps({ keys: keysSet.length, monthlyCap, configured }).map((s) => ({
         ...s,
         label: L(`AIIMG.Hub.Step.${s.id}`),
-        text: s.id === "keys" ? (s.done ? F("AIIMG.Hub.Step.keysDone", { list: keysSet.map((p) => providers.PROVIDERS[p]?.label ?? p).join(", ") }) : L("AIIMG.Hub.Step.keysTodo"))
+        text: s.id === "keys" ? (s.done ? F("AIIMG.Hub.Step.keysDone", { list: keysSet.map((p) => {
+          const name = providers.PROVIDERS[p]?.label ?? p;
+          return vaultKeyHereOnly(p) ? F("AIIMG.Hub.Step.keyHereOnly", { name }) : name;   // bugfix H-18
+        }).join(", ") }) : L("AIIMG.Hub.Step.keysTodo"))
           : s.id === "budget" ? (s.done ? F("AIIMG.Hub.Step.budgetDone", { cap: fmtMoney(monthlyCap) }) : L("AIIMG.Hub.Step.budgetTodo"))
           : s.id === "types" ? F("AIIMG.Hub.Step.typesText", { n: configured, total: types.length })
           : L("AIIMG.Hub.Step.generateText"),
@@ -350,7 +353,16 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const f = this.element?.querySelector(`[name="${CSS.escape(this.#focus)}"]`);
     this.#focus = null;
     // after Foundry's own post-render focus (it would take the focus back to the window)
-    if (f) setTimeout(() => { f.scrollIntoView?.({ block: "center" }); f.focus(); }, 60);
+    if (!f) return;
+    setTimeout(() => { f.scrollIntoView?.({ block: "center" }); f.focus(); }, 60);
+    // bugfix H-10: opened from a DialogV2 button, the closing dialog puts the focus back on the page body after that;
+    // take it again then, but only while nothing else has it (never from a field the GM moved to)
+    for (const ms of [250, 500, 900]) {
+      setTimeout(() => {
+        const a = document.activeElement;
+        if (f.isConnected && a !== f && (!a || a === document.body)) f.focus();
+      }, ms);
+    }
   }
 
   #updateMeter(cap) {

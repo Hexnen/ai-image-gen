@@ -306,7 +306,7 @@ async function sendReady(plan, ready) {
     // the plan as saved now: an earlier column of this tick is already in `used` (marked sent), and ai-gen counts its
     // partia as committed for the limits; only what THIS column lets through is added on top (no double count)
     const cur = getPlan(plan.id) ?? plan;
-    let extra = 0, extraCount = 0;
+    let extra = 0;
     const entry = columnOf(column);
     const jobs = byCol.get(column);
     // decisions for this column (async re-plans first, then one save)
@@ -328,14 +328,23 @@ async function sendReady(plan, ready) {
       go.push({ job, spec });
     }
     // the ceiling and the limits, job by job in plan order (what this tick already let through counts)
+    // bugfix H-02: per image = this job's own price per picture; batch size = the partia this job joins (this column's
+    // tier, across the actors; its depth maps are their own partia), never every image of the column or the plan
     const accepted = [];
+    const partia = new Map();   // tier -> {main, depth} images already let through this tick
     for (const g of go) {
       const a = R.admit(cur, g.spec.est.cost, extra);
       if (!a.ok) { hold.push([g.job.id, { why: "ceiling", need: a.need, cost: a.cost }]); continue; }
-      const lim = g.spec.est.cost > 0 ? limitStatus(extra + g.spec.est.cost, { count: extraCount + Math.max(1, g.spec.count), batch: g.spec.mode === "batch" }) : null;
+      const n = Math.max(1, g.spec.count);
+      const isBatch = g.spec.mode === "batch";
+      const dn = R.depthCountOf(g.spec);
+      const pt = partia.get(g.spec.tier) ?? { main: 0, depth: 0 };
+      const size = isBatch ? Math.max(pt.main + Math.max(1, n - dn), pt.depth + dn) : n;
+      const lim = g.spec.est.cost > 0 ? limitStatus(extra + g.spec.est.cost, { count: size, batch: isBatch, perRequest: g.spec.est.cost / n }) : null;
       if (lim) { hold.push([g.job.id, { why: "limit", cost: g.spec.est.cost, message: limitMessage(lim) }]); continue; }
       accepted.push(g);
-      extra += g.spec.est.cost; extraCount += Math.max(1, g.spec.count);
+      extra += g.spec.est.cost;
+      if (isBatch) partia.set(g.spec.tier, { main: pt.main + Math.max(1, n - dn), depth: pt.depth + dn });
     }
     // batch slots: one partia per tier of this column (the owners group the actors), the reserve stays free
     let send = accepted;
@@ -481,6 +490,16 @@ export function progressText(plan) {
  * R-14: a job stopped by a failure, a skip, an approval or a pick has no row of its own (the row of what stops it lists
  * it); only jobs that really move are listed under W toku.
  */
+/**
+ * Bugfix H-07: the "Do akceptacji" text. A stage is priced again when its turn comes (made from what the earlier stages
+ * made, with the latest measured prices); when that is above the price the plan was approved with, both prices are
+ * said, so the stop is explained instead of looking like a planning error.
+ */
+function ceilingText(plan, j, need) {
+  const d = { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(need), planned: money(j.est?.cost ?? 0) };
+  return L(Number(j.cost) > Number(j.est?.cost ?? 0) + 1e-6 ? "AIIMG.Plan.Approve.ceilingRepriced" : "AIIMG.Plan.Approve.ceiling", d);
+}
+
 function planRows() {
   const rows = [];
   for (const plan of listPlans()) {
@@ -502,7 +521,7 @@ function planRows() {
       const what = `${colLabel(j.column)}${lbl ? ` · ${lbl}` : ""}`;
       if (j.state === "approval") {
         rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: "approve", what, attention: true, primary: true,
-          detail: j.why === "limit" ? L("AIIMG.Plan.Approve.limit", { message: j.message }) : L("AIIMG.Plan.Approve.ceiling", { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(R.needNow(plan, j)) }),
+          detail: j.why === "limit" ? L("AIIMG.Plan.Approve.limit", { message: j.message }) : ceilingText(plan, j, R.needNow(plan, j)),
           actionLabel: L("AIIMG.Plan.Act.decide") });
       } else if (j.state === "failed" && !plan.cancelled) {
         rows.push({ ...base, id: `job:${plan.id}:${j.id}`, state: j.code === "refused" ? "refused" : "error", what, detail: failureText(plan, j.id),
@@ -548,7 +567,7 @@ async function decide(planId, jobId) {
   let text, hint = "", buttons;
   if (j.state === "approval") {
     text = j.why === "limit" ? L("AIIMG.Plan.Approve.limit", { message: j.message })
-      : L("AIIMG.Plan.Approve.ceiling", { cost: money(j.cost), left: money(Math.max(0, R.remaining(plan))), need: money(shownNeed) });
+      : ceilingText(plan, j, shownNeed);
     buttons = [
       { action: "approve", label: j.why === "limit" ? L("AIIMG.Plan.Decide.again") : L("AIIMG.Plan.Decide.approve", { need: money(shownNeed) }), icon: "fa-solid fa-check" },
       ...(j.why === "limit" ? [{ action: "limits", label: L("AIIMG.Pracownia.Act.limits"), icon: "fa-solid fa-sliders" }] : []),
@@ -629,7 +648,7 @@ let sourceOff = null;
 function registerPlansSource() {
   if (sourceOff) return;
   sourceOff = registerJobSource({
-    id: "plans", title: L("AIIMG.Plan.Group"), list: planRows,
+    id: "plans", title: L("AIIMG.Plan.Group"), list: planRows, settled: () => R.settledFailures(listPlans()),
     act: (rowId) => {
       const [kind, planId, ...rest] = String(rowId).split(":");
       if (kind === "plan") {

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import {
   HISTORY_MAX, pushHistory, restorePlan, findUndo, undoState, changedSince, samePath, normPath, getProp,
   targetChoices, defaultTarget, resolveTargets, configKeyFor, tokenKeyOf, isTokenKey, portraitKeyOf, deriveTokenConfig,
-  TOKEN_EDGE, TOKEN_OUT_EDGE, TOKEN_PROMPT_HINT, FIELD
+  TOKEN_EDGE, TOKEN_OUT_EDGE, TOKEN_PROMPT_HINT, FIELD, retryTarget, targetOfList, inFolder
 } from "../scripts/history-core.mjs";
 import { isPreview, currentCards } from "../scripts/pick-logic.mjs";
 import { runOutcome } from "../scripts/gen-rules.mjs";
@@ -62,7 +62,7 @@ function mkDoc(uuid, data) {
 globalThis.fromUuid = async (u) => docs.get(u) ?? null;
 
 const H = await import("../scripts/history.mjs");
-const { applyBatchItem, finishPatch } = await import("../scripts/batch/apply.mjs");
+const { applyBatchItem, finishPatch, keepPicked, candidateDir } = await import("../scripts/batch/apply.mjs");
 
 // ---------- history list rules ----------
 test("push keeps the replaced image first, newest first", () => {
@@ -246,6 +246,18 @@ test("1-version batch: applies when unchanged, old image to history with the bat
   assert.ok(!H.canUndoBatch(done), "undone: no second undo");
 });
 
+test("bugfix H-17: a version picked from a partia can be undone from Pracownia (same ref as the pick applied)", async () => {
+  const a = mkDoc("Actor.b17", { name: "Wybór", img: "old.webp" });
+  const item = { id: "i1", target: { uuid: a.uuid, field: "img", slot: "portrait" }, meta: { name: "Wybór" } };
+  const rec = { id: "B17", pick: true, status: "done", items: [item] };
+  await H.applyTargets(H.itemTargets(item.target), "picked.webp", { source: "pick", ref: rec.id });
+  assert.equal(a._source.img, "picked.webp");
+  assert.ok(H.canUndoBatch(rec), "Cofnij offered for the picked version");
+  assert.ok(!H.canUndoBatch({ ...rec, status: "awaiting-pick" }), "nothing to undo before the pick");
+  assert.equal((await H.undoBatch(rec, { report: false })).restored, 1);
+  assert.equal(a._source.img, "old.webp");
+});
+
 test("1-version batch: image changed since submission -> NOT applied, parked for a pick with the reason", async () => {
   const a = mkDoc("Actor.b2", { name: "Miny", img: "gm-new.webp" });
   const item = { id: "i2", target: { uuid: a.uuid, field: "img", slot: "portrait", expect: "before.webp" }, meta: { name: "Miny" } };
@@ -290,6 +302,44 @@ test("external (module) items never touch history or the clobber check", async (
   const r = await applyBatchItem(item, PNG, { id: "B7", items: [item] });
   assert.equal(r.ok, false, "no handler registered: kept for retry as before");
   assert.match(r.error, /No handler/);
+});
+
+test("bugfix H-01: a retry goes back to the failed run's slot and placed token", () => {
+  const base = { uuid: "Actor.a", documentName: "Actor" };
+  // batch items know their targets
+  const tok = resolveTargets("token", { ...base, tokenUuid: "Scene.s.Token.t" });
+  assert.deepEqual(retryTarget({ item: { target: { ...tok[0], also: tok.slice(1) } } }), { target: "token", tokenUuid: "Scene.s.Token.t" });
+  const both = resolveTargets("both", base);
+  assert.deepEqual(retryTarget({ item: { target: { ...both[0], also: both.slice(1) } } }), { target: "both", tokenUuid: "" });
+  assert.equal(retryTarget({ item: { target: resolveTargets("portrait", base)[0] } }).target, "portrait");
+  // Teraz: the log entry's slot; an older entry only has the token sub-type key
+  assert.deepEqual(retryTarget({ target: "token", tokenUuid: "Scene.s.Token.t" }), { target: "token", tokenUuid: "Scene.s.Token.t" });
+  assert.deepEqual(retryTarget({ typeKey: "sys.Actor.npc.token" }), { target: "token", tokenUuid: "" });
+  assert.deepEqual(retryTarget({ typeKey: "sys.Actor.npc" }), { target: null, tokenUuid: "" });
+  assert.deepEqual(targetOfList(resolveTargets("token", { ...base, tokenUuid: "T" })), { target: "token", tokenUuid: "T" });
+  assert.deepEqual(targetOfList([]), { target: "", tokenUuid: "" });
+});
+
+test("bugfix H-04: a picked partia version is copied out of the candidates folder; used candidates are found", async () => {
+  const cand = `${candidateDir("B9")}/npc-hero-abc123def.webp`;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => ({ ok: url === `/${cand}`, status: 200, blob: async () => new Blob([new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80])], { type: "image/webp" }) });
+  try {
+    const path = await keepPicked(cand, { system: "invincible", docType: "Actor", name: "Hero" });
+    assert.ok(!inFolder(path, candidateDir("B9")), "the used file is not in the candidates folder");
+    assert.match(path, /^ai-image-gen\/invincible\/actor\/hero-/i);
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    await assert.rejects(() => keepPicked(cand, {}), /404/);
+  } finally { globalThis.fetch = realFetch; }
+  assert.ok(inFolder("/ai-image-gen/_candidates/B9/x.webp?v=1", "ai-image-gen/_candidates/B9"));
+  assert.ok(!inFolder("ai-image-gen/_candidates/B99/x.webp", "ai-image-gen/_candidates/B9"));
+  assert.ok(!inFolder("", "ai-image-gen/_candidates/B9"));
+  // an actor that still shows a candidate file (picked before the fix) is named, so the folder is not deleted
+  game.actors = [{ name: "Old pick", _source: { img: `${candidateDir("B9")}/a.webp`, prototypeToken: { texture: { src: "x.webp" } } } }, { name: "Clean", _source: { img: "y.webp" } }];
+  game.items = []; game.scenes = [];
+  assert.deepEqual(H.candidateUsers(candidateDir("B9")), ["Old pick"]);
+  assert.deepEqual(H.candidateUsers(candidateDir("B10")), []);
+  delete game.actors; delete game.items; delete game.scenes;
 });
 
 for (const [name, fn] of tests) {
