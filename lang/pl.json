@@ -410,6 +410,8 @@
   "AIIMG.Log.DurationTip": "Teraz i wysyłka partii: czas wywołania API. Wynik partii: czas oczekiwania od wysyłki.",
   "AIIMG.Log.CopyPrompt": "Kopiuj prompt",
   "AIIMG.Log.Copied": "Skopiowano prompt.",
+  "AIIMG.Log.PromptElsewhere": "Prompt jest zapisany tylko w przeglądarce, w której {user} zlecił to wywołanie. Plik logu nie przechowuje promptów ani opisów.",
+  "AIIMG.Log.PromptElsewhereShort": "prompt w innej przeglądarce",
   "AIIMG.Log.Route": "Adres API",
   "AIIMG.Log.Size": "Rozmiar",
   "AIIMG.Log.ImageSize": "Rozmiar obrazu",

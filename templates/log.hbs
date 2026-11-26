@@ -41,12 +41,12 @@
           <td class="nowrap">{{duration}}</td>
           <td class="nowrap">{{cost}}</td>
           <td>{{doc}}</td>
-          <td class="aiimg-log-prompt"><span class="aiimg-log-short">{{short}}</span></td>
+          <td class="aiimg-log-prompt">{{#if short}}<span class="aiimg-log-short">{{short}}</span>{{else if elsewhere}}<span class="aiimg-log-short aiimg-log-elsewhere">{{localize "AIIMG.Log.PromptElsewhereShort"}}</span>{{/if}}</td>
           <td class="aiimg-batch-actions">{{#if prompt}}<button type="button" data-action="copyPrompt" data-id="{{id}}" aria-label="{{localize 'AIIMG.Log.CopyPrompt'}}" data-tooltip="AIIMG.Log.CopyPrompt"><i class="fa-solid fa-copy"></i></button>{{/if}}</td>
         </tr>
         <tr class="aiimg-log-detail" data-for="{{id}}" {{#unless open}}hidden{{/unless}}>
           <td colspan="9">
-            {{#if prompt}}<pre class="aiimg-log-fullprompt">{{prompt}}</pre>{{/if}}
+            {{#if prompt}}<pre class="aiimg-log-fullprompt">{{prompt}}</pre>{{else if elsewhere}}<p class="aiimg-log-elsewhere">{{elsewhere}}</p>{{/if}}
             {{#if error}}<p class="aiimg-error">{{error}}</p>{{/if}}
             <dl class="aiimg-summary">
               {{#each details}}<dt>{{label}}</dt><dd>{{value}}</dd>{{/each}}

@@ -166,6 +166,8 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
         doc: liveName(e.docUuid) || (e.docName ?? ""),
         prompt: e.prompt ?? "",
         short: (e.prompt ?? e.error ?? "").replace(/\s+/g, " ").slice(0, 110),
+        // decision 27: the prompt lives only in the browser of the GM who made the call (never in the log file)
+        elsewhere: !e.prompt && e.localOnly ? game.i18n.format("AIIMG.Log.PromptElsewhere", { user: e.user || "?" }) : "",
         error: e.error ?? "",
         details: [
           ["AIIMG.Log.Route", e.route], ["AIIMG.Log.Size", e.size], ["AIIMG.Config.Quality", e.quality],

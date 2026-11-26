@@ -1,6 +1,9 @@
 // Pełny log wywołań (Fast, wysyłka batcha, wyniki batcha, zablokowane przez limity).
 // Pliki miesięczne Data/ai-image-gen/_log/YYYY-MM.json; cache w pamięci; zapisy serializowane.
 // Log NIE zawiera kluczy API ani nagłówków (błędy są oczyszczane w `redact`).
+// Decyzja 27: plik NIE zawiera też promptów ani opisów (Foundry serwuje Data każdemu, kto zna adres). Trzyma je tylko
+// przeglądarka MG-a, który wywołał (log-secrets.mjs); w pamięci wpisy są pełne, przy zapisie pola idą do localStorage
+// (najpierw), a do pliku trafia wersja bez nich (z `localOnly: true`). Stare pliki są tak przepisywane raz, przy starcie.
 // Zapis jest bezpieczny dla danych: przed nadpisaniem pliku miesiąca czytamy jego aktualną zawartość
 // i scalamy po id (drugi GM mógł dopisać wpisy), a błąd odczytu NIGDY nie kończy się nadpisaniem pustym.
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
@@ -8,6 +11,7 @@ import { redact } from "./redact.mjs";
 import { ensureDir, uploadOrThrow } from "./save-image.mjs";
 import { settlePlan, isPreflightRefusal } from "./batch/settle.mjs";
 import { itemDescription } from "./batch/secrets.mjs";
+import { stripEntries, carriesSecret, saveLogSecrets, restoreEntry, forgetLogSecrets, LOCAL_FLAG } from "./log-secrets.mjs";
 
 export { redact };
 
@@ -21,7 +25,8 @@ export const LOG_FIELDS = [
   "bytesBefore", "bytesAfter", "optimizedVia", "caller", "transparent",
   "cacheRead", "cacheWrite",  // AI builder (kind "build"): prompt-cache tokens read / written per request
   "estTokens",                // W6-D: estimate {refs, out} (third-party token tables) shown next to the real `tokens`
-  "target", "tokenUuid"       // bugfix H-01: the slot a Teraz run was for (portrait / token / both) and its placed token
+  "target", "tokenUuid",      // bugfix H-01: the slot a Teraz run was for (portrait / token / both) and its placed token
+  LOCAL_FLAG                  // decision 27: prompt/description kept only in the calling GM's browser (never in the file)
 ];
 
 const months = new Map();   // "YYYY-MM" -> entry[]
@@ -75,32 +80,42 @@ function clean(entry) {
 function mergeInto(key, arr) {
   const cur = months.get(key) ?? [];
   const seen = new Set(cur.map((x) => x.id));
-  months.set(key, [...arr.filter((x) => x && !seen.has(x.id)), ...cur]);
+  // decision 27: entries read from a file get their prompt / description back from this browser's store (if it has them)
+  months.set(key, [...arr.filter((x) => x && !seen.has(x.id)).map(restoreEntry), ...cur]);
 }
 
-const fileUrl = (key) => `${foundry.utils.getRoute(`${DIR}/${key}.json`)}?t=${Date.now()}`;
+/** Nazwy plików w katalogu logu; null gdy listing się nie udał (pusta lista, gdy katalogu jeszcze nie ma). */
+async function listedFiles() {
+  try {
+    return ((await FP().browse("data", DIR)).files ?? []).map((f) => decodeURIComponent(String(f).split("/").pop()));
+  } catch (e) {
+    // Katalog jeszcze nie istnieje (pierwsze uruchomienie): na pewno nie ma plików, nie pytamy o nie (brak 404 w konsoli).
+    return /does not exist|not accessible|ENOENT/i.test(String(e?.message ?? e)) ? [] : null;
+  }
+}
 
 /** Klucze miesięcy, dla których plik istnieje według listingu katalogu; null gdy listing się nie udał (katalog może nie istnieć). */
 async function listedMonths() {
-  try {
-    const keys = new Set();
-    for (const f of (await FP().browse("data", DIR)).files ?? []) {
-      const m = /(\d{4}-\d{2})\.json$/.exec(f);
-      if (m) keys.add(m[1]);
-    }
-    return keys;
-  } catch (e) {
-    // Katalog jeszcze nie istnieje (pierwsze uruchomienie): na pewno nie ma plików, nie pytamy o nie (brak 404 w konsoli).
-    return /does not exist|not accessible|ENOENT/i.test(String(e?.message ?? e)) ? new Set() : null;
+  const files = await listedFiles();
+  if (!files) return null;
+  const keys = new Set();
+  for (const f of files) {
+    const m = /^(\d{4}-\d{2})\.json$/.exec(f);
+    if (m) keys.add(m[1]);
   }
+  return keys;
 }
 
 /** Odczyt pliku miesiąca: "ok" | "missing" (wolno utworzyć) | "corrupt" (zła zawartość) | "error" (nie wiemy).
  *  `listed` (z listedMonths) pozwala nie pytać o plik, którego na pewno nie ma (bez błędu 404 w konsoli). */
 async function readMonthFile(key, listed = null) {
   if (listed && !listed.has(key)) return { state: "missing" };
+  return readJsonFile(`${key}.json`);
+}
+
+async function readJsonFile(name) {
   let res;
-  try { res = await fetch(fileUrl(key), { cache: "no-store" }); }
+  try { res = await fetch(`${foundry.utils.getRoute(`${DIR}/${name}`)}?t=${Date.now()}`, { cache: "no-store" }); }
   catch (e) { return { state: "error", error: e }; }
   if (res.status === 404) return { state: "missing" };
   if (!res.ok) return { state: "error", error: new Error(`HTTP ${res.status}`) };
@@ -123,18 +138,62 @@ async function doLoad() {
   else needsReload = true; // brak katalogu albo błąd listowania: niepewne, spróbujemy ponownie
   for (const key of keys) {
     const r = await readMonthFile(key, listed);
-    if (r.state === "ok") mergeInto(key, r.arr);
-    else if (r.state !== "missing") {
+    if (r.state === "ok") {
+      // decision 27 migration: a file written before the fix still has prompts -> keep them here, rewrite it (writeMonth)
+      if (r.arr.some(carriesSecret)) { saveLogSecrets(stripEntries(r.arr).secrets); dirty.add(key); }
+      mergeInto(key, r.arr);
+    } else if (r.state !== "missing") {
       needsReload = true;
       console.warn(`${MODULE_ID} | log: cannot read ${key}.json (${r.state}); it will not be overwritten blindly`, r.error ?? "");
     }
   }
 }
 
-/** Wczytaj istniejące pliki logu (idempotentne; tylko GM). */
+/** Wczytaj istniejące pliki logu (idempotentne; tylko GM). Decyzja 27: stare pliki z promptami są przy tym przepisywane. */
 export function initLog() {
   if (!isGM()) return Promise.resolve();
-  return (loading ??= doLoad());
+  return (loading ??= doLoad().then(migrateNow));
+}
+
+let sideFilesDue = true; // kopie .bak / .corrupt sprawdzane raz na stronę (i ponownie, gdy się nie udało)
+
+/** Decyzja 27: przepisz miesiące, które jeszcze miały prompty, potem kopie .bak / .corrupt-* (w tej samej kolejce co zapisy). */
+async function migrateNow() {
+  if (dirty.size) await flushLog();
+  if (!sideFilesDue) return;
+  chain = chain.then(async () => {
+    try { sideFilesDue = !(await stripSideFiles()); }
+    catch (e) { console.warn(`${MODULE_ID} | log: stripping prompts from .bak/.corrupt copies failed (will retry)`, e); }
+  });
+  return chain;
+}
+
+/** JSON-ish text with every "prompt" / "description" string value blanked (for files that do not parse). */
+export const redactSecretText = (text) => String(text).replace(/"(prompt|description)"\s*:\s*"(?:[^"\\]|\\.)*"?/g, '"$1":null');
+
+/**
+ * Decyzja 27: kopie zapasowe (`YYYY-MM.bak.json`) i odłożone zepsute pliki (`*.corrupt-*.json`) też nie mogą trzymać
+ * promptów. Kopia, która się parsuje: sekrety najpierw do tej przeglądarki, potem plik bez nich. Zepsuta: wartości
+ * pól wymazane w tekście (nie da się ich przypisać do wpisów). @returns {Promise<boolean>} wszystko czyste
+ */
+async function stripSideFiles() {
+  const files = await listedFiles();
+  if (!files) return false;
+  let clean = true;
+  for (const name of files) {
+    if (!/\.bak\.json$|\.corrupt-\d+\.json$/.test(name)) continue;
+    const r = await readJsonFile(name);
+    if (r.state === "ok") {
+      const { arr, secrets, changed } = stripEntries(r.arr);
+      if (!changed) continue;
+      if (!saveLogSecrets(secrets)) { clean = false; continue; } // nie zapisane lokalnie -> pliku nie ruszamy
+      await uploadText(name, JSON.stringify(arr));
+    } else if (r.state === "corrupt") {
+      const red = redactSecretText(r.text);
+      if (red !== r.text) await uploadText(name, red);
+    } else if (r.state === "error") clean = false;
+  }
+  return clean;
 }
 
 async function ensureLoaded() {
@@ -155,13 +214,22 @@ async function writeMonth(key) {
   // Świeża zawartość pliku: wpisy dopisane przez innego GM-a nie mogą zniknąć, a niepewny odczyt blokuje zapis.
   const cur = await readMonthFile(key, await listedMonths());
   if (cur.state === "error") throw new Error(`log: cannot read ${key}.json, refusing to overwrite it (${cur.error?.message ?? "?"})`);
-  if (cur.state === "corrupt") await uploadText(`${key}.corrupt-${Date.now()}.json`, cur.text);
-  if (cur.state === "ok") {
-    if (!replace.has(key)) mergeInto(key, cur.arr);
-    if (Date.now() - lastBak >= logTuning.bakEveryMs) { await uploadText(`${key}.bak.json`, JSON.stringify(cur.arr)); lastBak = Date.now(); }
+  if (cur.state === "corrupt") await uploadText(`${key}.corrupt-${Date.now()}.json`, redactSecretText(cur.text));
+  const clearing = replace.has(key);
+  // Decyzja 27: sekrety (pamięć + to, co plik jeszcze miał) NAJPIERW do tej przeglądarki, dopiero potem plik bez nich.
+  const fileHadSecrets = cur.state === "ok" && !clearing && cur.arr.some(carriesSecret);
+  if (cur.state === "ok" && !clearing) mergeInto(key, cur.arr);
+  const { arr: pub, secrets } = stripEntries(months.get(key) ?? []);
+  if (!saveLogSecrets(secrets)) {
+    // stare prompty z pliku nie mogą zginąć: bez zapisu lokalnego pliku nie przepisujemy (ponowienie przy następnym zapisie)
+    if (fileHadSecrets) throw Object.assign(new Error(`log: this browser could not keep the prompts of ${key}.json, refusing to strip the file`), { retryable: false });
+    console.warn(`${MODULE_ID} | log: this browser could not keep the newest prompts; they stay only until the page is reloaded`);
+  }
+  if (cur.state === "ok" && Date.now() - lastBak >= logTuning.bakEveryMs) {
+    await uploadText(`${key}.bak.json`, JSON.stringify(stripEntries(cur.arr).arr)); lastBak = Date.now();
   }
   replace.delete(key);
-  await uploadText(`${key}.json`, JSON.stringify(months.get(key) ?? []));
+  await uploadText(`${key}.json`, JSON.stringify(pub));
 }
 
 /** Zapisz brudne miesiące; kolejka seryjna (bez wyścigów). Błąd zapisu nigdy nie psuje generacji (ponowienie za 30 s). */
@@ -245,6 +313,8 @@ export async function readLog({ from, to } = {}) {
 export async function clearLog() {
   if (!isGM()) throw new Error("Only a GM can clear the call log.");
   await initLog();
+  // decision 27: clearing the log also forgets its prompts in this browser
+  forgetLogSecrets([...months.values()].flat().map((e) => e.id));
   for (const key of months.keys()) { months.set(key, []); dirty.add(key); replace.add(key); }
   Hooks.callAll("aiImageGen.logUpdate", null);
   await flushLog();

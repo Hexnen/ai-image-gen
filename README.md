@@ -99,8 +99,8 @@ inside the frame, frame removed; Gemini / OpenRouter and Batch have not been che
 These are properties of Foundry itself, not something the module can work around:
 
 - **Files under `Data/` are public to anyone who knows the URL.** Foundry serves the user Data folder
-  without a login. That includes `ai-image-gen/_log/*.json` (the data folder keeps its old name after the rename) (your prompts, descriptions, document names and
-  costs), `_refs/` (reference images), `_candidates/` (batch results waiting for a pick) and `_tests/`.
+  without a login. That includes `ai-image-gen/_log/*.json` (the data folder keeps its old name after the rename: document names,
+  models and costs; prompts and descriptions are not in these files, only in the browser of the GM who made the call), `_refs/` (reference images), `_candidates/` (batch results waiting for a pick) and `_tests/`.
   Nobody can list them, but a guessed or leaked address works. Do not put anything in a prompt or reference
   that must stay secret from people who can reach your server.
 - **World settings are readable by every player.** `game.settings.get` returns them to all clients. The

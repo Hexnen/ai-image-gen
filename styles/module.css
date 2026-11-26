@@ -157,6 +157,8 @@ a.aiimg-batch-doc { cursor: pointer; text-decoration: underline; text-underline-
 .aiimg-log-prompt { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
 .aiimg-log-detail td { background: rgba(0, 0, 0, .25); }
 .aiimg-log-fullprompt { white-space: pre-wrap; word-break: break-word; margin: 0 0 6px; padding: 6px 8px; max-height: 220px; overflow: auto; background: rgba(0, 0, 0, .35); border-radius: 4px; font-size: var(--font-size-12); }
+.aiimg-log-elsewhere { font-style: italic; color: var(--color-text-light-6, #bbb); }
+p.aiimg-log-elsewhere { margin: 0 0 6px; font-size: var(--font-size-12); }
 .aiimg-status-blocked { color: var(--color-level-warning, #e0a030); }
 
 /* Generate dialog: extra references + versions */

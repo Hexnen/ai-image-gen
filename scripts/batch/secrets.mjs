@@ -7,7 +7,7 @@
 //
 // Trade-off (documented in dev/ux-review/bugfix-fixes.md): only the browser that sent a partia knows its descriptions.
 // Another GM (or another browser) still receives and applies the results; it only lacks the description (the call
-// log's submit row already has it, and a module's handler gets `secret: null` and must fall back).
+// log keeps prompts only in the sending browser too, decision 27; a module's handler gets `secret: null` and must fall back).
 //
 // Pure part (splitSecrets, stripRecord, secretsStore ops) is tested in dev/test-batch-secrets.mjs; the store needs
 // only `localStorage` and `game.world.id`.

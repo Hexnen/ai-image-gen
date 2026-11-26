@@ -410,6 +410,8 @@
   "AIIMG.Log.DurationTip": "Now and batch submit: API call time. Batch result: wait since submission.",
   "AIIMG.Log.CopyPrompt": "Copy prompt",
   "AIIMG.Log.Copied": "Prompt copied.",
+  "AIIMG.Log.PromptElsewhere": "Prompt kept only in the browser where {user} made this call. The log file never stores prompts or descriptions.",
+  "AIIMG.Log.PromptElsewhereShort": "prompt in another browser",
   "AIIMG.Log.Route": "API address",
   "AIIMG.Log.Size": "Size",
   "AIIMG.Log.ImageSize": "Image size",
