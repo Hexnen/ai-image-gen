@@ -5,9 +5,10 @@
 //   Pracownia (or the old Batches window) has been opened (seen). Seen states live in this browser only (localStorage).
 import { MODULE_ID } from "./constants.mjs";
 import { listBatches, getBatch } from "./batch/record.mjs";
-import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, STATE_ORDER } from "./batch/outcome.mjs";
+import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, subjectOf, STATE_ORDER } from "./batch/outcome.mjs";
 import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "./batch-ui.mjs";
 import { canUndoBatch, undoBatch, bindActions } from "./history.mjs";
+import { clipText, fitSubject, toastSlice } from "./batch/toast-text.mjs";
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const AWAY_MS = 5 * 60_000;           // a tab hidden at least this long gets a digest on return
@@ -71,7 +72,9 @@ function countsText(counts) {
 function lineFor(rec, state, h) {
   // bugfix H-11: a partly failed partia names what failed, not the pictures that came
   const failed = new Set(state === "partial" ? (rec.failed ?? []).map((f) => f?.id) : []);
-  const what = subject(failed.size ? { ...rec, items: (rec.items ?? []).filter((i) => failed.has(i.id)) } : rec, h);
+  const shown = failed.size ? { ...rec, items: (rec.items ?? []).filter((i) => failed.has(i.id)) } : rec;
+  // notify-fix: two names when they fit, else one with "+N", never a line that runs across the screen
+  const what = fitSubject((k) => subjectOf(shown, h, k) || subject(shown, h));
   const o = outcomeOf(rec);
   let tail = "";
   if (state === "error" || state === "partial" || state === "cancelled") tail = recordReason(rec).text;
@@ -85,7 +88,7 @@ function lineFor(rec, state, h) {
   const st = tloc(`AIIMG.Notify.One.${state}`, state);
   // UX phase 1 (owner decision A): an auto-applied result offers "Cofnij" while the document still shows it
   const undo = undoable(rec, state) ? ` <button type="button" class="aiimg-toast-btn" data-aiimg-undo="${esc(rec.id)}">${esc(tloc("AIIMG.History.Undo", "Undo"))}</button>` : "";
-  return `<b>${esc(what)}</b>: ${esc(st)}${tail ? ` (${esc(tail)})` : ""}${undo}`;
+  return `<b>${esc(what)}</b>: ${esc(st)}${tail ? ` (${esc(clipText(tail, 90))})` : ""}${undo}`;
 }
 
 function undoable(rec, state) {
@@ -154,10 +157,12 @@ function forget(id) {
 function showToast(list, { title = "", permanent = false } = {}) {
   if (!list.length) return null;
   const h = itemHelpers();
-  const lines = list.slice(0, 4).map(({ rec, state }) => lineFor(rec, state, h));
-  if (list.length > 4) lines.push(esc(tfmt("AIIMG.Notify.More", { n: list.length - 4 }, `+${list.length - 4}`)));
+  // notify-fix: a few lines, then "i N więcej" (the counts line above still covers everything)
+  const { shown, more } = toastSlice(list);
+  const lines = shown.map(({ rec, state }) => lineFor(rec, state, h));
+  if (more) lines.push(esc(tfmt("AIIMG.Notify.More", { n: more }, `+${more}`)));
   const head = title ? `<b>${esc(title)}</b> ` : "";
-  const html = `${head}${list.length > 1 ? `${esc(countsText(countStates(list).counts))}:<br>` : ""}${lines.join("<br>")}`;
+  const html = `${head}${list.length > 1 ? `${esc(countsText(countStates(list).counts))}<br>` : title ? "<br>" : ""}${lines.join("<br>")}`;
   const action = list.length === 1 && list[0].state === "pick" ? tloc("AIIMG.Notify.OpenPick", "Pick a version") : tloc("AIIMG.Notify.OpenPracownia", "Open the workshop");
   const note = clickableToast(typeFor(list), html, () => openFor(list), { permanent: permanent || list.some((x) => undoable(x.rec, x.state)), action: esc(action) });
   bindUndo(note, list);

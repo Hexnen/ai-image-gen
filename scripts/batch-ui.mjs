@@ -114,7 +114,7 @@ export function clickableToast(type, html, onClick, { permanent = false, action 
       li.innerHTML = `<p>${n.message}</p> <span class="pct"></span>`;
       n.element = li;
     }
-    n?.element?.classList?.add("aiimg-toast-clickable");
+    n?.element?.classList?.add("aiimg-toast", "aiimg-toast-clickable");   // notify-fix: aiimg-toast caps width, wraps
     n?.element?.setAttribute?.("role", "button");
     n?.element?.addEventListener?.("click", () => { try { onClick?.(); } catch (e) { console.error(`${MODULE_ID} |`, e); } });
   } catch { /* best effort */ }

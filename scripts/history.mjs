@@ -185,6 +185,7 @@ export function actionToast(type, html, actions = [], { permanent = true } = {})
       li.innerHTML = `<p>${n.message}</p> <span class="pct"></span>`;
       n.element = li;
     }
+    n?.element?.classList?.add("aiimg-toast");   // notify-fix: caps width, wraps
     bindActions(n?.element, actions, n);
   } catch { /* best effort */ }
   return expireToast(n);   // bugfix H-15

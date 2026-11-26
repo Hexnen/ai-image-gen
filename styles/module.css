@@ -114,6 +114,10 @@ a.aiimg-batch-doc { cursor: pointer; text-decoration: underline; text-underline-
 #notifications .notification.aiimg-toast-clickable { cursor: pointer; }
 #notifications .aiimg-toast-action { display: inline-block; margin-left: 4px; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 #notifications .aiimg-toast-clickable:hover .aiimg-toast-action { text-decoration-thickness: 2px; }
+/* notify-fix 2026-11-26: the module's toasts (batch digest, live wave, applied/undo) stay a compact note centred under
+   the top edge, always inside the screen, and wrap long names instead of widening */
+#notifications > .notification.aiimg-toast { align-self: center; box-sizing: border-box; width: 100%; max-width: min(40rem, calc(100vw - 2rem)); line-height: 1.35; }
+#notifications > .notification.aiimg-toast > p { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .aiimg-badge-host { position: relative; }
 .aiimg-badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--color-level-error, #c0392b); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; pointer-events: none; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); }
 
