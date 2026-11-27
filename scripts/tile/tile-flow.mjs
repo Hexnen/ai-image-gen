@@ -13,7 +13,8 @@ import { outputOptsFromConfig, statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
 import {
   TILE_TYPE_KEY, INPUT_IMAGES, planRegion, positionText, inputEstimate, tileData, renderTilePrompt, tilePromptTemplate,
-  gridInEdit, packGeometry, unpackGeometry, validShape, normalizeTileOptions
+  gridInEdit, packGeometry, unpackGeometry, validShape, normalizeTileOptions, normalizeStrokes, strokesIn, strokesToImage,
+  guideUsed, tileRectFor, GUIDE_PROMPT
 } from "./tile-core.mjs";
 import { captureRegion, outlinedImage, processResult, canvasToBlob, measureExpansion, sceneLevel } from "./tile-image.mjs";
 
@@ -59,8 +60,9 @@ export function requestConfig(plan, base = getConfig(TILE_TYPE_KEY)) {
  * @param {object} [p.opts]   opcje okna (feather, context, count)
  * @param {string} [p.description]
  * @param {"fast"|"batch"} [p.mode]
+ * @param {{w:number, pts:number[][]}[]} [p.strokes]  niebieski szkic w px sceny (tile-draw); idzie na obraz przy `opts.guide`
  */
-export async function prepareJob({ scene = canvas.scene, points, opts = tileOptions(), description = "", mode = "fast", method = "auto" }) {
+export async function prepareJob({ scene = canvas.scene, points, opts = tileOptions(), description = "", mode = "fast", method = "auto", strokes = [] }) {
   const v = validShape(points);
   if (!v.ok) throw new Error(game.i18n.localize(v.reason === "small" ? "AIIMG.Tile.ErrSmall" : "AIIMG.Tile.ErrShape"));
   if (!canvas.ready || canvas.scene?.id !== scene.id) throw new Error(game.i18n.localize("AIIMG.Tile.ErrScene"));
@@ -73,7 +75,6 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
   const cap = await captureRegion(plan.region, plan.edit.width, plan.edit.height, { method });
   // bugfix H-19: the background colour lives on the level in v14 (Scene#backgroundColor is deprecated, removed in v16)
   const bg = sceneLevel(scene)?.background?.color;
-  const sendCanvas = outlinedImage(cap.canvas, plan.sel, bg ?? "#000000");
   const job = {
     id: foundry.utils.randomID(),
     sceneId: scene.id, sceneUuid: scene.uuid, sceneName: scene.name,
@@ -81,11 +82,35 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
     opts: o, mode, plan, cfg, tileRect,
     bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
     geom: { points, region: plan.region, tileRect, ratio: plan.ratio, feather: o.feather },
-    send: sendCanvas, sendBlob: await canvasToBlob(sendCanvas, "image/png"), captureMethod: cap.method,
+    capture: cap.canvas, background: bg ?? "#000000", captureMethod: cap.method,
+    strokes: normalizeStrokes(strokes),
     input: inputEstimate(cfg, plan.edit),
     description
   };
+  await composeSend(job);
   job.prompt = buildJobPrompt(job, description);
+  return job;
+}
+
+/**
+ * Wysyłany obraz zadania z jego wycinka (bez ponownego renderu): obrys + szkic, gdy `job.opts.guide` i są kreski w
+ * prostokącie. Ustawia `job.guide`, `job.send`, `job.sendBlob`.
+ */
+export async function composeSend(job) {
+  const used = guideUsed(job.opts, job.strokes, job.tileRect);
+  const guide = used ? strokesToImage(strokesIn(job.strokes, job.tileRect), job.plan.region, job.capture.width, job.capture.height) : null;
+  job.guide = used;
+  job.send = outlinedImage(job.capture, job.plan.sel, job.background, guide);
+  job.sendBlob = await canvasToBlob(job.send, "image/png");
+  return job;
+}
+
+/** Przełącznik szkicu albo nowe kreski: nowy wysyłany obraz i prompt (wycinek zostaje). */
+export async function setJobGuide(job, { guide = job.opts.guide, strokes = job.strokes } = {}) {
+  job.opts = { ...job.opts, guide: !!guide };
+  job.strokes = normalizeStrokes(strokes);
+  await composeSend(job);
+  job.prompt = buildJobPrompt(job, job.description);
   return job;
 }
 
@@ -98,7 +123,7 @@ export function buildJobPrompt(job, description) {
     distance: scene?.grid?.distance ?? "", units: scene?.grid?.units ?? "",
     scene: job.sceneName,
     pos: positionText(job.plan.sel),
-    guide: ""
+    guide: job.guide ? GUIDE_PROMPT : ""
   });
 }
 
@@ -149,27 +174,49 @@ export async function generateTileVariants(job, { count = 1, signal } = {}) {
 }
 
 /**
- * Jeden wynik modelu -> kanwa kafelka + prostokąt (px sceny). W9: przy `opts.expand` (domyślnie wł.) prostokąt rośnie
- * o zmiany modelu poza obrysem (`measureExpansion`), plik i Tile odpowiadają powiększonemu obszarowi.
- * @returns {Promise<{tile:HTMLCanvasElement, rect:{x,y,width,height}, expansion:object|null}>}
+ * Jeden wynik modelu -> kanwa kafelka + prostokąt (px sceny). Zmiany modelu poza obrysem są mierzone zawsze
+ * (`measureExpansion`, W9). Właściciel 2026-11-27: przy `crop` (domyślnie, `job.opts.crop`) kafelek = dokładnie
+ * zaznaczenie (czerwona ramka); bez niego prostokąt rośnie o te zmiany, jak w W9. Wynik zapamiętany w `views` na
+ * wariant przycięcia, więc przełącznik w oknie wersji nie liczy drugi raz.
+ * @returns {Promise<{tile:HTMLCanvasElement, rect:{x,y,width,height}, expansion:object|null, crop:boolean}>}
  */
-export async function processCandidate(job, blob) {
+export async function processCandidate(job, blob, { crop = job.opts?.crop !== false, expansion: known } = {}) {
   const bmp = await createImageBitmap(blob);
   try {
-    let expansion = null;
-    if (job.opts?.expand !== false && job.send) {
-      try { expansion = measureExpansion(job.send, bmp, job.geom, { bounds: job.bounds }); }
-      catch (e) { console.warn(`${MODULE_ID} | AI Tile: change analysis failed, tile = selection`, e); }
+    let expansion = known ?? null;
+    if (known === undefined && job.send) {
+      try {
+        const e = measureExpansion(job.send, bmp, job.geom, { bounds: job.bounds });
+        expansion = { expanded: e.expanded, rect: e.rect, grow: e.grow, threshold: e.diff.threshold, noise: e.diff.noise };
+      } catch (e) { console.warn(`${MODULE_ID} | AI Tile: change analysis failed, tile = selection`, e); }
     }
-    const rect = expansion?.expanded ? expansion.rect : job.tileRect;
+    const rect = tileRectFor({ tileRect: job.tileRect, expansion, crop });
     const { canvas: tile } = await processResult(bmp, { ...job.geom, tileRect: rect }, { maxEdge: outEdge(job.cfg) });
-    return {
-      tile, rect,
-      expansion: expansion ? { expanded: expansion.expanded, grow: expansion.grow, threshold: expansion.diff.threshold, noise: expansion.diff.noise } : null
-    };
+    return { tile, rect, expansion, crop: !!crop };
   } finally {
     bmp.close?.();
   }
+}
+
+/**
+ * Okno wersji: ten sam wynik modelu z przycięciem albo bez. Zmienia kandydata w miejscu (tile, rect, crop); plik do
+ * zapisu (`tileBlob`) liczony od nowa przy akceptacji.
+ */
+export async function setCandidateCrop(job, cand, crop) {
+  cand.views ??= {};
+  const key = crop ? "crop" : "full";
+  if (!cand.views[cand.crop ? "crop" : "full"] && cand.tile) cand.views[cand.crop ? "crop" : "full"] = { tile: cand.tile, rect: cand.rect };
+  let v = cand.views[key];
+  if (!v) {
+    const same = !crop && !cand.expansion?.expanded;   // nic poza ramką: ten sam kafelek co przycięty
+    v = same && cand.views.crop ? cand.views.crop : await processCandidate(job, cand.blob, { crop, expansion: cand.expansion ?? null });
+    cand.views[key] = { tile: v.tile, rect: v.rect };
+  }
+  cand.tile = v.tile;
+  cand.rect = v.rect;
+  cand.crop = !!crop;
+  cand.tileBlob = null;
+  return cand;
 }
 
 const outEdge = (cfg) => (Number(cfg?.outMaxEdge) > 0 ? Math.min(Number(cfg.outMaxEdge), 8192) : TILE_OUT_EDGE);

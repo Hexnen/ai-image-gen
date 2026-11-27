@@ -9,6 +9,15 @@
       <figcaption>{{localize "AIIMG.Tile.SendLabel"}}</figcaption>
     </figure>
   </div>
+  <div class="aiimg-tile-sketch" role="group" aria-label="{{localize 'AIIMG.Tile.SketchTitle'}}">
+    <label class="aiimg-tile-guide" data-tooltip="AIIMG.Tile.GuideHint"><input type="checkbox" name="guide" {{#if guide}}checked{{/if}} {{#unless hasSketch}}disabled{{/unless}} {{#if busy}}disabled{{/if}}>
+      <span class="aiimg-tile-swatch" aria-hidden="true"></span> <span>{{localize "AIIMG.Tile.Guide"}}</span></label>
+    <span class="aiimg-tile-sketch-info" data-role="sketchInfo">{{sketchInfo}}</span>
+    <span class="aiimg-tile-sketch-actions">
+      <button type="button" data-action="sketch" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-pen"></i> {{#if hasSketch}}{{localize "AIIMG.Tile.SketchEdit"}}{{else}}{{localize "AIIMG.Tile.SketchDraw"}}{{/if}}</button>
+      {{#if hasSketch}}<button type="button" data-action="clearSketch" data-tooltip="AIIMG.Tile.ClearSketch" aria-label="{{localize 'AIIMG.Tile.ClearSketch'}}" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-eraser"></i></button>{{/if}}
+    </span>
+  </div>
   {{#if facts}}<p class="notes aiimg-tile-facts">{{facts}}{{#if clipped}} {{localize "AIIMG.Tile.Clipped"}}{{/if}}</p>{{/if}}
   {{#if inputs}}<p class="notes aiimg-tile-facts">{{inputs}}</p>{{/if}}
 
@@ -24,8 +33,6 @@
       <input type="number" name="feather" min="0" max="256" step="1" value="{{feather}}" {{#if busy}}disabled{{/if}}></label>
     <label data-tooltip="AIIMG.Tile.ContextHint"><span>{{localize "AIIMG.Tile.Context"}}</span>
       <select name="context" {{#if busy}}disabled{{/if}}>{{#each contextOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
-    <label class="aiimg-tile-expand" data-tooltip="AIIMG.Tile.ExpandHint"><input type="checkbox" name="expand" {{#if expand}}checked{{/if}} {{#if busy}}disabled{{/if}}>
-      <span>{{localize "AIIMG.Tile.Expand"}}</span></label>
   </div>
 
   <fieldset class="aiimg-tile-mode">

@@ -6,11 +6,11 @@ import { patchBatch, getBatch } from "../batch/record.mjs";
 import { drawShape } from "./tile-draw.mjs";
 import {
   prepareJob, tileOptions, saveTileOptions, estimateJob, readinessFor, generateTileVariants, acceptVariant,
-  submitTileBatch, createTile, geomFromMeta, buildJobPrompt, tileDir
+  submitTileBatch, createTile, geomFromMeta, buildJobPrompt, tileDir, setJobGuide, setCandidateCrop
 } from "./tile-flow.mjs";
 import { keepPicked, candidateDir } from "../batch/apply.mjs";
 import { itemDescription } from "../batch/secrets.mjs";
-import { TILE_TYPE_KEY, CONTEXT_FACTORS, normalizeTileOptions } from "./tile-core.mjs";
+import { TILE_TYPE_KEY, CONTEXT_FACTORS, normalizeTileOptions, normalizeStrokes, strokesIn } from "./tile-core.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
@@ -20,13 +20,20 @@ const L = (k) => game.i18n.localize(k);
 const F = (k, d) => game.i18n.format(k, d ?? {});
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 
-/** Start z przycisku: rysowanie prostokąta -> okno. */
-export async function startAiTile({ points } = {}) {
+/**
+ * Start z przycisku: rysowanie prostokąta (i szkicu) -> okno. Powrót z okna („Zmień prostokąt” / „Szkic”) podaje
+ * prostokąt, szkic, tryb i opis, więc nic z tego nie przepada.
+ */
+export async function startAiTile({ points, strokes = [], mode = "rect", description = "" } = {}) {
   if (!game.user.isGM) return null;
   if (!canvas?.ready || !canvas.scene) { ui.notifications.warn(L("AIIMG.Tile.ErrScene")); return null; }
-  const drawn = await drawShape({ points });
+  const brush = tileOptions().brush;
+  const drawn = await drawShape({
+    points, strokes, mode, brush,
+    onBrush: (b) => saveTileOptions({ ...tileOptions(), brush: b })
+  });
   if (!drawn) return null;
-  return TileDialog.open({ scene: canvas.scene, points: drawn.points });
+  return TileDialog.open({ scene: canvas.scene, points: drawn.points, strokes: drawn.strokes ?? [], description });
 }
 
 // =====================================================================================================================
@@ -41,6 +48,8 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     form: { handler: TileDialog.#onSubmit, submitOnChange: false, closeOnSubmit: false },
     actions: {
       redraw: TileDialog.#onRedraw,
+      sketch: TileDialog.#onSketch,
+      clearSketch: TileDialog.#onClearSketch,
       openConfig: TileDialog.#onOpenConfig,
       cancelRun: TileDialog.#onCancelRun,
       openLimits: TileDialog.#onOpenLimits
@@ -57,10 +66,11 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return app;
   }
 
-  constructor({ scene, points, description = "", ...options } = {}) {
+  constructor({ scene, points, strokes = [], description = "", ...options } = {}) {
     super(options);
     this.scene = scene;
     this.points = points;
+    this.strokes = normalizeStrokes(strokes);
     this.description = description;
     this.opts = tileOptions();
     this.mode = "fast";
@@ -77,7 +87,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const seq = ++this.#prepSeq;
     let job = null, error = "";
     try {
-      job = await prepareJob({ scene: this.scene, points: this.points, opts: this.opts, description: this.description, mode: this.mode });
+      job = await prepareJob({ scene: this.scene, points: this.points, strokes: this.strokes, opts: this.opts, description: this.description, mode: this.mode });
     } catch (e) {
       console.error(`${MODULE_ID} | AI Tile prepare`, e);
       error = e?.message ?? String(e);
@@ -140,7 +150,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       busy: this.busy, error: this.error, preparing: !job && !this.error,
       description: this.description, count, maxVersions: 8, mode: this.mode,
       feather: this.opts.feather,
-      expand: this.opts.expand,
+      ...this.#sketchContext(),
       contextOptions: CONTEXT_FACTORS.map((f) => ({ value: f, label: `${String(f).replace(".", game.i18n.lang === "pl" ? "," : ".")}×`, selected: f === this.opts.context })),
       ready,
       hasKey: ready?.hasKey ?? true,
@@ -160,6 +170,19 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       estimate: job ? this.#estimateText() : "",
       ...this.#money(),
       prompt: job ? buildJobPrompt(job, this.description || "…") : ""
+    };
+  }
+
+  /** Szkic w oknie: liczba kresek w prostokącie, przełącznik, czy idzie do modelu. */
+  #sketchContext() {
+    const bbox = this.job?.tileRect;
+    const n = bbox ? strokesIn(this.strokes, bbox).length : this.strokes.length;
+    return {
+      sketchCount: n,
+      hasSketch: n > 0,
+      guide: this.opts.guide,
+      guideSent: !!this.job?.guide,
+      sketchInfo: n ? F(this.opts.guide ? "AIIMG.Tile.SketchOn" : "AIIMG.Tile.SketchOff", { n }) : L("AIIMG.Tile.SketchNone")
     };
   }
 
@@ -183,7 +206,11 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         if (ev.target.value !== String(this.opts.count)) ev.target.value = this.opts.count;
         this.#refreshMoney();
       }
-      else if (n === "expand") { if (this.job) this.job.opts = { ...this.job.opts, expand: this.opts.expand }; saveTileOptions(this.opts); }
+      else if (n === "guide") {
+        // the sketch toggle changes only the sent picture and the prompt: no new capture
+        saveTileOptions(this.opts);
+        this.#regenGuide();
+      }
     });
   }
 
@@ -226,7 +253,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       count: fd.count,
       feather: Number(fd.feather) || 0,
       context: fd.context === undefined ? this.opts.context : Number(fd.context),
-      expand: fd.expand === undefined ? this.opts.expand : !!fd.expand
+      guide: fd.guide === undefined ? this.opts.guide : !!fd.guide
     });
     this.mode = fd.mode === "batch" ? "batch" : "fast";
   }
@@ -238,10 +265,30 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     this.abort?.abort();
   }
 
-  static async #onRedraw() {
-    const points = this.points;
+  /** Nowy obraz i prompt po zmianie szkicu / przełącznika (wycinek zostaje); bez zadania nic do zrobienia. */
+  async #regenGuide() {
+    const job = this.job;
+    if (!job) return;
+    try { await setJobGuide(job, { guide: this.opts.guide, strokes: this.strokes }); }
+    catch (e) { console.error(`${MODULE_ID} | AI Tile sketch`, e); this.error = safeMessage(e?.message ?? String(e)); }
+    if (this.job === job) this.render();
+  }
+
+  #back(mode) {
+    this.#readForm();
+    const { points, strokes, description } = this;
     this.close({ force: true });
-    return startAiTile({ points });
+    return startAiTile({ points, strokes, description, mode });
+  }
+
+  static #onRedraw() { return this.#back("rect"); }
+
+  static #onSketch() { return this.#back("sketch"); }
+
+  static #onClearSketch() {
+    if (this.busy) return;
+    this.strokes = [];
+    return this.#regenGuide();
   }
 
   static #onOpenConfig() {
@@ -263,7 +310,8 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     // bugfix H-09: a run the limits stop is not sent (the button is off; this catches a count typed just before the click)
     if (this.#money().limitText) { this.#refreshMoney(); return; }
     this.job.description = this.description;
-    this.job.opts = { ...this.job.opts, expand: this.opts.expand };
+    // the review window starts with the remembered "cut to the red frame" choice
+    this.job.opts = { ...this.job.opts, crop: tileOptions().crop };
     this.job.prompt = buildJobPrompt(this.job, this.description);
     await saveTileOptions(this.opts);
     this.busy = true;
@@ -353,6 +401,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
       discard: TileReviewApp.#onDiscard,
       retry: TileReviewApp.#onRetry,
       toggle: TileReviewApp.#onToggle,
+      crop: TileReviewApp.#onCrop,
       pan: TileReviewApp.#onPan,
       reveal: TileReviewApp.#onReveal,
       done: TileReviewApp.#onDone
@@ -395,6 +444,9 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.error = "";
     this.decided = false;
     this.pasted = null;   // W8: {tileId, sceneId, revealed} po wklejeniu (kafelek ukryty przed graczami)
+    // owner 2026-11-27: cut to the red frame (default) or grow over the model's changes outside it; Fast only (a batch
+    // result is already cut and saved)
+    this.crop = job ? job.opts?.crop !== false : true;
     this.rect = job?.tileRect ?? batch?.geom?.tileRect;
     this.sceneId = job?.sceneId ?? batch?.geom?.sceneId;
     this.preview = this.#onScene() ? new MapPreview(this.rect) : null;
@@ -439,8 +491,11 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return {
       cands: this.cands.map((c) => ({
         uid: c.uid, n: c.n, src: c.src, cost: c.cost > 0 ? money(c.cost) : "", active: c === this.active,
-        expanded: c.expansion?.expanded ? F("AIIMG.Tile.Expanded", { w: c.rect.width, h: c.rect.height }) : ""
+        expanded: !c.crop && c.expansion?.expanded ? F("AIIMG.Tile.Expanded", { w: c.rect.width, h: c.rect.height }) : "",
+        outside: c.crop && c.expansion?.expanded
       })),
+      canCrop: !!this.job && !this.pasted,
+      crop: this.crop,
       busy: this.busy, error: this.error, original: this.original,
       canRetry: !!this.job, onScene: !!this.preview,
       // plain text: the template escapes it ({{offScene}}); escaping here too showed "&amp;" for "&"
@@ -474,6 +529,29 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!c) return;
     this.#select(c);
     this.render();
+  }
+
+  /** Przytnij do czerwonej ramki / nie: wszystkie wersje przeliczone z tego samego wyniku modelu (bez nowego żądania). */
+  static async #onCrop(ev, target) {
+    if (this.busy || !this.job) return;
+    const crop = !this.crop;
+    this.busy = true;
+    try {
+      for (const c of this.cands) {
+        if (!c.blob) continue;
+        await setCandidateCrop(this.job, c, crop);
+        c.src = c.tile.toDataURL("image/png");
+      }
+      this.crop = crop;
+      this.job.opts = { ...this.job.opts, crop };
+      saveTileOptions({ ...tileOptions(), crop });
+      if (this.active) this.#select(this.active);
+    } catch (e) {
+      console.error(`${MODULE_ID} | AI Tile crop`, e);
+      this.error = safeMessage(e?.message ?? String(e));
+    }
+    this.busy = false;
+    return this.render();
   }
 
   static #onToggle() {
@@ -565,6 +643,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.busy = true; this.error = "";
     await this.render();
     try {
+      this.job.opts = { ...this.job.opts, crop: this.crop };
       const res = await generateTileVariants(this.job, { count: this.count });
       if (res.failed.length) ui.notifications.warn(F("AIIMG.Tile.SomeFailed", { n: res.failed.length, error: safeMessage(res.failed[0].error) }));
       const before = this.cands.length;

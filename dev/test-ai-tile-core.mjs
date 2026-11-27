@@ -21,6 +21,7 @@ const test = (name, fn) => {
 };
 const near = (a, b, eps = 1e-6, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg ?? ""} ${a} != ${b} (eps ${eps})`);
 const SCENE = { x: 0, y: 0, width: 6000, height: 4000 };
+const D_OPTS = { feather: 8, context: 2, count: 1, crop: true, guide: true, brush: "m" };
 const OAI = { provider: "openai", model: "gpt-image-2.6-flare", width: 2048, height: 2048, refPurpose: "max", refMaxEdge: 512 };
 const contains = (outer, inner) => outer.x <= inner.x && outer.y <= inner.y &&
   outer.x + outer.width >= inner.x + inner.width && outer.y + outer.height >= inner.y + inner.height;
@@ -290,16 +291,25 @@ test("prompt migration: the earlier defaults (W7-A two images, W7-B one picture)
   assert.equal(tilePromptTemplate(own), own, "an edited template is the user's own");
 });
 
-test("window options: defaults, context factor choices, old `mask` key ignored, clamping", () => {
-  assert.deepEqual({ ...DEFAULT_TILE_OPTS }, { feather: 8, context: 2, count: 1, expand: true });
-  assert.ok(!("mask" in DEFAULT_TILE_OPTS) && !("sendMask" in DEFAULT_TILE_OPTS));
-  assert.deepEqual(normalizeTileOptions({ feather: 8, tokens: false, mask: true, count: 1 }), { feather: 8, context: 2, count: 1, expand: true }, "W7-A save");
-  assert.deepEqual(normalizeTileOptions(), { feather: 8, context: 2, count: 1, expand: true });
-  assert.deepEqual(normalizeTileOptions(null), { feather: 8, context: 2, count: 1, expand: true });
-  // W9: expand on by default (also for saves from before W9), off only when switched off
-  assert.equal(normalizeTileOptions({ expand: false }).expand, false);
-  assert.equal(normalizeTileOptions({ expand: "false" }).expand, false);
-  assert.equal(normalizeTileOptions({ expand: true }).expand, true);
+test("window options: defaults, context factor choices, old `mask`/`expand` keys ignored, clamping", () => {
+  assert.deepEqual({ ...DEFAULT_TILE_OPTS }, D_OPTS);
+  assert.ok(!("mask" in DEFAULT_TILE_OPTS) && !("sendMask" in DEFAULT_TILE_OPTS) && !("expand" in DEFAULT_TILE_OPTS));
+  assert.deepEqual(normalizeTileOptions({ feather: 8, tokens: false, mask: true, count: 1 }), D_OPTS, "W7-A save");
+  assert.deepEqual(normalizeTileOptions(), D_OPTS);
+  assert.deepEqual(normalizeTileOptions(null), D_OPTS);
+  // owner 2026-11-27: cut to the red frame by default; the W9 `expand` key of older saves does not decide it any more
+  assert.deepEqual(normalizeTileOptions({ feather: 8, context: 2, count: 1, expand: true }), D_OPTS, "W9 save -> crop on");
+  assert.equal(normalizeTileOptions({ expand: false }).crop, true);
+  assert.ok(!("expand" in normalizeTileOptions({ expand: false })));
+  assert.equal(normalizeTileOptions({ crop: false }).crop, false);
+  assert.equal(normalizeTileOptions({ crop: "false" }).crop, false);
+  assert.equal(normalizeTileOptions({ crop: 0 }).crop, false);
+  assert.equal(normalizeTileOptions({ crop: true }).crop, true);
+  assert.equal(normalizeTileOptions({ guide: false }).guide, false);
+  assert.equal(normalizeTileOptions({ guide: "0" }).guide, false);
+  assert.equal(normalizeTileOptions({ brush: "l" }).brush, "l");
+  assert.equal(normalizeTileOptions({ brush: "xl" }).brush, "m");
+  assert.equal(normalizeTileOptions({ brush: "constructor" }).brush, "m", "own keys only");
   assert.equal(normalizeTileOptions({ context: 1.5 }).context, 1.5);
   assert.equal(normalizeTileOptions({ context: "3" }).context, 3);
   assert.equal(normalizeTileOptions({ context: 5 }).context, 2);

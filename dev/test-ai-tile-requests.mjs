@@ -94,7 +94,8 @@ await test("tile flow: Now sends the one picture as editImage, no extra refs, no
   assert.match(src, /const refs = \[job\.sendBlob\];/);
   assert.ok(!/mask/i.test(src.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")), "no mask anywhere in the tile flow code");
   assert.ok(!/contextBlob|cropBlob|prepareRefs/.test(src), "no second image, no reference shrinking");
-  assert.match(src, /outlinedImage\(cap\.canvas, plan\.sel/);
+  assert.match(src, /capture: cap\.canvas/);
+  assert.match(src, /outlinedImage\(job\.capture, job\.plan\.sel, job\.background, guide\)/, "the sent picture = capture + red outline (+ sketch)");
   assert.match(src, /target: \{ uuid: job\.sceneUuid, field: "tile" \}/);
   const img = fs.readFileSync(new URL("../scripts/tile/tile-image.mjs", import.meta.url), "utf8");
   assert.ok(!/openaiMask|contextImage/.test(img));
@@ -104,26 +105,47 @@ await test("tile flow: Now sends the one picture as editImage, no extra refs, no
   assert.match(tpl, /name="context"/);
 });
 
-await test("W9 tile flow: every result (test seam or provider) goes through the change analysis; file + Tile use the candidate's rectangle", () => {
+await test("W9 + crop (2026-11-27): every result goes through the change analysis; crop decides the rectangle; file + Tile use the candidate's rectangle", () => {
   const src = fs.readFileSync(new URL("../scripts/tile/tile-flow.mjs", import.meta.url), "utf8");
   // the test seam replaces only executeGeneration: its candidates take the same path as real ones
   assert.match(src, /await \(tileTestHooks\.execute \?\? executeGeneration\)\(/);
   assert.match(src, /\.\.\.\(await processCandidate\(job, c\.blob\)\)/);
-  assert.match(src, /if \(job\.opts\?\.expand !== false && job\.send\)/);
+  assert.match(src, /crop = job\.opts\?\.crop !== false/, "crop from the job options, on unless switched off");
   assert.match(src, /measureExpansion\(job\.send, bmp, job\.geom, \{ bounds: job\.bounds \}\)/);
-  assert.match(src, /const rect = expansion\?\.expanded \? expansion\.rect : job\.tileRect;/);
-  assert.match(src, /processResult\(bmp, \{ \.\.\.job\.geom, tileRect: rect \}/, "the saved file is cut to the expanded rectangle");
+  assert.match(src, /const rect = tileRectFor\(\{ tileRect: job\.tileRect, expansion, crop \}\);/);
+  assert.match(src, /processResult\(bmp, \{ \.\.\.job\.geom, tileRect: rect \}/, "the saved file is cut to the chosen rectangle");
   assert.match(src, /createTile\(scene, cand\.rect \?\? job\.tileRect, path/, "the Tile document follows the same rectangle");
+  assert.match(src, /cand\.tileBlob = null;/, "switching crop drops the cached file blob");
   assert.match(src, /bounds: \{ x: bounds\.x, y: bounds\.y, width: bounds\.width, height: bounds\.height \}/);
   const app = fs.readFileSync(new URL("../scripts/tile/tile-app.mjs", import.meta.url), "utf8");
-  assert.match(app, /this\.job\.opts = \{ \.\.\.this\.job\.opts, expand: this\.opts\.expand \}/, "the checkbox state reaches the job");
+  assert.match(app, /this\.job\.opts = \{ \.\.\.this\.job\.opts, crop: tileOptions\(\)\.crop \}/, "the remembered choice reaches the job");
+  assert.match(app, /await setCandidateCrop\(this\.job, c, crop\)/, "the versions window re-cuts the same results");
+  assert.match(app, /saveTileOptions\(\{ \.\.\.tileOptions\(\), crop \}\)/, "the choice is remembered");
   assert.match(app, /this\.preview\.setRect\(this\.rect\)/, "the map preview shows the candidate's rectangle");
+  const rev = fs.readFileSync(new URL("../templates/tile-review.hbs", import.meta.url), "utf8");
+  assert.match(rev, /type="checkbox" data-action="crop" \{\{#if crop\}\}checked\{\{\/if\}\}/);
   const tpl = fs.readFileSync(new URL("../templates/tile-dialog.hbs", import.meta.url), "utf8");
-  assert.match(tpl, /type="checkbox" name="expand" \{\{#if expand\}\}checked\{\{\/if\}\}/);
+  assert.ok(!/name="expand"/.test(tpl), "the old W9 checkbox is gone from the prompt window");
+  assert.match(tpl, /type="checkbox" name="guide" \{\{#if guide\}\}checked\{\{\/if\}\}/);
   for (const l of ["en", "pl"]) {
     const j = JSON.parse(fs.readFileSync(new URL(`../lang/${l}.json`, import.meta.url), "utf8"));
-    for (const k of ["Expand", "ExpandHint", "Expanded", "ExpandedHint"]) assert.ok(j[`AIIMG.Tile.${k}`], `${l} ${k}`);
+    for (const k of ["Expanded", "ExpandedHint", "Crop", "CropHint", "Outside", "OutsideHint", "Guide", "GuideHint", "SketchOn", "SketchOff",
+      "SketchNone", "SketchDraw", "SketchEdit", "SketchTitle", "ToolLabel", "ToolRect", "ToolSketch", "BrushLabel", "Brush.s", "Brush.m",
+      "Brush.l", "UndoStroke", "ClearSketch", "HintSketch", "SketchFull"]) assert.ok(j[`AIIMG.Tile.${k}`], `${l} ${k}`);
+    assert.ok(!j["AIIMG.Tile.Expand"] && !j["AIIMG.Tile.ExpandHint"], `${l}: unused W9 checkbox strings removed`);
   }
+});
+
+await test("sketch guide (2026-11-27): the same sent picture and prompt for every provider; prompt gets the guide sentence only when strokes are sent", () => {
+  const src = fs.readFileSync(new URL("../scripts/tile/tile-flow.mjs", import.meta.url), "utf8");
+  assert.match(src, /guide: job\.guide \? GUIDE_PROMPT : ""/);
+  assert.match(src, /const used = guideUsed\(job\.opts, job\.strokes, job\.tileRect\);/);
+  // the guide is part of the one picture (editImage for Now, the one ref for batch): nothing provider-specific
+  assert.match(src, /editImage: job\.sendBlob/);
+  assert.match(src, /const refs = \[job\.sendBlob\];/);
+  const draw = fs.readFileSync(new URL("../scripts/tile/tile-draw.mjs", import.meta.url), "utf8");
+  assert.match(draw, /strokes: normalizeStrokes\(this\.strokes\.filter\(\(s\) => strokeTouchesRect\(s, b\)\)\)/, "only strokes in the rectangle leave the tool");
+  assert.ok(!/key === "[a-z]"|e\.key === "z"|ctrlKey/.test(draw), "no new keyboard shortcuts (no clash with core keys)");
 });
 
 await test("batch apply routes tile items to the tile branch; picker routes tile batches to the tile window", () => {

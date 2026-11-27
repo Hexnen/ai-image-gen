@@ -25,6 +25,23 @@ export const GENERIC_EDIT_EDGE = 1536;
 export const OUTLINE_COLOR = "#ff0000";
 export const OUTLINE_FRAC = 0.004;
 export const OUTLINE_MIN = 4;
+/** Szkic-wskazówka (właściciel 2026-11-27): kolor kresek na mapie i na wysyłanym obrazie; grubości pędzla w px EKRANU. */
+export const GUIDE_COLOR = "#0000ff";
+export const GUIDE_BRUSHES = Object.freeze({ s: 4, m: 10, l: 22 });
+/** Najcieńsza kreska na wysyłanym obrazie (px obrazu), żeby cienki szkic nie zniknął po zmniejszeniu. */
+export const GUIDE_MIN_IMAGE_PX = 2;
+/** Limity szkicu (ochrona ustawień i pamięci): kresek, punktów na kreskę. */
+export const GUIDE_MAX_STROKES = 400;
+export const GUIDE_MAX_POINTS = 4000;
+/**
+ * Zdanie dla modelu, gdy szkic jest wysyłany (pole {guide}; szablon bez {guide} dostaje je na końcu). Angielski jak
+ * reszta szablonów; ten sam tekst dla OpenAI, Gemini i OpenRouter (wszyscy dostają ten sam jeden obraz + prompt).
+ */
+export const GUIDE_PROMPT = [
+  "Inside the red rectangle the user drew a rough sketch with solid pure-blue lines.",
+  "The blue lines are not part of the map: treat them as a guide to the shape, position, size and direction of what to create there, together with the description, and draw it as a real part of the map in its own art style.",
+  "Do not copy the lines literally and do not leave any blue sketch lines in the result."
+].join(" ");
 /** Dozwolone aspekty (jak providers): Gemini wg katalogu, OpenRouter bazowe. */
 export const ASPECTS_BASE = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 const GEMINI_PX = { "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096 };
@@ -38,10 +55,19 @@ export const DEFAULT_TILE_OPTS = Object.freeze({
   feather: 8,       // px sceny: miękka krawędź DO ŚRODKA prostokąta; 0 = ostra krawędź
   context: CONTEXT_FACTOR,
   count: 1,
-  expand: true      // W9: powiększ kafelek o zmiany modelu poza obrysem (expandFromDiff / expandTileRect)
+  // Owner 2026-11-27 ("przycinajmy do czerwonego obszaru, z togglem"): the tile is cut to the red frame by default. Off =
+  // W9 (the tile grows over the model's changes outside the frame). Replaces the W9 key `expand` (old saves ignored:
+  // the owner changed the default). Switchable in the versions window, after the result is seen.
+  crop: true,
+  // Owner 2026-11-27: blue sketch drawn on the map inside the rectangle = a guide for the model (sent on the picture,
+  // plus an English sentence in the prompt). The toggle keeps the strokes but stops sending them.
+  guide: true,
+  brush: "m"        // GUIDE_BRUSHES key: line width of the sketch brush
 });
 
-/** Opcje okna z zapisu `tileOptions` (albo z formularza) + domyślne; nieznane klucze (dawne `mask`, `tokens`) pomijane. */
+const bool = (v, d) => (v == null ? d : !(v === false || v === "false" || v === 0 || v === "0"));
+
+/** Opcje okna z zapisu `tileOptions` (albo z formularza) + domyślne; nieznane klucze (dawne `mask`, `tokens`, `expand`) pomijane. */
 export function normalizeTileOptions(saved = {}) {
   const s = saved && typeof saved === "object" ? saved : {};
   const d = DEFAULT_TILE_OPTS;
@@ -50,17 +76,21 @@ export function normalizeTileOptions(saved = {}) {
     feather: s.feather != null && Number.isFinite(Number(s.feather)) ? Math.min(256, Math.max(0, Math.round(Number(s.feather)))) : d.feather,
     context: CONTEXT_FACTORS.includes(f) ? f : d.context,
     count: Math.min(8, Math.max(1, Math.floor(Number(s.count)) || d.count)),
-    expand: s.expand == null ? d.expand : !(s.expand === false || s.expand === "false" || s.expand === 0 || s.expand === "0")
+    crop: bool(s.crop, d.crop),
+    guide: bool(s.guide, d.guide),
+    brush: Object.hasOwn(GUIDE_BRUSHES, s.brush) ? s.brush : d.brush
   };
 }
 
 /**
  * Domyślny szablon (W7-B, wg promptu sprawdzonego na żywo przez właściciela, gpt-image-2.6-flare medium).
- * Pola: {description} {grid} {distance} {units} {scene} {pos}; {guide} zostaje tylko dla starych własnych szablonów (pusty).
+ * Pola: {description} {grid} {distance} {units} {scene} {pos} {guide}; {guide} = GUIDE_PROMPT, gdy idzie niebieski szkic,
+ * inaczej pusty (2026-11-27; wcześniej zostawał pusty tylko dla starych własnych szablonów).
  */
 export const DEFAULT_TILE_PROMPT = [
   "This is a top-down battle map.",
   "Edit ONLY the area inside the red rectangle: {description}.",
+  "{guide}",
   "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
   "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
   "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
@@ -72,7 +102,7 @@ export const DEFAULT_TILE_PROMPT = [
 
 /**
  * Wcześniejsze domyślne szablony: zapis równy któremuś z nich = nie zmieniany -> nowy domyślny.
- * [0] W7-A (dwa obrazy), [1] W7-B (jeden obraz z obrysem, przed zaostrzeniem granicy obrysu, W9).
+ * [0] W7-A (dwa obrazy), [1] W7-B (jeden obraz z obrysem, przed zaostrzeniem granicy obrysu, W9), [2] W9 (bez {guide}).
  */
 export const LEGACY_TILE_PROMPTS = Object.freeze([
   [
@@ -91,6 +121,17 @@ export const LEGACY_TILE_PROMPTS = Object.freeze([
     "Everything outside the red rectangle must stay exactly the same, pixel for pixel.",
     "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
     "Do not zoom out, do not crop, do not add or remove objects unless asked.",
+    "Return the whole image with the same framing and remove the red rectangle outline.",
+    "No grid lines, text or labels."
+  ].join(" "),
+  [
+    "This is a top-down battle map.",
+    "Edit ONLY the area inside the red rectangle: {description}.",
+    "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
+    "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
+    "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
+    "Do not zoom out, do not crop, do not add or remove objects unless asked.",
+    "Make the edit meet the untouched surroundings seamlessly at the red line.",
     "Return the whole image with the same framing and remove the red rectangle outline.",
     "No grid lines, text or labels."
   ].join(" ")
@@ -601,7 +642,10 @@ export function renderTilePrompt(template, vars = {}) {
     name: String(vars.scene ?? ""),
     type: "map tile"
   };
-  return String(template || DEFAULT_TILE_PROMPT).replace(/\{(description|grid|distance|units|scene|guide|pos|name|type)\}/g, (_, k) => v[k])
+  let t = String(template || DEFAULT_TILE_PROMPT);
+  // a GM's own template without {guide}: the sketch sentence still reaches the model, at the end
+  if (v.guide && !t.includes("{guide}")) t += " {guide}";
+  return t.replace(/\{(description|grid|distance|units|scene|guide|pos|name|type)\}/g, (_, k) => v[k])
     .replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/\s+([.,])/g, "$1").trim();
 }
 
@@ -619,3 +663,78 @@ export function packGeometry({ sceneId, bbox, region, ratio, points, feather }) 
 export function unpackGeometry(g) {
   return { ...g, points: (g?.points ?? []).map(([x, y]) => ({ x: x + g.bbox.x, y: y + g.bbox.y })) };
 }
+
+// ---------- szkic-wskazówka (niebieskie kreski, właściciel 2026-11-27) ----------
+// Kreska = {w, pts:[[x,y], ...]} w px SCENY (w = grubość w px sceny). Szkic należy do prostokąta: przesunięcie
+// prostokąta przesuwa kreski; na obrazie i na mapie kreski są przycinane do prostokąta (zaznaczenia).
+
+const r1 = (v) => Math.round(v * 10) / 10;
+
+/** Czyste, ograniczone kreski (z formularza / zapisu / API): liczby skończone, w > 0, co najmniej jeden punkt. */
+export function normalizeStrokes(list) {
+  const out = [];
+  for (const s of Array.isArray(list) ? list : []) {
+    const w = Number(s?.w);
+    if (!(w > 0) || !Number.isFinite(w)) continue;
+    const pts = [];
+    for (const p of Array.isArray(s?.pts) ? s.pts : []) {
+      const x = Number(Array.isArray(p) ? p[0] : p?.x), y = Number(Array.isArray(p) ? p[1] : p?.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([r1(x), r1(y)]);
+      if (pts.length >= GUIDE_MAX_POINTS) break;
+    }
+    if (pts.length) out.push({ w: r1(Math.min(w, 4096)), pts });
+    if (out.length >= GUIDE_MAX_STROKES) break;
+  }
+  return out;
+}
+
+/** Czy odcinek a-b przecina prostokąt [x0,x1]×[y0,y1] (Liang-Barsky). */
+function segHitsRect(ax, ay, bx, by, x0, y0, x1, y1) {
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dy, ay - y0) && clip(dy, y1 - ay);
+}
+
+/** Czy kreska (z grubością) dotyka prostokąta `rect` (px sceny). */
+export function strokeTouchesRect(s, rect) {
+  const h = (Number(s?.w) || 0) / 2;
+  const x0 = rect.x - h, y0 = rect.y - h, x1 = rect.x + rect.width + h, y1 = rect.y + rect.height + h;
+  const pts = s?.pts ?? [];
+  if (pts.length === 1) return segHitsRect(pts[0][0], pts[0][1], pts[0][0], pts[0][1], x0, y0, x1, y1);
+  for (let i = 1; i < pts.length; i++) if (segHitsRect(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], x0, y0, x1, y1)) return true;
+  return false;
+}
+
+/** Kreski, które coś rysują w prostokącie (tylko one idą do modelu). */
+export const strokesIn = (strokes, rect) => (strokes ?? []).filter((s) => strokeTouchesRect(s, rect));
+
+/** Czy szkic idzie do modelu: przełącznik włączony i choć jedna kreska w prostokącie. */
+export const guideUsed = (opts, strokes, bbox) => opts?.guide !== false && strokesIn(strokes, bbox).length > 0;
+
+/** Przesuń kreski (przesunięcie prostokąta). */
+export const translateStrokes = (strokes, dx, dy) => (strokes ?? []).map((s) => ({ w: s.w, pts: s.pts.map(([x, y]) => [r1(x + dx), r1(y + dy)]) }));
+
+/**
+ * Kreski z px sceny na px wysyłanego obrazu (region -> [0,w]x[0,h]); grubość × skala, najmniej GUIDE_MIN_IMAGE_PX.
+ * @returns {{w:number, pts:number[][]}[]}
+ */
+export function strokesToImage(strokes, region, w, h) {
+  const sx = w / region.width, sy = h / region.height, k = (sx + sy) / 2;
+  return (strokes ?? []).map((s) => ({
+    w: Math.max(GUIDE_MIN_IMAGE_PX, s.w * k),
+    pts: s.pts.map(([x, y]) => [(x - region.x) * sx, (y - region.y) * sy])
+  }));
+}
+
+/**
+ * Prostokąt kafelka po decyzji „przytnij do czerwonej ramki”: przycięty = zaznaczenie; bez przycięcia = prostokąt W9
+ * (zaznaczenie ∪ zmiany modelu poza obrysem), jeśli analiza go dała. Czyste.
+ * @param {{tileRect:object, expansion?:{expanded:boolean, rect:object}|null, crop:boolean}} p
+ */
+export const tileRectFor = ({ tileRect, expansion, crop }) => (!crop && expansion?.expanded && expansion.rect ? expansion.rect : tileRect);

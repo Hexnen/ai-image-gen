@@ -2,7 +2,7 @@
 // Geometria w tile-core.mjs (czysta); tu tylko canvas 2D i PIXI.
 import {
   tileRaster, alphaRect, outlineBands, OUTLINE_COLOR, captureInclude, resultCrop, selIn, expandFromDiff, expandTileRect,
-  EXPAND_DEFAULTS, EXPAND_ANALYSIS_EDGE
+  EXPAND_DEFAULTS, EXPAND_ANALYSIS_EDGE, GUIDE_COLOR
 } from "./tile-core.mjs";
 
 export function newCanvas(w, h) {
@@ -175,18 +175,50 @@ export async function captureRegion(region, w, h, { method = "auto" } = {}) {
 /**
  * Wysyłany obraz: wycinek otoczenia spłaszczony na kolor tła sceny (bez przezroczystości: przezroczyste piksele
  * u OpenAI działałyby jak maska) z czerwonym obrysem tuż POZA zaznaczeniem (`sel` w ułamkach 0..1, pasy z
- * tile-core `outlineBands`: żaden czerwony piksel w zaznaczeniu). Zwraca NOWĄ kanwę.
+ * tile-core `outlineBands`: żaden czerwony piksel w zaznaczeniu). 2026-11-27: `guide` = kreski szkicu w px TEGO obrazu
+ * (tile-core `strokesToImage`), rysowane GUIDE_COLOR i przycięte do zaznaczenia (pod czerwonym obrysem nic nie
+ * zasłaniają). Zwraca NOWĄ kanwę.
  */
-export function outlinedImage(src, sel, background = "#000000") {
+export function outlinedImage(src, sel, background = "#000000", guide = null) {
   const w = src.width, h = src.height;
   const c = newCanvas(w, h);
   const ctx = c.getContext("2d");
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(src, 0, 0);
+  if (guide?.length) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sel.x0 * w, sel.y0 * h, (sel.x1 - sel.x0) * w, (sel.y1 - sel.y0) * h);
+    ctx.clip();
+    drawStrokes(ctx, guide, GUIDE_COLOR);
+    ctx.restore();
+  }
   ctx.fillStyle = OUTLINE_COLOR;
   for (const b of outlineBands(sel, w, h).bands) ctx.fillRect(b.x, b.y, b.width, b.height);
   return c;
+}
+
+/** Kreski {w, pts} (px kontekstu) okrągłymi końcami i złączeniami; kreska z jednym punktem = kropka. */
+export function drawStrokes(ctx, strokes, color) {
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const s of strokes) {
+    if (!s.pts.length) continue;
+    if (s.pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(s.pts[0][0], s.pts[0][1], s.w / 2, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    ctx.lineWidth = s.w;
+    ctx.beginPath();
+    ctx.moveTo(s.pts[0][0], s.pts[0][1]);
+    for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i][0], s.pts[i][1]);
+    ctx.stroke();
+  }
 }
 // ---------- W9: zmiany poza obrysem -> powiększony prostokąt kafelka ----------
 
