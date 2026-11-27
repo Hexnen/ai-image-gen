@@ -18,6 +18,7 @@
 //    "noEffect" and can be retried) but never pays for it twice.
 import { MODULE_ID } from "../constants.mjs";
 import { fmtMoney } from "../gen-rules.mjs";
+import { joinReason } from "../reason-text.mjs";
 import { limitStatus, limitMessage } from "../limits.mjs";
 import { listBatches, SLOTS } from "../batch/record.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
@@ -438,7 +439,8 @@ const jobName = (j) => `${j.actorName} · ${colLabel(j.column)}`;
 
 /** The error code / text of a failed job, for the GM. */
 export function errorText(j) {
-  if (j.error === "didNotArrive") return L("AIIMG.Plan.Err.didNotArrive") + (j.detail ? ` (${j.detail})` : "");
+  // error-text: the detail is a sentence after the message, never "(…)" around a text that has its own
+  if (j.error === "didNotArrive") return joinReason(L("AIIMG.Plan.Err.didNotArrive"), j.detail);
   if (j.error === "noEffect") return L("AIIMG.Plan.Err.noEffect");
   return String(j.error ?? "");
 }
@@ -464,7 +466,8 @@ export function failureText(plan, id) {
   if (!r) return "";
   const parts = [];
   if (r.done.length) parts.push(L("AIIMG.Plan.Fail.done", { list: r.done.map((j) => colLabel(j.column)).join(", ") }));
-  parts.push(L("AIIMG.Plan.Fail.failed", { what: colLabel(r.job.column), error: errorText(r.job) }));
+  // error-text: "Nie udało się: Portret. <reason>." (was "Błąd: Portret (<reason>).", nesting the reason's own brackets)
+  parts.push(joinReason(L("AIIMG.Plan.Fail.failed", { what: colLabel(r.job.column), error: "" }), errorText(r.job)));
   // R-13: "still under way" = really moving (sent, picking, or waiting with nothing stopped above it)
   const going = r.going.filter((j) => j.actorUuid === r.job.actorUuid);
   if (going.length) parts.push(L("AIIMG.Plan.Fail.open", { list: going.map((j) => colLabel(j.column)).join(", ") }));

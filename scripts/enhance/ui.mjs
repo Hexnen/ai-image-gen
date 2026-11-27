@@ -2,6 +2,7 @@
 // Stan (`store`) należy do okna i przeżywa jego ponowne renderowanie; DOM jest podpinany po każdym renderze.
 import { MODULE_ID } from "../constants.mjs";
 import { redact } from "../redact.mjs";
+import { joinReason } from "../reason-text.mjs";
 import { enhanceDescription, DEFAULT_MODEL, EFFORTS, MAX_INPUT_CHARS } from "./anthropic.mjs";
 import { getKey } from "../settings.mjs";
 
@@ -33,7 +34,8 @@ export function enhanceErrorText(e) {
     case "model":
       return L("Err.model", { model: enhanceSettings().model });
     case "request": case "server":
-      return detail ? `${L(`Err.${kind}`)} (${detail})` : L(`Err.${kind}`);
+      // error-text: "Anthropic odrzucił zapytanie. <detail>." (was "… zapytanie. (<detail>)")
+      return joinReason(L(`Err.${kind}`), detail);
     case "no-key": case "bad-key": case "empty-input": case "network": case "auth": case "permission": case "overloaded": case "timeout":
     case "cancelled": case "refusal": case "truncated": case "empty-response": case "bad-response":
       return L(`Err.${kind}`);

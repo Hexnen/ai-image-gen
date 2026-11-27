@@ -9,6 +9,7 @@ import { attentionList, countStates, markSeen, diffOutcomes, outcomeOf, subjectO
 import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "./batch-ui.mjs";
 import { canUndoBatch, undoBatch, bindActions } from "./history.mjs";
 import { clipText, fitSubject, toastSlice } from "./batch/toast-text.mjs";
+import { statusWithReason } from "./reason-text.mjs";
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const AWAY_MS = 5 * 60_000;           // a tab hidden at least this long gets a digest on return
@@ -68,7 +69,7 @@ function countsText(counts) {
   return STATE_ORDER.filter((s) => counts[s]).map((s) => stateLabel(s, counts[s])).join(", ");
 }
 
-/** One line for one record: "Miny · Mina: Uśmiech ×2: błąd (Dostawca odrzucił opis)". */
+/** One line for one record: "Miny · Mina: Uśmiech ×2: błąd. Dostawca odrzucił opis." */
 function lineFor(rec, state, h) {
   // bugfix H-11: a partly failed partia names what failed, not the pictures that came
   const failed = new Set(state === "partial" ? (rec.failed ?? []).map((f) => f?.id) : []);
@@ -77,7 +78,10 @@ function lineFor(rec, state, h) {
   const what = fitSubject((k) => subjectOf(shown, h, k) || subject(shown, h));
   const o = outcomeOf(rec);
   let tail = "";
-  if (state === "error" || state === "partial" || state === "cancelled") tail = recordReason(rec).text;
+  // error-text: a failure reason is a sentence of its own after the state word ("błąd. Dostawca odrzucił klucz API."),
+  // never "(…)" around it; the toast has no "Szczegóły", so the generic reason points at Pracownia instead
+  let why = "";
+  if (state === "error" || state === "partial" || state === "cancelled") why = recordReason(rec, { toast: true }).text;
   if (state === "retry") tail = tfmt("AIIMG.Notify.RetryTail", { n: o.retryable }, "");
   // UX phase 1: a 1-version result that was NOT applied because the image changed since it was sent
   if (state === "pick" && rec.parked) tail = tloc("AIIMG.Notify.ParkedTail", "the image changed since it was sent; not replaced");
@@ -88,7 +92,8 @@ function lineFor(rec, state, h) {
   const st = tloc(`AIIMG.Notify.One.${state}`, state);
   // UX phase 1 (owner decision A): an auto-applied result offers "Cofnij" while the document still shows it
   const undo = undoable(rec, state) ? ` <button type="button" class="aiimg-toast-btn" data-aiimg-undo="${esc(rec.id)}">${esc(tloc("AIIMG.History.Undo", "Undo"))}</button>` : "";
-  return `<b>${esc(what)}</b>: ${esc(st)}${tail ? ` (${esc(clipText(tail, 90))})` : ""}${undo}`;
+  const status = why ? statusWithReason(st, why, { dedupe: state !== "partial", max: 90, clip: clipText }) : st;
+  return `<b>${esc(what)}</b>: ${esc(status)}${tail ? ` (${esc(clipText(tail, 90))})` : ""}${undo}`;
 }
 
 function undoable(rec, state) {

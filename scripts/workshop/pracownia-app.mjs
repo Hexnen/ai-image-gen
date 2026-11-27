@@ -13,6 +13,7 @@ import { readLog } from "../call-log.mjs";
 import { detectImageTypes } from "../image-types.mjs";
 import { fmtMoney, moneyDecimals } from "../gen-rules.mjs";
 import { safeMessage } from "../redact.mjs";
+import { reasonSentence } from "../reason-text.mjs";
 import { statusPillHTML } from "../ui-kit/index.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
@@ -476,7 +477,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       case "retrySave": {
         const r = await retryBatchSave(row.ref.batchId);
         if (r.saved.length) ui.notifications.info(tx("AIIMG.Batches.RetrySaved", "Saved {n} recovered image(s).", { n: r.saved.length }));
-        if (r.failed.length) ui.notifications.warn(tx("AIIMG.Batches.RetryFailed", "{n} image(s) still not saved: {error}", { n: r.failed.length, error: safeMessage(r.failed[0].error) }));
+        if (r.failed.length) ui.notifications.warn(tx("AIIMG.Batches.RetryFailed", "{n} image(s) still not saved. {error}", { n: r.failed.length, error: reasonSentence(safeMessage(r.failed[0].error)) }));
         return this.render();
       }
       case "undo": {

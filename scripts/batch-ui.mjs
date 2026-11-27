@@ -83,8 +83,13 @@ const REASONS = [
   [/quota|429|rate limit|billing/i, "Quota"]
 ];
 
-/** @returns {{text:string, raw:string}} readable reason + the raw provider text (for "Szczegóły") */
-export function reasonFor(raw) {
+/**
+ * @param {string} raw
+ * @param {{toast?:boolean}} [o]  toast: the text goes where there is no "Szczegóły" (a toast), so the generic reason
+ *   points at Pracownia instead (error-text)
+ * @returns {{text:string, raw:string}} readable reason + the raw provider text (for "Szczegóły")
+ */
+export function reasonFor(raw, { toast = false } = {}) {
   const r = String(raw ?? "").trim();
   if (!r) return { text: "", raw: "" };
   // bugfix H-12: the module that ordered the picture explained the failure in its own words
@@ -93,9 +98,10 @@ export function reasonFor(raw) {
   for (const [re, key] of REASONS) {
     if (re.test(r)) return { text: loc(`AIIMG.Batches.Reason.${key}`, r), raw: r };
   }
-  return { text: loc("AIIMG.Batches.Reason.Other", "The provider returned an error."), raw: r };
+  return { text: toast ? loc("AIIMG.Batches.Reason.OtherToast", "The provider did not complete it; its message is in the Studio.")
+    : loc("AIIMG.Batches.Reason.Other", "The provider did not complete it; its message is under Details."), raw: r };
 }
-export const recordReason = (rec) => reasonFor(reasonOf(rec));
+export const recordReason = (rec, o) => reasonFor(reasonOf(rec), o);
 
 /**
  * A toast that opens something on click and LOOKS clickable (link-styled action text, pointer cursor).

@@ -1,6 +1,7 @@
 import { MODULE_ID } from "./constants.mjs";
 import { optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { redact } from "./redact.mjs";
+import { reasonSentence } from "./reason-text.mjs";
 import {
   readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, effectiveConfig, MAX_VERSIONS, MAX_EXTRA_REF_BYTES
 } from "./generate-flow.mjs";
@@ -767,7 +768,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey, targets });
         if (res.failed.length) {
           const d = describeError({ message: res.failed[0].error });
-          ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(d.title) }));
+          ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(reasonSentence(d.title)) }));
         }
         // R-4/R-7: "Again" / "Generate N more" sends `count` again; its label is that count at the limit estimate the
         // run reserves (the dialog's own price), asked fresh each time, not the first run's successful versions.

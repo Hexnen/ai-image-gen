@@ -6,6 +6,7 @@ import { outcomeOf, timingOf, shortDuration } from "./batch/outcome.mjs";
 import { itemHelpers, groups, callerTitle, openerFor, recordReason, reasonFor } from "./batch-ui.mjs";
 import { markBatchesSeen } from "./batch-notify.mjs";
 import { safeMessage } from "./redact.mjs";
+import { reasonSentence, reasonWithNote } from "./reason-text.mjs";
 import { fitHeight } from "./fit-window.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -141,6 +142,8 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
         cost: cost != null ? `$${Number(cost).toFixed(3)}` : `~$${Number(rec.estimatedCost ?? 0).toFixed(3)}`,
         costReal: cost != null,
         reason: reason.text,
+        // error-text: "Dostawca odrzucił klucz API. Nieudane: 2." (was "… API. (Nieudane: 2)")
+        reasonLine: reasonWithNote(reason.text, rec.failed?.length ? game.i18n.format("AIIMG.Batches.Failed", { n: rec.failed.length }) : ""),
         reasonRaw: reason.raw && reason.raw !== reason.text ? reason.raw : "",
         failedCount: rec.failed?.length ?? 0,
         failedNote: rec.failed?.length ? game.i18n.format("AIIMG.Batches.Failed", { n: rec.failed.length }) : "",
@@ -184,7 +187,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       const r = await retryBatchSave(target.dataset.id);
       if (r.saved.length) ui.notifications.info(tx("AIIMG.Batches.RetrySaved", "Saved {n} recovered image(s).", { n: r.saved.length }));
-      if (r.failed.length) ui.notifications.warn(tx("AIIMG.Batches.RetryFailed", "{n} image(s) still not saved: {error}", { n: r.failed.length, error: safeMessage(r.failed[0].error) }));
+      if (r.failed.length) ui.notifications.warn(tx("AIIMG.Batches.RetryFailed", "{n} image(s) still not saved. {error}", { n: r.failed.length, error: reasonSentence(safeMessage(r.failed[0].error)) }));
     } catch (e) { ui.notifications.error(safeMessage(e.message)); }
     this.render();
   }

@@ -2,6 +2,7 @@
 // na mapie (Akceptuj / Odrzuć / Powtórz). Tylko MG.
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { safeMessage } from "../redact.mjs";
+import { reasonSentence } from "../reason-text.mjs";
 import { patchBatch, getBatch } from "../batch/record.mjs";
 import { drawShape } from "./tile-draw.mjs";
 import {
@@ -326,7 +327,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         return this.close({ force: true });
       }
       const res = await generateTileVariants(this.job, { count: this.opts.count, signal: this.abort.signal });
-      if (res.failed.length) ui.notifications.warn(F("AIIMG.Tile.SomeFailed", { n: res.failed.length, error: safeMessage(res.failed[0].error) }));
+      if (res.failed.length) ui.notifications.warn(F("AIIMG.Tile.SomeFailed", { n: res.failed.length, error: reasonSentence(safeMessage(res.failed[0].error)) }));
       if (!res.candidates.length) throw new Error(res.failed[0]?.error ?? "No image.");
       TileReviewApp.open({ job: this.job, candidates: res.candidates, count: this.opts.count });
       this.busy = false;
@@ -645,7 +646,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       this.job.opts = { ...this.job.opts, crop: this.crop };
       const res = await generateTileVariants(this.job, { count: this.count });
-      if (res.failed.length) ui.notifications.warn(F("AIIMG.Tile.SomeFailed", { n: res.failed.length, error: safeMessage(res.failed[0].error) }));
+      if (res.failed.length) ui.notifications.warn(F("AIIMG.Tile.SomeFailed", { n: res.failed.length, error: reasonSentence(safeMessage(res.failed[0].error)) }));
       const before = this.cands.length;
       this.#add(res.candidates);
       if (this.cands.length > before) this.#select(this.cands[before]);
