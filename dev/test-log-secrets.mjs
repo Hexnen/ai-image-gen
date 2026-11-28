@@ -196,4 +196,17 @@ await test("a player reads nothing (readLog), and clearLog forgets this browser'
   for (const [k, t] of files) assert.ok(noSecretText(t), k);
 });
 
+await test("bugfix: a clear whose upload failed is still a clear on retry (the old file is not merged back)", async () => {
+  await log.logCall({ kind: "fast", status: "ok", prompt: "x", cost: 0.01 });
+  await log.flushLog();
+  assert.equal(JSON.parse(files.get(`${DIR}/${month}.json`)).length, 1);
+  failUpload = (name) => name === `${month}.json`;
+  await log.clearLog();
+  assert.equal(JSON.parse(files.get(`${DIR}/${month}.json`)).length, 1, "the failed upload left the file");
+  failUpload = null;
+  await log.flushLog();
+  assert.deepEqual(JSON.parse(files.get(`${DIR}/${month}.json`)), []);
+  assert.deepEqual(await log.readLog(), []);
+});
+
 console.log(`\n${passed} tests passed`);

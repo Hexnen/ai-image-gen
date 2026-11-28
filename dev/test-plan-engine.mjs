@@ -318,5 +318,21 @@ await test("p4fix R-06: the plan never goes to a world setting (every player wou
   assert.ok([...local.keys()].some((k) => k.startsWith("moinens-ai-gen.plans.")), "it is in this browser's store");
 });
 
+await test("bugfix: planCell parses the store once per stored text (board render), and sees a change at once", async () => {
+  reset();
+  await E.startPlan({ jobs: orderPlan(specsFor(["a"]), () => "missing").jobs });
+  const parse = JSON.parse;
+  let n = 0;
+  JSON.parse = (...a) => { n++; return parse(...a); };
+  try {
+    for (let i = 0; i < 200; i++) E.planCell("Actor.a", "anchor");
+    assert.ok(n <= 1, `parsed ${n} times`);
+  } finally { JSON.parse = parse; }
+  assert.equal(E.planCell("Actor.a", "anchor")?.job.state, "waiting");
+  assert.equal(E.planCell("Actor.b", "anchor"), null);
+  await E.cancelPlan(plan().id);
+  assert.equal(E.planCell("Actor.a", "anchor"), null, "a changed store is read again");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);
 process.exit(process.exitCode ?? 0);

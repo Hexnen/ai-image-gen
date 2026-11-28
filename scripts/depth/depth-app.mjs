@@ -253,6 +253,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
     } finally {
       if (this.#abort === ac) this.#abort = null;
+      // bugfix: closed during the first model load: _onClose's release found nothing yet, so free what the run loaded now
+      if (ac.signal.aborted) import("./engine.mjs").then((E) => E.releaseAll()).catch(() => {});
       this.busy = false;
       this.statusText = "";
       if (!ac.signal.aborted) this.render();

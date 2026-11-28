@@ -146,10 +146,22 @@ export async function initVault() {
  */
 export async function saveVault(values) {
   if (!D().isGM()) throw new Error("GM only");
+  // Bugfix: the store was never read in this browser (load failed at ready and in the window). The form sends only the
+  // changed providers, so writing { ...state.keys (empty), changed } would wipe the other providers from the world store.
+  // Read it first; if that read fails, refuse to save (a damaged file is the only case that may be overwritten).
+  const wasLoaded = state.loaded;
+  if (!wasLoaded) {
+    try {
+      const r = await store().load();
+      state.keys = r.keys; state.loaded = true; state.error = null;
+    } catch (e) {
+      if (!/damaged/.test(String(e?.message ?? ""))) throw e;
+    }
+  }
   const next = { ...state.keys };
   for (const p of STORE_PROVIDERS) if (p in values) next[p] = String(values[p] ?? "");
   const same = STORE_PROVIDERS.every((p) => (next[p] ?? "") === (state.keys[p] ?? ""));
-  if (!same || !state.loaded) {
+  if (!same || !wasLoaded) {
     const back = await store().save(next);
     state.keys = back; state.loaded = true; state.error = null; state.gen++;
     D().emit();

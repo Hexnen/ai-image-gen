@@ -229,7 +229,12 @@ async function writeMonth(key) {
     await uploadText(`${key}.bak.json`, JSON.stringify(stripEntries(cur.arr).arr)); lastBak = Date.now();
   }
   replace.delete(key);
-  await uploadText(`${key}.json`, JSON.stringify(pub));
+  try { await uploadText(`${key}.json`, JSON.stringify(pub)); }
+  catch (e) {
+    // bugfix: a failed clearing upload must stay a clear on retry (otherwise the old file is merged back in)
+    if (clearing) replace.add(key);
+    throw e;
+  }
 }
 
 /** Zapisz brudne miesiące; kolejka seryjna (bez wyścigów). Błąd zapisu nigdy nie psuje generacji (ponowienie za 30 s). */

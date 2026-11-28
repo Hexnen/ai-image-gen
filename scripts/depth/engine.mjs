@@ -51,6 +51,7 @@ export async function isCached(repo, dtype) {
 }
 
 const loaded = new Map();
+const baseSize = new WeakMap();   // image processor -> its size before any resolution change
 const keyOf = (s) => `${s.repo}|${s.device}|${s.dtype}`;
 
 /**
@@ -112,7 +113,12 @@ export async function estimateDepth(plan, img, { onProgress, onStep, confirmStep
       onStep?.(s);
       const { pipe, ms, reused } = await getPipe("depth-estimation", s, onProgress);
       const ip = pipe.processor?.image_processor;
-      if (ip && s.resolution && s.resolution !== 518) ip.size = { height: s.resolution, width: s.resolution };
+      // bugfix: a reused pipeline keeps the size of its last run; 518 = the processor's own size, restored from the first one seen
+      if (ip) {
+        if (!baseSize.has(ip)) baseSize.set(ip, ip.size && typeof ip.size === "object" ? { ...ip.size } : ip.size);
+        if (s.resolution && s.resolution !== 518) ip.size = { height: s.resolution, width: s.resolution };
+        else { const b = baseSize.get(ip); ip.size = b && typeof b === "object" ? { ...b } : b; }
+      }
       const t0 = performance.now();
       const out = await pipe(image);
       const inferMs = performance.now() - t0;

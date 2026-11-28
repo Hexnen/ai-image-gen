@@ -237,6 +237,15 @@ await test("wiring: settings, hooks, cleanup, HUD -> depth window, api", () => {
   assert.ok(!/forEach\(.*generate|for \(const t of .*\) .*DepthApp/.test(src), "no mass generation");
 });
 
+await test("bugfix: refreshToken never rebuilds a failed map (only a new image or a switch-off acts)", () => {
+  const src = read("scripts/parallax/token-parallax.mjs");
+  const hook = src.slice(src.indexOf('Hooks.on("refreshToken"'), src.indexOf('Hooks.on("updateToken"'));
+  const iErr = hook.indexOf('if (v.status === "error") {');
+  const iMesh = hook.indexOf("token.mesh !== v.mesh");
+  assert.ok(iErr > 0 && iErr < iMesh, "the error guard runs before the mesh check");
+  assert.match(hook, /if \(v\.status === "error"\) \{ if \(token\.document\?\.texture\?\.src !== v\.src \|\| whyNot\(token\)\) attach\(token\)\.catch\(\(\) => \{\}\); return; \}/);
+});
+
 await test("lang: every AIIMG.TokenParallax.* key used exists in en and pl", () => {
   const src = read("scripts/parallax/token-parallax.mjs");
   const used = new Set(src.match(/AIIMG\.TokenParallax\.[A-Za-z.]+[A-Za-z]/g));

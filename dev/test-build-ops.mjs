@@ -649,6 +649,33 @@ await test("security: a forged 'world' undo entry (player-written journal) never
   assert.equal(u.ok, true, u.message);
 });
 
+await test("security: a forged 'actor' undo entry (ownership or another non-writer path) is never written by the GM", async () => {
+  const a = hero();
+  a._source.ownership = { default: 0, gm1: 3 };
+  const real = await W.apply(a, { ops: [{ opId: "x", kind: "updateActor", set: { "system.resources": 5 } }] });
+  assert.equal(real.ok, true, real.message);
+  const runs = clone(a._source.flags["moinens-ai-gen"].undo.runs);
+  // newest run, `after` equal to what is stored now (no drift prompt)
+  runs.push({ runId: "forged", at: clock + 1, by: "gm1", ops: [
+    { opId: "f1", kind: "actor", itemId: null, type: "actor", name: a.name, paths: ["ownership"], before: { ownership: { default: 3 } }, after: { ownership: clone(a._source.ownership) } }] });
+  runs.push({ runId: "forged2", at: clock + 2, by: "gm1", ops: [
+    { opId: "f2", kind: "actor", itemId: null, type: "actor", name: a.name, paths: ["system.resources", "flags.core.sheetClass"], before: { "system.resources": 0, "flags.core.sheetClass": "evil" }, after: { "system.resources": 5, "flags.core.sheetClass": null } }] });
+  a._source.flags["moinens-ai-gen"].undo.runs = runs;
+  const st = W.undoStatus(a);
+  assert.equal(st.runId, real.runId, "the forged runs are not offered");
+  for (const id of ["forged", "forged2"]) {
+    const u = await W.undo(a, id, { confirmDrift: true });
+    assert.equal(u.ok, false); assert.equal(u.errors[0].code, "undo.none");
+  }
+  assert.deepEqual(a._source.ownership, { default: 0, gm1: 3 });
+  assert.equal(a._source.flags.core?.sheetClass, undefined);
+  assert.equal(a._source.system.resources, 5);
+  // the GM's own run still undoes
+  const u = await W.undo(a);
+  assert.equal(u.ok, true, u.message);
+  assert.notEqual(a._source.system.resources, 5);
+});
+
 await test("journal: newest 10 runs, 24 h TTL, size cap keeps the newest", () => {
   const runs = Array.from({ length: 13 }, (_, i) => ({ runId: `r${i}`, at: 1_000 + i, ops: [{ opId: "x", kind: "add", itemId: "a" }] }));
   const { journal } = pruneJournal({ runs }, 2_000);

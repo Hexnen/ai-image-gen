@@ -103,6 +103,28 @@ export const BUILT_RUN = "builtByRun";
  */
 const worldItemOfRun = (d, runId) => !!d && !!runId && docName(d) === "Item" && !d.parent && !d.pack
   && getPath(srcOf(d), `flags.${MODULE_ID}.${BUILT_RUN}`) === runId;
+/**
+ * Security (same reason as worldItemOfRun): an "actor" / "update" undo entry is only trusted when every path it would write
+ * is one the writer itself writes. Otherwise a player could forge a run that makes the GM write `ownership` or any other
+ * GM-only field. Actor: the updateActor whitelist + vitals; item document (gear drawer): its fields + automations;
+ * embedded item updates: name and system.*.
+ */
+const UNDO_ACTOR_PATHS = new Set([...ACTOR_PATHS.keys(), ...VITAL_PATHS.keys()].filter((p) => p !== "biographyAppend"));
+const UNDO_ITEM_DOC_PATHS = new Set(["name", "system.description", "system.cost", "system.restricted", "system.singleUse"]);
+const SAFE_SEG = /^[A-Za-z0-9_-]+$/;
+export function undoPathAllowed(path, kind, onItemDoc = false) {
+  const p = String(path ?? "");
+  const segs = p.split(".");
+  if (!segs.every((s) => SAFE_SEG.test(s))) return false;
+  if (kind === "update") return p === "name" || (segs[0] === "system" && segs.length > 1);
+  if (kind !== "actor") return false;
+  if (onItemDoc) return UNDO_ITEM_DOC_PATHS.has(p) || (segs.length === 3 && segs[0] === "system" && segs[1] === "automations");
+  return UNDO_ACTOR_PATHS.has(p);
+}
+/** a stored run is trusted only when all its path-carrying entries pass undoPathAllowed */
+export const undoRunTrusted = (run, onItemDoc = false) => (run?.ops ?? []).every((e) =>
+  (e?.kind !== "actor" && e?.kind !== "update") || (e.kind === "update" && e.paths == null)
+  || (Array.isArray(e.paths) && e.paths.every((p) => undoPathAllowed(p, e.kind, onItemDoc))));
 const CTRL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F‪-‮⁦-⁩]/g;
 /** plain text: control chars and bidi overrides stripped, trimmed, capped */
 export const cleanText = (v, cap = 1200) => String(v ?? "").replace(CTRL, "").replace(/\r\n?/g, "\n").trim().slice(0, cap);
@@ -1233,6 +1255,7 @@ export function createWriter(deps = {}) {
     for (const e of o.actor) {
       const upd = {};
       for (const path of e.paths) {
+        if (!undoPathAllowed(path, "actor", isItem)) continue;   // security: never a field the writer does not write itself
         const b = e.before?.[path];
         if (b === null || b === undefined) {
           const now = getPath(srcOf(doc), path);
@@ -1252,6 +1275,7 @@ export function createWriter(deps = {}) {
         if (!has(e.itemId)) { skipped.push(e); continue; }
         const row = { _id: e.itemId };
         for (const path of e.paths ?? []) {
+          if (!undoPathAllowed(path, "update")) continue;   // security: see undoPathAllowed
           const b = getPath(e.before, path);
           if (b === undefined) { const [k, v] = dropKey(path); row[k] = v; } else row[path] = clone(b);
         }
@@ -1285,6 +1309,9 @@ export function createWriter(deps = {}) {
   function journalState(doc) {
     const src = srcOf(doc);
     const journal = readJournal(src);
+    // security: a run carrying a path the writer never writes is forged (the journal is player-writable): not offered, not undone
+    const onItemDoc = docName(doc) === "Item";
+    journal.runs = journal.runs.filter((r) => undoRunTrusted(r, onItemDoc));
     const items = new Map(listOf(doc.items).map((i) => [String(srcOf(i)._id ?? i.id), srcOf(i)]));
     return { src, journal, items };
   }

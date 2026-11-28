@@ -938,6 +938,9 @@ export function registerTokenParallax() {
   Hooks.on("refreshToken", (token) => {
     const v = views.get(token);
     if (!v) return;
+    // bugfix: a failed map (status "error", mesh unbound) is not rebuilt on every refresh (fetch + decode storm while the token
+    // moves); only a new image or a switch-off acts here. drawToken, canvasReady and an index change still retry it.
+    if (v.status === "error") { if (token.document?.texture?.src !== v.src || whyNot(token)) attach(token).catch(() => {}); return; }
     if (token.document?.texture?.src !== v.src || token.mesh !== v.mesh || whyNot(token)) { attach(token).catch(() => {}); return; }
     if (v.filter && !v.mesh?.filters?.includes(v.filter)) v.bindMesh();
     if (v.drive === "camera") { v.cameraRefresh(); v.sync(); pickDue = true; kick(); }   // W6-U: moved into / out of the screen (W6-X: re-pick the capped set)

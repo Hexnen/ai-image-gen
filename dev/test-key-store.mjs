@@ -260,6 +260,46 @@ await test("save failure in the window throws without the value and changes noth
   assert.equal(c.ls.get(FOLLOW_STORE), undefined);
 });
 
+await test("bugfix: saving while the store was never loaded keeps the other providers in the world store", async () => {
+  const srv = fakeServer();
+  await createKeyStore(srv.adapter()).save(FAKE);
+  srv.failBrowse = true;
+  const c = fakeClient({});
+  configureVault(c.deps(srv));
+  assert.equal((await initVault()).loaded, false);
+  srv.failBrowse = false;
+  await saveVault({ openai: "sk-TEST-NEW" });
+  assert.deepEqual(storedKeys(srv), { ...FAKE, openai: "sk-TEST-NEW" });
+  assert.equal(vaultKey("gemini"), FAKE.gemini);
+});
+
+await test("bugfix: saving refuses when the unloaded store still cannot be read (no partial map written)", async () => {
+  const srv = fakeServer();
+  await createKeyStore(srv.adapter()).save(FAKE);
+  let failFetch = true;
+  const c = fakeClient({});
+  const deps = c.deps(srv);
+  deps.store = () => {
+    const a = srv.adapter();
+    const fetchText = a.fetchText;
+    a.fetchText = async (p) => { if (failFetch) throw new Error("HTTP 502"); return fetchText(p); };
+    return createKeyStore(a);
+  };
+  configureVault(deps);
+  assert.equal((await initVault()).loaded, false);
+  const uploads = srv.uploads;
+  await assert.rejects(saveVault({ openai: "sk-TEST-NEW" }), (e) => !String(e.message).includes("TEST"));
+  assert.equal(srv.uploads, uploads);
+  assert.deepEqual(storedKeys(srv), FAKE);
+  assert.equal(c.ls.get(FOLLOW_STORE), undefined);
+  // a damaged file may be overwritten
+  failFetch = false;
+  const f = [...srv.files.keys()].find((k) => k.endsWith(`/${STORE_FILE}`));
+  srv.files.set(f, "<!--moinens-ai-gen-keys:AAAA-->");
+  await saveVault({ openai: "sk-TEST-NEW" });
+  assert.deepEqual(storedKeys(srv), { openai: "sk-TEST-NEW" });
+});
+
 await test("non-GM: no key from the store nor from a client copy; store never touched", async () => {
   const srv = fakeServer();
   await createKeyStore(srv.adapter()).save(FAKE);
@@ -378,8 +418,11 @@ await test("W6-S: a flood of 500 GM pings = 1 reload in flight + 1 trailing relo
 
 await test("W6-S: the saving GM updates its own cache at once (no wait for a ping) and notifies; old reload cannot overwrite it", async () => {
   const rig = pingRig();
+  // the store was read once (a save before any successful read now reads it first: bugfix, see above)
+  rig.handler(PING, "gm2"); await rig.finishAll();
+  await rig.advance(PING_GAP_MS);
   rig.handler(PING, "gm2");                 // a ping reload is in flight
-  assert.equal(rig.loads, 1);
+  assert.equal(rig.loads, 2);
   await saveVault({ openai: "sk-TEST-SAVED" });
   assert.equal(vaultKey("openai"), "sk-TEST-SAVED");
   await rig.finishAll();                    // the older read finishes after the save

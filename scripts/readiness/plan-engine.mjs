@@ -665,7 +665,21 @@ function registerPlansSource() {
 }
 
 /** For the board: the plan job that owns a cell (or null). */
-export const planCell = (actorUuid, column) => R.cellJob(planStore(), actorUuid, column);
+// bugfix: the board asks for every cell (twice) per render; parse the store once per distinct stored text, not per call.
+// The cached store is read-only here (cellJob only looks); every other reader still gets a fresh planStore().
+let cellMemo = { key: null, text: undefined, store: null };
+const cellStore = () => {
+  const key = storeKey();
+  let text = null;
+  try { text = storage()?.getItem(key) ?? null; } catch { text = null; }
+  if (cellMemo.key !== key || cellMemo.text !== text) {
+    let raw = null;
+    try { raw = JSON.parse(text ?? "null"); } catch { raw = null; }
+    cellMemo = { key, text, store: R.normalizePlans(raw) };
+  }
+  return cellMemo.store;
+};
+export const planCell = (actorUuid, column) => R.cellJob(cellStore(), actorUuid, column);
 /** For the board's footer: plans still running / waiting for the GM. */
 export const openPlans = () => listPlans().filter((p) => !R.isFinished(p));
 export { R as runner, colLabel };
