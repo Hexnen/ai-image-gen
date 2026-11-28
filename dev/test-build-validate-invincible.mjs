@@ -452,7 +452,7 @@ await test("stale check: item changed / removed / actor field changed since the 
   assert.ok(Object.keys(c.expect.items).includes(idOf(b, "Silent Flight")));
 });
 
-await test("plan dry run (fake T6): errors/warnings joined, throw -> plan.failed, recursion guarded, skipPlan honoured", async () => {
+await test("plan dry run (fake T6): errors/warnings joined, throw -> plan.failed, re-validation with skipPlan, skipPlan honoured", async () => {
   const a = typicalHero();
   const input = ops({ op: "updateActor", opId: "a1", set: { texts: { drive: "Invented" } } });
   let seen = null;
@@ -467,12 +467,24 @@ await test("plan dry run (fake T6): errors/warnings joined, throw -> plan.failed
   has(failed, "plan.failed");
   assert.equal(failed.layer, "L3");
   let calls = 0;
-  const recursive = async (doc, prop) => { calls++; const inner = await V(doc, { ...prop, rationale: "x" }, { plan: recursive }); return { errors: inner.errors, warnings: [] }; };
+  // a plan that re-validates passes skipPlan (as the writer's applyLocked does), so it never recurses into plan
+  const recursive = async (doc, prop) => { calls++; const inner = await V(doc, { ...prop, rationale: "x" }, { plan: recursive, skipPlan: true }); return { errors: inner.errors, warnings: [] }; };
   assert.equal((await V(a, input, { plan: recursive })).ok, true);
   assert.equal(calls, 1);
   calls = 0;
   await V(a, input, { plan: recursive, skipPlan: true });
   assert.equal(calls, 0);
+});
+
+await test("bugfix: two overlapping validations of the same actor both run the writer dry run (L3)", async () => {
+  const a = typicalHero();
+  const input = ops({ op: "updateActor", opId: "a1", set: { texts: { drive: "Invented" } } });
+  let calls = 0;
+  const slow = async () => { calls++; await new Promise((r) => setTimeout(r, 20)); return { errors: [{ code: "plan.locked", message: "Actor is locked by another write.", opId: "a1" }] }; };
+  const [r1, r2] = await Promise.all([V(a, input, { plan: slow }), V(a, input, { plan: slow })]);
+  assert.equal(calls, 2);
+  has(r1, "plan.locked");
+  has(r2, "plan.locked");
 });
 
 /* ================================================================== L4 */

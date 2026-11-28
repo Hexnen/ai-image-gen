@@ -119,6 +119,7 @@ export async function initVault() {
   for (const p of STORE_PROVIDERS) {
     const c = D().getClient(p);
     if (!c || state.keys[p]) continue;            // nothing to copy, or the store already has one (equal or conflict)
+    if (follow()[p]) continue;                    // bugfix: the GM already chose the store's value here (e.g. cleared the key)
     const { key, ok } = checkApiKey(c);
     if (ok && key) copy[p] = key;                 // a key with a visible non-ASCII char stays client-only (flagged in the window)
   }

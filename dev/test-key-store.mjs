@@ -249,6 +249,22 @@ await test("keys window save: world store updated, this browser follows it, clie
   assert.equal(c.ls.get("apiKey.gemini"), "AIzaTEST-0000");
 });
 
+await test("bugfix: first-time copy does not put back a key the GM cleared before the copy ever finished", async () => {
+  const srv = fakeServer(); srv.failBrowse = true;
+  const c = fakeClient({ openai: FAKE.openai });
+  configureVault(c.deps(srv));
+  assert.equal((await initVault()).loaded, false);
+  srv.failBrowse = false;
+  await saveVault({ openai: "" });            // the GM clears the key on purpose; the client copy stays by design
+  assert.notEqual(c.ls.get(MIGRATED_FLAG), true);
+  const notes = c.notes.length;
+  configureVault(c.deps(srv));
+  assert.equal((await initVault()).migration, "done");
+  assert.equal(storedKeys(srv)?.openai, undefined);
+  assert.equal(vaultKey("openai"), "");
+  assert.ok(!c.notes.slice(notes).includes("info:AIIMG.KeyStore.Migrated"));
+});
+
 await test("save failure in the window throws without the value and changes nothing", async () => {
   const srv = fakeServer();
   const c = fakeClient({});

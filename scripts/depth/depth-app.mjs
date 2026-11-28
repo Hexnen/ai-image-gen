@@ -257,7 +257,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (ac.signal.aborted) import("./engine.mjs").then((E) => E.releaseAll()).catch(() => {});
       this.busy = false;
       this.statusText = "";
-      if (!ac.signal.aborted) this.render();
+      // bugfix: a window reopened during the run (old controller aborted) must still leave the busy state
+      if (!ac.signal.aborted || this.rendered) this.render();
     }
   }
 }

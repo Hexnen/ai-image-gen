@@ -345,7 +345,6 @@ const docKind = (doc, target) => {
   if (name === "Item" && CUSTOM_TYPES.includes(doc.type)) return { kind: "item", type: doc.type };
   return { kind: null, type: doc?.type ?? null, name };
 };
-const planGuard = new Map();   // doc uuid -> depth (a writer plan that calls validate again never recurses into plan)
 
 /**
  * validateProposal(doc, input, opts) -> result (see header).
@@ -560,14 +559,14 @@ async function validateActor(doc, P, dk, catalog, profile, opts, res, acc, finis
     }
     if (acc.errors.length) return finish("L3", acc, { rank });
   }
-  const uuid = String(doc?.uuid ?? basePlain._id ?? "?");
   // a Plan the writer already computed (T6 apply passes { plan: <Plan> }): join it, never call back
   if (opts.plan && typeof opts.plan === "object") {
     for (const e of opts.plan.errors ?? []) acc.errors.push(planIssue(e));
     for (const w of opts.plan.warnings ?? []) acc.warnings.push(planIssue(w));
     if (acc.errors.length) return finish("L3", acc, { rank });
-  } else if (typeof opts.plan === "function" && !opts.skipPlan && !planGuard.get(uuid)) {
-    planGuard.set(uuid, (planGuard.get(uuid) ?? 0) + 1);
+  } else if (typeof opts.plan === "function" && !opts.skipPlan) {
+    // bugfix: no per-uuid guard (it made a concurrent validation of the same actor skip L3); the writer re-validates only
+    // with skipPlan: true, so this cannot recurse
     try {
       const plan = await opts.plan(doc, { target: P.target, mode: "ops", ops, rationale: P.rationale ?? "", choiceNotes: P.choiceNotes ?? [], ...(P.mode === "replace" ? { from: "replace" } : {}) }, { dryRun: true, fromValidate: true });
       for (const e of plan?.errors ?? []) acc.errors.push(planIssue(e));
@@ -575,9 +574,6 @@ async function validateActor(doc, P, dk, catalog, profile, opts, res, acc, finis
       res.plan = plan ?? null;
     } catch (e) {
       acc.errors.push({ code: "plan.failed", params: { error: String(e?.message ?? e).slice(0, 200) } });
-    } finally {
-      const d = (planGuard.get(uuid) ?? 1) - 1;
-      if (d > 0) planGuard.set(uuid, d); else planGuard.delete(uuid);
     }
     if (acc.errors.length) return finish("L3", acc, { rank });
   }

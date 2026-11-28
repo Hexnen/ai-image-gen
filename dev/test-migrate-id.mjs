@@ -316,7 +316,7 @@ const walk = (dir) => fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true
 await test("manifest: id/title match the constants", () => {
   const m = JSON.parse(read("module.json"));
   assert.equal(m.id, NEW);
-  assert.equal(m.title, "Moinens AI Gen");
+  assert.equal(m.title, "Moinen's AI Gen");
   assert.ok(!m.relationships?.requires?.some?.((r) => r.id === "invincible-plus-ultra"), "no requires on plus-ultra");
 });
 
