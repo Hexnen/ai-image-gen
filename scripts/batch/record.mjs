@@ -196,6 +196,37 @@ export async function releaseLease(id) {
   if (cur?.lease?.owner === me()) await patchBatch(id, { lease: undefined });
 }
 
+/**
+ * Bughunt r3: claim the pick of an "awaiting-pick" record before the slow copy / apply, so two GM clients (or tabs)
+ * choosing at the same moment cannot both apply. Same scheme as claimLease: write our claim, wait for a parallel write
+ * to arrive, re-read and continue only when the claim is still ours. The status stays "awaiting-pick" (everything else
+ * reads it); the finishing patch removes `pickClaim`, a failure calls releasePick, a crashed client's claim expires.
+ * @returns {Promise<boolean>}
+ */
+export async function claimPick(id) {
+  const claimed = await serial(async () => {
+    const i = findSlot(id);
+    if (i < 0) return null;
+    const cur = readSlot(i);
+    if (cur.status !== "awaiting-pick") return null;
+    const now = Date.now();
+    if (cur.pickClaim && cur.pickClaim.owner !== me() && cur.pickClaim.until > now) return null;
+    cur.pickClaim = { owner: me(), until: now + LEASE_MS };
+    await writeSlot(i, cur);
+    return cur;
+  });
+  if (!claimed) return false;
+  if (tuning.verifyMs) await sleep(tuning.verifyMs);
+  const now = getBatch(id);
+  return !!now && now.status === "awaiting-pick" && now.pickClaim?.owner === me();
+}
+
+/** Give a pick claim back (the copy or apply failed): another client may choose again at once. */
+export async function releasePick(id) {
+  const cur = getBatch(id);
+  if (cur?.pickClaim?.owner === me()) await patchBatch(id, { pickClaim: undefined }, { onlyStatus: "awaiting-pick" });
+}
+
 /** Marker postępu ingestu (wznowienie po restarcie nie dubluje plików ani kosztu); odnawia dzierżawę. */
 export async function markIngested(id, doneIds, cost, failed = [], candidates = [], extra = {}) {
   const saved = await patchBatch(id, {

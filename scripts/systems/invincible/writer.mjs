@@ -1021,7 +1021,9 @@ export function createWriter(deps = {}) {
     const runId = D.randomID();
     p.runId = runId;
     const run = { runId, at: D.now(), by: D.userId(), label: cleanText(label, 120), ops: [] };
-    if (docName(doc) === "Item") return execItemDoc(doc, p, exec, run, base);
+    // bughunt r3: a "newItem" (world item) plan from an actor drawer has only exec.world (planItemDoc): the item path writes it;
+    // its journal entry lands on the actor, and undo deletes the world item (worldItemOfRun)
+    if (docName(doc) === "Item" || exec?.world) return execItemDoc(doc, p, exec, run, base);
     // W5-A-2: the collection order before the run; undo and rollback put the items back in it (talent roles hang on it)
     run.order = listOf(doc.items).map((i) => String(srcOf(i)._id ?? i.id));
     let reordered = [];

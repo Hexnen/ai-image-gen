@@ -125,7 +125,10 @@ export function createSessionStore({ indexedDB = globalThis.indexedDB, archiveKe
   async function save(record, { newConversation = false } = {}) {
     const rec = plain(record);
     if (!rec?.key) throw new Error("session record without key");
-    const prev = mem.has(rec.key) ? mem.get(rec.key) : await load(rec.key);
+    // the guard compares against what is STORED, not this page's cached copy: another tab of the same browser shares the
+    // database, so a stale cache would let this save overwrite that tab's turns (it becomes a HistoryEditError instead)
+    const stored = await withStore(STORE, false, (s) => req2p(s.get(rec.key)));
+    const prev = stored.value ? plain(stored.value) : (mem.get(rec.key) ?? null);
     if (prev && prev.conversationId !== rec.conversationId) {
       if (!newConversation) throw new HistoryEditError("another conversation is active for this document (use newConversation)");
       await archive(prev);

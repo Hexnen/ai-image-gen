@@ -908,3 +908,5 @@ const ownSetting = (key) => typeof key === "string" && key.startsWith(`${MODULE_
 Hooks.on("updateSetting", (setting) => { if (ownSetting(setting?.key)) refreshSoon(); });
 Hooks.on("createSetting", (setting) => { if (ownSetting(setting?.key)) refreshSoon(); });
 Hooks.on("clientSettingChanged", (key) => { if (ownSetting(key)) refreshSoon(); });
+// bughunt r3: the booked spend lives in per-page shares on the GM users (limits.mjs recordCost)
+Hooks.on("updateUser", (user, changes) => { if (user?.isGM && foundry.utils.hasProperty(changes ?? {}, `flags.${MODULE_ID}`)) refreshSoon(); });

@@ -96,6 +96,12 @@ await test("slotActivity: now job, live batch item, awaiting pick, failed only w
   assert.equal(slotActivity({ records: [{ status: "pending", items: [item] }], uuid, field }).detail, "batch");
   assert.equal(slotActivity({ records: [{ status: "pending", items: [item], ingest: { ids: ["i1"] } }], uuid, field }), null);
   assert.equal(slotActivity({ records: [{ status: "awaiting-pick", items: [item] }], uuid, field }).detail, "pick");
+  // bughunt r3: in a record parked for one changed item, the applied items are finished and the failed ones are errors
+  const it2 = { id: "i2", target: { uuid: "Actor.b", field, expect: "old.webp" } }, it3 = { id: "i3", target: { uuid: "Actor.c", field, expect: "old.webp" } };
+  const parked = { status: "awaiting-pick", createdAt: 7, items: [item, it2, it3], candidates: [{ id: "i1", path: "c.webp", parked: true }], failed: [{ id: "i3", error: "network down" }] };
+  assert.equal(slotActivity({ records: [parked], uuid, field }).detail, "pick", "the parked item waits for a pick");
+  assert.equal(slotActivity({ records: [parked], uuid: "Actor.b", field, current: "new.webp" }), null, "an applied item is finished");
+  assert.equal(slotActivity({ records: [parked], uuid: "Actor.c", field, current: "old.webp" }).state, "error", "a failed item is an error");
   // still ingesting: the failures sit in ingest.failed
   const ingesting = { status: "done", createdAt: 5, items: [item], ingest: { failed: [{ id: "i1", error: "network down" }] } };
   assert.deepEqual(slotActivity({ records: [ingesting], uuid, field, current: "old.webp" }), { state: "error", title: "network down" });

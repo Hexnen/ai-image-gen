@@ -209,4 +209,22 @@ await test("bugfix: a clear whose upload failed is still a clear on retry (the o
   assert.deepEqual(await log.readLog(), []);
 });
 
+await test("bughunt r3: a second GM/tab's stale copy never reverts another client's row update or brings a cleared log back", async () => {
+  const A = log;
+  const B = await import(`../scripts/call-log.mjs?tabB=${Date.now()}`);
+  const p = await A.logCall({ kind: "batch-submit", status: "pending", cost: 0.01 });
+  assert.equal((await B.readLog()).find((x) => x.id === p.id)?.status, "pending", "B loaded the pending row");
+  await A.updateCall(p.id, { status: "ok" });
+  const b1 = await B.logCall({ kind: "fast", status: "ok", cost: 0.02 });
+  let disk = JSON.parse(files.get(`${DIR}/${month}.json`));
+  assert.equal(disk.find((x) => x.id === p.id).status, "ok", "A's update survives B's write");
+  assert.ok(disk.some((x) => x.id === b1.id));
+  assert.equal((await B.readLog()).find((x) => x.id === p.id).status, "ok", "B now shows the file's version");
+  await A.clearLog();
+  const b2 = await B.logCall({ kind: "fast", status: "ok", cost: 0.03 });
+  disk = JSON.parse(files.get(`${DIR}/${month}.json`));
+  assert.deepEqual(disk.map((x) => x.id), [b2.id], "the cleared rows do not come back");
+  assert.deepEqual((await B.readLog()).map((x) => x.id), [b2.id]);
+});
+
 console.log(`\n${passed} tests passed`);

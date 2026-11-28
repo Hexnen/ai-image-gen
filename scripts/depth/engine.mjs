@@ -84,6 +84,18 @@ export async function releaseAll() {
   loaded.clear();
 }
 
+// Bughunt r3: the loaded models are shared by every caller of the page (depth window, readiness plan, api.depth.run).
+let active = 0;   // estimateDepth / figureMask calls running now
+export const modelsInUse = () => active > 0;
+/** Free the models only while no run of this page is using them (a closing window must not dispose a model another run is
+    inferring with). @returns {Promise<boolean>} released */
+export async function releaseIdle() {
+  if (active > 0) return false;
+  await releaseAll();
+  return true;
+}
+const inUse = (fn) => async (...a) => { active++; try { return await fn(...a); } finally { active--; } };
+
 async function dropPipe(task, s) {
   const k = `${task}|${keyOf(s)}`;
   const p = loaded.get(k);
@@ -103,7 +115,8 @@ async function rawImage(rgba, w, h) {
  * Depth with the plan's primary step, then its fallbacks on failure (out of memory, missing WebGPU feature).
  * @returns {Promise<{D:Float32Array, step:object, loadMs:number, inferMs:number, reused:boolean, errors:string[]}>}
  */
-export async function estimateDepth(plan, img, { onProgress, onStep, confirmStep } = {}) {
+export const estimateDepth = inUse(estimateDepthRun);
+async function estimateDepthRun(plan, img, { onProgress, onStep, confirmStep } = {}) {
   const errors = [];
   const image = await rawImage(img.rgba, img.w, img.h);
   for (const [i, s] of [plan.primary, ...plan.fallbacks].entries()) {
@@ -144,7 +157,8 @@ export async function estimateDepth(plan, img, { onProgress, onStep, confirmStep
  * Figure mask (BiRefNet lite through the background-removal pipeline). Never throws: on failure the run goes on
  * without a mask and `error` says why. @returns {Promise<{A:Float32Array|null, loadMs?:number, inferMs?:number, error?:string}>}
  */
-export async function figureMask(step, img, { onProgress } = {}) {
+export const figureMask = inUse(figureMaskRun);
+async function figureMaskRun(step, img, { onProgress } = {}) {
   if (!step) return { A: null };
   try {
     const { pipe, ms } = await getPipe("background-removal", step, onProgress);

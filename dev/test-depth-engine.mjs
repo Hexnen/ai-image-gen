@@ -10,7 +10,7 @@ export class RawImage { constructor(d, w, h, c) { Object.assign(this, { d, w, h,
 export async function pipeline() {
   globalThis.__loads++;
   const ip = { size: { height: 518, width: 518 } };
-  const fn = async (img) => { globalThis.__sizes.push({ ...ip.size }); return { predicted_depth: { dims: [1, img.h, img.w], data: new Float32Array(img.w * img.h) } }; };
+  const fn = async (img) => { globalThis.__sizes.push({ ...ip.size }); await globalThis.__gate?.(); return { predicted_depth: { dims: [1, img.h, img.w], data: new Float32Array(img.w * img.h) } }; };
   fn.processor = { image_processor: ip }; fn.dispose = async () => {};
   return fn;
 }`;
@@ -43,6 +43,28 @@ await test("bugfix: 770 then 518 on the same (reused) pipeline runs at 518 again
   assert.deepEqual(globalThis.__sizes, [{ height: 770, width: 770 }, { height: 518, width: 518 }]);
   await E.estimateDepth({ primary: step(770), fallbacks: [] }, img);
   assert.deepEqual(globalThis.__sizes.at(-1), { height: 770, width: 770 });
+  await E.releaseAll();
+});
+
+await test("bughunt r3: releaseIdle frees nothing while another run is inferring; frees once idle", async () => {
+  const loads0 = globalThis.__loads;
+  await E.estimateDepth({ primary: step(518), fallbacks: [] }, img);   // loaded
+  // a run whose inference is still going (the window closes meanwhile)
+  let finish;
+  const gate = new Promise((r) => { finish = r; });
+  globalThis.__gate = () => gate;
+  const running = E.estimateDepth({ primary: step(518), fallbacks: [] }, img);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(E.modelsInUse(), true);
+  assert.equal(await E.releaseIdle(), false, "a model in use is not disposed");
+  finish(); await running;
+  globalThis.__gate = null;
+  assert.equal(E.modelsInUse(), false);
+  const again = await E.estimateDepth({ primary: step(518), fallbacks: [] }, img);
+  assert.equal(again.reused, true, "still loaded: no second download");
+  assert.equal(globalThis.__loads, loads0 + 1);
+  assert.equal(await E.releaseIdle(), true);
+  assert.equal((await E.estimateDepth({ primary: step(518), fallbacks: [] }, img)).reused, false, "freed when idle");
   await E.releaseAll();
 });
 

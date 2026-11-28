@@ -34,11 +34,12 @@ const defaultDeps = () => ({
   getSetting: (k, fallback) => { try { return game.settings.get(MODULE, k); } catch { return fallback; } },
   setSetting: (k, v) => game.settings.set(MODULE, k, v),
   notify: (level, i18nKey) => { try { ui.notifications?.[level]?.(game.i18n.localize(i18nKey), { permanent: level === "error" }); } catch { /* no ui */ } },
-  // W6-S: sent only to the other active GM users (server option `recipients`); the message carries no values.
+  // W6-S: sent only to the active GM users (server option `recipients`); the message carries no values. Bughunt r3: the
+  // sender's own user id is included: the server sends to every socket of a recipient user, so the same GM's other tabs
+  // and browsers reload too (this tab gets the ping as well; its reload is a harmless extra read).
   emit: () => {
     try {
-      const me = game.user?.id;
-      const gms = (game.users?.filter?.((u) => u.isGM && u.active && u.id !== me) ?? []).map((u) => u.id);
+      const gms = (game.users?.filter?.((u) => u.isGM && u.active) ?? []).map((u) => u.id);
       if (gms.length) game.socket?.emit?.(`module.${MODULE}`, { type: SOCKET_TYPE }, { recipients: gms });
     } catch { /* no socket */ }
   },
@@ -150,14 +151,14 @@ export async function saveVault(values) {
   // Bugfix: the store was never read in this browser (load failed at ready and in the window). The form sends only the
   // changed providers, so writing { ...state.keys (empty), changed } would wipe the other providers from the world store.
   // Read it first; if that read fails, refuse to save (a damaged file is the only case that may be overwritten).
+  // Bughunt r3: read it even when loaded: another tab or GM may have changed other providers since (a stale cache would
+  // write their old keys back). A loaded cache is the fallback when that read fails.
   const wasLoaded = state.loaded;
-  if (!wasLoaded) {
-    try {
-      const r = await store().load();
-      state.keys = r.keys; state.loaded = true; state.error = null;
-    } catch (e) {
-      if (!/damaged/.test(String(e?.message ?? ""))) throw e;
-    }
+  try {
+    const r = await store().load();
+    state.keys = r.keys; state.loaded = true; state.error = null;
+  } catch (e) {
+    if (!wasLoaded && !/damaged/.test(String(e?.message ?? ""))) throw e;
   }
   const next = { ...state.keys };
   for (const p of STORE_PROVIDERS) if (p in values) next[p] = String(values[p] ?? "");

@@ -3,7 +3,7 @@
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { safeMessage } from "../redact.mjs";
 import { reasonSentence } from "../reason-text.mjs";
-import { patchBatch, getBatch } from "../batch/record.mjs";
+import { patchBatch, getBatch, claimPick, releasePick } from "../batch/record.mjs";
 import { drawShape } from "./tile-draw.mjs";
 import {
   prepareJob, tileOptions, saveTileOptions, estimateJob, readinessFor, generateTileVariants, acceptVariant,
@@ -571,13 +571,16 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.busy = true; this.error = "";
     await this.render();
     let tile = null;
+    let claimed = null;   // bughunt r3: the batch whose pick this client claimed (released again if the accept fails)
     try {
       if (this.job) {
         ({ tile } = await acceptVariant(this.job, this.active));
         ui.notifications.info(F("AIIMG.Tile.PastedHidden", { id: tile?.id ?? "" }));
       } else {
         const { rec, geom } = this.batch;
-        if (getBatch(rec.id)?.status !== "awaiting-pick") throw new Error(L("AIIMG.Pick.AlreadyDecided"));
+        // bughunt r3: claim the pick before the slow copy, so a second GM client (or tab) cannot create a second tile
+        if (getBatch(rec.id)?.status !== "awaiting-pick" || !(await claimPick(rec.id))) throw new Error(L("AIIMG.Pick.AlreadyDecided"));
+        claimed = rec.id;
         const scene = game.scenes.get(geom.sceneId);
         // bugfix H-04: the picked variant is copied to the scene's tile folder (the candidates folder may be deleted)
         let path = this.active.path;
@@ -587,7 +590,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
           ui.notifications.warn(F("AIIMG.Pick.KeepFailed", { folder: candidateDir(rec.id) }));
         }
         tile = await createTile(scene, geom.tileRect, path, { key: `${rec.id}-pick`, batchId: rec.id, prompt: itemDescription(rec.id, rec.items?.[0]).slice(0, 500), provider: rec.provider, model: rec.model });
-        await patchBatch(rec.id, { candidates: undefined, status: "done", picked: path }, { onlyStatus: "awaiting-pick" });
+        await patchBatch(rec.id, { candidates: undefined, pickClaim: undefined, status: "done", picked: path }, { onlyStatus: "awaiting-pick" });
         ui.notifications.info(F("AIIMG.Tile.PastedHidden", { id: tile?.id ?? "" }));
       }
       this.decided = true;
@@ -599,6 +602,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return this.render();
     } catch (e) {
       console.error(`${MODULE_ID} | AI Tile accept`, e);
+      if (claimed) releasePick(claimed).catch(() => {});
       this.error = safeMessage(e?.message ?? String(e));
       this.busy = false;
       return this.render();

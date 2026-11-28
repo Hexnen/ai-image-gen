@@ -49,6 +49,12 @@ export function readJournal(src) {
   const j = getPath(src, "flags.moinens-ai-gen.undo");
   const runs = Array.isArray(j?.runs) ? j.runs.filter((r) => r && r.runId && Array.isArray(r.ops)) : [];
   const out = clone(runs);
+  // the flag is owner-writable: drop entries that are not plain objects (and non-string paths) so a malformed journal can never
+  // throw here or in pruneJournal / findRun / selectEntries and block every later write to the actor
+  for (const r of out) {
+    r.ops = r.ops.filter((e) => e && typeof e === "object" && !Array.isArray(e));
+    for (const e of r.ops) if (Array.isArray(e.paths)) e.paths = e.paths.filter((p) => typeof p === "string");
+  }
   for (const r of out) for (const e of r.ops) if (e.kind === "actor" && Array.isArray(e.paths)) { e.before = byPaths(e.before, e.paths); e.after = byPaths(e.after, e.paths); }
   return { v: 1, runs: out };
 }

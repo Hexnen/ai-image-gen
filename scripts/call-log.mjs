@@ -84,6 +84,31 @@ function mergeInto(key, arr) {
   months.set(key, [...arr.filter((x) => x && !seen.has(x.id)).map(restoreEntry), ...cur]);
 }
 
+// bughunt r3: ids this client added or changed since its last successful write of their month (id -> change number).
+// On write the FILE is the base: another GM's row updates win over this client's stale copy, and rows the file no longer
+// has (another GM cleared the log) are dropped, unless this client touched them itself.
+const touched = new Map();
+let touchSeq = 0;
+const touch = (id) => { if (id) touched.set(id, ++touchSeq); };
+
+/** The month as it should be written: the file's rows, this client's version of the rows it touched, then its new rows. */
+function rebaseOnFile(key, arr) {
+  const cur = months.get(key) ?? [];
+  const mine = new Map(cur.map((x) => [x.id, x]));
+  const inFile = new Set();
+  const out = [];
+  for (const f of arr) {
+    if (!f || inFile.has(f.id)) continue;
+    inFile.add(f.id);
+    const m = mine.get(f.id);
+    // an untouched row whose public form equals the file's stays as it is in memory (it may still hold its prompt)
+    if (m && (touched.has(f.id) || JSON.stringify(stripEntries([m]).arr[0]) === JSON.stringify(f))) out.push(m);
+    else out.push(restoreEntry(f));
+  }
+  for (const m of cur) if (!inFile.has(m.id) && touched.has(m.id)) out.push(m);
+  months.set(key, out);
+}
+
 /** Nazwy plików w katalogu logu; null gdy listing się nie udał (pusta lista, gdy katalogu jeszcze nie ma). */
 async function listedFiles() {
   try {
@@ -218,7 +243,8 @@ async function writeMonth(key) {
   const clearing = replace.has(key);
   // Decyzja 27: sekrety (pamięć + to, co plik jeszcze miał) NAJPIERW do tej przeglądarki, dopiero potem plik bez nich.
   const fileHadSecrets = cur.state === "ok" && !clearing && cur.arr.some(carriesSecret);
-  if (cur.state === "ok" && !clearing) mergeInto(key, cur.arr);
+  const snap = new Map(touched);
+  if (cur.state === "ok" && !clearing) rebaseOnFile(key, cur.arr);
   const { arr: pub, secrets } = stripEntries(months.get(key) ?? []);
   if (!saveLogSecrets(secrets)) {
     // stare prompty z pliku nie mogą zginąć: bez zapisu lokalnego pliku nie przepisujemy (ponowienie przy następnym zapisie)
@@ -235,6 +261,8 @@ async function writeMonth(key) {
     if (clearing) replace.add(key);
     throw e;
   }
+  // written: these rows are now the file's (a change made while uploading keeps its newer number and stays touched)
+  for (const x of pub) if (snap.has(x.id) && touched.get(x.id) === snap.get(x.id)) touched.delete(x.id);
 }
 
 /** Zapisz brudne miesiące; kolejka seryjna (bez wyścigów). Błąd zapisu nigdy nie psuje generacji (ponowienie za 30 s). */
@@ -274,6 +302,7 @@ export async function logCall(entry) {
     const key = monthOf(e.ts);
     if (!months.has(key)) months.set(key, []);
     months.get(key).push(e);
+    touch(e.id);
     dirty.add(key);
     Hooks.callAll("aiImageGen.logUpdate", e);
     await flushLog();
@@ -293,6 +322,7 @@ export async function updateCall(id, patch) {
       const e = arr.find((x) => x.id === id);
       if (!e) continue;
       Object.assign(e, clean({ ...e, ...patch }));
+      touch(e.id);
       dirty.add(key);
       Hooks.callAll("aiImageGen.logUpdate", e);
       await flushLog();
@@ -320,6 +350,7 @@ export async function clearLog() {
   await initLog();
   // decision 27: clearing the log also forgets its prompts in this browser
   forgetLogSecrets([...months.values()].flat().map((e) => e.id));
+  touched.clear();
   for (const key of months.keys()) { months.set(key, []); dirty.add(key); replace.add(key); }
   Hooks.callAll("aiImageGen.logUpdate", null);
   await flushLog();
@@ -382,6 +413,7 @@ export async function settleBatchLog(rec) {
         const e = arr.find((x) => x.id === u.id);
         if (!e) continue;
         e.status = u.status;
+        touch(e.id);
         dirty.add(key);
         break;
       }
@@ -404,6 +436,7 @@ export async function settleBatchLog(rec) {
       const key = monthOf(e.ts);
       if (!months.has(key)) months.set(key, []);
       months.get(key).push(e);
+      touch(e.id);
       dirty.add(key);
     }
     if (!plan.updates.length && !plan.results.length) return { added: 0, updated: 0 };

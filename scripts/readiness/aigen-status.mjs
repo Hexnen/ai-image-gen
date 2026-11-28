@@ -28,11 +28,13 @@ export function slotActivity({ records = [], nowJobs = [], uuid, field, token = 
       const hit = t && ((t.uuid === uuid && t.field === field) || (t.also ?? []).some((a) => a?.uuid === uuid && a?.field === field));
       if (!hit) continue;
       if (LIVE.includes(rec.status) && !(rec.ingest?.ids ?? []).includes(it.id)) return { state: "running", detail: "batch" };
-      if (rec.status === "awaiting-pick") return { state: "running", detail: "pick" };
+      // bughunt r3: only the items waiting in `candidates` are "pick"; the record's applied items are finished, its failed
+      // ones are errors (a record without a candidates list keeps the old reading: every item waits)
+      if (rec.status === "awaiting-pick" && (!Array.isArray(rec.candidates) || rec.candidates.some((c) => c?.id === it.id))) return { state: "running", detail: "pick" };
       if (!newest || (rec.createdAt ?? 0) > (newest.rec.createdAt ?? 0)) newest = { rec, it };
     }
   }
-  if (newest && ["done", "error"].includes(newest.rec.status)) {
+  if (newest && ["done", "error", "awaiting-pick"].includes(newest.rec.status)) {
     // p4fix R-04: a FINISHED record keeps its failures at the top level (`failed`; `ingest` is cleared when it settles,
     // batch/apply.mjs finishPatch); a record still being ingested has them in `ingest.failed`
     const all = [...(newest.rec.failed ?? []), ...(newest.rec.ingest?.failed ?? [])];

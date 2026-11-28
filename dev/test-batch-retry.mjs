@@ -16,9 +16,14 @@ globalThis.foundry = {
   applications: { apps: { FilePicker: { implementation: null } } },
 };
 globalThis.game = {
-  user: { id: "gm1", name: "Gamemaster", isGM: true, can: () => true },
+  // update: limits.mjs books the spend into a share on the user (dotted keys merged, like the server does)
+  user: { id: "gm1", name: "Gamemaster", isGM: true, can: () => true, flags: {}, async update(ch) {
+    for (const [path, v] of Object.entries(ch)) { const parts = path.split("."); const last = parts.pop(); let cur = this; for (const k of parts) cur = cur[k] ??= {}; cur[last] = structuredClone(v); }
+    return this;
+  } },
   i18n: { has: () => false, format: (k) => k, localize: (k) => k },
   modules: new Map(),
+  get users() { return [this.user]; },
   settings: {
     get: (ns, key) => (store.has(`${ns}.${key}`) ? structuredClone(store.get(`${ns}.${key}`)) : key === "optimizeImages" ? false : undefined),
     set: async (ns, key, v) => { store.set(`${ns}.${key}`, structuredClone(v)); return v; },
@@ -108,7 +113,8 @@ async function makeBatch(actorId, { cost = 0.009104, withRow = true } = {}) {
   });
   return { id, remoteId, out, itemId };
 }
-const usage = () => store.get(`${MODULE_ID}.usage`)?.dayCost ?? 0;
+const { getUsage } = await import("../scripts/limits.mjs");
+const usage = () => getUsage().day;
 const generationCalls = () => calls.filter((c) => /POST .*\/(images|batches)(\/|$)/.test(c) || /POST .*\/files$/.test(c));
 
 let passed = 0;
@@ -301,6 +307,31 @@ await test("call log: a refused log upload is not counted as written (retried on
   await flushLog();
   const p2 = [...server.files.keys()].find((p) => p.endsWith("_log/" + new Date().toISOString().slice(0, 7) + ".json"));
   assert.ok(p2 && server.files.get(p2) > sizeBefore, "entry written after the session came back");
+});
+
+await test("bughunt r3: two clients picking one awaiting-pick record at the same moment: exactly one claim wins", async () => {
+  const A = await import("../scripts/batch/record.mjs");
+  const B = await import(`../scripts/batch/record.mjs?pickB=${Date.now()}`);
+  const id = "pick-race";
+  await A.putBatch({ id, status: "awaiting-pick", provider: "openai", createdAt: Date.now(), items: [], candidates: [{ id: "c1" }] });
+  // world-setting writes land on the "server" a few ms later, so both clients read the record before either claim lands
+  const realSet = game.settings.set;
+  game.settings.set = async (ns, key, v) => { const copy = structuredClone(v); await new Promise((r) => setTimeout(r, 5)); store.set(`${ns}.${key}`, copy); return v; };
+  const vA = A.tuning.verifyMs, vB = B.tuning.verifyMs;
+  A.tuning.verifyMs = 30; B.tuning.verifyMs = 30;
+  try {
+    const [a, b] = await Promise.all([A.claimPick(id), B.claimPick(id)]);
+    assert.equal(Number(a) + Number(b), 1, `exactly one winner (a=${a}, b=${b})`);
+    const loser = a ? B : A, winner = a ? A : B;
+    assert.equal(await loser.claimPick(id), false, "a live claim of another client blocks");
+    await winner.releasePick(id);
+    assert.equal(A.getBatch(id).pickClaim, undefined, "released");
+    assert.equal(await loser.claimPick(id), true, "after a release the other client may choose");
+    await loser.patchBatch(id, { pickClaim: undefined, status: "done" }, { onlyStatus: "awaiting-pick" });
+    assert.equal(await winner.claimPick(id), false, "a decided record cannot be claimed");
+  } finally {
+    game.settings.set = realSet; A.tuning.verifyMs = vA; B.tuning.verifyMs = vB;
+  }
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

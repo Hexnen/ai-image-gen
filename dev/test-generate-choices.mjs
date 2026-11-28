@@ -166,6 +166,10 @@ await test("dialog: one price source (estimateTotalInfo) for tiers, timings and 
   // p2fix R-12: no `document` property (other modules decorate any window that has one)
   assert.doesNotMatch(d, /this\.document\b/);
   assert.doesNotMatch(src("scripts/pick-app.mjs"), /this\.document\b/);
+  // bughunt r3: the picker's pre-measure keeps alpha for a transparent candidate (no black JPEG saved as pre-optimized)
+  assert.match(src("scripts/pick-app.mjs"), /c\.transparent \|\| this\.meta\?\.transparent \? \{ \.\.\.opts, alpha: true \}/);
+  // bughunt r3: the booked spend lives in user flags too: open dialogs follow it
+  assert.match(d, /Hooks\.on\("updateUser"/);
   // p2fix R-8: settings changes re-render open dialogs
   assert.match(d, /Hooks\.on\("updateSetting"/);
   assert.match(d, /Hooks\.on\("clientSettingChanged"/);

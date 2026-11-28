@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, depthFactor, floatToHalf, halfToFloat,
-  toHalfArray, lookIsRest, TOKEN_VS, TOKEN_FS, STRENGTH_DEFAULT, gmOnList, gmOnListAfter
+  toHalfArray, lookIsRest, TOKEN_VS, TOKEN_FS, STRENGTH_DEFAULT, gmOnList, gmOnListAfter, gmOnListAfterAll
 } from "../scripts/parallax/token-core.mjs";
 import { offsetFor, MAX_SHIFT, marchRay } from "../scripts/parallax/parallax-core.mjs";
 
@@ -49,6 +49,10 @@ await test("W6-U F6: an owner's plain 'on' cannot beat an off scene; 'off' from 
   assert.deepEqual(gmOnListAfter(["a", "b"], "b", "off"), ["a"]);
   assert.equal(gmOnListAfter(["a"], "b", "off"), null);
   assert.equal(gmOnListAfter(["a"], "", "on"), null);
+  // bughunt r3: a pasted batch is one write carrying every token
+  assert.deepEqual(gmOnListAfterAll(["a"], [["b", "on"], ["c", "on"], ["d", "on"], ["a", "off"]]), ["b", "c", "d"]);
+  assert.equal(gmOnListAfterAll(["a", "b"], [["a", "on"], ["b", "on"]]), null, "nothing to change: no write");
+  assert.equal(gmOnListAfterAll(["a"], []), null);
   const src = read("scripts/parallax/token-parallax.mjs");
   assert.match(src, /gmOn: gmOn\(token\.document\)/, "whyNot passes the GM confirmation");
   assert.match(src, /if \(!game\.user\?\.isGM \|\| !scene/, "only a GM writes the scene list");

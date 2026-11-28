@@ -47,6 +47,14 @@ export function gmOnListAfter(raw, tokenId, mode) {
   return null;
 }
 
+/** Bughunt r3: the list after several tokens' modes at once ([[tokenId, mode]], e.g. a pasted batch), so one scene write
+    carries them all (null = no change needed). */
+export function gmOnListAfterAll(raw, changes) {
+  let list = null;
+  for (const [id, mode] of changes ?? []) { const next = gmOnListAfter(list ?? raw, id, mode); if (next) list = next; }
+  return list;
+}
+
 // ------------------------------------------------------------------ W6-U: smoothing (dt-based, frame-rate independent)
 
 /** Look spring (|look| units): ω 11 rad/s ≈ the old 0.12 s half-life ease in lag, but with no velocity jump at the start. */

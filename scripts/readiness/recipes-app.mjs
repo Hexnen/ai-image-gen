@@ -113,7 +113,9 @@ export class RecipesApp extends ApplicationV2 {
         <td>${c.recipe?.tiers ? `<select name="tier|${esc(c.key)}" aria-label="${esc(L("AIIMG.Recipes.TierOf", { what: labelOf(c) }))}"${dis || (a.on ? "" : " disabled")}>${tierOpt(a.tier)}</select>` : `<span class="aiimg-rc-na">${esc(L("AIIMG.Recipes.NoTier"))}</span>`}</td>
         <td>${opts}</td></tr>`;
     }).join("");
-    const types = actorTypes().map((t) => `<label><input type="checkbox" name="def|${esc(t.id)}"${store.defaults[t.id] === r.id ? " checked" : ""}> ${esc(t.label)}</label>`).join("");
+    // bughunt r3: a pending (unsaved) default change survives re-renders (an asset toggle re-renders the form)
+    const isDef = (id) => this.defChanges?.[id] ?? store.defaults[id] === r.id;
+    const types = actorTypes().map((t) => `<label><input type="checkbox" name="def|${esc(t.id)}"${isDef(t.id) ? " checked" : ""}> ${esc(t.label)}</label>`).join("");
     return `<div class="aiimg-rc-form">
       ${custom ? `<p class="notification info">${esc(L("AIIMG.Recipes.CustomNote"))}</p>` : ""}
       <div class="form-group"><label for="${this.id}-name">${esc(L("AIIMG.Recipes.Name"))}</label><div class="form-fields"><input type="text" id="${this.id}-name" name="name" value="${esc(r.name || recipeName(r))}" maxlength="60"${dis}></div></div>

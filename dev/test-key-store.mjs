@@ -439,7 +439,11 @@ await test("W6-S: the saving GM updates its own cache at once (no wait for a pin
   await rig.advance(PING_GAP_MS);
   rig.handler(PING, "gm2");                 // a ping reload is in flight
   assert.equal(rig.loads, 2);
-  await saveVault({ openai: "sk-TEST-SAVED" });
+  const saving = saveVault({ openai: "sk-TEST-SAVED" });   // bughunt r3: the save reads the store first (its own load)
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(rig.loads, 3);
+  rig.resolvers.pop()();                    // only the save's read answers; the older ping read is still in flight
+  await saving;
   assert.equal(vaultKey("openai"), "sk-TEST-SAVED");
   await rig.finishAll();                    // the older read finishes after the save
   assert.equal(vaultKey("openai"), "sk-TEST-SAVED");
@@ -452,6 +456,42 @@ await test("W6-S: the saving GM updates its own cache at once (no wait for a pin
   await saveVault({ openai: "sk-TEST-0001" });
   assert.equal(c.emits, 2);
   assert.equal(vaultKey("openai"), "sk-TEST-0001");
+});
+
+await test("bughunt r3: a second tab of the same GM with a stale cache never writes another tab's old key back", async () => {
+  const srv = fakeServer();
+  const A = fakeClient({}), B = fakeClient({});
+  const tabB = await import(`../scripts/key-vault.mjs?tabB=${Date.now()}`);
+  configureVault(A.deps(srv)); tabB.configureVault(B.deps(srv));
+  await saveVault({ openai: "sk-TEST-OLD" });
+  await tabB.initVault();
+  assert.equal(tabB.vaultKey("openai"), "sk-TEST-OLD");
+  await saveVault({ openai: "sk-TEST-NEW" });          // tab B gets no ping in this test
+  await tabB.saveVault({ gemini: "AIzaTEST-B" });
+  assert.equal(storedKeys(srv).openai, "sk-TEST-NEW", "tab B's stale openai key is not written back");
+  assert.equal(storedKeys(srv).gemini, "AIzaTEST-B");
+  assert.equal(tabB.vaultKey("openai"), "sk-TEST-NEW");
+});
+
+await test("bughunt r3: the keys-changed ping goes to every active GM user including the sender (its other tabs)", async () => {
+  const srv = fakeServer();
+  const c = fakeClient({});
+  const d = c.deps(srv); delete d.emit;                 // the real emit
+  const sent = [];
+  const prevGame = globalThis.game;
+  globalThis.game = {
+    user: { id: "gm1" },
+    users: [{ id: "gm1", isGM: true, active: true }, { id: "gm2", isGM: true, active: true }, { id: "gm3", isGM: true, active: false }, { id: "pl1", isGM: false, active: true }],
+    socket: { emit: (...a) => sent.push(a) }
+  };
+  try {
+    configureVault(d);
+    await initVault();
+    await saveVault({ openai: "sk-TEST-PING" });
+  } finally { globalThis.game = prevGame; }
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0][2].recipients.sort(), ["gm1", "gm2"]);
+  assert.ok(!JSON.stringify(sent).includes("sk-TEST"), "the ping carries no key");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

@@ -1534,4 +1534,30 @@ await test("W6-C: a flat replace with texts.biography writes the bio (replace.mj
   assert.ok(!again.ops.some((o) => o.kind === "updateActor" && "system.biography" in o.set), JSON.stringify(again.ops));
 });
 
+await test("bughunt r3: a newItem (world gear) proposal from an ACTOR drawer applies, and undo deletes the world item", async () => {
+  const a = hero();
+  const itemsBefore = a.items.size;
+  const made = [];
+  const w = mkWriter({ createWorldItem: async (data) => { const d = new FakeItem({ ...clone(data), _id: "worldAAAAAAAAAAA" }, null); made.push(d); return d; }, fromUuid: async (uuid) => made.find((m) => m.uuid === uuid) ?? null });
+  const prop = { target: "newItem", proposal: { name: "Hero's Spare Gun", cost: 1, description: "A spare." } };
+  const p = await w.plan(a, prop);
+  assert.equal(p.ok, true, JSON.stringify(p.errors));
+  const r = await w.apply(a, prop, { expect: p.expect });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(made.length, 1); assert.equal(made[0].name, "Hero's Spare Gun");
+  assert.equal(a.items.size, itemsBefore, "the actor's own items are untouched");
+  assert.equal(w.undoStatus(a).available, true);
+  const u = await w.undo(a, r.runId);
+  assert.equal(u.ok, true, u.message); assert.equal(made[0].deleted, true);
+});
+
+await test("bughunt r3: a malformed owner-written undo journal never blocks undoStatus or a later apply", async () => {
+  const a = hero();
+  a._source.flags["moinens-ai-gen"] = { ...(a._source.flags["moinens-ai-gen"] ?? {}), undo: { v: 1, runs: [{ runId: "x", at: Date.now(), ops: [null, 7, [1], { kind: "actor", paths: [5, null], before: {}, after: {} }] }] } };
+  assert.doesNotThrow(() => W.undoStatus(a));
+  const r = await W.apply(a, { mode: "ops", ops: [{ opId: "j1", kind: "updateActor", set: { texts: { drive: "Invented drive after junk" } } }] });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(a._source.system.drive, "Invented drive after junk");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

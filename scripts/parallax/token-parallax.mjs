@@ -46,7 +46,7 @@ import {
   MAX_ANIMATED_TOKENS, LIGHT
 } from "./parallax-fx.mjs";
 import {
-  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnList, gmOnListAfter,
+  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnList, gmOnListAfter, gmOnListAfterAll,
   stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame, createDepthCache,
   prepareDepthTexture, TOKEN_CONDITION, TOKEN_MODES, DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS,
   pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON
@@ -152,12 +152,26 @@ function gmOn(doc) {
   return !!id && gmOnList(doc?.parent?.getFlag?.(MODULE_ID, FLAG_GM_ON)).includes(id);
 }
 
-/** W6-U (GM, own action): keep the scene's GM list in step with the mode the GM gave a token. */
-async function mirrorGmOn(doc, mode) {
+/** W6-U (GM, own action): keep the scene's GM list in step with the mode the GM gave a token.
+    Bughunt r3: Foundry fires createToken / updateToken once per document of a batch in the same tick, and setFlag replaces
+    the whole list, so per-token writes overwrote each other. The modes are collected per scene and written in one update,
+    through a per-scene chain that reads the list only after the previous write has landed. */
+const gmOnQueues = new Map();   // scene uuid -> { pending: Map(tokenId -> mode), chain }
+function mirrorGmOn(doc, mode) {
   const scene = doc?.parent;
-  if (!game.user?.isGM || !scene || scene.documentName !== "Scene" || !doc.id) return;
-  const next = gmOnListAfter(scene.getFlag(MODULE_ID, FLAG_GM_ON), doc.id, mode);
-  if (next) await scene.setFlag(MODULE_ID, FLAG_GM_ON, next);
+  if (!game.user?.isGM || !scene || scene.documentName !== "Scene" || !doc.id) return Promise.resolve();
+  let q = gmOnQueues.get(scene.uuid);
+  if (!q) gmOnQueues.set(scene.uuid, (q = { pending: new Map(), chain: Promise.resolve() }));
+  q.pending.set(doc.id, mode);
+  const run = q.chain.then(async () => {
+    if (!q.pending.size) return;   // an earlier call of the same batch wrote this one too
+    const changes = [...q.pending];
+    q.pending.clear();
+    const next = gmOnListAfterAll(scene.getFlag(MODULE_ID, FLAG_GM_ON), changes);
+    if (next) await scene.setFlag(MODULE_ID, FLAG_GM_ON, next);
+  });
+  q.chain = run.catch(() => {});
+  return run;
 }
 
 function isVideo(token) {

@@ -1,7 +1,7 @@
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
 import { commitCandidate, defaultTargets } from "./generate-flow.mjs";
 import { applyTargets, notifyApplied, itemTargets, fieldValue, candidateUsers } from "./history.mjs";
-import { getBatch, patchBatch } from "./batch/record.mjs";
+import { getBatch, patchBatch, claimPick, releasePick } from "./batch/record.mjs";
 import { keepPicked, candidateDir } from "./batch/apply.mjs";
 import { inFolder } from "./history-core.mjs";
 import { safeMessage } from "./redact.mjs";
@@ -194,7 +194,10 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (this.#closed) return;
       if (c.opt || c.measuring || !c.blob) continue;
       c.measuring = true;
-      try { c.opt = await optimizeForSave(c.blob, opts); } finally { c.measuring = false; }
+      // bughunt r3: alpha follows the candidate (a one-off "transparent" run), not only the saved config, like
+      // commitCandidate does; otherwise a JPEG with a black background was measured here and then saved as it is
+      const o = c.transparent || this.meta?.transparent ? { ...opts, alpha: true } : opts;
+      try { c.opt = await optimizeForSave(c.blob, o); } finally { c.measuring = false; }
       const el = this.element?.querySelector(`[data-role=size][data-uid="${c.uid}"]`);
       if (el) el.textContent = PickApp.#sizeText(c);
     }
@@ -265,9 +268,11 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return super.close(options);
   }
 
-  /** Disk batch: another window (or GM) may have decided already; do not apply twice. */
+  /** Disk batch: another window (or GM) may have decided already; do not apply twice. Bughunt r3: the pick is CLAIMED
+      (record.mjs claimPick) before the copy / apply, so two clients choosing at the same moment cannot both apply. */
   async #stillAwaiting() {
-    if (!this.batchId || getBatch(this.batchId)?.status === "awaiting-pick") return true;
+    if (!this.batchId) return true;
+    if (getBatch(this.batchId)?.status === "awaiting-pick" && await claimPick(this.batchId)) return true;
     ui.notifications.warn(t("AIIMG.Pick.AlreadyDecided"));
     this.#decided = true;
     await this.close({ force: true });
@@ -281,7 +286,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   async #finishBatch(patch) {
-    if (this.batchId) await patchBatch(this.batchId, { candidates: undefined, ...patch }, { onlyStatus: "awaiting-pick" });
+    if (this.batchId) await patchBatch(this.batchId, { candidates: undefined, pickClaim: undefined, ...patch }, { onlyStatus: "awaiting-pick" });
   }
 
   static async #onUse(event, target) {
@@ -324,6 +329,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return this.close({ force: true });
     } catch (e) {
       console.error(`${MODULE_ID} |`, e);
+      if (this.batchId && this.source !== "memory") releasePick(this.batchId).catch(() => {});   // choose again (here or elsewhere)
       this.#error = safeMessage(e?.message ?? String(e)); // F31
       this.#busy = false;
       return this.render();

@@ -650,6 +650,12 @@ const onLimitSetting = (setting) => {
 };
 Hooks.on("updateSetting", onLimitSetting);
 Hooks.on("createSetting", onLimitSetting);
+// bughunt r3: the spend is booked in per-page shares on the GM users (limits.mjs recordCost), not only in the setting
+Hooks.on("updateUser", (user, changes) => {
+  if (!user?.isGM || !foundry.utils.hasProperty(changes ?? {}, `flags.${MODULE_ID}`)) return;
+  const app = foundry.applications.instances.get(APP_ID);
+  if (app?.rendered) app.syncLimit("usage");
+});
 
 // API (GM): other modules and macros open the hub with game.modules.get("moinens-ai-gen").api.openHub({tab})
 Hooks.on("aiImageGen.ready", (api) => {

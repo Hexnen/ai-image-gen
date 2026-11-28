@@ -12,11 +12,29 @@ const dayKey = (d = new Date()) => `${monthKey(d)}-${p2(d.getDate())}`;
 /** Zaksięgowane wydatki (USD), z automatycznym rolloverem doby/miesiąca. */
 export function getUsage() {
   const u = game.settings.get(MODULE_ID, "usage") ?? {};
-  return {
-    day: u.day === dayKey() ? u.dayCost ?? 0 : 0,
-    month: u.month === monthKey() ? u.monthCost ?? 0 : 0
-  };
+  const d = dayKey(), m = monthKey();
+  let day = u.day === d ? Number(u.dayCost) || 0 : 0;
+  let month = u.month === m ? Number(u.monthCost) || 0 : 0;
+  // bughunt r3: the spend is booked in per-page shares on the GM users (see recordCost); the setting is the older total
+  for (const s of spendShares()) {
+    if (s.day === d) day += Number(s.dayCost) || 0;
+    if (s.month === m) month += Number(s.monthCost) || 0;
+  }
+  return { day, month };
 }
+
+/** Flag key on a GM user: { [pageId]: { day, dayCost, month, monthCost } }; only GM users count (a player can write its own flags). */
+export const SPEND_FLAG = "spend";
+const spendShares = () => {
+  const out = [];
+  for (const user of game.users ?? []) {
+    if (!user?.isGM) continue;
+    const all = user.flags?.[MODULE_ID]?.[SPEND_FLAG];
+    if (all && typeof all === "object") for (const s of Object.values(all)) if (s && typeof s === "object") out.push(s);
+  }
+  return out;
+};
+let pageId = null;
 
 // ---- rezerwacje (żądania w locie) i batche w toku ----
 
@@ -136,16 +154,33 @@ export function reserveBudget(estimatedCost = 0, opts = {}) {
 
 let chain = Promise.resolve();
 
-/** Dolicz koszt (USD) do liczników. Tylko GM (world setting). Zapisy idą kolejką, wartość czytana tuż przed zapisem. */
+/**
+ * Dolicz koszt (USD) do liczników. Tylko GM. Zapisy idą kolejką.
+ * Bughunt r3: a whole-value write of one world setting lost costs when two GM clients (or tabs) booked at the same time.
+ * Each page now books into its OWN share, a flag key on its user (`flags.<module>.spend.<pageId>`): a dotted update
+ * changes only that key on the server, so no other client's share is ever overwritten. getUsage sums the shares.
+ * Shares of earlier months on this user are removed on the way.
+ */
 export function recordCost(cost) {
   const c = Number(cost);
   if (!(c > 0) || !game.user.isGM) return Promise.resolve();
   const run = chain.then(async () => {
-    const u = getUsage();
-    await game.settings.set(MODULE_ID, "usage", {
-      day: dayKey(), dayCost: u.day + c,
-      month: monthKey(), monthCost: u.month + c
-    });
+    const user = game.user;
+    pageId ??= foundry.utils.randomID();
+    const all = user.flags?.[MODULE_ID]?.[SPEND_FLAG] ?? {};
+    const mine = all[pageId] ?? {};
+    const d = dayKey(), m = monthKey();
+    const upd = { [`flags.${MODULE_ID}.${SPEND_FLAG}.${pageId}`]: {
+      day: d, dayCost: (mine.day === d ? Number(mine.dayCost) || 0 : 0) + c,
+      month: m, monthCost: (mine.month === m ? Number(mine.monthCost) || 0 : 0) + c
+    } };
+    const FD = globalThis.foundry?.data?.operators?.ForcedDeletion;   // v14; the legacy "-=key" otherwise
+    for (const [k, s] of Object.entries(all)) {
+      if (k === pageId || s?.month === m) continue;
+      if (FD?.create) upd[`flags.${MODULE_ID}.${SPEND_FLAG}.${k}`] = FD.create();
+      else upd[`flags.${MODULE_ID}.${SPEND_FLAG}.-=${k}`] = null;
+    }
+    await user.update(upd);
   });
   chain = run.catch(() => {});
   return run;

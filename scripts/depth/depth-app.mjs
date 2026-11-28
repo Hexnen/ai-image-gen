@@ -84,6 +84,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
   recover = null;
   #urls = [];
   #abort = null;
+  /** bughunt r3: this window started a run (so its close may free the models it loaded) */
+  #ranModels = false;
 
   settings() {
     const base = this.depthOverride ?? (this.typeKey ? getConfig(this.typeKey).depth : null);
@@ -107,7 +109,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#abort?.abort();
     this.#abort = null;
     this.#clear();
-    import("./engine.mjs").then((E) => E.releaseAll()).catch(() => {});
+    // bughunt r3: only models this window ran, and only while no other run (readiness plan, api.depth.run) uses them
+    if (this.#ranModels) import("./engine.mjs").then((E) => E.releaseIdle()).catch(() => {});
     return super._onClose?.(options);
   }
 
@@ -215,6 +218,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const engine = recover ? "generative" : this.engine;
     const key = this.key;
     const depth = { ...this.settings(), engine };
+    this.#ranModels = true;
     try {
       const r = await runDepth({
         path: this.path, depth, typeKey: this.typeKey, signal: ac.signal, recover,
@@ -254,7 +258,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     } finally {
       if (this.#abort === ac) this.#abort = null;
       // bugfix: closed during the first model load: _onClose's release found nothing yet, so free what the run loaded now
-      if (ac.signal.aborted) import("./engine.mjs").then((E) => E.releaseAll()).catch(() => {});
+      if (ac.signal.aborted) import("./engine.mjs").then((E) => E.releaseIdle()).catch(() => {});
       this.busy = false;
       this.statusText = "";
       // bugfix: a window reopened during the run (old controller aborted) must still leave the busy state

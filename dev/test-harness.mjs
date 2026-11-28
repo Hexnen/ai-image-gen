@@ -606,6 +606,22 @@ await test("session store: persisted in IndexedDB, reload restores history, appe
   assert.notEqual(s3.key, s2.key);
 });
 
+await test("bughunt r3: two tabs on one IndexedDB: a stale tab's save is refused instead of overwriting the other tab's turns", async () => {
+  const idb = fakeIndexedDB();
+  const a = createSessionStore({ indexedDB: idb }), b = createSessionStore({ indexedDB: idb });
+  const key = "world-x:Actor.tabs";
+  const m = (t) => ({ role: "user", content: [{ type: "text", text: t }] });
+  await a.save({ key, conversationId: "c1", messages: [m("1"), m("2")] });
+  assert.equal((await b.load(key)).messages.length, 2);   // tab B caches m1..m2
+  await a.save({ key, conversationId: "c1", messages: [m("1"), m("2"), m("3"), m("4")] });
+  await assert.rejects(b.save({ key, conversationId: "c1", messages: [m("1"), m("2"), m("3b")] }), HistoryEditError);
+  assert.equal((await createSessionStore({ indexedDB: idb }).load(key)).messages.length, 4, "tab A's turns kept");
+  // tab A starts a new conversation; stale tab B's next save of the old one is refused, never replaces it
+  await a.save({ key, conversationId: "c2", messages: [] }, { newConversation: true });
+  await assert.rejects(b.save({ key, conversationId: "c1", messages: [m("1"), m("2"), m("x")] }), HistoryEditError);
+  assert.equal((await createSessionStore({ indexedDB: idb }).load(key)).conversationId, "c2");
+});
+
 await test("session store: IndexedDB missing or failing -> memory mode with one warning, harness keeps working", async () => {
   const warns = [];
   const st = createSessionStore({ indexedDB: fakeIndexedDB({ failOpen: true }), onWarn: (e) => warns.push(e) });
