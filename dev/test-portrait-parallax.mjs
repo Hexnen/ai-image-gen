@@ -442,7 +442,8 @@ await test("wiring: settings, hooks, run.mjs records the map, renderer shares on
   assert.match(run, /notify: false, skipOptimize: true/, "Media Optimizer must not turn the 16-bit PNG into an 8-bit _depth.webp (seen live)");
   const portrait = read("scripts/parallax/portrait.mjs");
   assert.match(portrait, /closeApplicationV2/);
-  assert.match(portrait, /getHeaderControlsApplicationV2/);
+  assert.ok(!/getHeaderControlsApplicationV2/.test(portrait), "2026-11-29: Generate depth lives in the portrait menu, not the header controls");
+  assert.match(read("scripts/portrait-menu-core.mjs"), /id: "depth"/);
   assert.match(portrait, /prefers-reduced-motion: reduce/);
   assert.match(portrait, /ParallaxRenderer\.create\(canvas, \{ alpha: true/);
   assert.equal((portrait.match(/ParallaxRenderer\.create\(/g) ?? []).length, 2, "create + restore, nothing per view");

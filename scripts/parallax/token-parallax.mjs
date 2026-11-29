@@ -48,9 +48,11 @@ import {
 import {
   tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnList, gmOnListAfter, gmOnListAfterAll,
   stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame, createDepthCache,
-  prepareDepthTexture, TOKEN_CONDITION, TOKEN_MODES, DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS,
+  prepareDepthTexture, TOKEN_CONDITION, TOKEN_MODES, DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
   pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON
 } from "./token-core.mjs";
+import { frameFor, frameSig, FRAME_FLAG } from "./token-frame-core.mjs";
+import { registerFrameSetting } from "./token-frame.mjs";
 
 export const SETTING = "tokenParallax";
 export const DRIVE_SETTING = "tokenParallaxDrive";
@@ -174,6 +176,26 @@ function mirrorGmOn(doc, mode) {
   return run;
 }
 
+/** The token's Tokenizer frame record while it still shows the framed file (else null). */
+function tokenFrame(doc) {
+  try { return frameFor(doc?.getFlag?.(MODULE_ID, FRAME_FLAG), doc?.texture?.src); } catch { return null; }
+}
+
+const loadTex = (path) => (foundry.canvas?.loadTexture ?? globalThis.loadTexture)(path);
+
+/**
+ * Tokenizer frame: compile the framed program and upload its two extra textures at load, not inside the first filter
+ * pass (that pass is timed by the frame guard and would also be the first tilt's frame). Through PIXI's own systems,
+ * so its state tracking stays right.
+ */
+function prewarm(filter, textures) {
+  try {
+    const r = canvas.app.renderer;
+    r.shader.bind(filter, true);
+    for (const t of textures) if (t?.baseTexture?.valid) r.texture.bind(t, 0);
+  } catch (e) { console.warn(`${MODULE_ID} | token parallax: prewarm`, e); }
+}
+
 function isVideo(token) {
   try { return !!game.video?.getVideoSource?.(token.texture); } catch { return false; }
 }
@@ -288,18 +310,38 @@ let FilterClass = null;
 function filterClass() {
   if (FilterClass) return FilterClass;
   FilterClass = class TokenDepthFilter extends PIXI.Filter {
-    constructor(depthTex, dw, dh) {
-      super(TOKEN_VS, TOKEN_FS, {
+    constructor(depthTex, dw, dh, framed = false) {
+      super(TOKEN_VS, framed ? TOKEN_FS_FRAMED : TOKEN_FS, {
         uDepth: depthTex, otherMatrix: new PIXI.Matrix(), uTokToIn: new PIXI.Matrix(),
         uOff: new Float32Array(2), uDTexel: new Float32Array([1 / dw, 1 / dh]),
         uFocus: FOCUS, uGamma: 1, uContrast: 1, uHoleFill: 1, uSteps: 8,
-        uLook: new Float32Array(2), uLight: 0, uRim: 0, uRelief: TOKEN_RELIEF, uDust: 0, uDustScale: 1, uTime: 0
+        uLook: new Float32Array(2), uLight: 0, uRim: 0, uRelief: TOKEN_RELIEF, uDust: 0, uDustScale: 1, uTime: 0,
+        // Tokenizer frame: only the framed program has these (tokens without a frame keep the plain program)
+        ...(framed ? {
+          uHasFrame: 0, uInner: PIXI.Texture.WHITE, uFrame: PIXI.Texture.WHITE,
+          uImgMap: new Float32Array([1, 0, 1, 0]), uFrMap: new Float32Array([1, 0, 1, 0])
+        } : {})
       });
       this.padding = 0;
       this.dw = dw; this.dh = dh;
       this.view = null;
       this._m = new PIXI.Matrix();
       this._inv = new PIXI.Matrix();
+    }
+
+    /** Tokenizer frame (token-frame-core): depth and the picture under the frame through the layout, the frame on top.
+     *  The depth texel in token uv shrinks by the layout scale (ray steps and gradients in token space). */
+    setFrame(fr, inner, frameTex) {
+      const u = this.uniforms, m = fr.map;
+      u.uInner = inner;
+      u.uImgMap[0] = m.ax; u.uImgMap[1] = m.bx; u.uImgMap[2] = m.ay; u.uImgMap[3] = m.by;
+      if (frameTex && fr.fmap) {
+        const f = fr.fmap;
+        u.uHasFrame = 1; u.uFrame = frameTex;
+        u.uFrMap[0] = f.ax; u.uFrMap[1] = f.bx; u.uFrMap[2] = f.ay; u.uFrMap[3] = f.by;
+      }
+      this.dw *= m.ax; this.dh *= m.ay;
+      u.uDTexel[0] = 1 / this.dw; u.uDTexel[1] = 1 / this.dh;
     }
 
     apply(filterManager, input, output, clearMode) {
@@ -357,9 +399,11 @@ function filterClass() {
 // ------------------------------------------------------------------ one token
 
 class TokenView {
-  constructor(token, info) {
+  constructor(token, info, frame = null) {
     this.token = token;
     this.info = info;
+    this.frame = frame;             // Tokenizer frame record (token-frame-core frameFor) or null
+    this.frameSig = frameSig(frame);
     this.key = depthKey(info);
     this.src = token.document.texture.src;
     this.mesh = null;
@@ -394,7 +438,13 @@ class TokenView {
       const d = await e.p;
       if (this.destroyed) return;     // destroy() already released `e` (by object)
       if (e.dead || !d?.tex?.baseTexture) throw new Error("depth texture gone");
-      this.filter = new (filterClass())(d.tex, d.w, d.h);
+      // Tokenizer frame: the unframed picture and the frame file (Foundry's texture cache: shared, not destroyed here)
+      const fr = this.frame;
+      const [inner, frameTex] = fr ? await Promise.all([loadTex(fr.image), fr.frame ? loadTex(fr.frame).catch(() => null) : null]) : [];
+      if (this.destroyed) return;
+      if (fr && !inner?.baseTexture) throw new Error(`frame picture not loaded: ${fr.image}`);
+      this.filter = new (filterClass())(d.tex, d.w, d.h, !!fr);
+      if (fr) { this.filter.setFrame(fr, inner, frameTex); prewarm(this.filter, [inner, frameTex]); }
       this.filter.view = this;
       this.status = "ready";
       this.bindMesh();
@@ -591,7 +641,7 @@ class TokenView {
 
   report() {
     return {
-      token: this.token?.document?.uuid, image: this.src, depth: this.info.depth, rev: this.info.rev ?? null, status: this.status, error: this.error,
+      token: this.token?.document?.uuid, image: this.src, depth: this.info.depth, framed: !!this.frame, frame: this.frame?.frame ?? "", rev: this.info.rev ?? null, status: this.status, error: this.error,
       enabled: !!this.filter?.enabled, onMesh: !!this.mesh?.filters?.includes?.(this.filter), look: { ...this.effLook() }, animated: this.animated,
       amp: { breath: this.ampB, dust: this.ampD, light: this.ampL, camera: this.ampC }, camSel: this.camSel, settled: this.settled, onScreen: this.onScreen,
       depthOk: !!this.filter?.uniforms?.uDepth?.baseTexture && !this.entry?.dead,
@@ -624,14 +674,16 @@ async function attach(token) {
   attachSeq.set(token, n);
   if (whyNot(token)) { detach(token); return; }
   const src = token.document.texture.src;
-  const info = await depthIndex.lookup(src);
+  // Tokenizer frame: the map belongs to the unframed picture the framed file was made from
+  const fr = tokenFrame(token.document);
+  const info = await depthIndex.lookup(fr ? fr.image : src);
   if (attachSeq.get(token) !== n || token.destroyed) return;
   if (!info || whyNot(token)) { detach(token); return; }
   let v = views.get(token);
   // W6-U: a new revision of the map (task D's `rev`) = a new texture
-  if (v && (v.src !== src || v.key !== depthKey(info) || v.status === "error")) { detach(token); v = null; }
+  if (v && (v.src !== src || v.key !== depthKey(info) || v.frameSig !== frameSig(fr) || v.status === "error")) { detach(token); v = null; }
   if (v) { v.drive = drive(); v.strength = strength(); v.bindMesh(); v.cameraRefresh(); v.sync(); return; }
-  v = new TokenView(token, info);
+  v = new TokenView(token, info, fr);
   views.set(token, v);
   counters.attached++;
   await v.load();
@@ -850,7 +902,9 @@ function openDepthForToken(doc) {
   if (!game.user.isGM || !realImage(doc?.texture?.src)) return;
   const actor = doc.actor;
   const typeKey = actor ? `${game.system.id}.Actor.${actor.type}` : "";
-  import("../depth/depth-app.mjs").then((m) => m.DepthApp.open({ path: doc.texture.src, typeKey }));
+  // a Tokenizer-framed token: the map is made for the unframed picture (the parallax reads it through the layout)
+  const path = tokenFrame(doc)?.image ?? doc.texture.src;
+  import("../depth/depth-app.mjs").then((m) => m.DepthApp.open({ path, typeKey }));
 }
 
 function hudButton(hud, html) {
@@ -964,7 +1018,7 @@ export function registerTokenParallax() {
     // W6-U: a GM's own change of the mode keeps the scene's GM list in step (other users' changes never add to it)
     if (flagChanged(changes) && userId === game.user?.id) mirrorGmOn(doc, tokenMode(doc)).catch(() => {});
     if (doc.parent !== canvas?.scene) return;
-    if (flagChanged(changes) || foundry.utils.hasProperty(changes, "texture.src") || foundry.utils.hasProperty(changes, "ring")) {
+    if (flagChanged(changes) || flagChanged(changes, FRAME_FLAG) || foundry.utils.hasProperty(changes, "texture.src") || foundry.utils.hasProperty(changes, "ring")) {
       if (doc.object) attach(doc.object).catch(() => {});
     }
   });
@@ -1024,6 +1078,7 @@ export function registerTokenSettings() {
     type: new foundry.data.fields.NumberField({ initial: STRENGTH_DEFAULT, min, max, step, nullable: false }),
     onChange
   });
+  registerFrameSetting();   // Tokenizer frame for generated tokens (parallax/token-frame.mjs)
   // W6-P extras for tokens (W6-Q: world scope, set by the GM; + the per-device opt-out), next to the token parallax settings
   registerFxSettings("token", () => {
     fxCache = null;

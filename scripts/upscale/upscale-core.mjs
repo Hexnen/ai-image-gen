@@ -1,0 +1,499 @@
+// Upscale (2026-11-29; od tej samej daty dla KAŻDEGO obrazu: mapa sceny, portret, token, przedmiot, makro, kafelek):
+// czysta logika bez Foundry i bez DOM (testy: dev/test-upscale-core.mjs). Używana w oknie,
+// w przepływie i w workerze (upscale-worker.mjs).
+//
+// Zasada: obraz (tło sceny, portret, token, kafelek…) dzielimy na kwadratowe kafle z zakładką, każdy kafel idzie do modelu jako obraz do
+// edycji w rozmiarze, który model zwraca (R×R, wynik 1:1 z wejściem jak w AI Tile), model rysuje go ostrzej, a wyniki
+// składamy z powrotem w jeden plik `scale`× większy. Szwy znikają, bo:
+//  1) zakładka między sąsiadami jest mieszana płynnie (smoothstep, wagi sumują się do 1 w każdym pikselu),
+//  2) niskie częstotliwości (kolor, jasność w skali ~1/32 kafla) każdego wyniku są dociągane do oryginału ("blokada
+//     kolorów"), więc sąsiednie kafle nie różnią się odcieniem,
+//  3) przesunięcie całego wyniku o kilka px (modele lubią przesunąć kadr) jest mierzone i cofane ("wyrównanie").
+// Siatka sceny się nie zmienia: wymiary sceny / tokenu / kafelka zostają, zmienia się tylko plik (te same proporcje,
+// więcej pikseli). Mały obraz = jeden kafel. Ustawienia każdego typu: zakładka „Upscale” w oknie typów (cfg.upscale).
+
+export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
+/** Id obsługi wyników batcha (api.registerBatchApply). */
+export const UPSCALE_APPLY_ID = "moinens-ai-gen.upscale";
+/** Flaga sceny ze stanem zadania (wznawianie po błędzie / przeładowaniu, batch). */
+export const UPSCALE_FLAG = "upscale";
+
+/** Powiększenie do wyboru (domyślnie 2×). */
+export const SCALES = Object.freeze([2, 3, 4]);
+/** Największy dłuższy bok wyniku do wyboru; 16383 = limit formatu WebP. Domyślnie 8192 (bezpieczne dla GPU z MAX_TEXTURE_SIZE 8192). */
+export const OUT_EDGES = Object.freeze([4096, 6144, 8192, 12288, 16383]);
+export const WEBP_MAX_EDGE = 16383;
+/** Górny limit pikseli wyniku (płótno przeglądarki ~268 Mpx; tu z zapasem na pamięć workera). */
+export const MAX_OUT_PIXELS = 160_000_000;
+/** Poniżej takiego realnego powiększenia upscale nie ma sensu (mapa już jest blisko limitu). */
+export const MIN_GAIN = 1.25;
+/** Zakładka kafli: ułamek boku kafla (po obu stronach wspólnej krawędzi), najmniej OVERLAP_MIN px źródła. */
+export const OVERLAP_FRAC = 0.125;
+export const OVERLAP_MIN = 16;
+/** Najmniejszy kafel (px źródła). */
+export const MIN_TILE = 128;
+/** Blokada kolorów: siatka komórek na kafel = bok kafla / LOCK_CELL px źródła (najmniej 4). */
+export const LOCK_CELL = 32;
+/** Blokada kolorów: największa poprawka jednego kanału (0..255). */
+export const LOCK_MAX_DELTA = 96;
+/** Wyrównanie: największe szukane przesunięcie = ułamek boku kafla (px źródła), najmniej 2. */
+export const ALIGN_FRAC = 0.02;
+/** Wyrównanie przyjęte tylko, gdy błąd spada co najmniej o tyle względem braku przesunięcia. */
+export const ALIGN_GAIN = 0.97;
+/** Obraz kontekstu (cały obraz z czerwoną ramką kafla), dłuższy bok. */
+export const CONTEXT_EDGE = 768;
+const GEMINI_PX = { "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096 };
+/** Bok kwadratu żądania OpenAI przy upscale (najtańszy na piksel w tabeli kosztów; 2.6 i 2.5 to umieją). */
+export const OPENAI_EDGE = 2048;
+/** Gemini bez wybranego rozmiaru w zakładce: 2K (4× pola 1K za ~1,5× ceny). */
+export const GEMINI_DEFAULT_SIZE = "2K";
+/** Kolor, na który spłaszczamy przezroczyste obrazy (tokeny, kafelki) przed wysłaniem; alfa wraca z oryginału. */
+export const FLATTEN_COLOR = "#808080";
+
+export const DEFAULT_UPSCALE_OPTS = Object.freeze({
+  scale: 2,
+  maxEdge: 4096,
+  lock: true,      // blokada kolorów (niskie częstotliwości z oryginału)
+  align: true,     // cofanie przesunięcia kadru przez model
+  context: false,  // drugi obraz: cała mapa z ramką kafla (droższe wejście; OpenAI z 2 obrazami potrafi zwrócić przezroczyste tło)
+  hint: ""         // dodatkowa wskazówka MG do promptu ({description})
+});
+/** Mapa sceny: większy limit (mapy bywają duże, 8192 działa prawie na każdej karcie). */
+export const MAP_UPSCALE_OPTS = Object.freeze({ ...DEFAULT_UPSCALE_OPTS, maxEdge: 8192 });
+
+const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+const bool = (v, d) => (v == null ? d : !(v === false || v === "false" || v === 0 || v === "0" || v === ""));
+export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/** Opcje okna z zapisu / formularza + domyślne. */
+export function normalizeUpscaleOptions(saved = {}, d = DEFAULT_UPSCALE_OPTS) {
+  const s = saved && typeof saved === "object" ? saved : {};
+  const sc = Number(s.scale), me = Number(s.maxEdge);
+  return {
+    scale: SCALES.includes(sc) ? sc : d.scale,
+    maxEdge: OUT_EDGES.includes(me) ? me : d.maxEdge,
+    lock: bool(s.lock, d.lock),
+    align: bool(s.align, d.align),
+    context: bool(s.context, d.context),
+    hint: String(s.hint ?? d.hint).slice(0, 1000)
+  };
+}
+
+/**
+ * Domyślny szablon dla każdego typu (EN, edytowalny w zakładce Upscale). Jedno pole: {description} = wskazówka MG
+ * (+ zdanie o obrazie kontekstu, gdy jest wysyłany); pusty znika.
+ */
+export const DEFAULT_UPSCALE_PROMPT = [
+  "This image is a square tile cut out of a larger picture (or the whole picture); it was enlarged from a low-resolution original and looks soft.",
+  "Redraw it as a sharp, high-resolution version of exactly the same picture: the same composition, every object in the same place, at the same size and angle, the same colours, lighting and art style.",
+  "Add fine, natural detail and crisp edges; remove blur, pixelation, compression artefacts and noise.",
+  "Do not add, remove, move, resize or restyle anything. Do not zoom, crop, rotate or shift the framing: the tile is stitched to its neighbours, so everything at the edges must continue straight out of the frame.",
+  "No grid lines, text, labels, borders or frames.",
+  "{description}"
+].join(" ");
+
+/** Mapa sceny: ten sam tekst, ale model wie, że to mapa z góry (domyślny szablon typu „Mapa sceny”). */
+export const MAP_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger picture (or the whole picture)", "a larger top-down battle map");
+
+/** Zdanie dla drugiego obrazu (kontekst), dopisywane do {description}. */
+export const CONTEXT_PROMPT = "The second image is the whole picture at low resolution; the red rectangle on it marks where this tile is. Use it only to keep the style and colours consistent; do not draw the second image or the red rectangle.";
+
+/** Opis do pola {description}: wskazówka MG + zdanie o kontekście. */
+export function upscaleDescription(opts) {
+  const o = normalizeUpscaleOptions(opts);
+  return [o.hint.trim(), o.context ? CONTEXT_PROMPT : ""].filter(Boolean).join(" ");
+}
+
+/**
+ * Bok kwadratu, który model zwraca (px): OpenAI = OPENAI_EDGE; Gemini = imageSize (0.5K/1K/2K/4K, domyślnie 2K);
+ * OpenRouter = 1024 (rozmiar nieznany, wynik i tak skalowany).
+ */
+export function requestEdge(provider, imageSize) {
+  if (provider === "openai") return OPENAI_EDGE;
+  if (provider === "gemini") return GEMINI_PX[imageSize] ?? GEMINI_PX[GEMINI_DEFAULT_SIZE];
+  return 1024;
+}
+
+/**
+ * Ustawienia zakładki Upscale typu (cfg.upscale): przycisk na arkuszu / HUD (`enabled`), dostawca / model / jakość /
+ * rozmiar Gemini (puste = jak w zakładce Obraz), szablon promptu i domyślne opcje okna.
+ */
+export function normalizeUpscaleSettings(saved = {}, defaults = {}) {
+  const s = saved && typeof saved === "object" ? saved : {};
+  const d = { enabled: true, provider: "", model: "", quality: "", imageSize: "", prompt: DEFAULT_UPSCALE_PROMPT, ...DEFAULT_UPSCALE_OPTS, ...defaults };
+  const str = (v, dv, max = 80) => (v == null ? dv : String(v).slice(0, max));
+  const prompt = str(s.prompt, d.prompt, 4000);
+  return {
+    ...normalizeUpscaleOptions(s, normalizeUpscaleOptions(d)),
+    enabled: bool(s.enabled, d.enabled),
+    provider: ["", "openai", "gemini", "openrouter"].includes(s.provider) ? s.provider : d.provider,
+    model: str(s.model, d.model),
+    quality: str(s.quality, d.quality, 16),
+    imageSize: ["", "0.5K", "1K", "2K", "4K"].includes(s.imageSize) ? s.imageSize : d.imageSize,
+    prompt: prompt.trim() ? prompt : d.prompt
+  };
+}
+
+/** Krótki odcisk tekstu (stan zadania nie trzyma promptu, tylko to, czy się zmienił). */
+export function textHash(t) {
+  let h = 2166136261;
+  for (const ch of String(t ?? "")) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(36);
+}
+
+/**
+ * Wymiary wyniku: źródło × scale, ograniczone dłuższym bokiem `maxEdge` (≤ 16383, WebP) i MAX_OUT_PIXELS; proporcje
+ * jak źródło (zaokrąglenie do całych px). `scale` w wyniku = realne powiększenie.
+ */
+export function outputSize(srcW, srcH, scale = 2, maxEdge = 8192) {
+  const W = Math.max(1, Math.round(num(srcW, 1))), H = Math.max(1, Math.round(num(srcH, 1)));
+  let s = Math.max(1, num(scale, 2));
+  const cap = Math.min(num(maxEdge, 8192), WEBP_MAX_EDGE);
+  if (Math.max(W, H) * s > cap) s = cap / Math.max(W, H);
+  if (W * H * s * s > MAX_OUT_PIXELS) s = Math.sqrt(MAX_OUT_PIXELS / (W * H));
+  const width = Math.max(1, Math.min(cap, Math.round(W * s))), height = Math.max(1, Math.min(cap, Math.round(H * s)));
+  return { width, height, scale: s, capped: s < num(scale, 2) - 1e-9, gain: Math.min(width / W, height / H) };
+}
+
+/**
+ * Układ kafli na jednej osi długości `len`: `n` kafli o boku `tile` z zakładką ≥ `overlap`, rozłożonych równo
+ * (pierwszy od 0, ostatni do końca). Krótsza oś niż kafel = jeden kafel tej długości.
+ * @returns {{start:number, size:number}[]}
+ */
+export function axisLayout(len, tile, overlap) {
+  len = Math.max(1, Math.round(len)); tile = Math.max(1, Math.round(tile));
+  if (len <= tile) return [{ start: 0, size: len }];
+  const o = clamp(Math.round(overlap), 0, Math.floor(tile / 2));
+  const n = Math.max(2, Math.ceil((len - o) / (tile - o)));
+  const step = (len - tile) / (n - 1);
+  return Array.from({ length: n }, (_, i) => ({ start: i === n - 1 ? len - tile : Math.round(i * step), size: tile }));
+}
+
+/** Rozpięcia kafli osi w px wyniku: [a, b) z przelicznikiem k = px wyniku / px źródła (zaokrąglenie wspólnych krawędzi). */
+export function outSpans(layout, k) {
+  return layout.map(({ start, size }) => { const a = Math.round(start * k); return { a, b: Math.round((start + size) * k) }; });
+}
+
+const smooth = (t) => { const x = clamp(t, 0, 1); return x * x * (3 - 2 * x); };
+
+/**
+ * Wagi mieszania osi (dla każdego kafla tablica długości jego rozpięcia w px wyniku). W zakładce z poprzednim kafla
+ * waga rośnie, w zakładce z następnym maleje (smoothstep; s(t) + s(1 - t) = 1), potem wszystko dzielone przez sumę w
+ * danym pikselu, więc suma wag = 1 wszędzie (także przy potrójnej zakładce). `hard: true` = cięcie w połowie zakładki
+ * (bez mieszania; tylko do porównań).
+ * @returns {Float32Array[]}
+ */
+export function axisWeights(spans, outLen, { hard = false } = {}) {
+  const n = spans.length;
+  const raw = spans.map(({ a, b }, i) => {
+    const w = new Float32Array(b - a);
+    const prevEnd = i > 0 ? spans[i - 1].b : -Infinity, nextStart = i < n - 1 ? spans[i + 1].a : Infinity;
+    for (let p = a; p < b; p++) {
+      const c = p + 0.5;
+      let v = 1;
+      if (hard) {
+        if (c < (a + prevEnd) / 2 || c > (nextStart + b) / 2) v = 0;
+      } else {
+        if (c < prevEnd) v *= smooth((c - a) / (prevEnd - a));
+        if (c > nextStart) v *= smooth((b - c) / (b - nextStart));
+      }
+      w[p - a] = v;
+    }
+    return w;
+  });
+  const sum = new Float32Array(outLen);
+  spans.forEach(({ a }, i) => { const w = raw[i]; for (let j = 0; j < w.length; j++) sum[a + j] += w[j]; });
+  spans.forEach(({ a }, i) => {
+    const w = raw[i];
+    for (let j = 0; j < w.length; j++) {
+      const s = sum[a + j];
+      // piksel bez żadnej wagi (nie powinno się zdarzyć): ten kafel, który go pokrywa, bierze całość
+      w[j] = s > 1e-6 ? w[j] / s : (spans.findIndex((sp) => a + j >= sp.a && a + j < sp.b) === i ? 1 : 0);
+    }
+  });
+  return raw;
+}
+
+/**
+ * Plan upscale'u mapy.
+ * @param {object} p
+ * @param {number} p.srcW  p.srcH  px pliku mapy
+ * @param {number} p.R     bok kwadratu zwracanego przez model (requestEdge)
+ * @param {object} [p.opts] opcje okna (scale, maxEdge)
+ * @returns {{srcW, srcH, out:{width,height,scale,capped,gain}, R, T, O, kx, ky, cols, rows, colSpans, rowSpans,
+ *   tiles:{idx,r,c,x,y,w,h,ox,oy,ow,oh,name}[], gx:number, ok:boolean, reason:string}}
+ */
+export function planUpscale({ srcW, srcH, R, opts }) {
+  const o = normalizeUpscaleOptions(opts);
+  const W = Math.max(1, Math.round(num(srcW, 1))), H = Math.max(1, Math.round(num(srcH, 1)));
+  const out = outputSize(W, H, o.scale, o.maxEdge);
+  const edge = Math.max(64, Math.round(num(R, 1024)));
+  // bok kafla w px źródła: wynik kafla ≈ R (model rysuje w pełnej rozdzielczości), najwyżej krótszy bok mapy
+  const T = Math.max(1, Math.min(W, H, Math.max(MIN_TILE, Math.floor(edge / out.scale))));
+  const O = T >= W && T >= H ? 0 : Math.max(Math.min(OVERLAP_MIN, Math.floor(T / 4)), Math.round(T * OVERLAP_FRAC));
+  const cols = axisLayout(W, T, O), rows = axisLayout(H, T, O);
+  const kx = out.width / W, ky = out.height / H;
+  const colSpans = outSpans(cols, kx), rowSpans = outSpans(rows, ky);
+  const tiles = [];
+  rows.forEach((rw, r) => cols.forEach((cl, c) => {
+    tiles.push({
+      idx: tiles.length, r, c, x: cl.start, y: rw.start, w: cl.size, h: rw.size,
+      ox: colSpans[c].a, oy: rowSpans[r].a, ow: colSpans[c].b - colSpans[c].a, oh: rowSpans[r].b - rowSpans[r].a,
+      name: tileName(r, c)
+    });
+  }));
+  const gx = Math.max(4, Math.round(T / LOCK_CELL));
+  let ok = true, reason = "";
+  if (out.gain < MIN_GAIN) { ok = false; reason = "gain"; }
+  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason };
+}
+
+export const tileName = (r, c) => `t-${String(r).padStart(2, "0")}-${String(c).padStart(2, "0")}`;
+
+/** Wysokość pasa składania (px wyniku) = najwyższy kafel. */
+export const bandHeight = (plan) => Math.max(...plan.rowSpans.map((s) => s.b - s.a));
+
+/**
+ * Szacunek kosztu przed startem: liczba kafli × koszt jednego żądania (ten sam szacunek co limity: estimateInfo().limit
+ * przy rozmiarze R×R, referencjach typu + 1 obraz kafla (+1 kontekst)).
+ */
+export function costEstimate(tileCount, perTile) {
+  const n = Math.max(0, Math.floor(num(tileCount, 0))), p = Math.max(0, num(perTile, 0));
+  return { tiles: n, perTile: p, total: n * p };
+}
+
+/** Obrazy wejściowe jednego żądania: kafel (+ kontekst). */
+export const inputImages = (opts) => 1 + (normalizeUpscaleOptions(opts).context ? 1 : 0);
+
+// ---------- piksele (RGBA Uint8ClampedArray, wiersz po wierszu) ----------
+
+/** Średnie kanałów RGB w siatce gx×gy (granice komórek floor(i·w/gx)). @returns {Float32Array} gx·gy·3 */
+export function cellMeans(rgba, w, h, gx, gy = gx) {
+  const out = new Float32Array(gx * gy * 3);
+  const cnt = new Float32Array(gx * gy);
+  const cx = new Int32Array(w), cy = new Int32Array(h);
+  for (let x = 0; x < w; x++) cx[x] = Math.min(gx - 1, Math.floor((x * gx) / w));
+  for (let y = 0; y < h; y++) cy[y] = Math.min(gy - 1, Math.floor((y * gy) / h));
+  for (let y = 0; y < h; y++) {
+    const row = cy[y] * gx;
+    for (let x = 0, i = y * w * 4; x < w; x++, i += 4) {
+      const c = row + cx[x];
+      out[c * 3] += rgba[i]; out[c * 3 + 1] += rgba[i + 1]; out[c * 3 + 2] += rgba[i + 2];
+      cnt[c]++;
+    }
+  }
+  for (let c = 0; c < gx * gy; c++) { const n = cnt[c] || 1; out[c * 3] /= n; out[c * 3 + 1] /= n; out[c * 3 + 2] /= n; }
+  return out;
+}
+
+/** Współrzędne interpolacji biliniowej środków komórek (dla osi długości `len` i `g` komórek). */
+function lerpAxis(len, g) {
+  const i0 = new Int32Array(len), i1 = new Int32Array(len), t = new Float32Array(len);
+  for (let p = 0; p < len; p++) {
+    const f = ((p + 0.5) * g) / len - 0.5;
+    const a = clamp(Math.floor(f), 0, g - 1);
+    i0[p] = a; i1[p] = Math.min(g - 1, a + 1); t[p] = clamp(f - a, 0, 1);
+  }
+  return { i0, i1, t };
+}
+
+/**
+ * Blokada kolorów: do wyniku kafla dodaj gładkie pole różnic (średnie komórek oryginału − średnie komórek wyniku,
+ * ograniczone ±maxDelta, interpolowane biliniowo). Detal modelu zostaje, kolor i jasność w skali komórki są
+ * z oryginału. Zmienia `rgba` w miejscu. @returns {{mean:number, max:number}} średnia i największa |poprawka|
+ */
+export function lockColours(rgba, w, h, srcMeans, gx, gy = gx, maxDelta = LOCK_MAX_DELTA) {
+  const om = cellMeans(rgba, w, h, gx, gy);
+  const d = new Float32Array(gx * gy * 3);
+  let sum = 0, mx = 0;
+  for (let i = 0; i < d.length; i++) {
+    const v = clamp(srcMeans[i] - om[i], -maxDelta, maxDelta);
+    d[i] = v; sum += Math.abs(v); mx = Math.max(mx, Math.abs(v));
+  }
+  const X = lerpAxis(w, gx), Y = lerpAxis(h, gy);
+  for (let y = 0; y < h; y++) {
+    const r0 = Y.i0[y] * gx, r1 = Y.i1[y] * gx, ty = Y.t[y];
+    for (let x = 0, i = y * w * 4; x < w; x++, i += 4) {
+      const a = (r0 + X.i0[x]) * 3, b = (r0 + X.i1[x]) * 3, c = (r1 + X.i0[x]) * 3, e = (r1 + X.i1[x]) * 3, tx = X.t[x];
+      for (let k = 0; k < 3; k++) {
+        const top = d[a + k] + (d[b + k] - d[a + k]) * tx, bot = d[c + k] + (d[e + k] - d[c + k]) * tx;
+        rgba[i + k] = rgba[i + k] + top + (bot - top) * ty;   // Uint8ClampedArray: zaokrągla i obcina
+      }
+    }
+  }
+  return { mean: sum / d.length, max: mx };
+}
+
+/** Jasność (0..255) z RGBA. */
+export function toGray(rgba, w, h) {
+  const g = new Float32Array(w * h);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+  return g;
+}
+
+/** Zmniejszenie jasności `f`× (średnia z bloków f×f). */
+export function downGray(g, w, h, f) {
+  const W = Math.max(1, Math.floor(w / f)), H = Math.max(1, Math.floor(h / f));
+  const out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let s = 0;
+    for (let yy = 0; yy < f; yy++) for (let xx = 0; xx < f; xx++) s += g[(y * f + yy) * w + x * f + xx];
+    out[y * W + x] = s / (f * f);
+  }
+  return { g: out, w: W, h: H };
+}
+
+/** Średni |a(x,y) − b(x+dx, y+dy)| we wnętrzu (margines m), co `stride` px. */
+export function shiftError(a, b, w, h, dx, dy, m, stride = 1) {
+  let s = 0, n = 0;
+  for (let y = m; y < h - m; y += stride) {
+    const ra = y * w, rb = (y + dy) * w + dx;
+    for (let x = m; x < w - m; x += stride) { s += Math.abs(a[ra + x] - b[rb + x]); n++; }
+  }
+  return n ? s / n : Infinity;
+}
+
+function searchShift(a, b, w, h, cx, cy, range, m, stride) {
+  let best = { dx: cx, dy: cy, err: shiftError(a, b, w, h, cx, cy, m, stride) };
+  for (let dy = cy - range; dy <= cy + range; dy++) for (let dx = cx - range; dx <= cx + range; dx++) {
+    if (Math.abs(dx) > m || Math.abs(dy) > m) continue;
+    const e = shiftError(a, b, w, h, dx, dy, m, stride);
+    if (e < best.err - 1e-9) best = { dx, dy, err: e };
+  }
+  return best;
+}
+
+/**
+ * O ile model przesunął treść kafla: (dx, dy) w px `a`, takie że b(x+dx, y+dy) ≈ a(x, y). `a` = oryginał, `b` =
+ * wynik zmniejszony do tych samych w×h. Najpierw zgrubnie (1/4), potem dokładnie ±2 px wokół. Przesunięcie przyjęte
+ * tylko, gdy błąd spada pod ALIGN_GAIN × błąd bez przesunięcia (szum nie przesuwa kafla).
+ * @returns {{dx:number, dy:number, err:number, zero:number, used:boolean}}
+ */
+export function estimateShift(a, b, w, h, maxShift) {
+  const M = Math.max(1, Math.round(maxShift));
+  const zero = shiftError(a, b, w, h, 0, 0, M, 2);
+  const f = w >= 128 && h >= 128 && M >= 4 ? 4 : 1;
+  let cx = 0, cy = 0;
+  if (f > 1) {
+    const A = downGray(a, w, h, f), B = downGray(b, w, h, f);
+    const mm = Math.max(1, Math.ceil(M / f));
+    const c = searchShift(A.g, B.g, A.w, A.h, 0, 0, mm, mm, 1);
+    cx = c.dx * f; cy = c.dy * f;
+  }
+  const fine = searchShift(a, b, w, h, cx, cy, f > 1 ? f : M, M, 2);
+  const used = fine.err < zero * ALIGN_GAIN && (fine.dx !== 0 || fine.dy !== 0);
+  return used ? { dx: fine.dx, dy: fine.dy, err: fine.err, zero, used } : { dx: 0, dy: 0, err: zero, zero, used: false };
+}
+
+/**
+ * Składanie pasami (pamięć: jeden pas Float32 RGB szerokości wyniku × wysokość kafla zamiast całego obrazu).
+ * Kafle dodawane wiersz po wierszu (`beginRow(oy)` przed pierwszym kaflem wiersza); wiersze wyniku, do których nic
+ * już nie dojdzie, idą do `onRows(rgba, y0, n)` (RGBA, alfa 255).
+ */
+export class BandStitcher {
+  constructor(width, height, bandH, onRows) {
+    this.w = width; this.h = height; this.cap = Math.max(1, Math.min(bandH, height));
+    this.acc = new Float32Array(width * this.cap * 3);
+    this.y0 = 0;
+    this.onRows = onRows;
+    this.bytes = this.acc.byteLength;
+  }
+
+  beginRow(oy) {
+    if (oy < this.y0) throw new Error(`BandStitcher: rows must go down (${oy} < ${this.y0}).`);
+    this.#flush(Math.min(oy, this.h));
+  }
+
+  /** Dodaj kafel `rgba` (tw×th) w (ox, oy) z wagami osi wx (tw) i wy (th). */
+  add(rgba, tw, th, ox, oy, wx, wy) {
+    if (oy < this.y0 || oy + th > this.y0 + this.cap) throw new Error(`BandStitcher: tile rows ${oy}..${oy + th} outside the band ${this.y0}..${this.y0 + this.cap}.`);
+    const W = this.w, acc = this.acc;
+    for (let y = 0; y < th; y++) {
+      const wyv = wy[y];
+      if (!wyv) continue;
+      const row = (oy - this.y0 + y) * W;
+      for (let x = 0, i = y * tw * 4; x < tw; x++, i += 4) {
+        const k = wx[x] * wyv;
+        if (!k) continue;
+        const j = (row + ox + x) * 3;
+        acc[j] += rgba[i] * k; acc[j + 1] += rgba[i + 1] * k; acc[j + 2] += rgba[i + 2] * k;
+      }
+    }
+  }
+
+  finish() { this.#flush(this.h); }
+
+  #flush(until) {
+    const n = until - this.y0;
+    if (n <= 0) return;
+    const W = this.w, acc = this.acc;
+    const out = new Uint8ClampedArray(W * n * 4);
+    for (let p = 0, j = 0, i = 0; p < W * n; p++, j += 3, i += 4) { out[i] = acc[j]; out[i + 1] = acc[j + 1]; out[i + 2] = acc[j + 2]; out[i + 3] = 255; }
+    this.onRows(out, this.y0, n);
+    const keep = Math.max(0, this.cap - n) * W * 3;
+    if (keep > 0) acc.copyWithin(0, n * W * 3);
+    acc.fill(0, keep);
+    this.y0 = until;
+  }
+}
+
+// ---------- stan zadania (flaga sceny) ----------
+
+/** Statusy kafli: p = czeka, d = gotowy (plik), f = błąd, b = w batchu. */
+export const TILE_STATUS = Object.freeze({ pending: "p", done: "d", failed: "f", batch: "b" });
+
+/** Nowy stan zadania (mały JSON bez sekretów: flaga sceny czytelna dla graczy). */
+export function newJobState({ jobId, levelId, src, plan, cfg, opts, dir, field = "", typeKey = "", prompt = "", createdAt = Date.now() }) {
+  const n = plan.tiles.length;
+  return {
+    v: 1, jobId, levelId: levelId ?? "", field, typeKey, src, dir, promptHash: textHash(prompt),
+    srcW: plan.srcW, srcH: plan.srcH, outW: plan.out.width, outH: plan.out.height, scale: plan.out.scale,
+    R: plan.R, T: plan.T, O: plan.O, cols: plan.cols.length, rows: plan.rows.length,
+    provider: cfg.provider, model: cfg.model, quality: cfg.quality ?? "", imageSize: cfg.imageSize ?? "",
+    opts: normalizeUpscaleOptions(opts),
+    status: Array(n).fill(TILE_STATUS.pending), paths: Array(n).fill(""), errors: Array(n).fill(""),
+    spent: 0, batchId: "", result: "", original: "", applied: false, createdAt
+  };
+}
+
+/** Czy zapisany stan pasuje do planu i konfiguracji (wznawianie tylko wtedy; inaczej nowe zadanie). */
+export function sameJob(st, { src, plan, cfg, opts, field, prompt }) {
+  if (!st || st.v !== 1) return false;
+  const o = normalizeUpscaleOptions(opts);
+  if (field !== undefined && (st.field ?? "") !== field) return false;
+  if (prompt !== undefined && st.promptHash !== textHash(prompt)) return false;
+  return st.src === src && st.srcW === plan.srcW && st.srcH === plan.srcH && st.outW === plan.out.width && st.outH === plan.out.height &&
+    st.T === plan.T && st.O === plan.O && st.R === plan.R && st.status?.length === plan.tiles.length &&
+    st.provider === cfg.provider && st.model === cfg.model && (st.quality ?? "") === (cfg.quality ?? "") &&
+    (st.imageSize ?? "") === (cfg.imageSize ?? "") && !!st.opts?.context === o.context && (st.opts?.hint ?? "") === o.hint;
+}
+
+export function jobProgress(st) {
+  const s = st?.status ?? [];
+  const c = (k) => s.filter((v) => v === k).length;
+  return { total: s.length, done: c("d"), failed: c("f"), pending: c("p"), batch: c("b"), complete: s.length > 0 && s.every((v) => v === "d") };
+}
+
+/** Kafle do zrobienia (czekające i z błędem; bez tych w batchu, chyba że `includeBatch`). */
+export const todoTiles = (st, { includeBatch = false } = {}) =>
+  (st?.status ?? []).map((v, i) => (v === "p" || v === "f" || (includeBatch && v === "b") ? i : -1)).filter((i) => i >= 0);
+
+/** Zmiana stanu jednego kafla (nowy obiekt; tablice kopiowane, bo update sceny zastępuje tablice w całości). */
+export function withTile(st, idx, status, { path, error, cost } = {}) {
+  const next = { ...st, status: [...st.status], paths: [...st.paths], errors: [...st.errors] };
+  next.status[idx] = status;
+  if (path !== undefined) next.paths[idx] = path;
+  next.errors[idx] = status === "f" ? String(error ?? "").slice(0, 300) : "";
+  if (cost) next.spent = Math.round(((next.spent ?? 0) + Number(cost)) * 1e6) / 1e6;
+  return next;
+}
+
+/** Nazwa pliku wyniku: <nazwa obrazu>-x<scale>-<id>. */
+export function resultName(src, scale, jobId) {
+  const stem = String(src ?? "image").split(/[\\/]/).pop().replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "image";
+  const s = Math.round(num(scale, 2) * 100) / 100;
+  return `${stem}-x${String(s).replace(".", "_")}-${String(jobId).slice(0, 8)}`;
+}
+
+/** Tło-wideo (webm/mp4…) nie jest obrazem: nie do upscale'u. */
+export const isVideoPath = (p) => /\.(webm|mp4|m4v|ogv|ogg|mov)(\?|$)/i.test(String(p ?? ""));

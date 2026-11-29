@@ -233,7 +233,7 @@ await test("wiring: settings, hooks, cleanup, HUD -> depth window, api", () => {
   assert.match(src, /initial: "pointer"/);
   assert.match(src, /prefers-reduced-motion: reduce/);
   assert.match(src, /createFrameGuard/);
-  assert.match(src, /DepthApp\.open\(\{ path: doc\.texture\.src, typeKey \}\)/, "the HUD opens the depth window (its own estimate + confirmation)");
+  assert.match(src, /const path = tokenFrame\(doc\)\?\.image \?\? doc\.texture\.src;\s+import\("\.\.\/depth\/depth-app\.mjs"\)\.then\(\(m\) => m\.DepthApp\.open\(\{ path, typeKey \}\)\)/, "the HUD opens the depth window (its own estimate + confirmation) on the token image, or the unframed picture of a Tokenizer-framed token");
   assert.match(src, /if \(!game\.user\.isGM\) return;\s+const root = html instanceof HTMLElement/, "HUD button GM only");
   for (const banned of ["executeGeneration", "fetch(", "XMLHttpRequest", "api.openai", "googleapis", "openrouter"]) {
     assert.ok(!src.includes(banned) && !read("scripts/parallax/token-core.mjs").includes(banned), `no ${banned}`);

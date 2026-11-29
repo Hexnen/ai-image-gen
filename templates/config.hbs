@@ -577,6 +577,95 @@
       </details>
     </div>
 
+    {{!-- Upscale (cfg.upscale): settings for "Upscale" of this type's images (cut into square tiles, each improved by the
+         model, stitched without seams). "" in a list = the Image tab's choice. --}}
+    <div class="aiimg-tabpanel aiimg-upscale-tab" role="tabpanel" id="aiimg-panel-upscale" aria-labelledby="aiimg-tab-upscale" data-tab="upscale" {{#unless tabUpscale}}hidden{{/unless}}>
+      <p class="aiimg-depth-banner" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span>{{localize "AIIMG.Upscale.Cfg.Banner"}}</span></p>
+      <div class="aiimg-cols">
+        <div class="aiimg-col">
+          <section class="aiimg-card" aria-labelledby="aiimg-c-umain">
+            <h3 id="aiimg-c-umain">{{localize "AIIMG.Upscale.Cfg.CardMain"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="upscale.enabled" {{#if upscale.enabled}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.Upscale.Cfg.Enabled"}}</span>
+              </label>
+              <p class="hint">{{localize "AIIMG.Upscale.Cfg.EnabledHint"}}</p>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uscale">{{localize "AIIMG.Upscale.Scale"}}</label>
+              <select id="aiimg-uscale" name="upscale.scale" data-dtype="Number" {{#unless isGM}}disabled{{/unless}}>
+                {{#each upscale.scales}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uedge">{{localize "AIIMG.Upscale.MaxEdge"}}</label>
+              <select id="aiimg-uedge" name="upscale.maxEdge" data-dtype="Number" aria-describedby="aiimg-uedge-hint" {{#unless isGM}}disabled{{/unless}}>
+                {{#each upscale.edges}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              <p class="hint" id="aiimg-uedge-hint">{{localize "AIIMG.Upscale.MaxEdgeHint"}}</p>
+            </div>
+            {{#each upscale.toggles}}
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="{{name}}" {{#if checked}}checked{{/if}} {{#unless @root.isGM}}disabled{{/unless}}>
+                <span>{{label}}</span>
+              </label>
+              <p class="hint">{{hint}}</p>
+            </div>
+            {{/each}}
+          </section>
+        </div>
+        <div class="aiimg-col">
+          <section class="aiimg-card" aria-labelledby="aiimg-c-umodel">
+            <h3 id="aiimg-c-umodel">{{localize "AIIMG.Upscale.Cfg.CardModel"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uprov">{{localize "AIIMG.Upscale.Cfg.Provider"}}</label>
+              <select id="aiimg-uprov" name="upscale.provider" {{#unless isGM}}disabled{{/unless}}>
+                {{#each upscale.providers}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              {{#unless upscale.hasKey}}<p class="hint aiimg-warn">{{localize "AIIMG.Upscale.ErrNoKey"}}</p>{{/unless}}
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-umodel">{{localize "AIIMG.Upscale.Cfg.Model"}}</label>
+              <select id="aiimg-umodel" name="upscale.model" {{#unless isGM}}disabled{{/unless}}>
+                {{#each upscale.models}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            {{#if upscale.qualities}}
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uq">{{localize "AIIMG.Upscale.Cfg.Quality"}}</label>
+              <select id="aiimg-uq" name="upscale.quality" {{#unless isGM}}disabled{{/unless}}>
+                {{#each upscale.qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            {{/if}}
+            {{#if upscale.sizes}}
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-us">{{localize "AIIMG.Upscale.Cfg.Size"}}</label>
+              <select id="aiimg-us" name="upscale.imageSize" {{#unless isGM}}disabled{{/unless}}>
+                {{#each upscale.sizes}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            {{/if}}
+            {{#if upscale.estimate}}<p class="hint">{{upscale.estimate}}</p>{{/if}}
+          </section>
+          <section class="aiimg-card" aria-labelledby="aiimg-c-uprompt">
+            <h3 id="aiimg-c-uprompt">{{localize "AIIMG.Upscale.Cfg.CardPrompt"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uhint">{{localize "AIIMG.Upscale.Hint"}}</label>
+              <input id="aiimg-uhint" type="text" name="upscale.hint" value="{{upscale.hint}}" maxlength="1000" placeholder="{{localize 'AIIMG.Upscale.HintPlaceholder'}}" {{#unless isGM}}disabled{{/unless}}>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uprompt">{{localize "AIIMG.Upscale.Cfg.Prompt"}}</label>
+              <textarea id="aiimg-uprompt" name="upscale.prompt" rows="8" maxlength="4000" aria-describedby="aiimg-uprompt-hint" {{#unless isGM}}disabled{{/unless}}>{{upscale.prompt}}</textarea>
+              <p class="hint" id="aiimg-uprompt-hint">{{localize "AIIMG.Upscale.Cfg.PromptHint"}}</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
     {{#if isGM}}
     <footer class="aiimg-footer">
       <span class="aiimg-dirty-note" data-role="dirtyNote" role="status" hidden><i class="fa-solid fa-circle" aria-hidden="true"></i> {{localize "AIIMG.Config.Unsaved"}}</span>

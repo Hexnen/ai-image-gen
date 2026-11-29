@@ -5,6 +5,8 @@ import { MODULE_ID, expireToast } from "./constants.mjs";
 import {
   HISTORY_FLAG, getProp, pushHistory, restorePlan, undoState, samePath, changedSince, inFolder
 } from "./history-core.mjs";
+import { framedTokenImage } from "./parallax/token-frame.mjs";
+import { frameFlagKey } from "./parallax/token-frame-core.mjs";
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const tr = (key, data, fallback) => {
@@ -36,21 +38,40 @@ const flagKey = (slot) => `flags.${MODULE_ID}.${HISTORY_FLAG}.${slot}`;
  * Write `path` into `field` and keep the old value in the slot's history (one update). @returns {{uuid, field, slot,
  * prev, path, name}} what was done, for an undo.
  */
-export async function applyWithHistory({ uuid, field = "img", slot = "portrait" }, path, { source = "", ref } = {}) {
+export async function applyWithHistory({ uuid, field = "img", slot = "portrait" }, path, { source = "", ref, frame } = {}) {
   const doc = await fromUuid(uuid);
   if (!doc) throw new Error(`Document not found: ${uuid}`);
   const prev = fieldValue(doc, field);
   const upd = { [field]: path };
+  // Tokenizer frame (parallax/token-frame.mjs): the framed token carries what the token parallax needs
+  const fk = frame ? frameFlagKey(field, MODULE_ID) : null;
+  if (fk) upd[fk] = frame;
   if (!samePath(prev, path)) upd[flagKey(slot)] = pushHistory(historyOf(doc, slot), { path: prev, next: path, at: Date.now(), source, ref });
   await doc.update(upd);
   return { uuid, field, slot, prev, path, name: doc.name ?? "" };
 }
 
-/** Apply one image to every target (portrait and/or token). @returns {object[]} applied entries */
+/**
+ * Apply one image to every target (portrait and/or token). Token targets get the Tokenizer-framed file when framing is
+ * on and Tokenizer is active (parallax/token-frame.mjs; else, or on any failure, the same image). @returns {object[]}
+ */
 export async function applyTargets(targets, path, opts = {}) {
   const out = [];
-  for (const t of targets ?? []) out.push(await applyWithHistory(t, path, opts));
+  const framed = await framedFor(targets, path);
+  for (const t of targets ?? []) {
+    const f = framed && t?.slot === "token" ? framed : null;
+    out.push(await applyWithHistory(t, f ? f.path : path, f ? { ...opts, frame: f.flag } : opts));
+  }
   return out;
+}
+
+/** The framed token picture for these targets (one Tokenizer run for the actor's prototype and placed tokens), or null. */
+async function framedFor(targets, path) {
+  const tok = (targets ?? []).find((t) => t?.slot === "token");
+  if (!tok) return null;
+  const doc = await fromUuid(tok.uuid).catch(() => null);
+  const actor = doc?.documentName === "Actor" ? doc : doc?.actor ?? null;
+  return actor ? framedTokenImage(actor, path) : null;
 }
 
 /**

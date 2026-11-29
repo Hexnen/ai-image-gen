@@ -147,8 +147,13 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   // downloads the GM has to agree to (first use only)
   const steps = engine === "browser" ? [plan.primary, plan.mask].filter(Boolean) : [plan.mask].filter(Boolean);
   if (engine === "browser" && plan.error) throw Object.assign(new Error(plan.error), { code: plan.error });
+  // the chosen model cannot run here and another one would take over: asked BEFORE any download, never silent; a caller
+  // without the question (API, readiness) stops with a clear error instead
+  if (engine === "browser" && plan.swap && !(await ui.confirmSwap?.(plan.swap, plan.primary))) {
+    throw Object.assign(new Error(`${plan.swap.from} cannot run here (${plan.swap.reason}); ${plan.swap.to} was not used.`), { code: "modelSwapDeclined", swap: plan.swap });
+  }
   const missing = [];
-  for (const s of steps) if (!(await E.isCached(s.repo, s.dtype)) && !E.isLoaded?.(s.repo, s.dtype, s.device, s === plan.mask ? "background-removal" : "depth-estimation")) missing.push(s);
+  for (const s of steps) if (!(await E.isCached(s.repo, s.dtype, s.file)) && !E.isLoaded?.(s.repo, s.dtype, s.device, s === plan.mask ? "background-removal" : (s.task ?? "depth-estimation"))) missing.push(s);
   if (missing.length && !(await ui.confirmDownload?.(missing))) throw cancelled();
   if (aborted()) throw cancelled();
 

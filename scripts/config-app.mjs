@@ -28,6 +28,8 @@ import { kindOfTypeKey } from "./tiers.mjs";
 import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
+import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
+import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -40,7 +42,8 @@ const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 /** W6-G: editor tabs (Obraz / Głębia), in tab order. */
 const TABS = [
   { id: "image", icon: "fa-solid fa-image", label: "AIIMG.Tabs.Image" },
-  { id: "depth", icon: "fa-solid fa-layer-group", label: "AIIMG.Tabs.Depth" }
+  { id: "depth", icon: "fa-solid fa-layer-group", label: "AIIMG.Tabs.Depth" },
+  { id: "upscale", icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.Tabs.Upscale" }
 ];
 /** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
 const fmtSlider = (fmt, v) => {
@@ -468,6 +471,49 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
+  /**
+   * Upscale tab: provider / model / quality / size ("" = like the Image tab), scale, size limit, seam options, hint and
+   * prompt, plus the price of one tile for the effective choice (the same estimate the Upscale window multiplies).
+   */
+  #upscaleContext(cfg) {
+    const L = (k) => game.i18n.localize(k);
+    const F = (k, d) => game.i18n.format(k, d);
+    const up = normalizeUpscaleSettings(cfg.upscale);
+    let eff = null, R = 0, perTile = 0, perBatch = 0;
+    try {
+      ({ cfg: eff, R } = requestConfig(this.selectedKey, up, {}, cfg));
+      perTile = perTileEstimate(eff, up, "fast");
+      perBatch = providers.supportsBatchFor(eff.provider, eff.model) ? perTileEstimate(eff, up, "batch") : 0;
+    } catch { /* unknown model: no estimate */ }
+    const prov = up.provider || cfg.provider;
+    const caps = eff ? providers.modelCaps(eff.provider, eff.model) : null;
+    const same = (lbl) => F("AIIMG.Upscale.Cfg.Same", { v: lbl });
+    const provLabel = (id) => providers.PROVIDERS[id]?.label ?? id;
+    const modelLabel = (p, id) => providers.listModels(p).find((m) => m.id === id)?.label ?? id;
+    const sameModel = prov === cfg.provider ? modelLabel(prov, cfg.model) : modelLabel(prov, providers.defaultModelId(prov));
+    return {
+      ...up,
+      providers: [{ id: "", label: same(provLabel(cfg.provider)), selected: !up.provider },
+        ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: id === up.provider }))],
+      models: [{ id: "", label: same(sameModel), selected: !up.model },
+        ...providers.listModels(prov).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === up.model }))],
+      qualities: eff?.provider === "openai" ? [{ id: "", label: same(L(`AIIMG.Quality.${cfg.quality}`)), selected: !up.quality },
+        ...(caps?.qualities ?? providers.OPENAI_QUALITIES_25).map((q) => ({ id: q, label: L(`AIIMG.Quality.${q}`), selected: q === up.quality }))] : null,
+      sizes: eff?.provider === "gemini" ? [{ id: "", label: same(GEMINI_DEFAULT_SIZE), selected: !up.imageSize },
+        ...(caps?.sizes ?? ALL_IMAGE_SIZES).filter((v) => v !== "0.5K").map((v) => ({ id: v, label: v, selected: v === up.imageSize }))] : null,
+      scales: SCALES.map((v) => ({ id: v, label: `×${v}`, selected: v === up.scale })),
+      edges: OUT_EDGES.map((v) => ({ id: v, label: `${v} px`, selected: v === up.maxEdge })),
+      toggles: ["lock", "align", "context"].map((k) => ({
+        name: `upscale.${k}`, checked: !!up[k], label: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}`), hint: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}Hint`)
+      })),
+      estimate: eff ? F("AIIMG.Upscale.Cfg.Estimate", {
+        R, provider: provLabel(eff.provider), model: modelLabel(eff.provider, eff.model), cost: perTile.toFixed(3),
+        batch: perBatch ? F("AIIMG.Upscale.Cfg.EstimateBatch", { cost: perBatch.toFixed(3) }) : ""
+      }) : "",
+      hasKey: !!getKey(eff?.provider ?? prov)
+    };
+  }
+
   /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
   #genContext(dp) {
     const L = (k) => game.i18n.localize(k);
@@ -617,7 +663,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       })),
       tabImage: this.activeTab === "image",
       tabDepth: this.activeTab === "depth",
-      depth: this.#depthContext(cfg)
+      depth: this.#depthContext(cfg),
+      tabUpscale: this.activeTab === "upscale",
+      upscale: this.#upscaleContext(cfg)
     };
   }
 
@@ -644,6 +692,16 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (fd.outQualityPct !== undefined && fd.outQualityPct !== "") d.outQuality = Number(fd.outQualityPct) / 100;
     // W6-G: the depth tab's fields are named depth.<path>; a field not in the form keeps the draft's value
     d.depth = depthFromForm(fd, d.depth, depthEnv());
+    // Upscale tab: fields named upscale.<key>; checkboxes are read from the form (unchecked = absent in the data)
+    if (form.querySelector("[name='upscale.provider']")) {
+      const u = { ...(d.upscale ?? {}) };
+      for (const k of ["provider", "model", "quality", "imageSize", "scale", "maxEdge", "hint", "prompt"]) if (fd[`upscale.${k}`] !== undefined) u[k] = fd[`upscale.${k}`];
+      for (const k of ["enabled", "lock", "align", "context"]) {
+        const c = form.querySelector(`input[name='upscale.${k}']`);
+        if (c) u[k] = c.checked;
+      }
+      d.upscale = normalizeUpscaleSettings(u, normalizeUpscaleSettings(d.upscale));
+    }
     if (fd.size && fd.size !== "custom") {
       const [w, h] = fd.size.split("x").map(Number);
       d.width = w;
@@ -737,6 +795,14 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     fitHeight(this, { scrollers: [".aiimg-form"], min: 420, growOnly: !options.isFirstRender, force: options.isFirstRender });
     this.#wireTabs(el);
     this.#wireDepth(el);
+    // Upscale tab: provider / model change the lists below them (re-render, focus back on the changed field)
+    for (const name of ["upscale.provider", "upscale.model"]) {
+      el.querySelector(`select[name="${name}"]`)?.addEventListener("change", () => {
+        this.#readForm();
+        if (name === "upscale.provider") Object.assign(this.draft.upscale, { model: "", quality: "", imageSize: "" });
+        this.render().then(() => this.element?.querySelector(`select[name="${name}"]`)?.focus());
+      });
+    }
     // Provider change: fall back to that provider's first model (and Fast if no batch).
     el.querySelectorAll("input[name=provider]").forEach((r) => r.addEventListener("change", () => {
       this.#focusAfterRender = "provider";

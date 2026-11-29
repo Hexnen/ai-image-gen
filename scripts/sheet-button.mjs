@@ -1,13 +1,16 @@
-// Ikonka „generuj AI" przy obrazku arkusza Actor/Item i w konfiguracji makra.
+// Ikonka AI na portrecie arkusza Actor/Item i w konfiguracji makra: otwiera menu wszystkich akcji obrazu (portrait-menu.mjs).
 import { MODULE_ID } from "./constants.mjs";
 import { resolveTypeKey } from "./image-types.mjs";
 import { GenerateDialog } from "./generate-dialog.mjs";
 import { assertCanApply } from "./generate-flow.mjs";
-import { depthButtonFor, registerDepth } from "./depth/entry.mjs";
-import { parallaxButtonFor, registerParallax } from "./parallax/entry.mjs";
+import { registerDepth } from "./depth/entry.mjs";
+import { registerParallax } from "./parallax/entry.mjs";
 import { registerPortraitParallax } from "./parallax/portrait.mjs";
 import { registerTokenParallax } from "./parallax/token-parallax.mjs";
-import { hasHistory } from "./history.mjs";
+import { depthIndex } from "./depth/depth-index.mjs";
+import { anyEntrySync, entriesFor, createMenuButton, portraitMenuApi } from "./portrait-menu.mjs";
+import { layoutOffset } from "./portrait-menu-core.mjs";
+import { registerUpscaleHud } from "./upscale/upscale-entry.mjs";
 
 /** Selektory obrazka profilu — od najbardziej do najmniej pewnych. */
 const DEFAULT_SELECTORS = [
@@ -58,63 +61,49 @@ export function canGenerate(doc) {
 
 function inject(app, html) {
   const doc = documentOf(app);
-  if (!doc || !canGenerate(doc)) return;
+  if (!doc || !doc.id) return;
   const root = rootOf(html, app);
   if (!root) return;
   const anchor = findAnchor(root);
   const host = anchor?.parentElement;
-  // One button per image holder; other modules may insert siblings next to the image, so look in the parent.
-  if (!anchor || !host || host.querySelector(":scope > .aiimg-btn")) return;
+  // One button per image holder; other modules may insert siblings next to the image, so look in the parent. (Two render
+  // hooks can fire for one render: the button and its watchers of the first stay.)
+  if (host?.querySelector(":scope > .aiimg-portrait-btn")) return;
+  // The AppV2 root element survives re-renders (only the parts are replaced), so watchers and listeners of the previous
+  // render's button are dropped first: otherwise each sheet re-render adds another set on the same root for its life.
+  watchers.get(root)?.();
+  if (!anchor || !host) { headerFallback(root, doc); return; }
+  root.querySelector(".window-header .aiimg-header-menu")?.remove();
+  const sync = anyEntrySync(doc, canGenerate);
+  // GM only, like every action in the menu; without a sync entry the icon waits for the depth-map lookup (parallax only)
+  if (!sync && !(game.user.isGM && doc.img)) return;
 
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "aiimg-btn";
-  btn.dataset.tooltip = game.i18n.localize("AIIMG.Sheet.Generate");
-  btn.setAttribute("aria-label", btn.dataset.tooltip);
-  btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i>';
-  btn.addEventListener("click", (ev) => {
-    // Rodzic obrazka bywa [data-action]; nie pozwól, by delegat aplikacji odpalił jego akcję.
-    ev.preventDefault();
-    ev.stopPropagation();
-    GenerateDialog.open(doc);
-  });
+  const btn = createMenuButton(doc, canGenerate, "portrait");
+  if (!sync) btn.hidden = true;
   anchor.after(btn);
-  // W6-I: "Dodaj głębię" next to the wand when the type has depth switched on (Depth tab) and the image is a real file
-  const depthBtn = depthButtonFor(doc);
-  if (depthBtn) btn.after(depthBtn);
-  // UX phase 1: "Historia" (the last versions of the portrait/token, restorable) once the document has any
-  const histBtn = hasHistory(doc) ? historyButton(doc) : null;
-  if (histBtn) (depthBtn ?? btn).after(histBtn);
-  // W6-L: "Pokaż paralaksę" when `<name>_depth.png` exists next to the image (async check, cached)
-  let plxBtn = null;
-  parallaxButtonFor(doc).then((b) => {
-    if (!b || !btn.isConnected || host.querySelector(":scope > .aiimg-parallax-btn")) return;
-    plxBtn = b;
-    (histBtn?.isConnected ? histBtn : depthBtn?.isConnected ? depthBtn : btn).after(b);
-    settle();
-  }).catch(() => {});
+  if (!sync) entriesFor(doc, canGenerate).then((l) => { if (l.length && btn.isConnected) { btn.hidden = false; settle(); } else btn.remove(); }).catch(() => btn.remove());
+  else if (game.user.isGM && doc.img) depthIndex.lookup(doc.img).catch(() => {}); // warm the parallax answer for the menu
 
-  // Bottom-right corner of the image, measured against the button's offset parent. The image can move
-  // without changing its own size (flex header, window resize, tab switch), so everything around it is watched.
+  // Bottom-right corner of the image, in LAYOUT pixels of the button's offset parent (offsetLeft/Top chain, not
+  // getBoundingClientRect: that one is transformed while the window scales in, and core's `button { transition: .5s }`
+  // animated every corrected left/top, so the icon flew in from far away). The button stays hidden until placed.
   const place = () => {
-    if (!btn.isConnected) return;
+    if (!btn.isConnected || btn.hidden) return;
     const op = btn.offsetParent;
     if (!op || !anchor.offsetWidth) return;
-    const a = anchor.getBoundingClientRect();
-    const o = op.getBoundingClientRect();
-    btn.style.left = `${a.right - o.left + op.scrollLeft - op.clientLeft - btn.offsetWidth - 2}px`;
-    btn.style.top = `${a.bottom - o.top + op.scrollTop - op.clientTop - btn.offsetHeight - 2}px`;
-    // the small buttons line up to the left of the wand: depth, history, parallax
-    let prev = btn;
-    for (const b of [depthBtn, histBtn, plxBtn]) {
-      if (!b?.isConnected) continue;
-      b.style.left = `${parseFloat(prev.style.left) - b.offsetWidth - 3}px`;
-      b.style.top = btn.style.top;
-      prev = b;
+    let at = layoutOffset(anchor, op);
+    if (!at) { // anchor outside the chain (rare): measured, corrected for the window's scale
+      const a = anchor.getBoundingClientRect(), o = op.getBoundingClientRect();
+      const k = (op.offsetWidth ? o.width / op.offsetWidth : 1) || 1;
+      at = { x: (a.left - o.left) / k + op.scrollLeft - op.clientLeft, y: (a.top - o.top) / k + op.scrollTop - op.clientTop };
     }
+    btn.style.left = `${Math.round(at.x + anchor.offsetWidth - btn.offsetWidth - 4)}px`;
+    btn.style.top = `${Math.round(at.y + anchor.offsetHeight - btn.offsetHeight - 4)}px`;
+    btn.dataset.placed = "";
   };
   // One placement loop at a time: each trigger only extends its end. (A new 700 ms rAF chain per trigger meant a window
   // resize, where the ResizeObserver fires every frame, ran dozens of chains at once, each forcing a layout per frame.)
+  const win = root.ownerDocument?.defaultView ?? globalThis;
   let settleUntil = 0, settleRaf = 0;
   const settle = () => {
     settleUntil = performance.now() + 700;
@@ -122,14 +111,11 @@ function inject(app, html) {
     const tick = () => {
       settleRaf = 0;
       place();
-      if (btn.isConnected && performance.now() < settleUntil) settleRaf = requestAnimationFrame(tick);
+      if (btn.isConnected && performance.now() < settleUntil) settleRaf = win.requestAnimationFrame(tick);
     };
-    settleRaf = requestAnimationFrame(tick);
+    settleRaf = win.requestAnimationFrame(tick);
   };
   place();
-  // The AppV2 root element survives re-renders (only the parts are replaced), so watchers and listeners of the previous
-  // render's button are dropped first: otherwise each sheet re-render adds another set on the same root for its life.
-  watchers.get(root)?.();
   const ac = new AbortController();
   const obs = [];
   anchor.addEventListener("load", settle, { signal: ac.signal });
@@ -141,24 +127,28 @@ function inject(app, html) {
   if (typeof IntersectionObserver === "function") { const io = new IntersectionObserver(settle); io.observe(anchor); obs.push(io); }
   root.addEventListener("transitionend", settle, { signal: ac.signal });
   root.addEventListener("animationend", settle, { signal: ac.signal });
-  watchers.set(root, () => { ac.abort(); for (const o of obs) o.disconnect(); if (settleRaf) cancelAnimationFrame(settleRaf); settleRaf = 0; watchers.delete(root); });
+  // Shown only while the pointer is over the portrait (or the icon), tested by position: overlays drawn over the picture
+  // (parallax canvas, restyled frames) must not hide it. Keyboard focus shows it through CSS; touch screens always show it.
+  const hover = (on) => btn.classList.toggle("is-hover", on);
+  root.addEventListener("pointermove", (ev) => {
+    if (ev.pointerType === "touch") return;
+    if (ev.target === btn || btn.contains(ev.target)) { hover(true); return; }
+    const r = anchor.getBoundingClientRect();
+    hover(ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom);
+  }, { signal: ac.signal, passive: true });
+  root.addEventListener("pointerleave", () => hover(false), { signal: ac.signal, passive: true });
+  watchers.set(root, () => { ac.abort(); for (const o of obs) o.disconnect(); if (settleRaf) win.cancelAnimationFrame(settleRaf); settleRaf = 0; watchers.delete(root); });
 }
 
-/** UX phase 1: small "Historia" button next to the wand (same look as the depth button). */
-function historyButton(doc) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "aiimg-btn aiimg-history-sheet-btn";
-  b.dataset.tooltip = game.i18n.localize("AIIMG.History.Button");
-  b.setAttribute("aria-label", b.dataset.tooltip);
-  b.innerHTML = '<i class="fa-solid fa-clock-rotate-left"></i>';
-  b.addEventListener("click", async (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    const { HistoryApp } = await import("./history-app.mjs");
-    HistoryApp.open(doc);
-  });
-  return b;
+/** No portrait found on this sheet: the same icon in the title bar (the only way to reach the actions there). */
+function headerFallback(root, doc) {
+  const header = root.querySelector(":scope > .window-header") ?? root.querySelector(".window-header");
+  if (!header) return;
+  header.querySelector(".aiimg-header-menu")?.remove(); // the frame survives re-renders; one button, current state
+  if (!anyEntrySync(doc, canGenerate)) return;
+  const b = createMenuButton(doc, canGenerate, "header");
+  const anchor = header.querySelector('[data-action="toggleControls"]') ?? header.querySelector('[data-action="close"]') ?? header.querySelector("a.header-button.close, a.close");
+  if (anchor) anchor.before(b); else header.append(b);
 }
 
 /**
@@ -186,54 +176,6 @@ function tokenHudButton(hud, html) {
   if (depth) depth.before(b); else col.append(b);
 }
 
-/**
- * UX phase 2 (F17, N2): the entry point in the sheet's title bar, on every system: a visible icon button next to the
- * header menu, plus the same entry in the menu (ApplicationV2), or a header button on legacy v1 sheets. GM only, and only
- * where the image could be applied (canGenerate), like the portrait button.
- */
-const HEADER_ACTION = "aiimgGenerate";
-// A picture, not a wand: on some systems the title bar already has other wands (Pixel VFX powers), F16.
-const HEADER_ICON = "fa-solid fa-image";
-const isSheetV2 = (app) => {
-  const S = foundry.applications?.api?.DocumentSheetV2;
-  return S ? app instanceof S : !!app?.document;
-};
-
-function headerControls(app, controls) {
-  if (!Array.isArray(controls) || !isSheetV2(app)) return;
-  const doc = documentOf(app);
-  if (!doc || !canGenerate(doc) || controls.some((c) => c.action === HEADER_ACTION)) return;
-  controls.push({ action: HEADER_ACTION, icon: HEADER_ICON, label: "AIIMG.Sheet.Generate", onClick: () => GenerateDialog.open(doc) });
-}
-
-function headerButton(app, element) {
-  if (!isSheetV2(app)) return;
-  const root = rootOf(element, app);
-  const header = root?.querySelector(":scope > .window-header") ?? root?.querySelector(".window-header");
-  if (!header) return;
-  header.querySelector(".aiimg-header-gen")?.remove(); // the frame survives re-renders; one button, current state
-  const doc = documentOf(app);
-  if (!doc || !canGenerate(doc)) return;
-  const label = game.i18n.localize("AIIMG.Sheet.Generate");
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = `header-control icon ${HEADER_ICON} aiimg-header-gen`;
-  b.dataset.tooltip = label;
-  b.setAttribute("aria-label", label);
-  b.addEventListener("pointerdown", (ev) => ev.stopPropagation()); // the header is the window's drag handle
-  b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); GenerateDialog.open(doc); });
-  const anchor = header.querySelector('[data-action="toggleControls"]') ?? header.querySelector('[data-action="close"]');
-  if (anchor) anchor.before(b); else header.append(b);
-}
-
-/** Legacy v1 sheets (Application v1 header buttons are visible, with a label). */
-function headerButtonsV1(app, buttons) {
-  if (!Array.isArray(buttons) || buttons.some((x) => x.class === "aiimg-header-gen")) return;
-  const doc = documentOf(app);
-  if (!doc || !canGenerate(doc)) return;
-  buttons.unshift({ label: "AIIMG.GenUi.HeaderShort", class: "aiimg-header-gen", icon: HEADER_ICON, onclick: () => GenerateDialog.open(doc) });
-}
-
 /** root element -> cleanup of the watchers of the button placed in it by the last inject. */
 const watchers = new WeakMap();
 
@@ -241,14 +183,14 @@ export function registerSheetButtons() {
   // ApplicationV2 (arkusze v13/v14, MacroConfig) oraz stare arkusze v1 (np. stonetop).
   Hooks.on("renderApplicationV2", (app, element) => inject(app, element));
   Hooks.on("renderDocumentSheet", (app, html) => inject(app, html));
-  // UX phase 2: the title-bar entry (visible icon + header menu; v1 sheets: a header button)
-  Hooks.on("getHeaderControlsApplicationV2", headerControls);
-  Hooks.on("renderApplicationV2", headerButton);
-  Hooks.on("getDocumentSheetHeaderButtons", headerButtonsV1);
+  // 2026-11-29: the old title-bar entries (visible picture icon, "Generate image" in the three-dot menu, v1 header button)
+  // are gone: everything is in the portrait menu (a title-bar icon only on sheets without a found portrait, see inject).
+  Hooks.on("aiImageGen.ready", (api) => { if (api) api.portraitMenu = portraitMenuApi; });
   registerDepth(); // W6-I: api.depth + nothing else at init (the depth code loads on first use)
   registerParallax(); // W6-L: api.parallax (the window loads on first use)
   registerPortraitParallax(); // W6-N: depth parallax on actor sheet portraits + "Generate depth" header control (GM)
   registerTokenParallax(); // W6-O: depth parallax on canvas tokens + token HUD "Generate depth" (GM)
   Hooks.on("renderTokenHUD", tokenHudButton); // UX F3: token image flow from the map
+  registerUpscaleHud(); // Upscale: token / tile HUD button (GM)
   console.log(`${MODULE_ID} | sheet buttons registered`);
 }

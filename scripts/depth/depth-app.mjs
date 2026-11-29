@@ -226,6 +226,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
           status: (code, d) => this.#setStatus(F(`AIIMG.DepthRun.S.${code}`, { model: d?.label ?? "", device: d?.device ?? "", dtype: d?.dtype ?? "" })),
           progress: (p) => this.#progress(p),
           confirmDownload: (items) => confirmDownload(items),
+          confirmSwap: (swap, step) => confirmSwap(swap, step),
           confirmPaid: (est) => confirmPaid(est)
         }
       });
@@ -267,13 +268,26 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 }
 
-/** First download of model files: show what and how big, ask once per run. */
+/** First download of model files: show what and how big, ask once per run. A fallback after a failed model
+    (`swapFrom`) is asked here too, also when it is cached (never silent). */
 async function confirmDownload(items) {
-  const total = items.reduce((s, i) => s + (i.sizeMB ?? 0), 0);
-  const rows = items.map((i) => `<li><strong>${esc(i.label)}</strong> <code>${esc(i.repo)}</code> · ${esc(i.dtype)} · ${esc(fmtMB(i.sizeMB))}</li>`).join("");
+  const total = items.reduce((s, i) => s + (i.cached ? 0 : i.sizeMB ?? 0), 0);
+  const rows = items.map((i) => `<li><strong>${esc(i.label)}</strong> <code>${esc(i.repo)}</code> · ${esc(i.dtype)} · ${esc(i.cached ? L("AIIMG.DepthRun.DlCached") : fmtMB(i.sizeMB))}</li>`).join("");
+  const swap = items.find((i) => i.swapFrom);
+  const head = swap ? `<p class="aiimg-warn">${esc(F("AIIMG.DepthRun.FallbackAsk", { from: swap.swapFrom, to: swap.label }))}</p>` : `<p>${esc(L("AIIMG.DepthRun.DlText"))}</p>`;
   return DialogV2.confirm({
-    window: { title: L("AIIMG.DepthRun.DlTitle") },
-    content: `<p>${esc(L("AIIMG.DepthRun.DlText"))}</p><ul>${rows}</ul><p>${esc(F("AIIMG.DepthRun.DlTotal", { total: fmtMB(Math.round(total * 10) / 10) }))}</p><p class="hint">${esc(L("AIIMG.DepthRun.DlLicence"))}</p>`,
+    window: { title: L(swap ? "AIIMG.DepthRun.SwapTitle" : "AIIMG.DepthRun.DlTitle") },
+    content: `${head}<ul>${rows}</ul>${total ? `<p>${esc(F("AIIMG.DepthRun.DlTotal", { total: fmtMB(Math.round(total * 10) / 10) }))}</p>` : ""}<p class="hint">${esc(L("AIIMG.DepthRun.DlLicence"))}</p>`,
+    rejectClose: false, modal: true
+  });
+}
+
+/** The chosen model cannot run in this browser: say so and why BEFORE any download; another model only on a yes. */
+async function confirmSwap(swap, step) {
+  return DialogV2.confirm({
+    window: { title: L("AIIMG.DepthRun.SwapTitle") },
+    content: `<p class="aiimg-warn">${esc(F("AIIMG.DepthRun.SwapText", { from: swap.from, reason: L(`AIIMG.DepthRun.SwapReason.${swap.reason}`) }))}</p>`
+      + `<p>${esc(F("AIIMG.DepthRun.SwapAsk", { to: swap.to, device: step?.device ?? "", dtype: step?.dtype ?? "" }))}</p>`,
     rejectClose: false, modal: true
   });
 }

@@ -81,6 +81,8 @@ export const DEPTH_MODELS = Object.freeze([
     engine: "browser", runtime: "onnxruntime-web", licence: "Apache-2.0", experimental: true,
     source: "https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX",
     sizes: Object.freeze({ fp16: 688, q4f16: 352 }), defaultPrecision: "q4f16",
+    // its own file names at the repo root (HF tree 2026-11-29); output = disparity (the export already applies 1 / (depth + 0.2))
+    files: Object.freeze({ fp16: "da-v3-mono-large_fp16_opset21_optimized.onnx", q4f16: "da-v3-mono-large_q4f16_opset21_optimized.onnx" }),
     // only these square sizes work (other sizes give NaN, research §3.2)
     resolutions: Object.freeze([{ px: 252, tier: "draft" }, { px: 364, tier: "fast" }, { px: 518, tier: "standard" }, { px: 728, tier: "high" }, { px: 1036, tier: "max" }]),
     defaultResolution: 518, speed: "medium", output: "disparity", note: "da3OnnxExp"

@@ -1,0 +1,420 @@
+// Upscale dowolnego obrazu modułu (mapa sceny, portret, token, przedmiot, makro, kafelek): przygotowanie (plan + koszt),
+// kafle Teraz (wspólny rdzeń executeGeneration: budżet, limity, log, koszt) i Batch (api.submitImageBatch + obsługa
+// wyników), stan zadania we fladze dokumentu (wznawianie), składanie w workerze, zapis pliku i podmiana obrazu
+// (z powrotem jednym kliknięciem). UI: upscale-app.mjs; czysta logika: upscale-core.mjs; ustawienia: zakładka Upscale
+// typu (cfg.upscale).
+import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
+import { getConfig, fitConfig, renderPrompt } from "../config-store.mjs";
+import { getKey } from "../settings.mjs";
+import * as providers from "../providers/index.mjs";
+import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
+import { submitBatch } from "../batch/index.mjs";
+import { batchApplyHandler } from "../batch/external.mjs";
+import { getBatch, isActive } from "../batch/record.mjs";
+import { saveImageBlobEx, slug } from "../save-image.mjs";
+import { statsPatch } from "../optimize.mjs";
+import { updateCall } from "../call-log.mjs";
+import { redact } from "../redact.mjs";
+import { resolveTypeKey } from "../image-types.mjs";
+import { tokenKeyOf } from "../history-core.mjs";
+import { sceneLevel } from "../tile/tile-image.mjs";
+import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
+import {
+  UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
+  sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
+  normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE
+} from "./upscale-core.mjs";
+
+const L = (k) => game.i18n.localize(k);
+const F = (k, d) => game.i18n.format(k, d ?? {});
+/** Kafle Teraz naraz (limity zapytań dostawców; wynik i tak czeka na najwolniejszy). */
+export const TILE_CONCURRENCY = 2;
+export const FIELD_BACKGROUND = "background";
+export const FIELD_PROTO_TOKEN = "prototypeToken.texture.src";
+
+// ---------- cel: dokument + pole obrazu ----------
+
+/**
+ * Cel upscale'u: dokument, pole obrazu i typ (którego zakładka Upscale daje ustawienia).
+ *  - Scene: tło poziomu (oglądany albo pierwszy; `levelId`), typ „Mapa sceny” (UPSCALE_TYPE_KEY)
+ *  - Actor: `img` (portret, typ aktora) albo `prototypeToken.texture.src` (typ tokenu aktora)
+ *  - Item / Macro: `img` (typ dokumentu)
+ *  - Token (na scenie): `texture.src`, typ tokenu jego aktora
+ *  - Tile: `texture.src`, typ „AI Tile”
+ * @returns {{doc, field, levelId, typeKey, kind:"scene"|"image", flag:string, name:string}}
+ */
+export function targetFor(doc, { field, levelId } = {}) {
+  const dn = doc?.documentName;
+  if (dn === "Scene") {
+    const level = (levelId && doc.levels?.get?.(levelId)) || sceneLevel(doc);
+    return { doc, field: FIELD_BACKGROUND, levelId: level?.id ?? "", level, typeKey: UPSCALE_TYPE_KEY, kind: "scene", flag: UPSCALE_FLAG, name: doc.name };
+  }
+  if (dn === "Token") {
+    const key = doc.actor ? tokenKeyOf(resolveTypeKey(doc.actor)) ?? resolveTypeKey(doc.actor) : null;
+    return { doc, field: "texture.src", typeKey: key ?? UPSCALE_TYPE_KEY, kind: "image", flag: UPSCALE_FLAG, name: doc.name };
+  }
+  if (dn === "Tile") return { doc, field: "texture.src", typeKey: TILE_TYPE_KEY, kind: "image", flag: UPSCALE_FLAG, name: doc.parent?.name ? `${doc.parent.name}: Tile` : "Tile" };
+  const f = field ?? "img";
+  const key = resolveTypeKey(doc);
+  if (f === FIELD_PROTO_TOKEN) return { doc, field: f, typeKey: tokenKeyOf(key) ?? key, kind: "image", flag: `${UPSCALE_FLAG}Token`, name: doc.name };
+  return { doc, field: f, typeKey: key, kind: "image", flag: UPSCALE_FLAG, name: doc.name };
+}
+
+/** Ścieżka obrazu celu (dla sceny: tło poziomu). */
+export function sourceOf(t) {
+  if (t.kind === "scene") return (t.level ?? sceneLevel(t.doc))?.background?.src ?? "";
+  return String(foundry.utils.getProperty(t.doc, t.field) ?? "");
+}
+
+/** Ustaw obraz celu (wymiary dokumentu bez zmian). */
+async function setSource(t, path) {
+  if (t.kind === "scene") {
+    const level = (t.levelId && t.doc.levels?.get?.(t.levelId)) || sceneLevel(t.doc);
+    if (!level) throw new Error(L("AIIMG.Upscale.ErrNoBackground"));
+    return level.update({ "background.src": path });
+  }
+  return t.doc.update({ [t.field]: path });
+}
+
+export const upscaleDir = (t) => `${DATA_ROOT}/upscale/${slug(`${t.doc?.documentName ?? "doc"}-${t.doc?.name ?? t.name ?? ""}`, "image")}`;
+
+/** Ustawienia zakładki Upscale typu celu (mapa sceny: domyślnie limit 8192 i szablon mapy, z rejestracji typu). */
+export function settingsOf(t) {
+  try { return normalizeUpscaleSettings(getConfig(t.typeKey)?.upscale); } catch { return normalizeUpscaleSettings({}); }
+}
+
+// ---------- worker ----------
+
+let worker = null, seq = 0;
+const waiting = new Map();
+
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL("./upscale-worker.mjs", import.meta.url), { type: "module", name: "aiimg-upscale" });
+  worker.onmessage = (ev) => {
+    const { id, ok, r, error, progress, tile } = ev.data ?? {};
+    const w = waiting.get(id);
+    if (!w) return;
+    if (progress) { w.onProgress?.(progress); return; }
+    waiting.delete(id);
+    if (ok) w.resolve(r); else w.reject(Object.assign(new Error(error), { tile }));
+  };
+  worker.onerror = (ev) => {
+    for (const w of waiting.values()) w.reject(new Error(ev?.message || "Upscale worker failed."));
+    waiting.clear();
+    worker?.terminate(); worker = null;
+  };
+  return worker;
+}
+
+/** Wywołanie workera. */
+export function rpc(op, arg = {}, { onProgress } = {}) {
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    waiting.set(id, { resolve, reject, onProgress });
+    getWorker().postMessage({ id, op, ...arg });
+  });
+}
+
+/** Zwolnij pamięć workera (obraz w ImageBitmap). */
+export function releaseWorker() {
+  if (!worker) return;
+  for (const w of waiting.values()) w.reject(new Error("Upscale worker stopped."));
+  waiting.clear();
+  worker.terminate(); worker = null;
+}
+
+/** Adres pliku z Data dla workera (ten sam serwer; prefiks trasy Foundry). */
+export function fileUrl(path) {
+  const p = String(path ?? "");
+  if (/^https?:\/\//i.test(p)) return p;
+  return new URL(foundry.utils.getRoute(p.replace(/^\/+/, "")), globalThis.location.origin).href;
+}
+
+// ---------- konfiguracja żądania, koszt ----------
+
+/**
+ * Konfiguracja jednego żądania kafla: dostawca / model / jakość / rozmiar Gemini z zakładki Upscale (puste = jak
+ * w zakładce Obraz) albo z zadania (`over`, wznawianie), kwadrat R×R, BEZ referencji typu (upscale ma trzymać obraz,
+ * nie styl referencji; i nie płacić za nie przy każdym kaflu), szablon promptu z zakładki Upscale.
+ */
+export function requestConfig(typeKey, up = normalizeUpscaleSettings({}), over = {}, base = getConfig(typeKey)) {
+  const provider = over.provider || up.provider || base.provider;
+  let model = over.model || up.model || (provider === base.provider ? base.model : providers.defaultModelId(provider));
+  if (!providers.listModels(provider).some((m) => m.id === model)) model = providers.defaultModelId(provider);
+  const quality = over.quality || up.quality || base.quality;
+  const imageSize = over.imageSize || up.imageSize || (provider === "gemini" ? GEMINI_DEFAULT_SIZE : base.imageSize);
+  let cfg = fitConfig({ ...base, provider, model, quality, imageSize, refs: [], width: 1024, height: 1024, custom: false, transparent: false, promptTemplate: up.prompt });
+  const R = requestEdge(cfg.provider, cfg.imageSize);
+  cfg = fitConfig({ ...cfg, width: R, height: R });
+  return { cfg, R };
+}
+
+/** Koszt jednego kafla (ten sam szacunek co limity: estimateInfo().limit). */
+export function perTileEstimate(cfg, opts, mode = "fast") {
+  return estimateInfo(cfg, (cfg.refs?.length ?? 0) + inputImages(opts), mode === "batch" ? "batch" : "sync").limit;
+}
+
+export function readinessFor(cfg) {
+  return {
+    hasKey: !!getKey(cfg.provider),
+    providerLabel: providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider,
+    modelLabel: providers.listModels(cfg.provider).find((m) => m.id === cfg.model)?.label ?? cfg.model,
+    canBatch: providers.supportsBatchFor(cfg.provider, cfg.model),
+    noBatchReason: providers.noBatchReason(cfg.provider, cfg.model)
+  };
+}
+
+const promptOf = (cfg, opts) => renderPrompt(cfg.promptTemplate, { description: upscaleDescription(opts) }).trim();
+
+/**
+ * Przygotowanie okna: wymiary obrazu (worker), plan kafli, koszt, ewentualny zapisany stan do wznowienia.
+ * `opts` = opcje tego biegu (domyślnie z zakładki Upscale typu).
+ */
+export async function prepareUpscale(target, { opts, mode = "fast" } = {}) {
+  const t = target;
+  const current = sourceOf(t);
+  if (!current) throw new Error(L(t.kind === "scene" ? "AIIMG.Upscale.ErrNoBackground" : "AIIMG.Upscale.ErrNoImage"));
+  if (isVideoPath(current)) throw new Error(L("AIIMG.Upscale.ErrVideo"));
+  const up = settingsOf(t);
+  const o = normalizeUpscaleOptions(opts ?? up);
+  const state = readState(t);
+  // obraz w użyciu to wynik tego zadania: źródłem nadal jest oryginał
+  const src = state?.applied && state.result === current && state.original ? state.original : current;
+  const dims = await rpc("load", { url: fileUrl(src) });
+  const { cfg, R } = requestConfig(t.typeKey, up);
+  const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o });
+  const prompt = promptOf(cfg, o);
+  const resumable = !!state && sameJob(state, { src, plan, cfg, opts: o, field: t.field, prompt });
+  return { target: t, src, current, srcW: dims.w, srcH: dims.h, alpha: !!dims.alpha, up, cfg, plan, opts: o, prompt, perTile: perTileEstimate(cfg, o, mode), state, resumable };
+}
+
+/** Koszt całego zadania lub reszty (kafle do zrobienia). */
+export function estimateRun(prep, mode = "fast") {
+  const per = perTileEstimate(prep.cfg, prep.opts, mode);
+  const n = prep.resumable ? todoTiles(prep.state, { includeBatch: batchFinished(prep.state) }).length : prep.plan.tiles.length;
+  return costEstimate(n, per);
+}
+
+// ---------- stan zadania (flaga dokumentu) ----------
+
+export const readState = (t) => t?.doc?.getFlag?.(MODULE_ID, t.flag) ?? null;
+let chain = Promise.resolve();
+
+/** Zmiana stanu po kolei (kafle kończą się równolegle): fn(stan) -> nowy stan (undefined = bez zmiany, null = usuń). */
+export function updateState(t, fn) {
+  const run = chain.then(async () => {
+    const cur = readState(t);
+    const next = fn(cur);
+    if (next === undefined || next === cur) return cur;
+    if (next === null) await t.doc.unsetFlag(MODULE_ID, t.flag);
+    else await t.doc.update({ [`flags.${MODULE_ID}.${t.flag}`]: next });
+    return readState(t);
+  });
+  chain = run.catch(() => {});
+  return run;
+}
+
+/** Nowe zadanie (stary stan usunięty; jego pliki zostają na dysku). */
+export async function startJob(prep) {
+  const t = prep.target;
+  const jobId = foundry.utils.randomID(12);
+  const st = newJobState({
+    jobId, levelId: t.levelId ?? "", field: t.field, typeKey: t.typeKey, src: prep.src, plan: prep.plan, cfg: prep.cfg,
+    opts: prep.opts, prompt: prep.prompt, dir: `${upscaleDir(t)}/${jobId}`
+  });
+  await updateState(t, () => null);
+  return updateState(t, () => st);
+}
+
+/** Batch zakończony (albo go nie ma): kafle „w batchu” bez wyniku wolno wysłać ponownie. */
+export function batchFinished(st) {
+  if (!st?.batchId) return true;
+  const rec = getBatch(st.batchId);
+  return !rec || !isActive(rec);
+}
+
+export const planOf = (st) => planUpscale({ srcW: st.srcW, srcH: st.srcH, R: st.R, opts: st.opts });
+
+/** Konfiguracja żądania zadania (te same dostawca / model / jakość / rozmiar co przy starcie). */
+const jobConfig = (t, st) => requestConfig(st.typeKey || t.typeKey, settingsOf(t), {
+  provider: st.provider, model: st.model, quality: st.quality, imageSize: st.imageSize
+}).cfg;
+
+// ---------- kafle Teraz ----------
+
+const tileDoc = (t, tile) => ({ name: `Upscale: ${t.name} ${tile.name}`, uuid: t.doc.uuid, documentName: t.doc.documentName, type: "upscale" });
+const metaFor = (t, tile) => ({ system: MODULE_ID, docType: "upscale", name: `upscale-${slug(t.name, "image")}-${tile.name}`, typeKey: t.typeKey, description: "" });
+
+/** Pliki już w folderze zadania (po przerwanym biegu: zapisany, ale stan nie zdążył się zmienić). */
+async function filesInDir(dir) {
+  try {
+    const FP = foundry.applications.apps.FilePicker.implementation;
+    const res = await FP.browse("data", dir);
+    const map = new Map();
+    for (const f of res?.files ?? []) {
+      const name = decodeURIComponent(String(f).split("/").pop() ?? "").replace(/\.[^.]*$/, "");
+      map.set(name, decodeURIComponent(String(f)));
+    }
+    return map;
+  } catch { return new Map(); }
+}
+
+/** Błąd, po którym nie ma sensu wysyłać dalszych kafli (brak klucza, limit, pusty prompt). */
+const stopsRun = (e) => !!(e?.aiimgLimit || ["no-key", "empty-prompt", "bad-refs", "versions"].includes(e?.code));
+
+/**
+ * Wyślij kafle do zrobienia (Teraz). Każdy kafel = jedno executeGeneration (rezerwacja budżetu, limity, log z
+ * `caller: "upscale"`, koszt), zapis bajtów dostawcy pod `<dir>/<t-RR-CC>.<ext>` od razu (wznawianie po błędzie lub
+ * przeładowaniu nie płaci drugi raz).
+ * @returns {Promise<{state, stopped:Error|null, cancelled:boolean}>}
+ */
+export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCURRENCY } = {}) {
+  let st = readState(t);
+  if (!st) throw new Error(L("AIIMG.Upscale.ErrNoJob"));
+  const plan = planOf(st);
+  if (plan.tiles.length !== st.status.length) throw new Error(L("AIIMG.Upscale.ErrNoJob"));
+  await rpc("load", { url: fileUrl(st.src) });
+  // zapisane wcześniej pliki (bieg przerwany po zapisie) = gotowe, bez nowego zapytania
+  const existing = await filesInDir(st.dir);
+  for (const tile of plan.tiles) {
+    if (st.status[tile.idx] !== TILE_STATUS.done && existing.has(tile.name)) st = await updateState(t, (s) => withTile(s, tile.idx, TILE_STATUS.done, { path: existing.get(tile.name) }));
+  }
+  const todo = todoTiles(st, { includeBatch: batchFinished(st) });
+  const cfg = jobConfig(t, st);
+  const prompt = promptOf(cfg, st.opts);
+  const run = { stopped: null };
+  onProgress?.(st, null);
+  let next = 0;
+  const one = async (idx) => {
+    const tile = plan.tiles[idx];
+    const { send, context } = await rpc("tile", { rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, R: st.R, context: st.opts.context });
+    if (signal?.aborted || run.stopped) return;
+    let res;
+    try {
+      res = await executeGeneration({
+        doc: tileDoc(t, tile), description: "", key: st.typeKey || t.typeKey, cfg, prompt, meta: metaFor(t, tile), count: 1,
+        extraRefs: context ? [context] : [], signal, runKind: "fast", caller: "upscale", editImage: send
+      });
+    } catch (e) {
+      if (e?.name === "AbortError" || signal?.aborted) return;
+      if (stopsRun(e)) { run.stopped = e; return; }
+      await updateState(t, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) }));
+      onProgress?.(readState(t), idx);
+      return;
+    }
+    const c = res.candidates[0];
+    try {
+      const { path, stats } = await saveImageBlobEx(c.blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
+      if (c.logId) await updateCall(c.logId, statsPatch(stats)).catch(() => {});
+      await updateState(t, (s) => withTile(s, idx, TILE_STATUS.done, { path, cost: res.cost }));
+    } catch (e) {
+      await updateState(t, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(`Could not save the tile: ${e?.message ?? e}`, 300), cost: res.cost }));
+    }
+    onProgress?.(readState(t), idx);
+  };
+  const lanes = Array.from({ length: Math.max(1, Math.min(concurrency, todo.length)) }, async () => {
+    while (next < todo.length && !signal?.aborted && !run.stopped) await one(todo[next++]);
+  });
+  await Promise.all(lanes);
+  return { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted };
+}
+
+// ---------- Batch ----------
+
+/**
+ * Wyślij kafle do zrobienia jako jeden batch (OpenAI 2.5 / Gemini; pół ceny, do 24 h). Elementy w tym samym kształcie
+ * co api.submitImageBatch (meta.apply = obsługa wyników upscale'u: plik zapisany pod `saveTo`, potem
+ * applyUpscaleBatchItem), ale z promptem z zakładki Upscale (submitImageBatch wziąłby szablon zakładki Obraz).
+ */
+export async function submitUpscaleBatch(t) {
+  const st = readState(t);
+  if (!st) throw new Error(L("AIIMG.Upscale.ErrNoJob"));
+  if (!providers.supportsBatchFor(st.provider, st.model)) throw new Error(L("AIIMG.Upscale.ErrNoBatch"));
+  if (!batchApplyHandler(UPSCALE_APPLY_ID)) throw new Error(`No batch handler "${UPSCALE_APPLY_ID}".`);
+  const plan = planOf(st);
+  await rpc("load", { url: fileUrl(st.src) });
+  const todo = todoTiles(st, { includeBatch: batchFinished(st) });
+  if (!todo.length) return null;
+  const cfg = jobConfig(t, st);
+  const prompt = promptOf(cfg, st.opts);
+  const typeKey = st.typeKey || t.typeKey;
+  const items = [];
+  for (const idx of todo) {
+    const tile = plan.tiles[idx];
+    const { send, context } = await rpc("tile", { rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, R: st.R, context: st.opts.context });
+    items.push({
+      id: `${st.jobId}-${idx}`, prompt, refs: context ? [send, context] : [send],
+      width: cfg.width, height: cfg.height, quality: cfg.quality, transparent: false, imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel,
+      target: {},
+      meta: {
+        typeKey, name: tile.name, description: "", apply: UPSCALE_APPLY_ID, caller: "upscale",
+        saveTo: { dir: st.dir, name: tile.name },
+        payload: { uuid: t.doc.uuid, flag: t.flag, jobId: st.jobId, idx }
+      }
+    });
+  }
+  const rec = await submitBatch({ provider: cfg.provider, model: cfg.model, items });
+  await updateState(t, (s) => {
+    let n = { ...s, batchId: rec.id };
+    for (const idx of todo) n = withTile(n, idx, TILE_STATUS.batch);
+    return n;
+  });
+  return rec;
+}
+
+/** Wynik batcha (rejestrowane przy każdym starcie, MG): kafel gotowy; komplet = powiadomienie. */
+export async function applyUpscaleBatchItem({ path, payload, cost }) {
+  const doc = payload?.uuid ? await fromUuid(payload.uuid) : game.scenes.get(payload?.sceneId);
+  if (!doc) throw Object.assign(new Error(`Document ${payload?.uuid ?? payload?.sceneId} not found.`), { permanent: true });
+  const t = { ...targetFor(doc), flag: payload.flag ?? UPSCALE_FLAG };
+  const st = readState(t);
+  if (!st || st.jobId !== payload.jobId) throw Object.assign(new Error("The upscale job of this tile was replaced."), { permanent: true, userMessage: L("AIIMG.Upscale.ErrJobReplaced") });
+  const after = await updateState(t, (s) => (s?.jobId === payload.jobId ? withTile(s, payload.idx, TILE_STATUS.done, { path, cost }) : undefined));
+  if (jobProgress(after).complete) ui.notifications.info(F("AIIMG.Upscale.BatchReady", { name: foundry.utils.escapeHTML(doc.name ?? t.name ?? "") }), { permanent: true });
+  Hooks.callAll("moinensAiGen.upscaleUpdate", doc);
+}
+
+// ---------- składanie, zapis, obraz ----------
+
+/**
+ * Złóż gotowe kafle w workerze (główny wątek wolny), zapisz WebP w folderze celu, zapamiętaj w stanie.
+ * @returns {Promise<{path, width, height, ms, memory, shifts, locks, bytes}>}
+ */
+export async function stitchJob(t, { onProgress, opts: over } = {}) {
+  const st = readState(t);
+  if (!st) throw new Error(L("AIIMG.Upscale.ErrNoJob"));
+  if (!jobProgress(st).complete) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
+  const plan = planOf(st);
+  await rpc("load", { url: fileUrl(st.src) });
+  const o = { ...st.opts, ...(over ?? {}) };
+  const slim = { tiles: plan.tiles, colSpans: plan.colSpans, rowSpans: plan.rowSpans, out: plan.out, gx: plan.gx };
+  const r = await rpc("stitch", {
+    plan: slim, urls: st.paths.map(fileUrl),
+    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92 }
+  }, { onProgress });
+  const { path } = await saveImageBlobEx(r.blob, { dir: upscaleDir(t), name: resultName(st.src, st.scale, st.jobId), passthrough: true });
+  await updateState(t, (s) => (s?.jobId === st.jobId ? { ...s, result: path, stitched: { ms: r.ms.total, w: r.width, h: r.height, bytes: r.blob.size } } : undefined));
+  return { path, width: r.width, height: r.height, ms: r.ms, memory: r.memory, shifts: r.shifts, locks: r.locks, bytes: r.blob.size, alpha: r.alpha };
+}
+
+/** Wynik jako obraz celu (wymiary sceny / tokenu / kafelka i siatka bez zmian: ten sam kształt, więcej pikseli). */
+export async function useResult(t) {
+  const st = readState(t);
+  if (!st?.result) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
+  const current = sourceOf(t);
+  const original = st.applied ? st.original : current;
+  await setSource(t, st.result);
+  return updateState(t, (s) => ({ ...s, original, applied: true }));
+}
+
+/** Przywróć oryginał. */
+export async function restoreOriginal(t) {
+  const st = readState(t);
+  if (!st?.original) return st;
+  await setSource(t, st.original);
+  return updateState(t, (s) => ({ ...s, applied: false }));
+}
+
+/** Porzuć zadanie (stan usunięty; zapisane pliki zostają: Foundry nie umie kasować plików). */
+export const discardJob = (t) => updateState(t, () => null);

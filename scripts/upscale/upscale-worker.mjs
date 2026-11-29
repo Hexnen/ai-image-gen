@@ -1,0 +1,179 @@
+// Upscale (każdy obraz): cała praca na pikselach poza głównym wątkiem (module worker + OffscreenCanvas): wczytanie mapy,
+// wycinanie kafli do wysłania, obraz kontekstu, składanie wyników (wyrównanie, blokada kolorów, mieszanie zakładek,
+// pasami) i kodowanie WebP. Bez sieci poza plikami z Data tego samego serwera, bez Foundry, bez DOM.
+// Wiadomość: {id, op, ...}; odpowiedź: {id, ok: true, r} | {id, ok: false, error}; postęp składania: {id, progress}.
+import {
+  axisWeights, bandHeight, BandStitcher, cellMeans, lockColours, toGray, estimateShift, ALIGN_FRAC, CONTEXT_EDGE, clamp,
+  FLATTEN_COLOR
+} from "./upscale-core.mjs";
+
+let src = null;        // ImageBitmap obrazu (spłaszczony na FLATTEN_COLOR, gdy miał przezroczystość)
+let alphaSrc = null;   // oryginał z alfą (tokeny, kafelki): maska wyniku
+let srcUrl = "";
+let thumb = null;      // OffscreenCanvas: cała mapa, dłuższy bok CONTEXT_EDGE
+
+const canvas2d = (w, h) => {
+  const c = new OffscreenCanvas(w, h);
+  const ctx = c.getContext("2d", { willReadFrequently: false });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  return { c, ctx };
+};
+
+async function fetchBitmap(url) {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return createImageBitmap(await res.blob());
+}
+
+/** Czy obraz ma przezroczystość (próbka zmniejszona do ≤256 px; średnia alfa < 250 gdziekolwiek). */
+function hasAlpha(bmp) {
+  const k = Math.min(1, 256 / Math.max(bmp.width, bmp.height));
+  const { c, ctx } = canvas2d(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k)));
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const d = ctx.getImageData(0, 0, c.width, c.height).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
+  return false;
+}
+
+async function load({ url }) {
+  if (src && srcUrl === url) return { w: src.width, h: src.height, alpha: !!alphaSrc };
+  src?.close?.(); alphaSrc?.close?.(); src = null; alphaSrc = null; thumb = null;
+  const bmp = await fetchBitmap(url);
+  if (hasAlpha(bmp)) {
+    // przezroczyste tło: model dostaje obraz na szarym, alfa wyniku = alfa oryginału (powiększona)
+    const { c, ctx } = canvas2d(bmp.width, bmp.height);
+    ctx.fillStyle = FLATTEN_COLOR; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(bmp, 0, 0);
+    src = c.transferToImageBitmap();
+    alphaSrc = bmp;
+  } else src = bmp;
+  srcUrl = url;
+  return { w: src.width, h: src.height, alpha: !!alphaSrc };
+}
+
+/** Kafel do wysłania: wycinek mapy przeskalowany do R×R (PNG); opcjonalnie obraz kontekstu z czerwoną ramką. */
+async function tile({ rect, R, context }) {
+  if (!src) throw new Error("No map loaded.");
+  const { c, ctx } = canvas2d(R, R);
+  ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, R, R);
+  const send = await c.convertToBlob({ type: "image/png" });
+  let ctxBlob = null;
+  if (context) {
+    if (!thumb) {
+      const k = CONTEXT_EDGE / Math.max(src.width, src.height);
+      const t = canvas2d(Math.max(1, Math.round(src.width * k)), Math.max(1, Math.round(src.height * k)));
+      t.ctx.drawImage(src, 0, 0, t.c.width, t.c.height);
+      thumb = t.c;
+    }
+    const k = thumb.width / src.width;
+    const t = canvas2d(thumb.width, thumb.height);
+    t.ctx.drawImage(thumb, 0, 0);
+    t.ctx.strokeStyle = "#ff0000";
+    t.ctx.lineWidth = Math.max(2, Math.round(Math.max(thumb.width, thumb.height) / 200));
+    t.ctx.strokeRect(rect.x * k, rect.y * k, rect.w * k, rect.h * k);
+    ctxBlob = await t.c.convertToBlob({ type: "image/png" });
+  }
+  return { send, context: ctxBlob };
+}
+
+/**
+ * Składanie. plan: wynik planUpscale (tiles, colSpans, rowSpans, out, gx); urls[idx] = adres pliku kafla.
+ * opts: {lock, align, hard, format, quality}.
+ */
+async function stitch({ plan, urls, opts = {} }, progress) {
+  if (!src) throw new Error("No map loaded.");
+  const t0 = performance.now();
+  const W = plan.out.width, H = plan.out.height;
+  const wxs = axisWeights(plan.colSpans, W, { hard: !!opts.hard });
+  const wys = axisWeights(plan.rowSpans, H, { hard: !!opts.hard });
+  const { c: outC, ctx: outCtx } = canvas2d(W, H);
+  const st = new BandStitcher(W, H, bandHeight(plan), (rgba, y0, n) => outCtx.putImageData(new ImageData(rgba, W, n), 0, y0));
+  const shifts = [], locks = [];
+  let peakTile = 0, decodeMs = 0, mathMs = 0;
+  let lastRow = -1;
+  for (const t of plan.tiles) {
+    if (t.r !== lastRow) { st.beginRow(t.oy); lastRow = t.r; }
+    const url = urls[t.idx];
+    if (!url) throw Object.assign(new Error(`Tile ${t.idx + 1} has no file.`), { tile: t.idx });
+    const d0 = performance.now();
+    let bmp;
+    try { bmp = await fetchBitmap(url); }
+    catch (e) { throw Object.assign(new Error(`Tile ${t.idx + 1}: ${e.message}`), { tile: t.idx }); }
+    decodeMs += performance.now() - d0;
+    const m0 = performance.now();
+    // wynik modelu może mieć inne proporcje: środek przycięty do kwadratu kafla (jak resultCrop w AI Tile)
+    const want = t.w / t.h, have = bmp.width / bmp.height;
+    let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
+    if (Math.abs(Math.log(have / want)) > 0.01) {
+      if (have > want) { sw = Math.round(bmp.height * want); sx = Math.round((bmp.width - sw) / 2); }
+      else { sh = Math.round(bmp.width / want); sy = Math.round((bmp.height - sh) / 2); }
+    }
+    // wyrównanie: wynik zmniejszony do px źródła vs oryginał kafla
+    let dx = 0, dy = 0;
+    const { c: small, ctx: sctx } = canvas2d(t.w, t.h);
+    sctx.drawImage(src, t.x, t.y, t.w, t.h, 0, 0, t.w, t.h);
+    const srcPx = sctx.getImageData(0, 0, t.w, t.h).data;
+    if (opts.align) {
+      const { c: rs, ctx: rctx } = canvas2d(t.w, t.h);
+      rctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, t.w, t.h);
+      const resPx = rctx.getImageData(0, 0, t.w, t.h).data;
+      const s = estimateShift(toGray(srcPx, t.w, t.h), toGray(resPx, t.w, t.h), t.w, t.h, Math.max(2, Math.round(t.w * ALIGN_FRAC)));
+      if (s.used) { dx = s.dx; dy = s.dy; }
+      shifts.push({ idx: t.idx, dx: s.dx, dy: s.dy, used: s.used, gain: s.zero > 0 ? Math.round((1 - s.err / s.zero) * 1000) / 1000 : 0 });
+      rs.width = rs.height = 0;
+    }
+    // kafel w px wyniku: najpierw oryginał (podkład: przezroczystość modelu i brzeg po przesunięciu), potem wynik
+    const { c: tc, ctx: tctx } = canvas2d(t.ow, t.oh);
+    tctx.drawImage(small, 0, 0, t.w, t.h, 0, 0, t.ow, t.oh);
+    const kx = t.ow / t.w, ky = t.oh / t.h;
+    tctx.drawImage(bmp, sx, sy, sw, sh, -dx * kx, -dy * ky, t.ow, t.oh);
+    bmp.close?.();
+    small.width = small.height = 0;
+    const px = tctx.getImageData(0, 0, t.ow, t.oh).data;
+    peakTile = Math.max(peakTile, px.byteLength);
+    if (opts.lock) {
+      const g = clamp(plan.gx, 4, 256);
+      const l = lockColours(px, t.ow, t.oh, cellMeans(srcPx, t.w, t.h, g, g), g, g);
+      locks.push({ idx: t.idx, mean: Math.round(l.mean * 10) / 10, max: Math.round(l.max) });
+    }
+    st.add(px, t.ow, t.oh, t.ox, t.oy, wxs[t.c], wys[t.r]);
+    tc.width = tc.height = 0;
+    mathMs += performance.now() - m0;
+    progress?.({ done: t.idx + 1, total: plan.tiles.length });
+  }
+  st.finish();
+  if (alphaSrc && !opts.opaque) {
+    // alfa oryginału (powiększona gładko) przycina wynik: token / kafelek zostaje wycięty jak był
+    outCtx.globalCompositeOperation = "destination-in";
+    outCtx.drawImage(alphaSrc, 0, 0, W, H);
+    outCtx.globalCompositeOperation = "source-over";
+  }
+  const stitchMs = performance.now() - t0;
+  const e0 = performance.now();
+  const blob = await outC.convertToBlob({ type: opts.format ?? "image/webp", quality: opts.quality ?? 0.92 });
+  const encodeMs = performance.now() - e0;
+  outC.width = outC.height = 0;
+  return {
+    blob, width: W, height: H, shifts, locks, alpha: !!alphaSrc,
+    ms: { stitch: Math.round(stitchMs), decode: Math.round(decodeMs), math: Math.round(mathMs), encode: Math.round(encodeMs), total: Math.round(performance.now() - t0) },
+    // największe bufory naraz (szacunek): płótno wyniku RGBA + pas Float32 RGB + jeden kafel RGBA (×3: płótno, ImageData, kopia)
+    memory: { canvas: W * H * 4, band: st.bytes, tile: peakTile * 3, total: W * H * 4 + st.bytes + peakTile * 3 }
+  };
+}
+
+self.onmessage = async (ev) => {
+  const { id, op, ...arg } = ev.data ?? {};
+  try {
+    let r;
+    if (op === "ping") r = true;
+    else if (op === "load") r = await load(arg);
+    else if (op === "tile") r = await tile(arg);
+    else if (op === "stitch") r = await stitch(arg, (p) => self.postMessage({ id, progress: p }));
+    else if (op === "release") { src?.close?.(); alphaSrc?.close?.(); src = null; alphaSrc = null; srcUrl = ""; thumb = null; r = true; }
+    else throw new Error(`Unknown op ${op}`);
+    self.postMessage({ id, ok: true, r });
+  } catch (e) {
+    self.postMessage({ id, ok: false, error: String(e?.message ?? e), tile: e?.tile ?? null });
+  }
+};

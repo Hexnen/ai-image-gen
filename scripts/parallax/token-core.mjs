@@ -423,10 +423,20 @@ uniform float uRelief;       // W6-V: height of depth 1 as a fraction of the sho
 uniform float uDust;
 uniform float uDustScale;
 uniform float uTime;
+#ifdef FRAMED
+uniform float uHasFrame;      // Tokenizer frame (token-frame-core.mjs): 1 = the frame is drawn back over the moved picture
+uniform sampler2D uInner;     // the unframed picture (what lies under the frame)
+uniform sampler2D uFrame;     // the frame file (its alpha)
+uniform vec4 uImgMap;         // token uv -> picture uv (ax, bx, ay, by)
+uniform vec4 uFrMap;          // token uv -> frame uv
+vec2 dUv(vec2 p){ return vec2(p.x * uImgMap.x + uImgMap.y, p.y * uImgMap.z + uImgMap.w); }
+#else
+vec2 dUv(vec2 p){ return p; }
+#endif
 
 float cond(float d){ float g = pow(clamp(d, 0.0, 1.0), uGamma); return clamp((g - 0.5) * uContrast + 0.5, 0.0, 1.0); }
-float H(vec2 p){ return cond(texture2D(uDepth, p).r); }
-float G(vec2 p){ return cond(texture2D(uDepth, p).g); }
+float H(vec2 p){ return cond(texture2D(uDepth, dUv(p)).r); }
+float G(vec2 p){ return cond(texture2D(uDepth, dUv(p)).g); }
 vec2 at(vec2 uv, float h){ return uv - uOff * (h - uFocus); }
 // W6-U: PIXI's autoFit cuts the input to the screen; a shifted read that falls outside the input (token partly off
 // screen) takes the fallback (the unshifted colour) instead of a clamped, stretched border pixel
@@ -435,6 +445,20 @@ vec4 inpOr(vec2 t, vec4 fb){
   if (q.x < inputClamp.x - hp.x || q.y < inputClamp.y - hp.y || q.x > inputClamp.z + hp.x || q.y > inputClamp.w + hp.y) return fb;
   return texture2D(uSampler, clamp(q, inputClamp.xy, inputClamp.zw));
 }
+#ifdef FRAMED
+bool in01(vec2 q){ return q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0; }
+float frameA(vec2 t){
+  if (uHasFrame < 0.5) return 0.0;
+  vec2 q = vec2(t.x * uFrMap.x + uFrMap.y, t.y * uFrMap.z + uFrMap.w);
+  return in01(q) ? texture2D(uFrame, q).a : 0.0;
+}
+vec4 innerAt(vec2 t){ vec2 q = dUv(t); return in01(q) ? texture2D(uInner, q) : vec4(0.0); }
+// Tokenizer frame: a shifted read that lands on the frame (or its soft shadow) takes the picture under it instead
+vec4 underFrame(vec2 t, vec4 c){ return frameA(t) > 0.002 ? innerAt(t) : c; }
+vec4 pick(vec2 t, vec4 fb){ return underFrame(t, inpOr(t, fb)); }
+#else
+vec4 pick(vec2 t, vec4 fb){ return inpOr(t, fb); }
+#endif
 ${GLSL_FX}
 
 void main(void){
@@ -459,9 +483,12 @@ void main(void){
   }
   vec2 s = clamp(at(uv, h), 0.0, 1.0);
   vec4 c = inpOr(s, orig);
+#ifdef FRAMED
+  c = underFrame(s, c);
+#endif
 
   if (uHoleFill > 0.0) {
-    vec4 dep = texture2D(uDepth, s);
+    vec4 dep = texture2D(uDepth, dUv(s));
     float d = cond(dep.r);
     vec2 e = uDTexel * 1.5;
     vec2 grad = vec2(H(s + vec2(e.x, 0.0)) - H(s - vec2(e.x, 0.0)), H(s + vec2(0.0, e.y)) - H(s - vec2(0.0, e.y))) / (2.0 * e);
@@ -478,7 +505,7 @@ void main(void){
       for (int k = 0; k < 12; k++) { p += dir * stepL; if (H(p) <= target) break; }
       p = clamp(p + dir * 2.0, 0.0, 1.0);
       vec2 side = vec2(-dir.y, dir.x) * 1.5;
-      vec4 bgc = (inpOr(p, c) * 2.0 + inpOr(clamp(p + side, 0.0, 1.0), c) + inpOr(clamp(p - side, 0.0, 1.0), c)) * 0.25;
+      vec4 bgc = (pick(p, c) * 2.0 + pick(clamp(p + side, 0.0, 1.0), c) + pick(clamp(p - side, 0.0, 1.0), c)) * 0.25;
       c = mix(c, bgc, hole);
     }
   }
@@ -487,7 +514,7 @@ void main(void){
   vec3 rgb = c.a > 0.004 ? c.rgb / c.a : orig.rgb / a;
   // W6-P: light / rim / dust only recolour this pixel (straight colour, clamped, then times the INPUT alpha below)
   if (uLight > 0.001 || uRim > 0.001 || uDust > 0.001) {
-    vec4 dep2 = texture2D(uDepth, s);
+    vec4 dep2 = texture2D(uDepth, dUv(s));
     float d2 = cond(dep2.r);
     if (uLight > 0.001 || uRim > 0.001) {
       float nk = fxNormalK(uDTexel);
@@ -499,5 +526,14 @@ void main(void){
     if (uDust > 0.001) rgb += fxDustColor() * fxDust(uv, uOff, uFocus, d2, uTime, uDustScale) * uDust;
     rgb = clamp(rgb, 0.0, 1.0);
   }
+#ifdef FRAMED
+  // Tokenizer frame: composited again over the moved picture, unmoved: the input there is frame·fa + picture·(1 - fa), so
+  // the unmoved picture (uInner) is swapped for the moved one under the frame's alpha fa (soft shadows stay right)
+  if (uHasFrame > 0.5) { float fa0 = frameA(uv); if (fa0 > 0.002) { vec4 pin = innerAt(uv); rgb = clamp(orig.rgb / a + (1.0 - fa0) * (rgb - pin.rgb / max(pin.a, 0.004)), 0.0, 1.0); } }
+#endif
   gl_FragColor = vec4(rgb * a, a);
 }`;
+
+/** Tokenizer frame variant (token-frame-core.mjs): depth and the picture under the frame read through Tokenizer's layout,
+ *  the frame composited back on top, unmoved. A separate program, so tokens without a frame compile and run the plain one. */
+export const TOKEN_FS_FRAMED = TOKEN_FS.replace(/^precision highp float;/, "$&\n#define FRAMED");

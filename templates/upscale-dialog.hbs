@@ -1,0 +1,81 @@
+<section class="aiimg-upscale-body">
+  {{#unless hasKey}}
+  <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.NoKey"}} ({{ready.providerLabel}})</p>
+  {{/unless}}
+
+  <p class="aiimg-upscale-map">
+    <i class="fa-solid {{icon}}"></i> <strong>{{docName}}</strong>{{#if levelName}} · {{levelName}}{{/if}}
+    {{#if srcName}}<br><span class="notes">{{srcName}} · {{srcSize}} px{{#if grid}} · {{localize "AIIMG.Upscale.Grid"}} {{grid}} px{{/if}}</span>{{/if}}
+    {{#if appliedNote}}<br><span class="notes">{{appliedNote}}</span>{{/if}}
+    {{#if alphaNote}}<br><span class="notes">{{alphaNote}}</span>{{/if}}
+  </p>
+  {{#if preparing}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Upscale.Preparing"}}</p>{{/if}}
+
+  <div class="aiimg-tile-grid">
+    <label data-tooltip="AIIMG.Upscale.ScaleHint"><span>{{localize "AIIMG.Upscale.Scale"}}</span>
+      <select name="scale" {{#if busy}}disabled{{/if}}>{{#each scaleOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+    <label data-tooltip="AIIMG.Upscale.MaxEdgeHint"><span>{{localize "AIIMG.Upscale.MaxEdge"}}</span>
+      <select name="maxEdge" {{#if busy}}disabled{{/if}}>{{#each edgeOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}} px</option>{{/each}}</select></label>
+  </div>
+  <div class="aiimg-upscale-checks">
+    <label data-tooltip="AIIMG.Upscale.LockHint"><input type="checkbox" name="lock" {{#if lock}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Lock"}}</label>
+    <label data-tooltip="AIIMG.Upscale.AlignHint"><input type="checkbox" name="align" {{#if align}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Align"}}</label>
+    <label data-tooltip="AIIMG.Upscale.ContextHint"><input type="checkbox" name="context" {{#if context}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Context"}}</label>
+  </div>
+  <div class="form-group stacked">
+    <label for="{{id}}-hint">{{localize "AIIMG.Upscale.Hint"}}</label>
+    <textarea id="{{id}}-hint" name="hint" rows="2" placeholder="{{localize 'AIIMG.Upscale.HintPlaceholder'}}" {{#if busy}}disabled{{/if}}>{{hint}}</textarea>
+  </div>
+
+  {{#if facts}}<p class="notes aiimg-tile-facts">{{facts}}</p>{{/if}}
+  {{#each warnings}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{this}}</p>{{/each}}
+
+  <fieldset class="aiimg-tile-mode">
+    <legend>{{localize "AIIMG.Tile.Mode"}}</legend>
+    <label><input type="radio" name="mode" value="fast" {{#if (eq mode "fast")}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Tile.ModeFast"}}</label>
+    <label {{#if noBatch}}data-tooltip-text="{{noBatch}}"{{/if}}><input type="radio" name="mode" value="batch" {{#if (eq mode "batch")}}checked{{/if}} {{#unless canBatch}}disabled{{/unless}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Tile.ModeBatch"}}</label>
+    {{#if noBatch}}<small class="notes">{{noBatch}}</small>{{/if}}
+  </fieldset>
+
+  <p class="aiimg-tile-model">
+    {{#if ready}}{{ready.providerLabel}} · {{ready.modelLabel}}{{/if}}
+    <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Upscale.TypeSettings"}}</button>
+  </p>
+  {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid fa-coins"></i> <span data-role="estimate">{{estimate}}</span></p>{{/if}}
+  <div class="aiimg-tile-wallet" data-role="wallet">{{{wallet}}}</div>
+  <p class="aiimg-error aiimg-tile-limit" role="status" {{#unless limitText}}hidden{{/unless}}><i class="fa-solid fa-sack-dollar"></i> <span>{{limitText}}</span> <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>
+
+  {{#if progress}}
+  <div class="aiimg-upscale-progress" role="status">
+    <div class="aiimg-upscale-bar"><span style="width: {{progress.pct}}%"></span></div>
+    <span>{{progress.text}}{{#if progress.extra}} · {{progress.extra}}{{/if}} · {{localize "AIIMG.Upscale.Spent"}} {{progress.spent}}</span>
+    {{#each failedErrors}}<small class="notes aiimg-upscale-err">{{this}}</small>{{/each}}
+  </div>
+  {{/if}}
+  {{#if stitching}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> <span data-role="stitch">{{stitchText}}</span></p>{{/if}}
+
+  {{#if result}}
+  <div class="aiimg-upscale-result">
+    <img src="{{result}}" alt="{{resultName}}" data-action="openResult">
+    <div>
+      <p><i class="fa-solid fa-image"></i> {{resultName}}</p>
+      {{#if resultInfo}}<p class="notes">{{resultInfo}}</p>{{/if}}
+      <p class="notes">{{#if applied}}{{localize "AIIMG.Upscale.IsApplied"}}{{else}}{{localize "AIIMG.Upscale.NotApplied"}}{{/if}}</p>
+    </div>
+  </div>
+  {{/if}}
+
+  {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{{error}}}</p>{{/if}}
+
+  <footer class="aiimg-footer">
+    {{#if hasState}}<button type="button" data-action="discard" {{#if busy}}disabled{{/if}} data-tooltip="AIIMG.Upscale.DiscardHint"><i class="fa-solid fa-trash"></i> {{localize "AIIMG.Upscale.Discard"}}</button>{{/if}}
+    {{#if applied}}<button type="button" data-action="restore" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-rotate-left"></i> {{localize "AIIMG.Upscale.Restore"}}</button>{{/if}}
+    {{#if canStitch}}<button type="button" data-action="stitch"><i class="fa-solid fa-puzzle-piece"></i> {{localize "AIIMG.Upscale.Stitch"}}</button>{{/if}}
+    {{#if canUse}}<button type="button" data-action="useResult"><i class="fa-solid fa-check"></i> {{useLabel}}</button>{{/if}}
+    {{#if running}}
+    <button type="button" data-action="cancelRun"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Upscale.Cancel"}}</button>
+    {{else}}
+    <button type="submit" class="primary" {{#unless canStart}}disabled{{/unless}}{{#if limitText}} disabled{{/if}}{{#unless hasKey}} disabled{{/unless}}><i class="fa-solid fa-wand-magic-sparkles"></i> {{startLabel}}</button>
+    {{/if}}
+  </footer>
+</section>

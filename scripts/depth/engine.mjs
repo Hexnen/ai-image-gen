@@ -3,6 +3,7 @@
 // huggingface.co (first use; the browser keeps them in Cache Storage "transformers-cache"). No generation API, no key.
 import { MODULE_ID } from "../constants.mjs";
 import { HF_HOST, fileUrl } from "./plan.mjs";
+import { da3Input, da3Output, snapDa3Size } from "./da3.mjs";
 
 const VENDOR = `modules/${MODULE_ID}/vendor/transformers/`;
 const vendorUrl = (f) => new URL(foundry.utils.getRoute(`${VENDOR}${f}`), window.location.href).href;
@@ -42,11 +43,11 @@ export async function probeWebGPU() {
   return out;
 }
 
-/** Is this model file already in the browser cache (no download needed)? */
-export async function isCached(repo, dtype) {
+/** Is this model file already in the browser cache (no download needed)? `file` = a step's own file name (DA3). */
+export async function isCached(repo, dtype, file = null) {
   try {
     const c = await caches.open("transformers-cache");
-    return !!(await c.match(fileUrl(repo, dtype)));
+    return !!(await c.match(fileUrl(repo, dtype, file)));
   } catch { return false; }
 }
 
@@ -67,10 +68,13 @@ async function getPipe(task, s, onProgress) {
   if (loaded.has(k)) return { pipe: loaded.get(k), ms: 0, reused: true };
   const T = await loadLib();
   const t0 = performance.now();
-  const pipe = await T.pipeline(task, s.repo, {
-    device: s.device, dtype: s.dtype,
-    progress_callback: (p) => { if (p?.status === "progress" && onProgress) onProgress({ file: p.file, loaded: p.loaded, total: p.total }); }
-  });
+  const progress_callback = (p) => { if (p?.status === "progress" && onProgress) onProgress({ file: p.file, loaded: p.loaded, total: p.total }); };
+  // DA3 (task "da3"): a bare ONNX file at the repo root, no transformers.js config / processor. Loaded as a plain model
+  // ("custom" type = the library's base class with one session) under its own file name; dtype "fp32" only means
+  // "no file-name suffix" here, the weights are what the file holds (fp16 or q4f16).
+  const pipe = task === "da3"
+    ? await T.AutoModel.from_pretrained(s.repo, { config: { model_type: "custom" }, subfolder: "", model_file_name: s.file.replace(/\.onnx$/, ""), dtype: "fp32", device: s.device, progress_callback })
+    : await T.pipeline(task, s.repo, { device: s.device, dtype: s.dtype, progress_callback });
   loaded.set(k, pipe);
   return { pipe, ms: performance.now() - t0, reused: false };
 }
@@ -121,9 +125,13 @@ async function estimateDepthRun(plan, img, { onProgress, onStep, confirmStep } =
   const image = await rawImage(img.rgba, img.w, img.h);
   for (const [i, s] of [plan.primary, ...plan.fallbacks].entries()) {
     try {
-      // a fallback model that is not cached yet is a new download: the GM is asked again (never silent)
-      if (i > 0 && !(await isCached(s.repo, s.dtype)) && !(await confirmStep?.(s))) { errors.push(`${s.label} (${s.device}, ${s.dtype}): download declined`); break; }
+      // a fallback is another model than the one chosen: the GM is asked first, also when it is cached (never silent)
+      if (i > 0 && !(await confirmStep?.({ ...s, swapFrom: plan.primary.label, cached: await isCached(s.repo, s.dtype, s.file) }))) { errors.push(`${s.label} (${s.device}, ${s.dtype}): declined`); break; }
       onStep?.(s);
+      if (s.task === "da3") {
+        const r = await runDa3(s, img, onProgress);
+        return { ...r, step: s, errors };
+      }
       const { pipe, ms, reused } = await getPipe("depth-estimation", s, onProgress);
       const ip = pipe.processor?.image_processor;
       // bugfix: a reused pipeline keeps the size of its last run; 518 = the processor's own size, restored from the first one seen
@@ -151,6 +159,26 @@ async function estimateDepthRun(plan, img, { onProgress, onStep, confirmStep } =
     }
   }
   throw Object.assign(new Error(errors.join(" · ") || "No depth model could run."), { errors });
+}
+
+/**
+ * DA3 Mono-Large: the image stretched to the square size the export accepts (plan: s.resolution), float16 in and out,
+ * disparity back at the image size (da3.mjs). @returns {{D:Float32Array, loadMs:number, inferMs:number, reused:boolean}}
+ */
+async function runDa3(s, img, onProgress) {
+  const T = await loadLib();
+  const { pipe: model, ms, reused } = await getPipe("da3", s, onProgress);
+  const S = snapDa3Size(s.resolution);
+  const session = model.sessions?.model ?? Object.values(model.sessions ?? {})[0];
+  const inName = session?.inputNames?.[0] ?? "pixel_values";
+  const outName = session?.outputNames?.[0];
+  const input = new T.Tensor("float16", da3Input(img.rgba, img.w, img.h, S), [1, 3, S, S]);
+  const t0 = performance.now();
+  const out = await model({ [inName]: input });
+  const inferMs = performance.now() - t0;
+  const o = (outName && out[outName]) ?? Object.values(out)[0];
+  const D = da3Output(o.data, o.dims, img.w, img.h, { output: s.output });
+  return { D, loadMs: ms, inferMs, reused };
 }
 
 /**

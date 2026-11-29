@@ -303,8 +303,11 @@ await test("plan: WebGPU uses the setting's model + precision, falls back to Sma
   assert.equal(noGpu.mask, null, "no WASM mask (bad_alloc at the fixed 1024² input)");
   assert.equal(planBrowserRun(normalizeDepth({ model: "da2-large", fallback: false }), { ok: false }).error, "largeNeedsWebGPU");
   assert.equal(planBrowserRun(normalizeDepth({ model: "da2-large", fallback: false }), { ok: true, f16: true }).fallbacks.length, 0);
+  // no silent swap any more: V2 Large without WebGPU names the swap (run.mjs asks before any download)
+  assert.deepEqual(noGpu.swap, { from: "Depth Anything V2 Large", to: "Depth Anything V2 Small", reason: "noWebGPU" });
+  assert.equal(p.swap, undefined);
   const da3 = planBrowserRun(normalizeDepth({ model: "da3-mono-large-onnx" }), { ok: true, f16: true });
-  assert.equal(da3.primary.key, "da2-large"); assert.ok(da3.notes.includes("da3NotBuilt"));
+  assert.equal(da3.primary.key, "da3-mono-large-onnx"); assert.ok(!da3.notes.includes("da3NotBuilt")); assert.equal(da3.swap, undefined);
   const toon = planBrowserRun(normalizeDepth({ mask: { enabled: true, model: "toonout" } }), { ok: true, f16: true, maxStorageBuffers: 32 });
   assert.equal(toon.mask, null); assert.ok(toon.notes.includes("maskNotBuilt"));
   assert.equal(planBrowserRun(normalizeDepth({ mask: { enabled: false } }), { ok: true, f16: true }).mask, null);

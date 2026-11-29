@@ -33,6 +33,32 @@
 .aiimg-btn { position: absolute; z-index: 5; width: 22px; height: 22px; padding: 0; margin: 0; line-height: 22px; font-size: 11px; border-radius: 50%; border: 1px solid var(--color-border-dark-4, #333); background: rgba(0, 0, 0, .7); color: #fff; cursor: pointer; opacity: .75; }
 .aiimg-btn:hover { opacity: 1; background: var(--color-warm-2, #ff6400); }
 
+/* 2026-11-29 portrait menu: the one AI icon on the portrait. Hidden until the pointer is over the portrait (.is-hover, set
+   from the pointer position), on keyboard focus and while its menu is open; always shown on touch screens. Only opacity and
+   colours animate: core's `button { transition: .5s }` used to animate left/top too, which made the icon fly in. */
+.aiimg-btn.aiimg-portrait-btn { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; min-height: 0; flex: none; padding: 0; line-height: 1; font-size: 12px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .22); background: rgba(14, 13, 20, .82); color: #f3efe6; box-shadow: 0 1px 4px rgba(0, 0, 0, .55); opacity: 0; pointer-events: none; transition: opacity .14s ease-out, background-color .12s ease-out, border-color .12s ease-out, color .12s ease-out; }
+.aiimg-btn.aiimg-portrait-btn:not([data-placed]) { visibility: hidden; }
+.aiimg-btn.aiimg-portrait-btn.is-hover, .aiimg-btn.aiimg-portrait-btn:focus-visible, .aiimg-btn.aiimg-portrait-btn.is-open { opacity: 1; pointer-events: auto; }
+.aiimg-btn.aiimg-portrait-btn:hover, .aiimg-btn.aiimg-portrait-btn.is-open { background: var(--color-warm-2, #ff6400); border-color: rgba(255, 255, 255, .45); color: #fff; }
+.aiimg-btn.aiimg-portrait-btn:focus-visible { outline: 2px solid var(--color-warm-2, #ff6400); outline-offset: 2px; box-shadow: 0 1px 4px rgba(0, 0, 0, .55); }
+@media (hover: none) { .aiimg-btn.aiimg-portrait-btn { opacity: .92; pointer-events: auto; } }
+@media (prefers-reduced-motion: reduce) { .aiimg-btn.aiimg-portrait-btn { transition: none; } }
+.window-header .aiimg-header-menu { transition: color .12s ease-out; }
+
+/* its menu (a popover in the top layer, fixed under the icon); colours follow core's context menu, dark unless the UI is light */
+.aiimg-pmenu { --pm-bg: var(--color-cool-5, #0b0a13); --pm-border: var(--color-cool-3, #43454b); --pm-text: #d9d6cd; --pm-hover-bg: rgba(255, 255, 255, .08); --pm-hover-text: #fff; --pm-icon: #a9a59b; --pm-accent: var(--color-warm-2, #ff6400);
+  position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 176px; max-width: 300px; display: flex; flex-direction: column; gap: 1px; border: 1px solid var(--pm-border); border-radius: 6px; background: var(--pm-bg); color: var(--pm-text); box-shadow: 0 4px 14px rgba(0, 0, 0, .5); font-family: var(--font-body, var(--font-primary, sans-serif)); outline: none; overflow: visible; animation: aiimg-pmenu-in .11s ease-out; }
+.aiimg-pmenu.is-up { animation-name: aiimg-pmenu-in-up; }
+.aiimg-pmenu--light { --pm-bg: #e9e7dc; --pm-border: #a8a69a; --pm-text: #2a2824; --pm-hover-bg: rgba(0, 0, 0, .07); --pm-hover-text: #000; --pm-icon: #5e5b53; box-shadow: 0 4px 12px rgba(0, 0, 0, .25); }
+.aiimg-pmenu .aiimg-pmenu-item { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 10px 7px 8px; border-radius: 4px; font-size: var(--font-size-13, 13px); line-height: 1.25; color: inherit; cursor: var(--cursor-pointer, pointer); white-space: nowrap; }
+.aiimg-pmenu .aiimg-pmenu-item > i { width: 1.25em; text-align: center; color: var(--pm-icon); font-size: .95em; }
+.aiimg-pmenu .aiimg-pmenu-item:hover, .aiimg-pmenu .aiimg-pmenu-item:focus { background: var(--pm-hover-bg); color: var(--pm-hover-text); }
+.aiimg-pmenu .aiimg-pmenu-item:hover > i, .aiimg-pmenu .aiimg-pmenu-item:focus > i { color: var(--pm-accent); }
+.aiimg-pmenu .aiimg-pmenu-item:focus-visible { outline: 1px solid var(--pm-accent); outline-offset: -1px; }
+@keyframes aiimg-pmenu-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+@keyframes aiimg-pmenu-in-up { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .aiimg-pmenu, .aiimg-pmenu.is-up { animation: none; } }
+
 /* Generate dialog */
 .aiimg-generate .window-content { padding: 12px 16px; }
 .aiimg-gen textarea { width: 100%; resize: vertical; }
@@ -726,3 +752,19 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-hub-nav button[aria-selected="false"] + .aiimg-hub-sub { display: none; }
 .aiimg-hub-nav .aiimg-hub-sub button { min-height: 24px; padding: 2px 6px; font-size: var(--font-size-12, 12px); line-height: 1.25; opacity: .88; }
 .aiimg-hub-nav .aiimg-hub-sub button:hover { opacity: 1; background: rgba(127, 127, 127, .14); }
+/* Upscale (any image): window + config tab */
+.aiimg-upscale .window-content { padding: 10px 12px; }
+.aiimg-upscale textarea { width: 100%; resize: vertical; }
+.aiimg-upscale-map { margin: 0 0 6px; line-height: 1.4; }
+.aiimg-upscale-checks { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.aiimg-upscale-checks label { display: flex; align-items: center; gap: 6px; }
+.aiimg-upscale-progress { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: var(--font-size-12, 12px); }
+.aiimg-upscale-bar { height: 8px; border-radius: 4px; background: rgba(127, 127, 127, .25); overflow: hidden; }
+.aiimg-upscale-bar > span { display: block; height: 100%; background: var(--color-warm-2, #c9593f); transition: width .3s ease; }
+.aiimg-upscale-err { color: var(--color-level-error, #c33); }
+.aiimg-upscale-result { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; }
+.aiimg-upscale-result img { width: 120px; height: 120px; object-fit: contain; border: 1px solid var(--color-border-dark-4, #555); border-radius: 4px; cursor: zoom-in; background: repeating-conic-gradient(#8884 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+.aiimg-upscale-result p { margin: 0 0 4px; }
+.aiimg-upscale .aiimg-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.aiimg-upscale .aiimg-footer button { width: auto; flex: 0 0 auto; }
+.aiimg-upscale-tab textarea { width: 100%; resize: vertical; font-family: var(--font-mono, monospace); font-size: var(--font-size-12, 12px); }

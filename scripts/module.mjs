@@ -26,6 +26,7 @@ import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
+import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS } from "./upscale/upscale-core.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
@@ -130,6 +131,31 @@ Hooks.once("ready", async () => {
       .then((done) => done && console.info(`${MODULE_ID} | AI Tile: old default prompt template replaced by the new default`))
       .catch((e) => console.warn(`${MODULE_ID} | AI Tile prompt migration`, e));
   }
+  // 2026-11-29 upscale (any image; settings in each type's Upscale tab): the scene map's own type + the batch handler (results arrive at any later start, so register every time)
+  if (game.user.isGM) {
+    try {
+      imageTypes.registerImageType({
+        key: UPSCALE_TYPE_KEY, label: "AIIMG.Upscale.TypeLabel", group: "AIIMG.Upscale.Group", owner: MODULE_ID,
+        defaults: { promptTemplate: MAP_UPSCALE_PROMPT, width: 2048, height: 2048, quality: "high",
+          refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 },
+          upscale: { ...MAP_UPSCALE_OPTS, prompt: MAP_UPSCALE_PROMPT } }
+      });
+      registerBatchApply(UPSCALE_APPLY_ID, (a) => import("./upscale/upscale-flow.mjs").then((m) => m.applyUpscaleBatchItem(a)), {
+        describe: (item) => {
+          const p = item?.meta?.payload ?? {};
+          let name = "?";
+          try { name = fromUuidSync(p.uuid)?.name ?? "?"; } catch { /* deleted document */ }
+          return { name: `${name} #${(Number(p.idx) || 0) + 1}`, kind: game.i18n.localize("AIIMG.Upscale.Title") };
+        }
+      });
+    } catch (e) { console.error(`${MODULE_ID} | upscale type`, e); }
+    api.upscale = {
+      open: (o) => import("./upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open(o)),
+      // prepare(doc, {field, levelId, opts, mode}): plan + cost of an upscale, nothing sent
+      prepare: (doc, o = {}) => import("./upscale/upscale-flow.mjs").then((m) => m.prepareUpscale(m.targetFor(doc, o), o)),
+      typeKey: UPSCALE_TYPE_KEY
+    };
+  }
   if (game.user.isGM) {
     api.tile = {
       start: (o) => import("./tile/tile-app.mjs").then((m) => m.startAiTile(o)),
@@ -196,4 +222,6 @@ Hooks.on("getSceneControlButtons", (controls) => {
   add("readiness", "AIIMG.Controls.Readiness", "fa-solid fa-table-cells", () => import("./readiness/board-app.mjs").then((m) => m.ReadinessApp.open()));
   // W7-A: draw a shape on the map, the model changes it, the result is pasted as a Tile
   add("tile", "AIIMG.Controls.Tile", "fa-solid fa-vector-square", () => import("./tile/tile-app.mjs").then((m) => m.startAiTile()).catch((e) => console.error(`${MODULE_ID} | AI Tile`, e)));
+  // 2026-11-29: upscale the scene's map (tiles -> model -> stitched bigger file)
+  add("upscale", "AIIMG.Controls.Upscale", "fa-solid fa-up-right-and-down-left-from-center", () => import("./upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open()).catch((e) => console.error(`${MODULE_ID} | map upscale`, e)));
 });

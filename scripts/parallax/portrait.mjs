@@ -28,7 +28,7 @@
 //   seconds after the last sheet closes). The frame guard judges the module's OWN cost (CPU + GPU timer query, or an
 //   on / off comparison), not the page frame rate alone. A sheet in a v14 detached window uses that window's viewport,
 //   animation frames and visibility.
-// - GM: "Generate depth" in the sheet's header controls opens the depth window on the portrait (its own estimate +
+// - GM: "Generate depth" in the portrait menu (portrait-menu.mjs) opens the depth window on the portrait (its own estimate +
 //   confirmation before every paid call). The finished map lands in the index and every client's open sheet picks it up.
 import { MODULE_ID } from "../constants.mjs";
 import { FX_DEFAULTS, FX_KEYS, FX_RANGES, FX_DEVICE_OFF_KEY, fxSettingKey, normalizeFx, effectiveFx, breathLook, LIGHT } from "./parallax-fx.mjs";
@@ -787,16 +787,6 @@ export function refreshPortraits() {
   }, 60);
 }
 
-// ------------------------------------------------------------------ header control (GM)
-
-const realImage = (img) => !!img && !/^icons\/svg\//.test(img) && !/\.svg$/i.test(img);
-
-function openDepthFor(doc) {
-  if (!game.user.isGM || !realImage(doc?.img)) return;
-  const typeKey = `${game.system.id}.${doc.documentName}.${doc.type}`;
-  import("../depth/depth-app.mjs").then((m) => m.DepthApp.open({ path: doc.img, typeKey }));
-}
-
 // ------------------------------------------------------------------ registration
 
 let registered = false;
@@ -813,15 +803,7 @@ export function registerPortraitParallax() {
   });
   Hooks.on("closeApplicationV2", (app) => drop(app));
   Hooks.on("closeDocumentSheet", (app) => drop(app));
-  Hooks.on("getHeaderControlsApplicationV2", (app, controls) => {
-    if (!game.user.isGM || !isActorSheet(app, false) || !realImage(app.document.img) || !Array.isArray(controls)) return;
-    if (controls.some((c) => c.action === "aiimgPortraitDepth")) return;
-    controls.push({ action: "aiimgPortraitDepth", icon: "fa-solid fa-layer-group", label: "AIIMG.PortraitParallax.Generate", onClick: () => openDepthFor(app.document) });
-  });
-  Hooks.on("getActorSheetHeaderButtons", (app, buttons) => {
-    if (!game.user.isGM || !realImage(app.document?.img) || !Array.isArray(buttons)) return;
-    buttons.unshift({ label: "AIIMG.PortraitParallax.Generate", class: "aiimg-portrait-depth", icon: "fa-solid fa-layer-group", onclick: () => openDepthFor(app.document) });
-  });
+  // 2026-11-29: "Generate depth" moved from the header controls into the portrait menu (portrait-menu.mjs)
   depthIndex.onChange(() => refreshPortraits());
   try { globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", () => { fxNow = null; refreshPortraits(); }); } catch { /* old engine */ }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { for (const v of views.values()) v.dirty = true; kick(); } else kick(); });

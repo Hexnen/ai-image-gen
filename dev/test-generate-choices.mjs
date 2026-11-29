@@ -184,12 +184,13 @@ await test("flow: describe() and the dialog build the run's config with the same
   assert.match(f, /const cfg = effectiveConfig\(key, overrides\);\n  const prompt = buildPrompt/);
   assert.match(f, /export function readiness\(document, typeKey, overrides\)/);
 });
-await test("sheet header entry: AppV2 menu + visible button, v1 header button, all behind canGenerate", () => {
+await test("sheet entry (2026-11-29): one portrait menu; no header-controls / visible picture / v1 header entries; title-bar icon only without a portrait", () => {
   const s = src("scripts/sheet-button.mjs");
-  assert.match(s, /Hooks\.on\("getHeaderControlsApplicationV2", headerControls\)/);
-  assert.match(s, /Hooks\.on\("renderApplicationV2", headerButton\)/);
-  assert.match(s, /Hooks\.on\("getDocumentSheetHeaderButtons", headerButtonsV1\)/);
-  assert.equal((s.match(/!canGenerate\(doc\)\) return;/g) ?? []).length >= 3, true);
+  assert.ok(!/getHeaderControlsApplicationV2|getDocumentSheetHeaderButtons|aiimg-header-gen/.test(s));
+  assert.match(s, /createMenuButton\(doc, canGenerate, "portrait"\)/);
+  assert.match(s, /if \(!anchor \|\| !host\) \{ headerFallback\(root, doc\); return; \}/);
+  const m = src("scripts/portrait-menu-core.mjs");
+  assert.match(m, /generate: !!canGenerate/, "Generate image stays behind canGenerate");
 });
 await test("lang: every AIIMG.GenUi key exists in en and pl", () => {
   const en = JSON.parse(src("lang/en.json"));

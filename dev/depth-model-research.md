@@ -185,3 +185,30 @@ Wejście: `D` = disparity float (blisko = duże) w rozdzielczości obrazu; `A` =
 2. Przeglądarka: DA2-Small q4f16, DA2-Large fp16 i q4f16; opcjonalnie DA3-Mono q4f16 przez ORT-web. Zmierzyć czas (pierwszy i kolejny), VRAM, obejrzeć mapy i **render paralaksy w ruchu** (nie same mapy).
 3. ComfyUI: DA3 Mono-Large przy 504 / 1036 / 1260; opcjonalnie Lotus v2-1 disparity i Depth Pro w Pythonie dla porównania krawędzi.
 4. Każdy wariant z i bez maski BiRefNet_lite / ToonOut + przepis z §7. Spodziewam się, że maska zmniejszy różnice między modelami bardziej niż zmiana modelu.
+
+---
+
+## 10. Test DA3 Mono-Large w przeglądarce (2026-11-29, tor 1, RTX 3070 Ti)
+
+Pomiar, nie szacunek. Pliki: `dev/depth-da3/` (mapy obok siebie `*-maps.png`, paralaksa w ruchu `*-parallax.webm`, VP9).
+
+**Czy działa:** tak. `Jens-Duttke/Depth-Anything-3-MONO-ONNX` uruchamia się na ONNX Runtime wbudowanym w zvendorowane transformers.js 4.3.2 (ORT web 1.31.0-dev), WebGPU, bez nowej biblioteki. Ładowane jako `AutoModel` typu `custom` (sesja ORT pod własną nazwą pliku z korzenia repo), wejście float16 1×3×S×S, wyjście float16. Wszystkie pięć rozmiarów (252/364/518/728/1036) dało mapy bez NaN; q4f16 i fp16 oba działają.
+- Wyjście tego eksportu to już **disparity** (blisko = jasno; autor wpiął `1/(depth+0.2)` i niebo w graf; `config.json` repo: `output_convention.semantics = "disparity"`). Sprawdzone na mapach: twarz/postać jasna, tło ciemne. Odwracania więc nie ma; `toDisparity` zostaje tylko dla wyjścia `"depth"` (test).
+- Obraz jest **rozciągany** do kwadratu (jak w przykładzie z karty modelu). Wypełnienie do kwadratu (padding z powtórzeniem krawędzi) sprawdzone na portrecie: gorsze (jasne pasy na brzegach, mniej rozdzielczości), więc rozciąganie.
+
+**Czasy** (karta w tle, GPU dzielone z innymi agentami, więc orientacyjnie): pierwsze uruchomienie q4f16 = pobranie + ładowanie ~56-58 s (352 MB), fp16 ~109 s (688 MB); inferencja po załadowaniu: 252 px ~0.2 s, 518 px 0.85-1.9 s, 728 px 1.4-2.8 s, 1036 px ~4.4 s. Dla porównania V2 Large z sidecarów (wcześniejsze przebiegi): portret infer 24 s (pierwszy, z kompilacją), token load 109 s + infer 2.9 s.
+- VRAM: po zwolnieniu modelu (po przebiegu 1036 px) karta oddała ~1.7 GB. Dokładnego szczytu nie zmierzyłem (inne procesy na GPU).
+- **Pamięć podręczna:** w testowej przeglądarce (panel aplikacji) plik q4f16 NIE został zapisany w Cache Storage (`isCached` = false po załadowaniu), tak jak V2 Large 669 MB. Czyli ~352 MB pobiera się w każdej sesji strony. W aplikacji Foundry (Electron) niesprawdzone.
+- q4f16 vs fp16: różnica średnio 0.4-1.2% zakresu, wizualnie identyczne (te same artefakty). q4f16 zostaje domyślne.
+
+**Jakość vs V2 Large** (te same ustawienia post-processingu co zapisane mapy V2, bez maski):
+- Portret (Rudy, klucz z talking-heads, jednolite cyjanowe tło): DA3 ma wyraźnie ostrzejszą sylwetkę (loki z prześwitami tła, mniej halo niż V2). Ale: (1) na jednolitym tle pionowe prążki / plamy, które w paralaksie ze światłem widać jako „falujące” tło; (2) końcówki loków jaśniejsze niż reszta włosów; (3) w ruchu przy lokach widać podwójne krawędzie (wypełnianie dziur). V2 w ruchu wygląda czyściej. Werdykt: nie lepszy, inny.
+- Token (Czarny Piotr, 256 px): praktycznie to samo co V2, DA3 minimalnie gładszy.
+- Mapa (laboratorium z góry): DA3 daje sensowną wysokość (zbiornik wystaje, ściany na brzegach); **brak porównania z V2**, bo mapy V2 nie było, a pobieranie V2 nie było zatwierdzone.
+
+**Decyzje tymczasowe (do potwierdzenia przez właściciela):**
+1. DA3 zostaje **wybieralny i oznaczony jako eksperymentalny** (nie domyślny). Domyślny dalej V2 Large. Opis modelu w ustawieniach mówi uczciwie: działa, ostrzejsze sylwetki, fale na jednolitym tle, ~352 MB w każdej sesji.
+2. Usunięta cicha zamiana DA3 → V2 Large (`da3NotBuilt`). Wybrany DA3 liczy się DA3.
+3. **Żadnej cichej zamiany modelu:** gdy wybrany model nie może działać (brak WebGPU, brak shader-f16 przy modelu tylko fp16/q4f16), plan zwraca `swap`, a okno głębi PRZED jakimkolwiek pobraniem pyta „{model} nie zadziała w tej przeglądarce: {powód}. Nic nie zostało pobrane. Użyć {zapas}?”. API i readiness (bez pytania) kończą się błędem `modelSwapDeclined`. Zapas po błędzie modelu w trakcie przebiegu też jest zawsze pytany (wcześniej tylko gdy nie był w cache).
+4. Domyślne 518 px dla DA3 (728 nie dało widocznie lepszej sylwetki na portrecie, a jest ~2× wolniejsze).
+5. Do rozważenia później: maska postaci (BiRefNet) by usunęła fale tła na portretach, ale na tej karcie (16 storage buffers) maska się nie uruchamia; to dotyczy obu modeli.
