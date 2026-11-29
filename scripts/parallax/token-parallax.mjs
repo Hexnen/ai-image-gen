@@ -120,7 +120,15 @@ let testLoadDelayMs = 0;        // checks: delay every depth map load (the torn-
 const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
 const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
 const worldOn = () => get(SETTING, true) !== false;
-const drive = () => (DRIVES.includes(get(DRIVE_SETTING, "pointer")) ? get(DRIVE_SETTING, "pointer") : "pointer");
+// PERF (yard-perf 2026-11-29): the frame loop asks for the drive every frame; game.settings.get builds a setting document each
+// time (~0.1 ms and ~2 MB/s of garbage at 165 fps). Kept here once the game is ready; the settings' onChange clears it.
+let driveCache = null;
+const drive = () => {
+  if (driveCache) return driveCache;
+  const d = get(DRIVE_SETTING, "pointer"), v = DRIVES.includes(d) ? d : "pointer";
+  if (globalThis.game?.ready) driveCache = v;
+  return v;
+};
 const strength = () => cleanStrength(get(STRENGTH_SETTING, STRENGTH_DEFAULT));
 
 /** W6-P: the extras for tokens (W6-Q: world settings set by the GM), after the reduced-motion and device rules. */
@@ -1047,6 +1055,7 @@ export function registerTokenParallax() {
 /** World settings (init, from settings.mjs). */
 export function registerTokenSettings() {
   const onChange = () => {
+    driveCache = null;
     if (worldOn() && disabled === "slow") { disabled = ""; guard = null; }
     for (const v of views.values()) {
       v.drive = drive(); v.strength = strength(); v.settled = false;
