@@ -14,3 +14,6 @@ dev/**/*.mp4
 dev/**/*.mov
 dev/**/*.mkv
 dev/**/*.gif
+
+__pycache__/
+*.pyc
