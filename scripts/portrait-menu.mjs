@@ -47,6 +47,7 @@ function facts(doc, canGenerate) {
   return {
     isGM, canGenerate: canGenerate(doc), upscale: isGM && realImage(img) && !isVideo(img) && safe(() => upscaleEnabled(doc, "img")), realImage: realImage(img), isActor: doc?.documentName === "Actor", depthOn,
     hasDepthMap: peek === undefined ? undefined : !!peek, hasHistory: isGM && hasHistory(doc),
+    charRef: isGM && doc?.documentName === "Actor" && !!doc?.uuid && !!resolveTypeKey(doc),
     extra: [...extras.values()].filter((x) => { try { return !!x.visible?.(doc) || (x.visible === undefined && isGM); } catch { return false; } })
   };
 }
@@ -77,6 +78,7 @@ async function run(id, doc) {
       return openParallax({ image: doc.img, depths: [{ name: info.depth.split("/").pop(), path: info.depth, format: info.format }], parallax: typeParallax(resolveTypeKey(doc)) });
     }
     case "history": { const { HistoryApp } = await import("./history-app.mjs"); return HistoryApp.open(doc); }
+    case "charref": { const { CharRefApp } = await import("./charref/charref-app.mjs"); return CharRefApp.open(doc); }
     default: return extras.get(id)?.run(doc);
   }
 }

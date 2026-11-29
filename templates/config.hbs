@@ -666,6 +666,56 @@
       </div>
     </div>
 
+    {{!-- Karta postaci (cfg.charRef, dev/charref-notes.md): main prompt and template sheet for the character reference
+         sheets of this actor type. Model and quality follow the Image tab. --}}
+    {{#if charRef}}
+    <div class="aiimg-tabpanel aiimg-charref-tab" role="tabpanel" id="aiimg-panel-charref" aria-labelledby="aiimg-tab-charref" data-tab="charref" {{#unless tabCharRef}}hidden{{/unless}}>
+      <p class="aiimg-depth-banner aiimg-cr-banner" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span>{{localize "AIIMG.CharRef.Cfg.Banner"}}</span></p>
+      <div class="aiimg-cols">
+        <div class="aiimg-col">
+          <section class="aiimg-card" aria-labelledby="aiimg-c-crprompt">
+            <h3 id="aiimg-c-crprompt">{{localize "AIIMG.CharRef.Cfg.CardPrompt"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-crprompt">{{localize "AIIMG.CharRef.Cfg.Prompt"}}</label>
+              <textarea id="aiimg-crprompt" name="charRef.prompt" rows="9" maxlength="4000" aria-describedby="aiimg-crprompt-hint" {{#unless isGM}}disabled{{/unless}}>{{charRef.prompt}}</textarea>
+              <p class="hint" id="aiimg-crprompt-hint">{{localize "AIIMG.CharRef.Cfg.PromptHint"}}</p>
+              {{#unless charRef.isDefaultPrompt}}<button type="button" data-action="charRefPromptDefault" {{#unless isGM}}disabled{{/unless}}><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.CharRef.Cfg.PromptDefault"}}</button>{{/unless}}
+            </div>
+          </section>
+        </div>
+        <div class="aiimg-col">
+          <section class="aiimg-card" aria-labelledby="aiimg-c-crtpl">
+            <h3 id="aiimg-c-crtpl">{{localize "AIIMG.CharRef.Cfg.CardTemplate"}}</h3>
+            <div class="aiimg-field">
+              {{#if charRef.templateSrc}}<img class="aiimg-cr-tplprev" src="{{charRef.templateSrc}}" alt="{{localize 'AIIMG.CharRef.Template'}}">{{/if}}
+              <label class="aiimg-lbl" for="aiimg-crtpl">{{localize "AIIMG.CharRef.Template"}}</label>
+              <div class="aiimg-depth-style">
+                <input id="aiimg-crtpl" type="text" name="charRef.template" value="{{charRef.template}}" spellcheck="false" placeholder="{{localize 'AIIMG.CharRef.NoTemplate'}}" aria-describedby="aiimg-crtpl-hint" {{#unless isGM}}disabled{{/unless}}>
+                <button type="button" data-action="charRefTemplate" {{#unless isGM}}disabled{{/unless}}><i class="fa-solid fa-file-image" aria-hidden="true"></i> {{localize "AIIMG.CharRef.Cfg.Pick"}}</button>
+                {{#if charRef.template}}<button type="button" data-action="charRefTemplateClear" {{#unless isGM}}disabled{{/unless}}><i class="fa-solid fa-xmark" aria-hidden="true"></i> {{localize "AIIMG.CharRef.Cfg.Clear"}}</button>{{/if}}
+              </div>
+              <p class="hint" id="aiimg-crtpl-hint">{{localize "AIIMG.CharRef.Cfg.TemplateHint"}}</p>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-craspect">{{localize "AIIMG.CharRef.Cfg.Aspect"}}</label>
+              <select id="aiimg-craspect" name="charRef.aspect" {{#unless isGM}}disabled{{/unless}}>
+                {{#each charRef.aspects}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="charRef.styleRefs" {{#if charRef.styleRefs}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.CharRef.Cfg.StyleRefs"}} ({{charRef.styleCount}})</span>
+              </label>
+              <p class="hint">{{localize "AIIMG.CharRef.Cfg.StyleRefsHint"}}</p>
+            </div>
+            {{#if charRef.estimate}}<p class="hint">{{charRef.estimate}}</p>{{/if}}
+          </section>
+        </div>
+      </div>
+    </div>
+    {{/if}}
+
     {{#if isGM}}
     <footer class="aiimg-footer">
       <span class="aiimg-dirty-note" data-role="dirtyNote" role="status" hidden><i class="fa-solid fa-circle" aria-hidden="true"></i> {{localize "AIIMG.Config.Unsaved"}}</span>

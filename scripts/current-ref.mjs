@@ -56,16 +56,29 @@ export function pickCurrentImage(doc, target = "portrait", { token = null, defau
 
 /**
  * The prompt with the image roles said first: image 1 = the subject (keep who it is, not its style), the other images
- * = style. `otherRefs` = how many images follow the subject. An empty prompt stays empty (the empty-prompt check holds).
+ * = style. `otherRefs` = how many images follow the subject(s). An empty prompt stays empty (the empty-prompt check holds).
+ * `sheet` (2026-11-29, dev/charref-notes.md): the character's reference sheet goes too, right after the current image
+ * (or as image 1 when the current image is not sent: `current` false).
  */
-export function subjectPrompt(prompt, otherRefs = 0) {
+export function subjectPrompt(prompt, otherRefs = 0, { current = true, sheet = false } = {}) {
   const p = String(prompt ?? "");
   if (!p.trim()) return p;
   const n = Math.max(0, Math.floor(Number(otherRefs) || 0));
-  const head = "Image 1 is the subject: redraw this same character. Keep who it is: face, build, hair, costume, "
-    + "colours and recognisable features; keep the pose unless the description asks for another one. Do not copy its art style.";
+  const keep = "Keep who it is: face, build, hair, costume, colours and recognisable features";
+  let head, first;
+  if (current) {
+    head = `Image 1 is the subject: redraw this same character. ${keep}; keep the pose unless the description asks for another one. Do not copy its art style.`;
+    if (sheet) head += " Image 2 is a character reference sheet of the same character: use it to get the details right from every side; do not copy its layout, panels, labels or art style.";
+    first = sheet ? 3 : 2;
+  } else if (sheet) {
+    head = `Image 1 is a character reference sheet of the subject: draw this same character as one picture. ${keep}. Do not copy the sheet's layout, panels, labels or art style.`;
+    first = 2;
+  } else return p;
+  const last = first + n - 1;
   const style = n === 0 ? " Draw it in the style described below."
-    : n === 1 ? " Image 2 is a style reference only: take the art style, linework, colouring and rendering from it, not its content."
-    : ` Images 2-${n + 1} are style references only: take the art style, linework, colouring and rendering from them, not their content.`;
-  return `${head}${style}\n\n${p}`;
+    : n === 1 ? ` Image ${first} is a style reference only: take the art style, linework, colouring and rendering from it, not its content.`
+    : ` Images ${first}-${last} are style references only: take the art style, linework, colouring and rendering from them, not their content.`;
+  return `${head}${style}
+
+${p}`;
 }

@@ -211,7 +211,7 @@ await test("dialog source contract: checkbox row, subject passed to Teraz, Again
   const t = fs.readFileSync(new URL("../templates/generate.hbs", import.meta.url), "utf8");
   assert.match(t, /name="useCurrent"/);
   assert.match(t, /class="aiimg-current-thumb" src="\{\{current\.src\}\}"/);
-  assert.equal((d.match(/subjectRef, overrides/g) ?? []).length, 3, "Teraz, Again, Batch");
+  assert.equal((d.match(/subjectRef, sheetRef, overrides/g) ?? []).length, 3, "Teraz, Again, Batch");
   assert.match(d, /currentRef: this\.useCurrent/);
   assert.match(d, /this\.useCurrent = !!typePrefs\(key\)\.currentRef;/, "off until chosen, then per type");
   for (const l of ["en", "pl"]) {

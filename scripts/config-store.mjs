@@ -6,6 +6,7 @@ import { virtualDefaults } from "./image-types.mjs";
 import { DEFAULTS as EST, fitPurpose, clampMaxEdge, PURPOSE_IDS } from "./image-cost.mjs";
 import { normalizeDepth } from "./depth-settings.mjs";
 import { normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
+import { normalizeCharRefSettings } from "./charref/charref-core.mjs";
 import { fillPromptTemplate } from "./config-ui-model.mjs";
 import { isTokenKey, portraitKeyOf, deriveTokenConfig } from "./history-core.mjs";
 
@@ -186,6 +187,8 @@ export function getConfig(key) {
   cfg.depth = normalizeDepth(saved.depth ?? vd?.depth, depthEnv());
   // Upscale settings (tab "Upscale") live under cfg.upscale; a registered type may bring its own defaults.
   cfg.upscale = normalizeUpscaleSettings(saved.upscale, vd?.upscale);
+  // Character reference sheets (tab "Karta postaci") live under cfg.charRef: main prompt, template sheet, aspect.
+  cfg.charRef = normalizeCharRefSettings(saved.charRef, vd?.charRef);
   // Zapis z nieznanym dostawcą (usunięty/przemianowany) psułby każde renderowanie okien: wróć do domyślnego.
   if (!PROVIDER_IDS.includes(cfg.provider)) { cfg.provider = DEFAULT_CONFIG.provider; cfg.model = DEFAULT_CONFIG.model; }
   if (!QUALITIES.includes(cfg.quality)) cfg.quality = DEFAULT_CONFIG.quality; // old saves lack it
@@ -234,7 +237,9 @@ export async function setConfig(key, data) {
     // W6-G: a caller that sends no depth (older code paths) keeps the saved one
     depth: normalizeDepth(data.depth ?? all()[sk(key)]?.depth, depthEnv()),
     // Upscale: same rule (no upscale sent = keep the saved one)
-    upscale: normalizeUpscaleSettings(data.upscale ?? all()[sk(key)]?.upscale, virtualDefaults(key)?.upscale)
+    upscale: normalizeUpscaleSettings(data.upscale ?? all()[sk(key)]?.upscale, virtualDefaults(key)?.upscale),
+    // Karta postaci: same rule
+    charRef: normalizeCharRefSettings(data.charRef ?? all()[sk(key)]?.charRef, virtualDefaults(key)?.charRef)
   };
   clean = fitConfig(clean);
   if (!providers.supportsBatchFor(clean.provider, clean.model)) clean.defaultMode = "fast";

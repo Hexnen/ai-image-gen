@@ -5,6 +5,7 @@
 /** Built-in entries, in menu order. `order` leaves gaps so registered entries slot in between. */
 export const BUILTIN = Object.freeze([
   { id: "generate", order: 10, icon: "fa-solid fa-wand-magic-sparkles", label: "AIIMG.PortraitMenu.Generate" },
+  { id: "charref", order: 15, icon: "fa-solid fa-id-card", label: "AIIMG.PortraitMenu.CharRef" },
   { id: "upscale", order: 20, icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.PortraitMenu.Upscale" },
   { id: "depth", order: 30, icon: "fa-solid fa-layer-group", label: "AIIMG.PortraitMenu.Depth" },
   { id: "parallax", order: 40, icon: "fa-solid fa-cube", label: "AIIMG.Parallax.Button" },
@@ -18,16 +19,18 @@ export const BUILTIN = Object.freeze([
  *   depth     GM + a real image file + (an Actor, as the old header entry, or depth switched on for the type, as the old button)
  *   parallax  GM + a depth map exists for the image (async lookup; `hasDepthMap` undefined = not known yet = hidden)
  *   history   GM + the document has image history
+ *   charref   GM + `charRef` (an actor with an image type: its character reference sheet, dev/charref-notes.md)
  * `extra` = registered entries already filtered by their own visible(doc): [{id, order, icon, label}].
  * @returns {{id, order, icon, label}[]} sorted by order (stable)
  */
-export function menuEntries({ isGM = false, canGenerate = false, upscale = false, realImage = false, isActor = false, depthOn = false, hasDepthMap, hasHistory = false, extra = [] } = {}) {
+export function menuEntries({ isGM = false, canGenerate = false, upscale = false, realImage = false, isActor = false, depthOn = false, hasDepthMap, hasHistory = false, charRef = false, extra = [] } = {}) {
   const on = {
     generate: !!canGenerate,
     upscale: !!isGM && !!upscale,
     depth: !!isGM && !!realImage && (!!isActor || !!depthOn),
     parallax: !!isGM && hasDepthMap === true,
-    history: !!isGM && !!hasHistory
+    history: !!isGM && !!hasHistory,
+    charref: !!isGM && !!charRef
   };
   const list = BUILTIN.filter((e) => on[e.id]).map((e) => ({ ...e }));
   for (const x of extra ?? []) {

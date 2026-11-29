@@ -35,6 +35,14 @@
     {{#if current.src}}<img class="aiimg-current-thumb" src="{{current.src}}" alt="{{localize 'AIIMG.Gen.Current.Name'}}">{{/if}}
     <small class="aiimg-current-note">{{current.note}}</small>
   </div>
+  {{#if sheet}}
+  <div class="aiimg-current aiimg-current-sheet{{#if sheet.disabled}} is-disabled{{/if}}" data-tooltip="{{localize 'AIIMG.Gen.Sheet.Tip'}}">
+    <label class="aiimg-current-check"><input type="checkbox" name="useSheet" {{#if sheet.checked}}checked{{/if}} {{#if sheet.disabled}}disabled{{/if}}>
+      <span>{{localize "AIIMG.Gen.Sheet.Label"}}</span></label>
+    <img class="aiimg-current-thumb" src="{{sheet.src}}" alt="{{localize 'AIIMG.Gen.Sheet.Name'}}">
+    <small class="aiimg-current-note">{{sheet.note}}</small>
+  </div>
+  {{/if}}
 
   <div class="aiimg-gen-row aiimg-tiers" role="radiogroup" aria-labelledby="{{descId}}-tier">
     <span class="aiimg-gen-label" id="{{descId}}-tier">{{localize "AIIMG.GenUi.Quality"}}</span>

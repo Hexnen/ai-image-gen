@@ -29,6 +29,8 @@ const tr = (key, data, fallback) => {
 const preflight = (code, key, data, fallback) => Object.assign(new Error(tr(key, data, fallback)), { code });
 /** The current image's name in a format error ("Reference image current image: …"). */
 const subjectLabel = () => tr("AIIMG.Gen.Current.Name", null, "current image");
+/** The character sheet's name in a format error. */
+const sheetLabel = () => tr("AIIMG.Gen.Sheet.Name", null, "character sheet");
 
 export const MAX_VERSIONS = 8;
 export const MAX_EXTRA_REF_BYTES = 20 * 1024 * 1024;
@@ -95,9 +97,10 @@ export async function loadRefs(paths = [], signal) {
  * (cfg.refs, nadpisania per ścieżka), potem dodatkowe (extraPurposes).
  * @returns {Promise<{refs:Blob[], estTokens:{refs?:number, out?:number}|undefined}>}
  */
-export async function sendableRefs(cfg, typeRefs, extraRefs, extraPurposes = [], subjectRef = null) {
+export async function sendableRefs(cfg, typeRefs, extraRefs, extraPurposes = [], subjectRef = null, sheetRef = null) {
   const paths = [...new Set(cfg.refs ?? [])];
-  const head = subjectRef ? [subjectRef] : [];
+  // the character sheet (dev/charref-notes.md) right after the current image, also a subject ("max")
+  const head = [subjectRef, sheetRef].filter(Boolean);
   const purposes = [...head.map(() => SUBJECT_PURPOSE), ...paths.map((p) => purposeOverride(cfg, p)), ...extraRefs.map((_, i) => extraPurposes[i] ?? "")];
   const r = await prepareRefs([...head, ...typeRefs, ...extraRefs], cfg, purposes);
   const fam = outputFamily(cfg.provider, cfg.model);
@@ -168,18 +171,19 @@ export function buildPrompt(document, description, cfg = getConfig(resolveTypeKe
     name: document.name ?? "",
     type: document.type ?? document.documentName
   });
-  return subject ? subjectPrompt(prompt, subject.otherRefs) : prompt;
+  return subject ? subjectPrompt(prompt, subject.otherRefs, { current: subject.current !== false, sheet: !!subject.sheet }) : prompt;
 }
 
 /** buildPrompt's `subject` for a run that sends the current image: the type's and the extra references follow it. */
-export const subjectOf = (cfg, extraCount, on) => (on ? { otherRefs: (cfg.refs?.length ?? 0) + extraCount } : null);
+/** `sheet` = the character sheet goes too (dev/charref-notes.md); `extraCount` = the extra images only. */
+export const subjectOf = (cfg, extraCount, on, sheet = false) => (on || sheet ? { otherRefs: (cfg.refs?.length ?? 0) + extraCount, current: !!on, sheet: !!sheet } : null);
 
-function describe(document, description, overrides = {}, typeKey, { extraCount = 0, subjectRef = null } = {}) {
+function describe(document, description, overrides = {}, typeKey, { extraCount = 0, subjectRef = null, sheetRef = null } = {}) {
   const key = typeKey ?? resolveTypeKey(document);
   if (!key) throw new Error("Unsupported document.");
   // One-off overrides from the dialog (e.g. transparent background) go through fitConfig: unsupported values are dropped.
   const cfg = effectiveConfig(key, overrides);
-  const prompt = buildPrompt(document, description, cfg, subjectOf(cfg, extraCount, !!subjectRef));
+  const prompt = buildPrompt(document, description, cfg, subjectOf(cfg, extraCount, !!subjectRef, !!sheetRef));
   const meta = {
     system: document.documentName === "Macro" ? "core" : game.system.id,
     docType: [document.documentName, document.type].filter(Boolean).join("-"),
@@ -187,7 +191,8 @@ function describe(document, description, overrides = {}, typeKey, { extraCount =
     typeKey: key,
     description: description.trim(),
     ...(cfg.transparent ? { transparent: true } : {}),
-    ...(subjectRef ? { subjectRef: true } : {})
+    ...(subjectRef ? { subjectRef: true } : {}),
+    ...(sheetRef ? { sheetRef: true } : {})
   };
   return { key, cfg, prompt, meta };
 }
@@ -248,11 +253,11 @@ export function estimateTotal(document, opts = {}) {
  * Walidacja liczby wersji i referencji (rzuca czytelny błąd). `subjectRef` (obecny obraz) liczy się do limitu modelu:
  * nic nie jest po cichu pomijane. @returns {number} łączna liczba referencji
  */
-export function validateRun(cfg, count, extraRefs, subjectRef = null) {
+export function validateRun(cfg, count, extraRefs, subjectRef = null, sheetRef = null) {
   if (!Number.isInteger(count) || count < 1 || count > MAX_VERSIONS) {
     throw preflight("versions", "AIIMG.Err.Versions", { max: MAX_VERSIONS }, `Versions must be between 1 and ${MAX_VERSIONS}.`);
   }
-  const total = (cfg.refs?.length ?? 0) + extraRefs.length + (subjectRef ? 1 : 0);
+  const total = (cfg.refs?.length ?? 0) + extraRefs.length + (subjectRef ? 1 : 0) + (sheetRef ? 1 : 0);
   const max = maxRefsFor(cfg.provider, cfg.model);
   if (total > max) throw preflight("too-many-refs", "AIIMG.Gen.TooManyRefs", { total, max }, `Too many reference images: ${total} (max ${max} for this model).`);
   for (const b of extraRefs) {
@@ -321,12 +326,12 @@ function failure(e, startMs, estShare) {
  * @returns {Promise<{candidates:{index:number, blob:Blob, cost:number, logId?:string}[],
  *   failed:{index:number, error:string}[], cost:number, meta:object, prompt:string, key:string}>}
  */
-export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], subjectRef = null, signal, overrides, typeKey, targets } = {}) {
+export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], subjectRef = null, sheetRef = null, signal, overrides, typeKey, targets } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
-  const { key, cfg, prompt, meta } = describe(document, description, overrides, typeKey, { extraCount: extraRefs.length, subjectRef });
+  const { key, cfg, prompt, meta } = describe(document, description, overrides, typeKey, { extraCount: extraRefs.length, subjectRef, sheetRef });
   // bugfix H-01: the log remembers the slot (and placed token), so "Ponów" on a failed run opens at the same target
   const logExtra = targets ? targetOfList(targets) : null;
-  return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, signal, runKind: "fast", logExtra });
+  return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, runKind: "fast", logExtra });
 }
 
 /** Wspólny rdzeń generacji (dokument albo próba z szuflady testu): limity, wywołanie providera, log, koszt. */
@@ -337,9 +342,9 @@ export async function generateCandidates(document, description, { count = 1, ext
  * W7-A: `editImage` (Blob) = obraz do edycji, wysyłany jako PIERWSZY i bez zmniejszania (ref-convert by go zmniejszył,
  * a OpenAI wymaga maski o wymiarach tego obrazu); `mask` (Blob PNG) idzie tylko do OpenAI images/edits.
  */
-export async function executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes = [], subjectRef = null, signal, runKind, caller, editImage, mask, logExtra }) {
+export async function executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes = [], subjectRef = null, sheetRef = null, signal, runKind, caller, editImage, mask, logExtra }) {
   const ts = new Date().toISOString();
-  let refsTotal = (cfg.refs?.length ?? 0) + extraRefs.length + (editImage ? 1 : 0) + (subjectRef ? 1 : 0);
+  let refsTotal = (cfg.refs?.length ?? 0) + extraRefs.length + (editImage ? 1 : 0) + (subjectRef ? 1 : 0) + (sheetRef ? 1 : 0);
   const base = logBase(document, description, key, cfg, prompt, runKind, refsTotal);
   if (logExtra?.target) { base.target = logExtra.target; if (logExtra.tokenUuid) base.tokenUuid = logExtra.tokenUuid; }
   if (caller) base.caller = String(caller).slice(0, 64); // module that asked (API), shown in the log
@@ -354,7 +359,7 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   const apiKey = getKey(cfg.provider);
   const provLabel = providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider;
   if (!apiKey) throw preflight("no-key", "AIIMG.Err.NoKeyFor", { provider: provLabel }, `No API key for ${provLabel}.`);
-  refsTotal = validateRun(cfg, count, extraRefs, subjectRef) + (editImage ? 1 : 0);
+  refsTotal = validateRun(cfg, count, extraRefs, subjectRef, sheetRef) + (editImage ? 1 : 0);
   const one = estimateFast(cfg, refsTotal);
   const est = one * count;
   // Rezerwacja: równoległe wywołania (inne okno, szuflada testu, regenerate) widzą ten szacunek, zanim koszt zostanie zaksięgowany.
@@ -372,7 +377,7 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   const endJob = startNowJob({ uuid: document?.uuid, name: document?.name, img: document?.img ?? document?.texture?.src,
     typeKey: key, caller: caller ?? "", count, estimate: est, cancel: () => ctl.abort() });
   try {
-    return await runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, signal: ctl.signal, ts, base, est, apiKey, editImage, mask });
+    return await runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal: ctl.signal, ts, base, est, apiKey, editImage, mask });
   } finally {
     signal?.removeEventListener?.("abort", onAbort);
     release();
@@ -380,15 +385,16 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   }
 }
 
-async function runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, signal, ts, base, est, apiKey, editImage, mask }) {
+async function runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, ts, base, est, apiKey, editImage, mask }) {
   const cancelledEarly = () => Object.assign(new Error("Cancelled."), { name: "AbortError", aiimgLogged: true });
   if (signal?.aborted) throw cancelledEarly(); // nic jeszcze nie poszło do API: koszt 0, bez wpisu w logu
   const normalizedExtra = [];
   for (const [i, b] of extraRefs.entries()) normalizedExtra.push(await normalizeRef(b, `#${i + 1}`));
   const subject = subjectRef ? await normalizeRef(subjectRef, subjectLabel()) : null;
+  const sheet = sheetRef ? await normalizeRef(sheetRef, sheetLabel()) : null;
   let refs, estTokens;
   try {
-    ({ refs, estTokens } = await sendableRefs(cfg, await loadRefs(cfg.refs, signal), normalizedExtra, extraRefPurposes, subject));
+    ({ refs, estTokens } = await sendableRefs(cfg, await loadRefs(cfg.refs, signal), normalizedExtra, extraRefPurposes, subject, sheet));
   } catch (e) {
     if (e?.name === "AbortError") throw cancelledEarly();
     throw e;
@@ -400,7 +406,7 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
     provider: cfg.provider, apiKey, model: cfg.model, prompt, refs, ...(mask && cfg.provider === "openai" ? { mask } : {}),
     width: cfg.width, height: cfg.height, quality: cfg.quality, transparent: !!cfg.transparent,
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, signal,
-    ...(subject && !cfg.transparent ? { opaque: true } : {})
+    ...((subject || sheet) && !cfg.transparent ? { opaque: true } : {})
   };
   const share = est / count;
   const results = [];
@@ -574,21 +580,22 @@ export async function runBatch(document, description, opts = {}) {
  * several actors into ONE partia per provider + model (submitBatch takes items with their own prompt, refs and target).
  * @returns {Promise<{provider, model, items:object[], pick:boolean}>}
  */
-export async function prepareBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], subjectRef = null, overrides, typeKey, targets } = {}) {
+export async function prepareBatch(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], subjectRef = null, sheetRef = null, overrides, typeKey, targets } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
-  const { cfg, prompt, meta } = describe(document, description, overrides, typeKey, { extraCount: extraRefs.length, subjectRef });
+  const { cfg, prompt, meta } = describe(document, description, overrides, typeKey, { extraCount: extraRefs.length, subjectRef, sheetRef });
   if (!prompt.trim()) throw preflight("empty-prompt", "AIIMG.Err.EmptyPrompt", null, "Empty prompt.");
-  validateRun(cfg, count, extraRefs, subjectRef);
+  validateRun(cfg, count, extraRefs, subjectRef, sheetRef);
   const extra = [];
   for (const [i, b] of extraRefs.entries()) extra.push(await normalizeRef(b, `#${i + 1}`));
   const subject = subjectRef ? await normalizeRef(subjectRef, subjectLabel()) : null;
-  const { refs } = await sendableRefs(cfg, await loadRefs(cfg.refs), extra, extraRefPurposes, subject);
+  const sheet = sheetRef ? await normalizeRef(sheetRef, sheetLabel()) : null;
+  const { refs } = await sendableRefs(cfg, await loadRefs(cfg.refs), extra, extraRefPurposes, subject, sheet);
   const [main, ...also] = await snapshotTargets(targets ?? defaultTargets(document));
   const target = { ...main, ...(also.length ? { also } : {}) };
   const items = Array.from({ length: count }, (_, i) => ({
     id: foundry.utils.randomID(),
     prompt, refs, width: cfg.width, height: cfg.height, quality: cfg.quality, transparent: !!cfg.transparent,
-    ...(subject && !cfg.transparent ? { opaque: true } : {}),
+    ...((subject || sheet) && !cfg.transparent ? { opaque: true } : {}),
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel,
     target,
     meta: { ...meta, ...(count > 1 ? { variant: i + 1, variants: count } : {}) }

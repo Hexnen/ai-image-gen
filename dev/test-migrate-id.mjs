@@ -139,7 +139,7 @@ await test("W5-F: API keys and pre-warm are client settings with config:false (n
   }
   // nothing else client-scoped is shown in the settings window either, except ONE: the W6-Q per-device opt-out of
   // the parallax extras (the 12 extras themselves are world settings set by the GM since W6-Q)
-  const shownOk = new Set(["moinens-ai-gen.parallaxFxDeviceOff"]);
+  const shownOk = new Set(["moinens-ai-gen.parallaxFxDeviceOff", "moinens-ai-gen.tokenThicknessOff"]);   // + thick tokens: "Flat tokens for me" (2026-11-29)
   let shown = 0;
   for (const [id, cfg] of game.settings.settings) {
     if (/^moinens-ai-gen\.(portrait|token)Fx(Breath|Light|Dust)(Strength)?$/.test(id)) { assert.equal(cfg.scope, "world", id); assert.equal(cfg.restricted, true, id); continue; }
@@ -147,7 +147,7 @@ await test("W5-F: API keys and pre-warm are client settings with config:false (n
     if (shownOk.has(id)) { shown++; assert.equal(cfg.config, true, id); continue; }
     assert.notEqual(cfg.config, true, id);
   }
-  assert.equal(shown, 1, "the one device opt-out");
+  assert.equal(shown, 2, "the device opt-outs");
 });
 
 await test("every copied key is registered in the new namespace", () => {

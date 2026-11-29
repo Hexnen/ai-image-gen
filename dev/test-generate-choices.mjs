@@ -156,7 +156,7 @@ await test("dialog: one price source (estimateTotalInfo) for tiers, timings and 
   assert.doesNotMatch(imports, /\bestimate(Info|Fast|SyncCost|BatchCost|Test)\b/, "no second price path in the dialog");
   assert.match(d, /readiness\(this\.doc, typeKey, ov\)/, "key/batch/refs checks follow the tier's model");
   // p2fix R-4/R-7: "Again" / "Generate more" is priced by the same estimate, for the count it really sends
-  assert.match(d, /regenerateInfo: \(\) => \(\{ count, cost: estimateTotalInfo\(this\.doc, \{ count, extraRefs: refs\.length \+ \(subjectRef \? 1 : 0\), mode: "fast", cfg: runCfg, typeKey \}\)\.cost \}\)/);
+  assert.match(d, /regenerateInfo: \(\) => \(\{ count, cost: estimateTotalInfo\(this\.doc, \{ count, extraRefs: refs\.length \+ \(subjectRef \? 1 : 0\) \+ \(sheetRef \? 1 : 0\), mode: "fast", cfg: runCfg, typeKey \}\)\.cost \}\)/);
   // p2fix R-2: the blocking limit goes to "Open limits"
   assert.match(d, /openLimitSettings\(which \|\| undefined\)/);
   assert.match(d, /act\.dataset\.which = b\.info\.which/);

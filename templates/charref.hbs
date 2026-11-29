@@ -1,0 +1,108 @@
+{{!-- "Karta postaci" (scripts/charref/charref-app.mjs): the sheet in use and its versions, the character's images
+     (portrait, token, outside images), notes, what the type's settings add (template, main prompt) and one run button. --}}
+<section class="aiimg-charref-body">
+  <section class="aiimg-cr-sheet" aria-labelledby="{{id}}-sheet">
+    <h3 id="{{id}}-sheet">{{localize "AIIMG.CharRef.Sheet"}}</h3>
+    {{#if sheet}}
+    <div class="aiimg-cr-current">
+      <button type="button" class="aiimg-pick-thumb aiimg-cr-big" data-action="zoom" data-src="{{sheet.src}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}}" data-tooltip-text="{{sheet.path}}">
+        <img src="{{sheet.src}}" alt="{{localize 'AIIMG.CharRef.Sheet'}}">
+      </button>
+      <label class="aiimg-check">
+        <input type="checkbox" name="use" {{#if use}}checked{{/if}} {{#if busy}}disabled{{/if}}>
+        <span>{{localize "AIIMG.CharRef.Use"}}</span>
+      </label>
+      <p class="hint">{{localize "AIIMG.CharRef.UseHint"}}</p>
+    </div>
+    {{#if others.length}}
+    <div class="aiimg-cr-versions" role="list" aria-label="{{localize 'AIIMG.CharRef.Versions'}}">
+      {{#each others}}
+      <figure class="aiimg-pick-card" role="listitem">
+        <button type="button" class="aiimg-pick-thumb" data-action="zoom" data-src="{{src}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}}" data-tooltip-text="{{path}}">
+          <img src="{{src}}" alt="{{when}}">
+        </button>
+        <figcaption>
+          <small>{{when}}</small>
+          <span class="aiimg-cr-acts">
+            <button type="button" data-action="useVersion" data-path="{{path}}" {{#if @root.busy}}disabled{{/if}}>{{localize "AIIMG.CharRef.UseVersion"}}</button>
+            <button type="button" class="aiimg-cr-x" data-action="removeVersion" data-path="{{path}}" aria-label="{{localize 'AIIMG.CharRef.RemoveVersion'}}" data-tooltip="{{localize 'AIIMG.CharRef.RemoveVersion'}}" {{#if @root.busy}}disabled{{/if}}><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+          </span>
+        </figcaption>
+      </figure>
+      {{/each}}
+    </div>
+    {{/if}}
+    {{else}}
+    <p class="aiimg-cr-empty">{{localize "AIIMG.CharRef.Empty"}}</p>
+    {{/if}}
+  </section>
+
+  <section class="aiimg-cr-inputs" aria-labelledby="{{id}}-inputs">
+    <h3 id="{{id}}-inputs">{{localize "AIIMG.CharRef.Inputs"}} <small class="aiimg-cr-count">{{inputCount}}</small></h3>
+    <div class="aiimg-cr-grid">
+      {{#each own}}
+      <figure class="aiimg-cr-tile{{#if problem}} is-off{{/if}}">
+        <div class="aiimg-cr-thumb">{{#if src}}<img src="{{src}}" alt="{{label}}">{{else}}<i class="fa-solid fa-user" aria-hidden="true"></i>{{/if}}</div>
+        <figcaption>
+          <label class="aiimg-check"><input type="checkbox" name="{{name}}" {{#if checked}}checked{{/if}} {{#if disabled}}disabled{{/if}}><span>{{label}}</span></label>
+          {{#if problem}}<small class="aiimg-cr-why">{{problem}}</small>{{/if}}
+        </figcaption>
+      </figure>
+      {{/each}}
+      {{#each inputs}}
+      <figure class="aiimg-cr-tile">
+        <div class="aiimg-cr-thumb"><img src="{{src}}" alt="{{name}}" data-tooltip-text="{{path}}"></div>
+        <figcaption>
+          <label class="aiimg-check"><input type="checkbox" name="input" data-path="{{path}}" {{#if on}}checked{{/if}} {{#if @root.busy}}disabled{{/if}}><span class="aiimg-cr-name">{{name}}</span></label>
+          <button type="button" class="aiimg-cr-x" data-action="removeInput" data-path="{{path}}" aria-label="{{localize 'AIIMG.CharRef.RemoveInput'}}" data-tooltip="{{localize 'AIIMG.CharRef.RemoveInput'}}" {{#if @root.busy}}disabled{{/if}}><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </figcaption>
+      </figure>
+      {{/each}}
+      {{#if canAdd}}
+      <div class="aiimg-cr-drop" data-role="drop" tabindex="0" aria-label="{{localize 'AIIMG.CharRef.DropLabel'}}">
+        <i class="fa-solid fa-images" aria-hidden="true"></i>
+        <span>{{localize "AIIMG.CharRef.Drop"}}</span>
+        <span class="aiimg-cr-drop-btns">
+          <button type="button" data-action="uploadInput" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-upload" aria-hidden="true"></i> {{localize "AIIMG.CharRef.FromDisk"}}</button>
+          <button type="button" data-action="pickInput" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-folder-open" aria-hidden="true"></i> {{localize "AIIMG.CharRef.FromData"}}</button>
+        </span>
+        <input type="file" name="inputFiles" accept="image/png,image/jpeg,image/webp" multiple hidden>
+      </div>
+      {{/if}}
+    </div>
+    <div class="aiimg-field">
+      <label class="aiimg-lbl" for="{{id}}-notes">{{localize "AIIMG.CharRef.Notes"}}</label>
+      <textarea id="{{id}}-notes" name="notes" rows="2" maxlength="2000" placeholder="{{localize 'AIIMG.CharRef.NotesPlaceholder'}}" {{#if busy}}disabled{{/if}}>{{notes}}</textarea>
+    </div>
+  </section>
+
+  <section class="aiimg-cr-type" aria-labelledby="{{id}}-type">
+    <h3 id="{{id}}-type">{{localize "AIIMG.CharRef.FromType"}}</h3>
+    <div class="aiimg-cr-typerow">
+      <div class="aiimg-cr-thumb aiimg-cr-tpl">{{#if template.src}}<img src="{{template.src}}" alt="{{localize 'AIIMG.CharRef.Template'}}" data-tooltip-text="{{template.path}}">{{else}}<i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>{{/if}}</div>
+      <dl class="aiimg-cr-facts">
+        <dt>{{localize "AIIMG.CharRef.Template"}}</dt><dd>{{template.text}}</dd>
+        <dt>{{localize "AIIMG.CharRef.Model"}}</dt><dd>{{modelText}}</dd>
+        <dt>{{localize "AIIMG.CharRef.ImagesSent"}}</dt><dd>{{imagesText}}</dd>
+      </dl>
+      <button type="button" class="aiimg-cr-settings" data-action="openSettings"><i class="fa-solid fa-gear" aria-hidden="true"></i> {{localize "AIIMG.CharRef.Settings"}}</button>
+    </div>
+    <details class="aiimg-prompt" {{#if promptOpen}}open{{/if}}>
+      <summary>{{localize "AIIMG.Gen.FinalPrompt"}}</summary>
+      <pre class="aiimg-prompt-text" data-role="prompt">{{prompt}}</pre>
+    </details>
+  </section>
+
+  {{#if error}}<p class="aiimg-error" role="alert"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i> {{error}}</p>{{/if}}
+  {{#if block}}<p class="aiimg-block-line"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span>{{block}}</span></p>{{/if}}
+
+  <footer class="aiimg-footer aiimg-cr-footer">
+    {{#if busy}}
+    <span class="aiimg-cr-busy" role="status"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> {{localize "AIIMG.CharRef.Running"}}</span>
+    <button type="button" data-action="cancelRun">{{localize "AIIMG.Gen.Cancel"}}</button>
+    {{/if}}
+    <button type="button" data-action="run" class="aiimg-run-btn primary" {{#if runOff}}disabled{{/if}}>
+      <i class="fa-solid fa-id-card" aria-hidden="true"></i> {{runLabel}}
+    </button>
+  </footer>
+</section>

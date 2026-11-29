@@ -30,6 +30,7 @@ import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
+import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT } from "./charref/charref-core.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -43,7 +44,9 @@ const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const TABS = [
   { id: "image", icon: "fa-solid fa-image", label: "AIIMG.Tabs.Image" },
   { id: "depth", icon: "fa-solid fa-layer-group", label: "AIIMG.Tabs.Depth" },
-  { id: "upscale", icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.Tabs.Upscale" }
+  { id: "upscale", icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.Tabs.Upscale" },
+  // character reference sheets (dev/charref-notes.md): only on actor portrait types
+  { id: "charref", icon: "fa-solid fa-id-card", label: "AIIMG.Tabs.CharRef" }
 ];
 /** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
 const fmtSlider = (fmt, v) => {
@@ -72,6 +75,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       depthStyleRef: ImageConfigApp.#onDepthStyleRef,
       depthStyleClear: ImageConfigApp.#onDepthStyleClear,
       depthPromptDefault: ImageConfigApp.#onDepthPromptDefault,
+      charRefTemplate: ImageConfigApp.#onCharRefTemplate,
+      charRefTemplateClear: ImageConfigApp.#onCharRefTemplateClear,
+      charRefPromptDefault: ImageConfigApp.#onCharRefPromptDefault,
       openKeys: ImageConfigApp.#onOpenKeys,
       copyFrom: ImageConfigApp.#onCopyFrom,
       applyGroup: ImageConfigApp.#onApplyGroup,
@@ -90,9 +96,10 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * document type). A window that is already open switches like a click on the type in the list (unsaved edits are
    * asked about first). A group filter that hides the type is cleared, so the list always shows the type being edited.
    */
-  static open({ typeKey } = {}) {
+  static open({ typeKey, tab } = {}) {
     this.#instance ??= new this();
     const app = this.#instance;
+    if (tab && TABS.some((t) => t.id === tab)) app.activeTab = tab; // e.g. "charref" from the Karta postaci window
     const wasOpen = app.rendered;
     if (typeKey && !wasOpen) {
       if (typeKey !== app.selectedKey) { app.selectedKey = typeKey; app.draft = null; }
@@ -514,6 +521,27 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
+  /**
+   * Karta postaci tab: main prompt, template sheet, aspect, the type's style references on/off, and the price of one
+   * sheet with one character image (+ template + style references), the same estimate the Karta postaci window shows.
+   */
+  #charRefContext(cfg) {
+    const L = (k) => game.i18n.localize(k);
+    const cr = normalizeCharRefSettings(cfg.charRef);
+    const sheet = fitConfig({ ...cfg, ...sheetSize(cr.aspect), transparent: false });
+    const n = 1 + (cr.template ? 1 : 0) + (cr.styleRefs ? cfg.refs?.length ?? 0 : 0);
+    let est = 0;
+    try { est = estimateInfo(sheet, n, "sync").limit; } catch { /* unknown model */ }
+    return {
+      ...cr,
+      templateSrc: cr.template ? foundry.utils.getRoute?.(cr.template) ?? cr.template : "",
+      aspects: Object.keys(ASPECTS).map((id) => ({ id, label: `${L(`AIIMG.CharRef.Aspect.${id}`)} · ${ASPECTS[id].width}×${ASPECTS[id].height}`, selected: id === cr.aspect })),
+      styleCount: cfg.refs?.length ?? 0,
+      isDefaultPrompt: cr.prompt === DEFAULT_CHARREF_PROMPT,
+      estimate: est > 0 ? game.i18n.format("AIIMG.CharRef.Cfg.Estimate", { usd: est.toFixed(3), n, w: sheet.width, h: sheet.height }) : ""
+    };
+  }
+
   /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
   #genContext(dp) {
     const L = (k) => game.i18n.localize(k);
@@ -581,6 +609,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const noBatchWhy = providers.noBatchReason(cfg.provider, cfg.model);
     const usage = getUsage();
     const refInfo = this.selectedKey ? await this.#refsContext(cfg) : null;
+    const crOn = kindOfTypeKey(this.selectedKey) === "portrait";
+    if (this.activeTab === "charref" && !crOn) this.activeTab = "image";
 
     return {
       filters: [...new Set(["all", "Actor", "Item", "Macro", ...virtualGroups()])].map((g) => ({
@@ -656,8 +686,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       starters: this.selectedKey && !isConfigured(this.selectedKey) && !selected?.virtual && kindOfTypeKey(this.selectedKey) !== "tile"
         ? startersFor(kindOfTypeKey(this.selectedKey)).map((s) => ({ id: s.id, recommended: s.recommended, label: L(`AIIMG.Starter.${s.id}`), hint: L(`AIIMG.Starter.${s.id}Hint`) }))
         : null,
-      // W6-G: tabs + depth settings
-      tabs: TABS.map((t) => ({
+      // W6-G: tabs + depth settings (Karta postaci only on actor portrait types)
+      tabs: TABS.filter((t) => t.id !== "charref" || crOn).map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
         badge: t.id === "depth" && cfg.depth?.enabled ? L("AIIMG.Tabs.DepthOn") : ""
       })),
@@ -665,7 +695,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       tabDepth: this.activeTab === "depth",
       depth: this.#depthContext(cfg),
       tabUpscale: this.activeTab === "upscale",
-      upscale: this.#upscaleContext(cfg)
+      upscale: this.#upscaleContext(cfg),
+      tabCharRef: this.activeTab === "charref",
+      charRef: crOn ? this.#charRefContext(cfg) : null
     };
   }
 
@@ -701,6 +733,14 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (c) u[k] = c.checked;
       }
       d.upscale = normalizeUpscaleSettings(u, normalizeUpscaleSettings(d.upscale));
+    }
+    // Karta postaci tab: fields named charRef.<key> (the checkbox read from the form)
+    if (form.querySelector("[name='charRef.prompt']")) {
+      const c = { ...(d.charRef ?? {}) };
+      for (const k of ["prompt", "template", "aspect"]) if (fd[`charRef.${k}`] !== undefined) c[k] = fd[`charRef.${k}`];
+      const st = form.querySelector("input[name='charRef.styleRefs']");
+      if (st) c.styleRefs = st.checked;
+      d.charRef = normalizeCharRefSettings(c, normalizeCharRefSettings(d.charRef));
     }
     if (fd.size && fd.size !== "custom") {
       const [w, h] = fd.size.split("x").map(Number);
@@ -1224,6 +1264,33 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!game.user.isGM) return;
     this.#readForm();
     this.draft.depth = depthFromForm({ "depth.gen.styleRef": "" }, this.draft.depth, depthEnv());
+    this.render();
+  }
+
+  /** Karta postaci: pick the template sheet (path only; nothing copied). */
+  static #onCharRefTemplate() {
+    if (!game.user.isGM) return;
+    this.#readForm();
+    new (filePicker())({
+      type: "image", current: this.draft.charRef?.template || "",
+      callback: (path) => {
+        this.draft.charRef = normalizeCharRefSettings({ ...this.draft.charRef, template: path });
+        this.render();
+      }
+    }).render({ force: true });
+  }
+
+  static #onCharRefTemplateClear() {
+    if (!game.user.isGM) return;
+    this.#readForm();
+    this.draft.charRef = normalizeCharRefSettings({ ...this.draft.charRef, template: "" });
+    this.render();
+  }
+
+  static #onCharRefPromptDefault() {
+    if (!game.user.isGM) return;
+    this.#readForm();
+    this.draft.charRef = normalizeCharRefSettings({ ...this.draft.charRef, prompt: DEFAULT_CHARREF_PROMPT });
     this.render();
   }
 

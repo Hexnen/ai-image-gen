@@ -53,6 +53,7 @@ import {
 } from "./token-core.mjs";
 import { frameFor, frameSig, FRAME_FLAG } from "./token-frame-core.mjs";
 import { registerFrameSetting } from "./token-frame.mjs";
+import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
 
 export const SETTING = "tokenParallax";
 export const DRIVE_SETTING = "tokenParallaxDrive";
@@ -999,6 +1000,8 @@ let registered = false;
 export function registerTokenParallax() {
   if (registered) return;
   registered = true;
+  // thick tokens (token-coin.mjs): the coin side follows this module's own eased tilt of a token with a depth view
+  registerTokenCoins({ look: (t) => { const v = views.get(t); return v?.status === "ready" && v.filter ? v.effLook() : null; } });
   Hooks.on("canvasReady", () => refreshTokens());
   Hooks.on("canvasTearDown", () => { detachAll({ dropDepth: true }); pointer = null; });
   Hooks.on("drawToken", (token) => { if (canvas?.ready) attach(token).catch((e) => console.warn(`${MODULE_ID} | token parallax`, e)); });
@@ -1079,6 +1082,7 @@ export function registerTokenSettings() {
     onChange
   });
   registerFrameSetting();   // Tokenizer frame for generated tokens (parallax/token-frame.mjs)
+  registerCoinSettings();   // thick tokens ("żetony", parallax/token-coin.mjs)
   // W6-P extras for tokens (W6-Q: world scope, set by the GM; + the per-device opt-out), next to the token parallax settings
   registerFxSettings("token", () => {
     fxCache = null;
@@ -1125,6 +1129,8 @@ export const tokenApi = {
   pick: (client) => { if (client !== undefined) pointerClient = client ? { x: Number(client.x) || 0, y: Number(client.y) || 0 } : null; repick(); return animatedNow(); },
   /** Why a token does / does not carry the filter ("" = it may). */
   whyNot: (token) => whyNot(token),
+  /** Thick tokens: status(), setHold(on), setOverride(v), resetStats() (parallax/token-coin.mjs). */
+  coins: coinApi,
   /** W6-U checks: simulated GPU cost per filter pass in ms (guard test), delay of every depth load in ms (F2 repro). */
   _test: ({ costMs, loadDelayMs } = {}) => {
     if (costMs !== undefined) testCostMs = Math.max(0, Number(costMs) || 0);
