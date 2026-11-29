@@ -10,7 +10,21 @@
 import { isPng, prepareDepth, withRev, DEPTH_LIMITS, tooLarge, imageSize, resolveCrop } from "./parallax-core.mjs";
 import * as depthIndexModule from "../depth/depth-index.mjs";
 
-/** Data path / URL -> fetch URL (route prefix, encoded segments when depth-index offers `encodeDataPath`, `?v=rev`). */
+/**
+ * A path as documents and the FilePicker store it (`actor.img`: URL-encoded, `worlds/x/Bohater%20%C5%BC.webp`, maybe with
+ * the route prefix or the page origin) -> the Data-path KEY `fetchUrl` expects (decoded once, depth-index
+ * `normalizeImagePath`). data: / blob: and anything that gives no key stay as they are. Without this the raw `actor.img`
+ * was encoded a second time (`%2520`) and the parallax window showed "HTTP 404" for every name with a space or a Polish
+ * letter.
+ */
+export function imagePathKey(src) {
+  const raw = String(src ?? "");
+  let routePrefix = "";
+  try { routePrefix = String(globalThis.foundry?.utils?.getRoute?.("/") ?? "").replace(/^\/+|\/+$/g, ""); } catch { /* no route */ }
+  return depthIndexModule.normalizeImagePath?.(raw, { origin: globalThis.location?.origin ?? "", routePrefix }) || raw;
+}
+
+/** Data path KEY (decoded) / URL -> fetch URL (route prefix, encoded segments when depth-index offers `encodeDataPath`, `?v=rev`). */
 export function fetchUrl(path, rev = null) {
   let p = String(path ?? "");
   if (!/^(https?:|data:|blob:)/i.test(p)) {

@@ -9,7 +9,7 @@ import {
 } from "./parallax-core.mjs";
 import { ParallaxRenderer } from "./parallax-gl.mjs";
 import { LIGHT } from "./parallax-fx.mjs";
-import { loadPortrait, loadDepth } from "./parallax-load.mjs";
+import { loadPortrait, loadDepth, imagePathKey } from "./parallax-load.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const L = (k) => game.i18n.localize(k);
@@ -28,6 +28,9 @@ const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: re
 /** Normalise the `open` arguments: image = path string or {path, crop}; depths = [{name, path, crop?, invert?, format?}]. */
 function specOf({ image, depths = [], crop = null } = {}) {
   const img = typeof image === "string" ? { path: image, crop } : { path: image?.path ?? "", crop: image?.crop ?? crop };
+  // the image comes as documents / the FilePicker store it (URL-encoded); the loader takes the decoded key (depth maps
+  // from the depth index and the depth run already are keys)
+  img.path = imagePathKey(img.path);
   const list = (Array.isArray(depths) ? depths : [depths]).filter((d) => d && (typeof d === "string" || d.path)).map((d, i) => {
     const o = typeof d === "string" ? { path: d } : d;
     const file = String(o.path).split(/[?#]/)[0].split("/").pop();
