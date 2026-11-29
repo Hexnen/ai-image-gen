@@ -286,7 +286,14 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   async #finishBatch(patch) {
-    if (this.batchId) await patchBatch(this.batchId, { candidates: undefined, pickClaim: undefined, ...patch }, { onlyStatus: "awaiting-pick" });
+    if (!this.batchId) return;
+    // bughunt r4: versions added to the partia after this window opened ("Ponów zapis" recovered one) are not in this
+    // window's list: keep them as `recovered` (saved files) instead of dropping them with the candidates
+    const fresh = getBatch(this.batchId);
+    const mine = new Set(this.cands.map((c) => c.path).filter(Boolean));
+    const unseen = (fresh?.candidates ?? []).filter((c) => c?.path && !mine.has(c.path));
+    const extra = unseen.length ? { recovered: [...(fresh.recovered ?? []), ...unseen.map((c) => ({ id: c.id, path: c.path }))] } : {};
+    await patchBatch(this.batchId, { candidates: undefined, pickClaim: undefined, ...extra, ...patch }, { onlyStatus: "awaiting-pick" });
   }
 
   static async #onUse(event, target) {

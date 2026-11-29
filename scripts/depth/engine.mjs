@@ -52,6 +52,13 @@ export async function isCached(repo, dtype, file = null) {
 }
 
 const loaded = new Map();
+// bughunt r4: loads in flight (key -> Promise<pipe>): two runs starting at once share one load instead of building two
+// sessions (the second one replaced the first in `loaded`, which was then never disposed)
+const loading = new Map();
+// bughunt r4: runs using a pipe now (key -> count): dropPipe leaves a pipe another run is still inferring with
+const users = new Map();
+const hold = (k) => users.set(k, (users.get(k) ?? 0) + 1);
+const unhold = (k) => { const n = (users.get(k) ?? 1) - 1; if (n > 0) users.set(k, n); else users.delete(k); };
 const baseSize = new WeakMap();   // image processor -> its size before any resolution change
 const keyOf = (s) => `${s.repo}|${s.device}|${s.dtype}`;
 
@@ -66,8 +73,18 @@ export const isLoaded = (repo, dtype, device = "webgpu", task = "depth-estimatio
 async function getPipe(task, s, onProgress) {
   const k = `${task}|${keyOf(s)}`;
   if (loaded.has(k)) return { pipe: loaded.get(k), ms: 0, reused: true };
-  const T = await loadLib();
+  if (loading.has(k)) return { pipe: await loading.get(k), ms: 0, reused: true };
   const t0 = performance.now();
+  const p = loadPipe(task, s, onProgress, k);
+  loading.set(k, p);
+  try {
+    const pipe = await p;
+    return { pipe, ms: performance.now() - t0, reused: false };
+  } finally { loading.delete(k); }
+}
+
+async function loadPipe(task, s, onProgress, k) {
+  const T = await loadLib();
   const progress_callback = (p) => { if (p?.status === "progress" && onProgress) onProgress({ file: p.file, loaded: p.loaded, total: p.total }); };
   // DA3 (task "da3"): a bare ONNX file at the repo root, no transformers.js config / processor. Loaded as a plain model
   // ("custom" type = the library's base class with one session) under its own file name; dtype "fp32" only means
@@ -76,7 +93,7 @@ async function getPipe(task, s, onProgress) {
     ? await T.AutoModel.from_pretrained(s.repo, { config: { model_type: "custom" }, subfolder: "", model_file_name: s.file.replace(/\.onnx$/, ""), dtype: "fp32", device: s.device, progress_callback })
     : await T.pipeline(task, s.repo, { device: s.device, dtype: s.dtype, progress_callback });
   loaded.set(k, pipe);
-  return { pipe, ms: performance.now() - t0, reused: false };
+  return pipe;
 }
 
 /** ORT errors after which no other session of this page works until a reload (measured on lane 8, 2026-11-18). */
@@ -102,6 +119,7 @@ const inUse = (fn) => async (...a) => { active++; try { return await fn(...a); }
 
 async function dropPipe(task, s) {
   const k = `${task}|${keyOf(s)}`;
+  if (users.get(k) > 0) return;   // bughunt r4: another run still uses it; the last user drops it
   const p = loaded.get(k);
   loaded.delete(k);
   try { await p?.dispose?.(); } catch { /* ignore */ }
@@ -188,13 +206,17 @@ async function runDa3(s, img, onProgress) {
 export const figureMask = inUse(figureMaskRun);
 async function figureMaskRun(step, img, { onProgress } = {}) {
   if (!step) return { A: null };
+  const k = `background-removal|${keyOf(step)}`;
+  let held = true;
+  hold(k);
+  const release = async () => { if (held) { held = false; unhold(k); } await dropPipe("background-removal", step); };
   try {
     const { pipe, ms } = await getPipe("background-removal", step, onProgress);
     const t0 = performance.now();
     const out = await pipe(await rawImage(img.rgba, img.w, img.h));
     const inferMs = performance.now() - t0;
     // the mask session is the big one (BiRefNet at a fixed 1024²): free it after each run so the next depth run has the memory
-    await dropPipe("background-removal", step);
+    await release();
     const res = Array.isArray(out) ? out[0] : out;
     if (!res || res.width !== img.w || res.height !== img.h || res.channels !== 4) throw new Error(`unexpected mask output ${res?.width}×${res?.height}×${res?.channels}`);
     const A = new Float32Array(img.w * img.h);
@@ -202,7 +224,7 @@ async function figureMaskRun(step, img, { onProgress } = {}) {
     return { A, loadMs: ms, inferMs };
   } catch (e) {
     console.warn(`${MODULE_ID} | figure mask failed, continuing without it`, e);
-    await dropPipe("background-removal", step);
+    await release();
     return { A: null, error: String(e?.message ?? e) };
   }
 }

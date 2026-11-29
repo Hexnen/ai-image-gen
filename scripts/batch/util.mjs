@@ -14,6 +14,33 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * bughunt r4: short tag of the API key a batch was sent with (32 bits of a salted SHA-256; the key cannot be read back
+ * from it). Stored in the record so a 404 seen with ANOTHER key (another GM browser keeping a key of another OpenAI
+ * project / Gemini account) does not close a batch that is fine at the provider. null when hashing is not available.
+ */
+export async function keyTag(apiKey) {
+  try {
+    const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`moinens-ai-gen|batch|${apiKey}`));
+    return [...new Uint8Array(h).slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch { return null; }
+}
+const warnedForeign = new Set();
+/**
+ * bughunt r4: true when `rec` was sent with a different key than `apiKey` (so a 404 here says nothing about the batch).
+ * Records from before the tag (no keyTag) answer false: the old behaviour. Warns once per record on the console.
+ */
+export async function sentWithOtherKey(apiKey, rec) {
+  if (!rec?.keyTag) return false;
+  const mine = await keyTag(apiKey);
+  if (!mine || mine === rec.keyTag) return false;
+  if (!warnedForeign.has(rec.id)) {
+    warnedForeign.add(rec.id);
+    console.warn(`moinens-ai-gen | batch ${rec.id}: not found with this browser's ${rec.provider} key, which is not the key it was sent with; left to the GM who sent it`);
+  }
+  return true;
+}
+
 export async function readError(res) {
   try { return errorText(await res.text()); } catch { return ""; }
 }

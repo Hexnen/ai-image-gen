@@ -69,10 +69,14 @@ async function retryLocked(batchId, rec, key, apply) {
     if (tuning.verifyMs) await new Promise((r) => setTimeout(r, tuning.verifyMs));
     const cur = getBatch(batchId);
     if (cur?.retrying?.owner !== me) throw new Error(`Another client is retrying batch ${batchId}.`);
+    // bughunt r4: a pick being applied right now (claimed) would drop or re-open what this retry adds: try again after it
+    if (cur.status === "awaiting-pick" && cur.pickClaim && cur.pickClaim.until > Date.now()) {
+      throw new Error(`A version of batch ${batchId} is being picked right now; try again in a moment.`);
+    }
     const want = new Map(retryableItems(cur).map((f) => [f.id, f]));
     const byId = new Map(cur.items.map((i) => [i.id, i]));
     const saved = [], failed = [], gone = [], paths = {};
-    const candidates = [...(cur.candidates ?? [])];
+    const candidates = [];   // bughunt r4: only the versions THIS retry recovered; merged with the fresh record below
     let goneWhy = "";
     try {
       for await (const row of rows(key, cur)) {
@@ -118,11 +122,29 @@ async function retryLocked(batchId, rec, key, apply) {
       retrying: undefined,
       lastRetry: { at: Date.now(), saved: saved.length, failed: failed.length },
     };
-    if (cur.pick && candidates.length) { patch.candidates = candidates; patch.status = "awaiting-pick"; }
+    // bughunt r4: the candidates come from the FRESH record (a pick may have finished during the download). A pick partia
+    // that is still waiting gets the recovered versions added (written only while it still waits); one that was decided
+    // meanwhile is not re-opened: the recovered files are kept as `recovered`.
+    const asRecovered = (rec, list) => [...(rec.recovered ?? []), ...list.map((c) => ({ id: c.id, path: c.path }))];
+    let onlyStatus = null;
+    if (cur.pick && candidates.length) {
+      const claimed = fresh.status === "awaiting-pick" && fresh.pickClaim && fresh.pickClaim.until > Date.now();
+      if (fresh.status === cur.status && !claimed) {
+        patch.candidates = [...(fresh.candidates ?? []), ...candidates]; patch.status = "awaiting-pick"; onlyStatus = cur.status;
+      } else patch.recovered = asRecovered(fresh, candidates);
+    }
     // UX phase 1: the document's image changed since submission: the recovered result waits for a pick
-    else if (candidates.some((c) => c.parked)) { patch.candidates = candidates; patch.status = "awaiting-pick"; patch.parked = "changed"; }
-    if (!apply && saved.length) patch.recovered = [...(fresh.recovered ?? []), ...saved.map((id) => ({ id, path: paths[id] }))];
-    const record = await patchBatch(batchId, patch);
+    else if (candidates.some((c) => c.parked)) {
+      patch.candidates = [...(fresh.candidates ?? []), ...candidates]; patch.status = "awaiting-pick"; patch.parked = "changed";
+    }
+    if (!apply && saved.length) patch.recovered = [...(patch.recovered ?? fresh.recovered ?? []), ...saved.map((id) => ({ id, path: paths[id] }))];
+    let record = await patchBatch(batchId, patch, onlyStatus ? { onlyStatus } : {});
+    if (onlyStatus && record && record.lastRetry?.at !== patch.lastRetry.at) {
+      // decided between the read above and this write: keep the recovered versions as files, do not re-open the pick
+      const now = getBatch(batchId) ?? record;
+      const { candidates: _c, status: _s, ...rest } = patch;
+      record = await patchBatch(batchId, { ...rest, recovered: asRecovered(now, candidates) });
+    }
     // Nic już nie czeka na ponowienie: plik wyników u OpenAI może zniknąć (prywatność, jak po zwykłym ingeście).
     if (!retryable && cur.provider === "openai" && cur.remote?.outputFileId) {
       await deleteOpenAIFiles(key, [cur.remote.outputFileId, cur.remote.errorFileId]);

@@ -1560,4 +1560,26 @@ await test("bughunt r3: a malformed owner-written undo journal never blocks undo
   assert.equal(a._source.system.drive, "Invented drive after junk");
 });
 
+await test("bughunt r4: a run id copied into another document's journal cannot delete the world item built for someone else", async () => {
+  const made = [];
+  const w = mkWriter({ createWorldItem: async (data) => { const d = new FakeItem({ ...clone(data), _id: "worldBBBBBBBBBBB" }, null); made.push(d); return d; }, fromUuid: async (uuid) => made.find((m) => m.uuid === uuid) ?? null });
+  const g = new FakeItem({ _id: "gearGGGGGGGGGGGG", name: "Source Gear", type: "gear", system: { description: "", cost: 0, restricted: false, singleUse: false, automations: {} }, flags: {}, effects: [] }, null);
+  g.isOwner = true;
+  const r = await w.apply(g, { target: "newItem", proposal: { name: "Built Hook", cost: 1, description: "Hook." } });
+  assert.equal(r.ok, true, r.message);
+  const W1 = made[0];
+  assert.equal(W1._source.flags["moinens-ai-gen"].builtFor, g.uuid, "stamped with the document whose journal records it");
+  // a player copies the real run id, uuid and fingerprint into his own item's journal
+  const realRun = g._source.flags["moinens-ai-gen"].undo.runs.at(-1);
+  const mine = new FakeItem({ _id: "gearMMMMMMMMMMMM", name: "Mine", type: "gear", system: { description: "", cost: 0, restricted: false, singleUse: false, automations: {} }, effects: [],
+    flags: { "moinens-ai-gen": { undo: { v: 1, runs: [clone(realRun)] } } } }, null);
+  mine.isOwner = true;
+  await w.undo(mine, realRun.runId, { confirmDrift: true });
+  assert.equal(W1.deleted, undefined, "not deleted from another document's journal");
+  // the real owner can still undo it
+  const u = await w.undo(g, realRun.runId);
+  assert.equal(u.ok, true, u.message);
+  assert.equal(W1.deleted, true);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

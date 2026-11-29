@@ -80,6 +80,25 @@ export function tierOverridesFromForm(data = {}) {
 }
 
 /**
+ * bughunt r4: the tier fields the GM changed in the hub (form now vs. form as rendered), applied over the CURRENT stored
+ * overrides. A field left as rendered keeps what is stored now, so an override another GM / tab saved meanwhile is not
+ * put back to the stale rendered value. Emptied field = override removed. Returns a new object (stored is not touched).
+ */
+export function tierEditsOnto(stored = {}, shown = {}, now = {}) {
+  const out = JSON.parse(JSON.stringify(stored && typeof stored === "object" ? stored : {}));
+  const RE = /^tier\.([a-z]+)\.([a-z]+)\.([a-z]+)\.(model|quality|imageSize)$/;
+  const names = new Set([...Object.keys(shown ?? {}), ...Object.keys(now ?? {})].filter((n) => RE.test(n)));
+  for (const name of names) {
+    const a = String(shown?.[name] ?? "").trim(), b = String(now?.[name] ?? "").trim();
+    if (a === b) continue;
+    const [, provider, kind, tier, field] = RE.exec(name);
+    if (b) (((out[provider] ??= {})[kind] ??= {})[tier] ??= {})[field] = b;
+    else if (out[provider]?.[kind]?.[tier]) delete out[provider][kind][tier][field];
+  }
+  return out;
+}
+
+/**
  * p2fix R-9: a limit field left empty means "no limit" (0), the same as the live line under it says; anything that is
  * not a number >= 0 is refused with the field's name instead of being saved or silently ignored.
  * @returns {{ok:true, value:number}|{ok:false}}

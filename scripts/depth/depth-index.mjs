@@ -158,6 +158,11 @@ export function createDepthIndex(io) {
   let timer = null;
   let chain = Promise.resolve();   // W6-R: one index write in flight at a time
   let seen = null;             // key -> signature of the stored index last seen (diffed on change)
+  // bughunt r4: this client's own remember / forget of the last RECENT_MS. Two GM clients writing the whole index at
+  // nearly the same time can drop each other's change (last write wins); when the stored index arrives without it,
+  // indexChanged queues it again.
+  const recent = new Map();    // key -> {e|null, d?, at}
+  const RECENT_MS = io.recentMs ?? 15_000;
   const stats = { lookups: 0, hits: 0, index: 0, browse: 0, listings: 0, writes: 0, rejected: 0, repaired: 0 };
 
   // Perf: cleanIndex (clean + sort up to INDEX_MAX entries) ran on EVERY lookup miss: a scene of N tokens with N distinct
@@ -365,6 +370,7 @@ export function createDepthIndex(io) {
       cache.set(key, { info: infoOf(key, e, "index"), at: now(), neg: false });
       verified.set(key, e.d);
       if (!canWrite() || !io.write) { emit([key]); return false; }
+      recent.set(key, { e, at: now() });
       await queue(key, { e }, true);
       emit([key]);
       return true;
@@ -374,7 +380,9 @@ export function createDepthIndex(io) {
     async forget(src) {
       const key = normalize(src);
       dropKey(key);
-      if (!canWrite() || !io.write || !own(stored().maps, key)) { emit([key]); return false; }
+      const was = own(stored().maps, key);
+      if (!canWrite() || !io.write || !was) { emit([key]); return false; }
+      recent.set(key, { e: null, d: was.d, at: now() });
       await queue(key, { e: null }, true);
       emit([key]);
       return true;
@@ -412,6 +420,18 @@ export function createDepthIndex(io) {
       for (const k of seen.keys()) if (!next.has(k)) changed.push(k);
       seen = next;
       if (!changed.length) return;
+      // bughunt r4: our own recent write that another client's whole-index write just dropped is queued again
+      if (canWrite() && io.write) {
+        const m = stored().maps;
+        for (const k of changed) {
+          const r = recent.get(k);
+          if (!r) continue;
+          if (now() - r.at > RECENT_MS) { recent.delete(k); continue; }
+          const cur = own(m, k);
+          if (r.e && !cur) queue(k, { e: r.e }).catch(() => {});
+          else if (!r.e && cur && cur.d === r.d) queue(k, { e: null, ifD: r.d }).catch(() => {});
+        }
+      }
       for (const k of changed) dropKey(k);
       emit(changed);
     },

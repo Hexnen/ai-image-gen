@@ -10,8 +10,8 @@ export class RawImage { constructor(d, w, h, c) { Object.assign(this, { d, w, h,
 export async function pipeline() {
   globalThis.__loads++;
   const ip = { size: { height: 518, width: 518 } };
-  const fn = async (img) => { globalThis.__sizes.push({ ...ip.size }); await globalThis.__gate?.(); return { predicted_depth: { dims: [1, img.h, img.w], data: new Float32Array(img.w * img.h) } }; };
-  fn.processor = { image_processor: ip }; fn.dispose = async () => {};
+  const fn = async (img) => { if (fn.gone) throw new Error("session disposed"); globalThis.__sizes.push({ ...ip.size }); await globalThis.__gate?.(); if (fn.gone) throw new Error("session disposed"); return { predicted_depth: { dims: [1, img.h, img.w], data: new Float32Array(img.w * img.h) } }; };
+  fn.processor = { image_processor: ip }; fn.dispose = async () => { fn.gone = true; globalThis.__disposed = (globalThis.__disposed ?? 0) + 1; };
   return fn;
 }`;
 const hook = `
@@ -65,6 +65,36 @@ await test("bughunt r3: releaseIdle frees nothing while another run is inferring
   assert.equal(globalThis.__loads, loads0 + 1);
   assert.equal(await E.releaseIdle(), true);
   assert.equal((await E.estimateDepth({ primary: step(518), fallbacks: [] }, img)).reused, false, "freed when idle");
+  await E.releaseAll();
+});
+
+await test("bughunt r4: two runs starting at once on a cold model share ONE load (no second, never-disposed session)", async () => {
+  await E.releaseAll();
+  const loads0 = globalThis.__loads;
+  const [a, b] = await Promise.all([E.estimateDepth({ primary: step(518), fallbacks: [] }, img), E.estimateDepth({ primary: step(518), fallbacks: [] }, img)]);
+  assert.equal(globalThis.__loads, loads0 + 1, "one load");
+  assert.equal([a.reused, b.reused].filter(Boolean).length, 1, "the second run reuses the first one's load");
+  await E.releaseAll();
+});
+
+await test("bughunt r4: the figure mask is not disposed while another run still infers with it; the last user drops it", async () => {
+  await E.releaseAll();
+  const mstep = { key: "m", repo: "fake/mask", device: "wasm", dtype: "fp32", label: "Mask" };
+  globalThis.__disposed = 0;
+  let finish;
+  const gate = new Promise((r) => { finish = r; });
+  let calls = 0;
+  globalThis.__gate = () => (++calls === 2 ? gate : null);   // run B's inference waits
+  const A = E.figureMask(mstep, img);
+  const B = E.figureMask(mstep, img);
+  const ra = await A;   // A finishes first (its result shape is not a mask in this fake: error, dropPipe)
+  assert.equal(globalThis.__disposed, 0, "not disposed while B is inferring");
+  finish();
+  const rb = await B;
+  globalThis.__gate = null;
+  assert.doesNotMatch(String(rb.error ?? ""), /disposed/, "B never ran on a disposed session");
+  assert.equal(globalThis.__disposed, 1, "the last user dropped it");
+  assert.ok(ra);
   await E.releaseAll();
 });
 

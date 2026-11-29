@@ -3,7 +3,7 @@
 // Dawniej ingestował tylko „aktywny GM" — jeśli on nie miał klucza, nikt nie przetwarzał wyników.
 import { getKey } from "../settings.mjs";
 import { requireUsableKey } from "../key-check.mjs";
-import { listBatches, getBatch, patchBatch, isActive, pruneBatches } from "./record.mjs";
+import { listBatches, getBatch, patchBatch, isActive, pruneBatches, closeStaleSubmits } from "./record.mjs";
 import { checkOpenAI, cancelOpenAI } from "./openai.mjs";
 import { checkGemini, cancelGemini } from "./gemini.mjs";
 import { LOCAL_ABANDON_MS } from "./outcome.mjs";
@@ -44,6 +44,8 @@ export async function checkBatches({ force = false } = {}) {
   if (!game.user?.isGM || running) return;
   running = true;
   try {
+    // bughunt r4: interrupted submissions are closed during the session too (pruneBatches runs only at page load)
+    try { await closeStaleSubmits(); } catch (e) { console.warn("moinens-ai-gen | closing interrupted submissions failed", e); }
     for (const listed of listBatches().filter(isActive)) {
       const rec = getBatch(listed.id);          // świeży rekord (inny GM mógł go zmienić w międzyczasie)
       if (!rec || !isActive(rec)) continue;

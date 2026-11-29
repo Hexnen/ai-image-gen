@@ -3,7 +3,7 @@
 // bez resumable — nie czytamy nagłówka x-goog-upload-url.
 import { mimeOf, nearestAspect } from "../providers/util.mjs";
 import { getModel, fitGeminiSize, fitGeminiThinking } from "../providers/models.mjs";
-import { UPLOAD_TIMEOUT_MS, HttpError, readError, jsonl, iterJsonl, openStream, uniqueRefs } from "./util.mjs";
+import { UPLOAD_TIMEOUT_MS, HttpError, readError, jsonl, iterJsonl, openStream, uniqueRefs, sentWithOtherKey } from "./util.mjs";
 import { geminiBatchCost } from "./cost.mjs";
 import { patchBatch } from "./record.mjs";
 import { ingestRows, failMissing, finishBatch, expireBatch, withLease } from "./ingest.mjs";
@@ -151,6 +151,7 @@ export async function checkGemini(apiKey, rec) {
   });
   if (!res.ok) {
     if (res.status === 404) {
+      if (await sentWithOtherKey(apiKey, rec)) return;   // bughunt r4: another key's 404 is not the batch's end
       await patchBatch(rec.id, {
         status: "error", error: "Batch operation not found at Gemini (expired, or the API key belongs to another project).",
         completedAt: Date.now(), ingest: undefined, lease: undefined,

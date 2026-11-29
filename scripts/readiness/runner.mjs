@@ -22,6 +22,7 @@
 // used + its estimate <= ceiling. A submit that failed outright gives its reservation back (nothing was paid).
 
 import { labelRef } from "./plan.mjs";
+import { holdsRetry } from "../batch/outcome.mjs";
 
 export const PLAN_SETTING = "plans";
 export const PLAN_V = 1;
@@ -510,7 +511,8 @@ export function planRequests(jobs = []) {
 
 /** Free batch slots: empty or finished records (finished ones are evicted for a new partia; never active or awaiting a pick). */
 export function freeSlots(records = [], slots = 32) {
-  const busy = records.filter((r) => r && !["done", "error", "cancelled"].includes(r.status)).length;
+  // bughunt r4: a finished record with results waiting for "Ponów zapis" keeps its slot (record.mjs never evicts it)
+  const busy = records.filter((r) => r && (!["done", "error", "cancelled"].includes(r.status) || holdsRetry(r))).length;
   return Math.max(0, slots - busy);
 }
 

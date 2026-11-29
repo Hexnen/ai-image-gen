@@ -113,6 +113,7 @@ export async function saveKeysFromForm(form, data) {
   // non-ASCII character (e.g. "…") is not saved and its field is marked. The other fields are saved as usual.
   const refused = [];
   const values = {};
+  const savedInputs = [];
   const conflicts = new Set(vaultStatus().conflicts);
   for (const key of KEY_SETTINGS) {
     if (!has(key) || !(key in data)) continue;
@@ -125,13 +126,26 @@ export async function saveKeysFromForm(form, data) {
     }
     input?.removeAttribute("aria-invalid");
     if (input && input.value !== v) input.value = v;
+    // bughunt r4: a field the GM did not edit (still the value it was rendered with) is not written, even when the
+    // store changed meanwhile (another GM / tab saved a newer key): comparing with the live value would write the
+    // stale rendered key back over it. `defaultValue` is the rendered value attribute.
+    // (An untouched field still writes the cleaned form of the SAME stored key: invisible characters stripped.)
+    const untouched = !!input && checkApiKey(input.defaultValue).key === v;
+    const live = String(keyValue(key) ?? "");
     // a conflicting browser copy is written too (as before: saving settles the conflict on the shown value)
-    if (v !== String(keyValue(key) ?? "") || conflicts.has(providerOf(key))) values[providerOf(key)] = v;
+    if (conflicts.has(providerOf(key)) || (v !== live && (!untouched || checkApiKey(live).key === v))) {
+      values[providerOf(key)] = v;
+      if (input) savedInputs.push([input, v]);
+    }
   }
   // W6-H: to the GM-only world store (the client copies stay as they are); a failure keeps the window open
   let saved = false;
   if (Object.keys(values).length) {
-    try { await saveVault(values); saved = true; }
+    try {
+      await saveVault(values); saved = true;
+      // the saved value is now the field's baseline (the window may stay open after the save)
+      for (const [input, v] of savedInputs) input.defaultValue = v;
+    }
     catch (e) { console.warn(`${MODULE_ID} | API key store: save failed (${e?.message ?? e})`); throw new Error(game.i18n.localize("AIIMG.KeyStore.SaveFailed")); }
   }
   if (has(PREWARM) && PREWARM in data) {

@@ -44,6 +44,29 @@ export function draftSignature(draft) {
 }
 
 /**
+ * bughunt r4: what Save writes when the stored type may have changed since the draft was opened (another GM saved
+ * it, the Generate dialog added references, a patch ran). `origin` = the draft as it was opened, `draft` = now,
+ * `stored` = the type as stored now. A top-level field the GM did not change takes the stored value; a changed one
+ * keeps the GM's value. References: untouched = the stored list; edited = the GM's list plus the ones added
+ * elsewhere since. No origin (or no stored value) = the draft as it is.
+ */
+export function rebaseDraft(origin, draft, stored) {
+  if (!origin || !stored || typeof stored !== "object" || !draft || typeof draft !== "object") return draft;
+  const out = { ...draft };
+  for (const k of new Set([...Object.keys(draft), ...Object.keys(stored)])) {
+    if (TRANSIENT_DRAFT_KEYS.includes(k) || k === "refs") continue;
+    if (stableStringify(draft[k]) === stableStringify(origin[k]) && k in stored) out[k] = stored[k];
+  }
+  const was = Array.isArray(origin.refs) ? origin.refs : [];
+  const now = Array.isArray(draft.refs) ? draft.refs : [];
+  const there = Array.isArray(stored.refs) ? stored.refs : [];
+  out.refs = stableStringify(now) === stableStringify(was)
+    ? [...there]
+    : [...new Set([...now, ...there.filter((r) => !was.includes(r))])];
+  return out;
+}
+
+/**
  * N7: size a reference is really sent at. The purpose picks the size, the limit is a ceiling for every reference of
  * the type, so the smaller one wins. { px, capped } — capped = the limit cut the purpose's size.
  */

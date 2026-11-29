@@ -5,6 +5,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { redact } from "../redact.mjs";
 import { stripRecord, saveSecrets, migrateRecordSecrets } from "./secrets.mjs";
+import { holdsRetry } from "./outcome.mjs";
 
 export const SLOTS = 32;
 export const slotKey = (i) => `batch.${i}`;
@@ -75,12 +76,13 @@ export function listBatches() {
   return out.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
 
-/** Najstarszy rekord, który wolno wyrzucić, gdy brakuje miejsca (nigdy aktywny ani czekający na wybór). */
+/** Najstarszy rekord, który wolno wyrzucić, gdy brakuje miejsca (nigdy aktywny ani czekający na wybór).
+ *  Bughunt r4: nor one whose paid results still wait for "Ponów zapis" (or a retry is running on it). */
 function evictable() {
   let best = null;
   for (let i = 0; i < SLOTS; i++) {
     const r = readSlot(i);
-    if (r && TERMINAL.includes(r.status)) {
+    if (r && TERMINAL.includes(r.status) && !holdsRetry(r)) {
       const t = r.completedAt ?? r.createdAt ?? 0;
       if (!best || t < best.t) best = { i, t };
     }
@@ -102,7 +104,7 @@ function freeSlotFor(id) {
  * that says what to do; `code` "slots" lets callers (the Gotowość plan) wait for a free slot instead of failing.
  */
 export function slotsError() {
-  const busy = (() => { try { return listBatches().filter((r) => !TERMINAL.includes(r.status)).length; } catch { return SLOTS; } })();
+  const busy = (() => { try { return listBatches().filter((r) => !TERMINAL.includes(r.status) || holdsRetry(r)).length; } catch { return SLOTS; } })();
   const i18n = globalThis.game?.i18n;
   const msg = i18n?.has?.("AIIMG.BatchSlots.Full") ? i18n.format("AIIMG.BatchSlots.Full", { slots: SLOTS, busy })
     : `All ${SLOTS} batch slots are in use (${busy} partie running or waiting for a pick). Wait until some finish, or pick / remove finished ones in Pracownia, then try again.`;
@@ -246,6 +248,26 @@ export function migrateBatchSecrets() {
     list: () => { const out = []; for (let i = 0; i < SLOTS; i++) { const r = readSlot(i); if (r) out.push(r); } return out; },
     write: async (rec) => { const i = findSlot(rec.id); if (i >= 0) await writeSlot(i, rec); }
   }));
+}
+
+/** Bughunt r4: ids this page is submitting right now (batch/index.mjs): never closed as interrupted from here. */
+export const localSubmits = new Set();
+/** A "submitting" record older than this, that this page is not submitting, was interrupted (reload, lost write). */
+export const SUBMIT_STALE_MS = 10 * 60_000;
+
+/**
+ * Bughunt r4: close interrupted submissions during the session (the poll loop calls this), not only at page load after
+ * an hour: such a record counts against the limits, holds a slot and keeps its cell "running". A submission that was in
+ * fact still running on another client is not lost: its own "pending" write (no status guard) brings the record back.
+ */
+export async function closeStaleSubmits(maxAgeMs = SUBMIT_STALE_MS, now = Date.now()) {
+  let n = 0;
+  for (const r of listBatches()) {
+    if (r.status !== "submitting" || localSubmits.has(r.id) || now - (r.createdAt ?? 0) <= maxAgeMs) continue;
+    const saved = await patchBatch(r.id, { status: "error", error: "Submission interrupted before the provider confirmed it.", completedAt: now }, { onlyStatus: "submitting" });
+    if (saved?.status === "error") n++;
+  }
+  return n;
 }
 
 export async function pruneBatches({ maxAgeDays = 30, pickMaxAgeDays = 180 } = {}) {

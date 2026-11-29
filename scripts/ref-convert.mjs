@@ -122,7 +122,9 @@ async function sourceBlob(path) {
     return res.blob();
   })();
   srcCache.set(path, p);
-  p.catch(() => srcCache.delete(path));
+  // bughunt r4: only shares a fetch in flight; a settled blob is not kept (measureRef caches the blob-free result,
+  // so holding every portrait / sheet / reference blob for the whole session only grew the memory)
+  p.then(() => srcCache.delete(path), () => srcCache.delete(path));
   return p;
 }
 

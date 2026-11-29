@@ -184,4 +184,19 @@ await test("bugfix L-2: a limit changed elsewhere refreshes an untouched hub fie
   assert.equal(syncedLimitText({ typed: "50", shown: undefined, next: 80 }), null, "not a field the hub filled");
 });
 
+await test("bughunt r4: tierEditsOnto applies only the tier fields edited in the hub over the CURRENT stored overrides", async () => {
+  const { tierEditsOnto } = await import("../scripts/hub-model.mjs");
+  const shown = { "tier.openai.portrait.high.model": "gpt-image-2.5-flare", "tier.openai.item.best.model": "" };
+  // another GM changed portrait.high meanwhile; this GM only set item.best
+  const stored = { openai: { portrait: { high: { model: "gpt-image-2" } } } };
+  const now = { "tier.openai.portrait.high.model": "gpt-image-2.5-flare", "tier.openai.item.best.model": "gpt-image-2" };
+  assert.deepEqual(tierEditsOnto(stored, shown, now), { openai: { portrait: { high: { model: "gpt-image-2" } }, item: { best: { model: "gpt-image-2" } } } });
+  // untouched table = stored as it is now
+  assert.deepEqual(tierEditsOnto(stored, shown, { ...shown }), stored);
+  // an emptied field removes that override; stored is not mutated
+  const out = tierEditsOnto(stored, { "tier.openai.portrait.high.model": "gpt-image-2" }, { "tier.openai.portrait.high.model": "" });
+  assert.deepEqual(out, { openai: { portrait: { high: {} } } });
+  assert.equal(stored.openai.portrait.high.model, "gpt-image-2");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

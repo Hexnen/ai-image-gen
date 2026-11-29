@@ -95,14 +95,19 @@ const srcOf = (doc) => doc?._source ?? (typeof doc?.toObject === "function" ? do
 const docName = (doc) => doc?.documentName ?? doc?.constructor?.documentName ?? null;
 /** flag key on a world item created by a run (target "newItem"): flags.<module>.builtByRun = runId */
 export const BUILT_RUN = "builtByRun";
+/** bughunt r4: flags.<module>.builtFor = uuid of the document whose undo journal records the created world item */
+export const BUILT_FOR = "builtFor";
 /**
  * Security: the undo journal lives in the document's flags, which an owning PLAYER can write, while undo runs on the GM's
  * client. A "world" entry is therefore only trusted when its uuid resolves to a top-level world Item (not embedded, not in a
  * compendium) stamped with this run's id at creation; a player cannot write that stamp on an item he does not own, so a
  * forged entry can never make the GM delete someone else's document (an Actor, a Scene, another player's item...).
  */
-const worldItemOfRun = (d, runId) => !!d && !!runId && docName(d) === "Item" && !d.parent && !d.pack
-  && getPath(srcOf(d), `flags.${MODULE_ID}.${BUILT_RUN}`) === runId;
+// bughunt r4: the stamp also names the document whose journal the run is in (BUILT_FOR); a run id copied into another
+// document's journal (one the player owns) no longer matches, so it cannot delete a builder item made for someone else.
+const worldItemOfRun = (d, runId, ownerUuid) => !!d && !!runId && !!ownerUuid && docName(d) === "Item" && !d.parent && !d.pack
+  && getPath(srcOf(d), `flags.${MODULE_ID}.${BUILT_RUN}`) === runId
+  && getPath(srcOf(d), `flags.${MODULE_ID}.${BUILT_FOR}`) === ownerUuid;
 /**
  * Security (same reason as worldItemOfRun): an "actor" / "update" undo entry is only trusted when every path it would write
  * is one the writer itself writes. Otherwise a player could forge a run that makes the GM write `ownership` or any other
@@ -1195,7 +1200,7 @@ export function createWriter(deps = {}) {
       if (exec.world) {
         if (typeof D.createWorldItem !== "function") throw new Error("creating world items is not available");
         // stamped with the run id: undo deletes a world item only when it carries this stamp (worldItemOfRun)
-        const data = { ...exec.world.data, flags: { ...(exec.world.data.flags ?? {}), [MODULE_ID]: { ...(exec.world.data.flags?.[MODULE_ID] ?? {}), [BUILT_RUN]: run.runId } } };
+        const data = { ...exec.world.data, flags: { ...(exec.world.data.flags ?? {}), [MODULE_ID]: { ...(exec.world.data.flags?.[MODULE_ID] ?? {}), [BUILT_RUN]: run.runId, [BUILT_FOR]: item.uuid } } };
         const created = await D.createWorldItem(data);
         run.ops.push({ opId: exec.world.opId, kind: "world", itemId: created.id, uuid: created.uuid, type: created.type, name: created.name, before: null, after: fingerprint(srcOf(created)) });
       } else if (exec.item?.paths.length) {
@@ -1301,7 +1306,7 @@ export function createWriter(deps = {}) {
     }
     for (const e of entries.filter((x) => x.kind === "world")) {
       const d = typeof D.fromUuid === "function" ? await D.fromUuid(e.uuid) : null;
-      if (worldItemOfRun(d, runId)) await d.delete(); else skipped.push(e);
+      if (worldItemOfRun(d, runId, doc?.uuid)) await d.delete(); else skipped.push(e);
     }
     if (rollback) return { skipped };
     return { skipped };
@@ -1350,7 +1355,7 @@ export function createWriter(deps = {}) {
     const drift = driftOf(entries, items, src, laterTouches(journal, run));   // W6-R4: laterRun = changed by a later builder run
     for (const e of entries.filter((x) => x.kind === "world")) {
       const d0 = typeof D.fromUuid === "function" ? await D.fromUuid(e.uuid) : null;
-      const d = worldItemOfRun(d0, run.runId) ? d0 : null;   // a uuid that is not this run's own world item counts as missing
+      const d = worldItemOfRun(d0, run.runId, doc?.uuid) ? d0 : null;   // a uuid that is not this run's own world item counts as missing
       if (!d) drift.push({ opId: e.opId, itemId: e.itemId, name: e.name, why: "missing" });
       else if (e.after && fingerprint(srcOf(d)) !== e.after) drift.push({ opId: e.opId, itemId: e.itemId, name: d.name, why: "edited" });
     }

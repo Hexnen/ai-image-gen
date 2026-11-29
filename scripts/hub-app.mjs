@@ -21,7 +21,7 @@ import {
 import { estimateInfo } from "./generate-flow.mjs";
 import {
   HUB_TABS, MAIN_LIMIT, EXTRA_LIMITS, groupHubSettings, cleanTab, limitTarget, tierOverridesFromForm, startSteps,
-  cleanLimitInput, syncedLimitText
+  cleanLimitInput, syncedLimitText, tierEditsOnto
 } from "./hub-model.mjs";
 import { stableStringify } from "./config-ui-model.mjs";
 import { fitHeight } from "./fit-window.mjs";
@@ -88,6 +88,8 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #baseline = null;
   /** bugfix L-2: input name -> the limit value the field showed when it was last filled by the hub. */
   #shownLimits = new Map();
+  /** bughunt r4: the form fields as rendered (flat FormDataExtended object): Save writes only fields that differ from it. */
+  #shownForm = null;
   #asking = null;
 
   /**
@@ -348,6 +350,7 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#shownLimits = new Map([...el.querySelectorAll(`input[name^="${settingId("limit.")}"]`)].map((i) => [i.name, i.value]));
     // R-9: what the form holds now, to tell unsaved edits on close
     this.#baseline = this.#formSignature();
+    this.#shownForm = this.#formObject();
     this.#focusField();
   }
 
@@ -427,13 +430,17 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** R-9: the form's values as one string (the provider-panel switch is a view choice, not a setting). */
   #formSignature() {
+    const data = this.#formObject();
+    if (!data) return null;
+    delete data.tierView;
+    return stableStringify(data);
+  }
+
+  /** The form's fields now (flat names), or null. */
+  #formObject() {
     const form = this.element;
     if (!(form instanceof HTMLFormElement)) return null;
-    try {
-      const data = new foundry.applications.ux.FormDataExtended(form).object;
-      delete data.tierView;
-      return stableStringify(data);
-    } catch { return null; }
+    try { return new foundry.applications.ux.FormDataExtended(form).object; } catch { return null; }
   }
 
   /**
@@ -590,6 +597,10 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const key = name.slice(MODULE_ID.length + 1);
       const s = settingOf(key);
       if (!s || s.scope === "client" || !s.type) continue;
+      // bughunt r4: a non-limit field left as rendered is not written, so a value changed elsewhere since the render
+      // (another GM / tab, Configure Settings) is not put back; limits follow the store live instead (L-2, syncLimit)
+      const shown = this.#shownForm;
+      if (!key.startsWith("limit.") && shown && name in shown && stableStringify(shown[name]) === stableStringify(value)) continue;
       const before = safeGet(MODULE_ID, key);
       let next = value;
       if (key.startsWith("limit.")) {
@@ -600,14 +611,18 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       else try { next = s.type.clean(value); } catch { /* set() validates */ }
       if (stableStringify(before) === stableStringify(next)) continue;
-      try { await game.settings.set(MODULE_ID, key, next); changed++; }
+      try { await game.settings.set(MODULE_ID, key, next); changed++; if (shown) shown[name] = value; }
       catch (e) { errors.push(`${L(s.name ?? key)}: ${e.message}`); }
     }
     // 3. tier overrides
     if (Object.keys(data).some((k) => k.startsWith("tier."))) {
-      const next = normalizeTierOverrides(tierOverridesFromForm(data));
       const before = normalizeTierOverrides(safeGet(MODULE_ID, TIER_SETTING));
-      if (stableStringify(next) !== stableStringify(before)) { await game.settings.set(MODULE_ID, TIER_SETTING, next); changed++; }
+      // bughunt r4: only the tier fields changed here go over the stored overrides (not the whole, maybe stale, table)
+      const next = normalizeTierOverrides(this.#shownForm ? tierEditsOnto(before, this.#shownForm, data) : tierOverridesFromForm(data));
+      if (stableStringify(next) !== stableStringify(before)) {
+        await game.settings.set(MODULE_ID, TIER_SETTING, next); changed++;
+        if (this.#shownForm) for (const [k, v] of Object.entries(data)) if (k.startsWith("tier.")) this.#shownForm[k] = v;
+      }
     }
     // 4. Talking Heads' per-run cap (its own client setting; the rest of its prefs stay as they are)
     const th = thPrefs();

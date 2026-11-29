@@ -5,9 +5,9 @@ import { reserveBudget } from "../limits.mjs";
 import { PROVIDERS, supportsBatchFor } from "../providers/index.mjs";
 import { estimateBatchCost } from "./cost.mjs";
 import { estimateBatchLimit } from "../cost-learning.mjs";
-import { newBatchId } from "./util.mjs";
+import { newBatchId, keyTag } from "./util.mjs";
 import { normalizeError } from "../providers/util.mjs";
-import { putBatch, patchBatch, removeBatch } from "./record.mjs";
+import { putBatch, patchBatch, removeBatch, localSubmits } from "./record.mjs";
 import { submitOpenAI, cancelOpenAI } from "./openai.mjs";
 import { submitGemini, cancelGemini } from "./gemini.mjs";
 import { logCall, settleBatchLog, readLog } from "../call-log.mjs";
@@ -91,6 +91,7 @@ export async function submitBatch({ provider, model, items, pick = false }) {
     // Rekord „submitting" powstaje PRZED wywołaniem dostawcy: jeśli zapis po udanej wysyłce się nie uda
     // (rozłączenie, uprawnienia), batch nie zostaje płatnym sierotą bez śladu.
     const id = newBatchId();
+    const tag = await keyTag(apiKey);   // bughunt r4: which key sent it (a hash tag, never the key)
     const rec = {
       id,
       provider, model,
@@ -100,7 +101,17 @@ export async function submitBatch({ provider, model, items, pick = false }) {
       // Blobów nie trzymamy w ustawieniach — tylko to, czego potrzebuje ingest.
       items: items.map(({ id: itemId, target, meta }) => ({ id: itemId, target: { field: "img", ...target }, meta: meta ?? {} })),
       ...(pick ? { pick: true } : {}),
+      ...(tag ? { keyTag: tag } : {}),
     };
+    localSubmits.add(id);   // bughunt r4: the poll loop does not close this one as interrupted while it is sent from here
+    try {
+      return await sendRecorded(id, rec);
+    } finally {
+      localSubmits.delete(id);
+    }
+  }
+
+  async function sendRecorded(id, rec) {
     await putBatch(rec);
     release(); // od teraz koszt liczy pendingBatchCost() ("submitting"): bez podwójnego liczenia w limitach
 

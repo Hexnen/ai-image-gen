@@ -80,4 +80,22 @@ await test("dockDrawer: right, then left (not over the scene controls), then nar
   assert.equal(d.flip, true); assert.equal(d.left, 268);
 });
 
+await test("bughunt r4: rebaseDraft keeps fields changed elsewhere since the draft was opened (refs added by Generate)", async () => {
+  const { rebaseDraft } = await import("../scripts/config-ui-model.mjs");
+  const origin = { prompt: "a", quality: "low", refs: ["r1.png"], depth: { on: false } };
+  const stored = { prompt: "a", quality: "high", refs: ["r1.png", "r2.png"], depth: { on: true } };   // another GM + Generate's refs
+  // the GM edited only the prompt: everything else follows the stored type
+  assert.deepEqual(rebaseDraft(origin, { ...origin, prompt: "b", custom: true }, stored),
+    { prompt: "b", quality: "high", refs: ["r1.png", "r2.png"], depth: { on: true }, custom: true });
+  // the GM edited the refs too (removed r1, added r3): their list plus the ones added elsewhere
+  assert.deepEqual(rebaseDraft(origin, { ...origin, refs: ["r3.png"] }, stored).refs, ["r3.png", "r2.png"]);
+  // a field the GM changed wins over the stored one
+  assert.equal(rebaseDraft(origin, { ...origin, quality: "medium" }, stored).quality, "medium");
+  // nothing changed elsewhere: the draft exactly
+  const d = { ...origin, prompt: "z" };
+  assert.deepEqual(rebaseDraft(origin, d, structuredClone(origin)), d);
+  // no origin: the draft as it is
+  assert.equal(rebaseDraft(null, d, stored), d);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

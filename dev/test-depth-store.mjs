@@ -426,4 +426,22 @@ await test("window: results only for the image + engine they were made for; busy
   assert.match(tpl, /data-action="retrySave"/);
 });
 
+await test("bughunt r4: two GM clients writing the whole index at once: the dropped entry is written again", async () => {
+  const w = world();
+  // B's write lands after A's but was built from B's copy without A's entry (last write wins on the setting)
+  let stale = null;
+  const A = w.client();
+  const B = w.client({ write: async (x) => { w.writes++; const m = structuredClone(x); if (stale) m.list = m.list.filter((e) => !stale(e)); w.store = m; for (const c of w.clients) c.indexChanged(); } });
+  for (const c of w.clients) c.entries();
+  await A.remember("worlds/a/hero.webp", { depth: "worlds/a/hero.browser-1_depth.png", format: "png", rev: 5 });
+  assert.ok(w.maps()["worlds/a/hero.webp"], "A's entry stored");
+  stale = (e) => JSON.stringify(e).includes("hero.webp");
+  await B.remember("worlds/a/other.webp", { depth: "worlds/a/other.browser-1_depth.png", format: "png", rev: 6 });
+  stale = null;
+  assert.ok(!w.maps()["worlds/a/hero.webp"], "B's stale write dropped it");
+  await A.flush();
+  assert.ok(w.maps()["worlds/a/hero.webp"], "A wrote its own recent entry again");
+  assert.ok(w.maps()["worlds/a/other.webp"], "B's entry kept");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

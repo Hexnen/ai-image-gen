@@ -635,7 +635,14 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static async #onDiscard() {
     if (this.busy) return;
     if (this.batch) {
-      await patchBatch(this.batch.rec.id, { candidates: undefined, status: "done", picked: null, discarded: true }, { onlyStatus: "awaiting-pick" });
+      // bughunt r4: the same claim as Accept, so a discard cannot pass while another window / GM is placing a version
+      const id = this.batch.rec.id;
+      if (getBatch(id)?.status !== "awaiting-pick" || !(await claimPick(id))) {
+        ui.notifications.warn(L("AIIMG.Pick.AlreadyDecided"));
+        this.decided = true;
+        return this.close({ force: true });
+      }
+      await patchBatch(id, { candidates: undefined, pickClaim: undefined, status: "done", picked: null, discarded: true }, { onlyStatus: "awaiting-pick" });
       const { discardedDiskNote } = await import("../pick-app.mjs");
       discardedDiskNote(candidateDir(this.batch.rec.id));
     }

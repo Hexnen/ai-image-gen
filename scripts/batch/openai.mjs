@@ -2,7 +2,7 @@
 // Jeden endpoint na batch: edits (gdy itemy mają referencje) albo generations (gdy nie).
 import { mimeOf, blobToB64 } from "../providers/util.mjs";
 import {
-  UPLOAD_TIMEOUT_MS, HttpError, readError, jsonl, iterJsonl, openStream, uniqueRefs,
+  UPLOAD_TIMEOUT_MS, HttpError, readError, jsonl, iterJsonl, openStream, uniqueRefs, sentWithOtherKey,
 } from "./util.mjs";
 import { openaiBatchCost } from "./cost.mjs";
 import { openaiSizeFor, fitOpenAIQuality, supportsTransparent } from "../providers/models.mjs";
@@ -188,6 +188,7 @@ export async function checkOpenAI(apiKey, rec) {
     batch = await getRemote(apiKey, rec.remoteId);
   } catch (e) {
     if (e?.status === 404) {
+      if (await sentWithOtherKey(apiKey, rec)) return;   // bughunt r4: another key's 404 is not the batch's end
       await patchBatch(rec.id, {
         status: "error", error: "Batch not found at OpenAI (deleted, or the API key belongs to another account).",
         completedAt: Date.now(), ingest: undefined, lease: undefined,

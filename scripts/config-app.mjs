@@ -21,7 +21,7 @@ import { generatedSize, outputPreview, edgeIsNoop } from "./output-preview.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { PURPOSE_IDS, REF_PURPOSES, REF_TIERS, usd, outputFamily, outputTokens } from "./image-cost.mjs";
 import {
-  draftSignature, refSendEdge, diffSnippets, PART_IDS, DEFAULT_PARTS, applyParts, diffParts, siblingTypes, startersFor, applyStarter
+  draftSignature, rebaseDraft, refSendEdge, diffSnippets, PART_IDS, DEFAULT_PARTS, applyParts, diffParts, siblingTypes, startersFor, applyStarter
 } from "./config-ui-model.mjs";
 import { pluralForm } from "./log-logic.mjs";
 import { kindOfTypeKey } from "./tiers.mjs";
@@ -162,6 +162,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** UX F7: signature of the draft as it was when opened (after the first form read), and which draft it belongs to. */
   #baseline = null;
   #baselineDraft = null;
+  /** bughunt r4: copy of the draft as opened (same moment as #baseline), to rebase Save on the type stored now. */
+  #origin = null;
   /** an unsaved-changes question is open (a second close / switch waits for it instead of stacking dialogs) */
   #asking = null;
   #dirtyFrame = 0;
@@ -959,6 +961,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.#readForm();
       this.#baseline = draftSignature(this.draft);
       this.#baselineDraft = this.draft;
+      this.#origin = JSON.parse(JSON.stringify(this.draft));
     }
     const form = el.querySelector("form.aiimg-form");
     for (const ev of ["input", "change"]) form?.addEventListener(ev, () => this.#queueDirtyMarks());
@@ -1612,7 +1615,10 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async #save() {
     this.#readForm();
     try {
-      await setConfig(this.selectedKey, this.draft);
+      // bughunt r4: only the fields edited here go over the type as stored NOW (references added by the Generate
+      // dialog or another GM's save since this draft was opened are kept)
+      const origin = this.#baselineDraft === this.draft ? this.#origin : null;
+      await setConfig(this.selectedKey, rebaseDraft(origin, this.draft, getConfig(this.selectedKey)));
       ui.notifications.info(game.i18n.localize("AIIMG.Config.Saved"));
       this.draft = null; // only after success: a failed save keeps the unsaved edits
       return true;

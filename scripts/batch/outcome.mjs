@@ -14,6 +14,11 @@ export const WARN_BEFORE_MS = 12 * HOUR;
 export const ANNOUNCE_WINDOW_MS = 7 * 24 * HOUR;
 
 const ACTIVE = new Set(["pending", "cancelling", "submitting"]);
+/**
+ * bughunt r4: a finished record that still holds paid results waiting for "Ponów zapis" (retryable save failures), or
+ * that a retry is running on: it must not be evicted for a new partia, and it keeps its slot.
+ */
+export const holdsRetry = (rec, now = Date.now()) => retryableOf(rec).length > 0 || !!(rec?.retrying && rec.retrying.until > now);
 /** States that need the GM to do something; they stay in the badge until resolved. */
 export const ACTION_STATES = new Set(["pick", "retry", "expiring"]);
 /** States that only inform; they leave the badge once seen. */
@@ -21,7 +26,7 @@ export const INFO_STATES = new Set(["done", "partial", "error", "cancelled"]);
 /** Display order in the digest. */
 export const STATE_ORDER = ["pick", "retry", "expiring", "error", "partial", "cancelled", "done"];
 
-const retryableOf = (rec) => (rec?.failed ?? []).filter((f) => !!f && f.retry !== false &&
+export const retryableOf = (rec) => (rec?.failed ?? []).filter((f) => !!f && f.retry !== false &&
   (f.retry === true || f.stage === "save" || /Upload failed|gave up after \d+ attempts/i.test(String(f.error ?? ""))));
 
 /**

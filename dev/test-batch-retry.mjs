@@ -334,5 +334,110 @@ await test("bughunt r3: two clients picking one awaiting-pick record at the same
   }
 });
 
+await test("bughunt r4: a 404 seen with ANOTHER key than the batch was sent with leaves the batch running", async () => {
+  const { keyTag } = await import("../scripts/batch/util.mjs");
+  const R = await import("../scripts/batch/record.mjs");
+  const id = "r4-foreign";
+  await R.putBatch({ id, provider: "openai", model: "gpt-image-2.5-flare", status: "pending", createdAt: Date.now(), remoteId: "batch_nowhere",
+    keyTag: await keyTag("sk-other-project-key"), items: [] });
+  await checkOpenAI(KEY, getBatch(id));
+  assert.equal(getBatch(id).status, "pending", "another key's 404 does not close it");
+  await R.patchBatch(id, { keyTag: await keyTag(KEY) });
+  await checkOpenAI(KEY, getBatch(id));
+  assert.equal(getBatch(id).status, "error", "the sending key's 404 still closes it");
+  const old = "r4-untagged";
+  await R.putBatch({ id: old, provider: "openai", model: "gpt-image-2.5-flare", status: "pending", createdAt: Date.now(), remoteId: "batch_nowhere", items: [] });
+  await checkOpenAI(KEY, getBatch(old));
+  assert.equal(getBatch(old).status, "error", "a record from before the tag keeps the old behaviour");
+  assert.notEqual(await keyTag(KEY), await keyTag("sk-other-project-key"));
+  assert.ok(!JSON.stringify(getBatch(id)).includes(KEY), "the key itself is never stored");
+  await R.removeBatch(id); await R.removeBatch(old);
+});
+
+await test("bughunt r4: 'Ponów zapis' on a pick partia decided during the download does not re-open it", async () => {
+  const R = await import("../scripts/batch/record.mjs");
+  mkActor("P");
+  const b = await makeBatch("P");
+  await R.patchBatch(b.id, { status: "awaiting-pick", pick: true, candidates: [{ id: "old", path: "ai-image-gen/_candidates/x/old.png" }],
+    failed: [{ id: b.itemId, stage: "save", retry: true, error: "Upload failed" }], retryable: 1 });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    // the pick is applied by another window while the results file is downloaded
+    if (String(url).endsWith(`/files/${b.out}/content`)) await R.patchBatch(b.id, { candidates: undefined, status: "done", picked: "ai-image-gen/picked.png" }, { onlyStatus: "awaiting-pick" });
+    return realFetch(url, init);
+  };
+  try {
+    const r = await retryBatchSave(b.id, { apiKey: KEY });
+    assert.deepEqual(r.saved, [b.itemId]);
+  } finally { globalThis.fetch = realFetch; }
+  const rec = getBatch(b.id);
+  assert.equal(rec.status, "done", "the decided pick stays decided");
+  assert.equal(rec.candidates, undefined, "no stale candidates written back");
+  assert.equal(rec.picked, "ai-image-gen/picked.png");
+  assert.equal(rec.recovered?.length, 1, "the recovered version is kept as a file");
+  assert.equal(rec.recovered[0].id, b.itemId);
+  await R.removeBatch(b.id);
+});
+
+await test("bughunt r4: 'Ponów zapis' on a waiting pick partia adds to the FRESH candidates; refused while a pick is claimed", async () => {
+  const R = await import("../scripts/batch/record.mjs");
+  mkActor("Q");
+  const b = await makeBatch("Q");
+  await R.patchBatch(b.id, { status: "awaiting-pick", pick: true, candidates: [{ id: "old", path: "ai-image-gen/_candidates/y/old.png" }],
+    failed: [{ id: b.itemId, stage: "save", retry: true, error: "Upload failed" }], retryable: 1 });
+  await R.patchBatch(b.id, { pickClaim: { owner: "someone:else", until: Date.now() + 60_000 } });
+  await assert.rejects(retryBatchSave(b.id, { apiKey: KEY }), /being picked/);
+  await R.patchBatch(b.id, { pickClaim: undefined, retrying: undefined });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/files/${b.out}/content`)) await R.patchBatch(b.id, { candidates: [{ id: "old", path: "ai-image-gen/_candidates/y/old.png" }, { id: "more", path: "ai-image-gen/_candidates/y/more.png" }] });
+    return realFetch(url, init);
+  };
+  try { await retryBatchSave(b.id, { apiKey: KEY }); } finally { globalThis.fetch = realFetch; }
+  const rec = getBatch(b.id);
+  assert.equal(rec.status, "awaiting-pick");
+  assert.deepEqual(rec.candidates.map((c) => c.id), ["old", "more", b.itemId], "fresh list + the recovered one");
+  await R.removeBatch(b.id);
+});
+
+await test("bughunt r4: eviction never takes a finished record whose paid results wait for a retry; freeSlots agrees", async () => {
+  const R = await import("../scripts/batch/record.mjs");
+  const { freeSlots } = await import("../scripts/readiness/runner.mjs");
+  const made = [];
+  const t0 = Date.now() - 86_400_000;
+  // the oldest finished record holds a retryable save failure
+  await R.putBatch({ id: "r4-keep", provider: "openai", status: "done", createdAt: t0 - 10, completedAt: t0 - 10, items: [],
+    failed: [{ id: "x", stage: "save", retry: true, error: "Upload failed" }], retryable: 1 });
+  made.push("r4-keep");
+  for (let i = 0; R.listBatches().length < 32; i++) {
+    const id = `r4-fill${i}`;
+    await R.putBatch({ id, provider: "openai", status: "done", createdAt: t0 + i, completedAt: t0 + i, items: [] });
+    made.push(id);
+  }
+  const plainBusy = R.listBatches().filter((r) => !["done", "error", "cancelled"].includes(r.status)).length;
+  assert.equal(freeSlots(R.listBatches(), 32), 32 - plainBusy - 1, "the record waiting for a retry counts as busy");
+  await R.putBatch({ id: "r4-new", provider: "openai", status: "pending", createdAt: Date.now(), items: [] });
+  made.push("r4-new");
+  assert.ok(getBatch("r4-keep"), "the record with paid results waiting is kept");
+  assert.ok(getBatch("r4-new"));
+  for (const id of made) await R.removeBatch(id);
+});
+
+await test("bughunt r4: an interrupted 'submitting' record is closed by the poll loop after minutes, not only at the next load", async () => {
+  const R = await import("../scripts/batch/record.mjs");
+  const old = Date.now() - R.SUBMIT_STALE_MS - 1000;
+  await R.putBatch({ id: "r4-stale", provider: "openai", status: "submitting", createdAt: old, items: [] });
+  await R.putBatch({ id: "r4-here", provider: "openai", status: "submitting", createdAt: old, items: [] });
+  await R.putBatch({ id: "r4-young", provider: "openai", status: "submitting", createdAt: Date.now(), items: [] });
+  R.localSubmits.add("r4-here");
+  try {
+    assert.equal(await R.closeStaleSubmits(), 1);
+  } finally { R.localSubmits.delete("r4-here"); }
+  assert.equal(getBatch("r4-stale").status, "error");
+  assert.equal(getBatch("r4-here").status, "submitting", "one this page is still sending stays");
+  assert.equal(getBatch("r4-young").status, "submitting", "a young one stays");
+  for (const id of ["r4-stale", "r4-here", "r4-young"]) await R.removeBatch(id);
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);
 process.exit(process.exitCode ?? 0);
