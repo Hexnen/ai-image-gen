@@ -1,0 +1,387 @@
+# Tworzenie postaci od zera do popiersia: audyt UX i propozycja potoku (2026-11-30)
+
+Pytanie właściciela: ile kliknięć trzeba, żeby zrobić naprawdę gotową postać: kartę, portret, token i popiersie Talking Heads
+z paralaksą. Głębia i wycinanie mają iść same, jedno po drugim, po wygenerowaniu obrazu, za przełącznikiem. Do tego nowa
+zakładka „Tło” i opcja generowania od razu na jednolitym kolorze kluczującym.
+
+Zakres: invincible-plus-ultra (karta, kreator), moinens-ai-gen (obraz, głębia, wycinanie, token, paralaksa),
+moinens-talking-heads (popiersie, miny), moinens-map-parallax (wysokość tokenu). Bez zmian w kodzie, bez commitów.
+
+Metoda: impeccable (critique/audit: heurystyki Nielsena, obciążenie poznawcze, ścieżka emocjonalna). Launcher impeccable
+nie jest zainstalowany, więc bez detektora; jedna sesja, bez sub-agentów (praca była mi zlecona jako jednemu agentowi).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 0. Jak to sprawdziłem (zweryfikowane / niezweryfikowane)
+
+**Na żywo** (lane 1, `localhost:30001`, świat `invincible`, użytkownik `claude` = MG, UI po polsku, okno 1600×900,
+jedna karta w panelu przeglądarki):
+- Nowy aktor, kreator (losowo), portret (generacja „Teraz”), głębia (silnik przeglądarki do pytania o pobranie,
+  potem silnik płatny), wycinanie ToonOut (prawdziwe, lokalne, na GPU), token (generacja „Teraz” + ramka Tokenizera),
+  wystawienie popiersia w Talking Heads, okno min (bez uruchamiania), tablica Gotowość, ustawienia typu (Wycinanie, Obraz).
+- **Pieniądze:** lane nie miał żadnych kluczy. Na czas testu ustawiłem fałszywy klucz OpenAI (`sk-uxflow-FAKE…`, zakres
+  klienta), a w stronie działał strażnik fetch/XHR: każde żądanie poza `localhost` było przechwytywane. 3 żądania do
+  `api.openai.com` (portret, głębia, token) dostały lokalną atrapę (obraz z folderu świata). **Nic nie wyszło z maszyny,
+  nic nie zapłacone, nic nie pobrane** (pytanie o 669 MB modelu głębi odrzuciłem).
+- Uwaga środowiskowa: na lane 1 foldery `moinens-ai-gen` i `moinens-talking-heads` to **stare prawdziwe kopie z 25.11**
+  (bez wycinania, ze starym nagłówkiem karty), nie dowiązania. Na czas testu przeniosłem je na bok i dowiązałem żywe
+  drzewa; po teście wszystko wróciło na miejsce (patrz §9). Pierwsza próba portretu poszła jeszcze na starej kopii,
+  liczenie oparłem na drugiej, na żywym kodzie.
+
+**Tylko z kodu** (oznaczone [kod]): kolejność głębia/wycięcie a głębia popiersia, mapa-paralaksa wysokości tokenu
+(moduł nie jest zainstalowany na lane 1), uruchomienie min (partia), czasy płatnych wywołań (atrapa odpowiadała po 1,5 s).
+
+Zrzuty: `dev/screenshots/ux-flow/` (800×450, zmniejszone z 1600×900).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 1. Obecna ścieżka krok po kroku (najkrótsza realna, „Teraz”)
+
+Liczę: **K** = kliknięcia (przeciągnięcie = 1), **P** = pola do wpisania, **O** = okna i dialogi, które się otwierają,
+**W** = czekanie, które blokuje dalszą pracę z tą postacią.
+
+| # | Krok | Co dokładnie | K | P | O | W | Zrzut |
+|---|------|--------------|---|---|---|---|-------|
+| 1 | Nowy aktor | „Create Actor” → nazwa → „Create Actor” (typ domyślny OK; **folder domyślnie „Team bases”** = ostatnio użyty) | 2 | 1 | 1 | – | 01 |
+| 2 | Karta: kreator, losowo | ikona kreatora w nagłówku → „Wylosuj bohatera” → „Przegląd” → „Zastosuj” → „Otwórz kartę” (kreator zostaje otwarty pod spodem: +1 na zamknięcie) | 6 | 0 | 1 | – | 03–07 |
+| 3 | Portret | zakładka „Portret” (6. z 9 bocznych) → **niewidoczna do najechania** ikona 13 px w rogu portretu → „Generuj obraz” → „Teraz” (pierwszy raz; domyślnie „Partia”, do 24 h) → opis (na start tylko nazwa; dane z karty nie są brane) → „Generuj teraz” → czekanie → „Użyj tej” | 6 | 1 | 2 | 1 | 11–13 |
+| 4 | Głębia | ikona → „Generuj głębię” → (silnik: przeglądarka albo „Model obrazu (płatny)”) → „Dodaj głębię” → dialog: 669 MB do pobrania **albo** płatne $0.019 → „Tak” → czekanie → (opcjonalnie „Wyrównaj do obrazu”) → zamknij | 6 (+1) | 0 | 2 | 1 | 14–17 |
+| 5 | Wycięcie | ikona → „Wytnij tło” → „Wytnij” → **59 s** (ToonOut, GPU; w tym czasie wyłączyła się paralaksa portretów, toast) → „Zapisz” (od razu ustawia popiersie TH) → zamknij | 5 | 0 | 1 | 1 | 18–20 |
+| 6 | Token | ikona → „Generuj obraz” → „Token” → „Teraz” (znowu: token ma własny zapamiętany tryb „Partia”) → zaznacz „Wyślij obecny obraz” (inaczej token z samego tekstu = inna osoba) → „Generuj teraz” → czekanie → „Użyj tej” (ramka Tokenizera dodaje się sama) | 7 | 0 | 2 | 1 | 22 |
+| 7 | Paralaksa tokenu [kod] | przeciągnij aktora na scenę → PPM na tokenie → przycisk głębi w HUD → „Dodaj głębię” → „Tak” → zamknij; plus **raz na scenę**: konfiguracja sceny → zakładka → „Paralaksa tokenów” (domyślnie wyłączona na scenie) → zapisz | 6 (+4) | 0 | 2 | 1 | – |
+| 8 | Popiersie TH na scenie | PPM na aktorze w katalogu → „Talking Heads: wystaw / zdejmij” | 2 | 0 | 0 | – | 20–21 |
+| | **Razem bez min** | | **40** (+4 raz na scenę, +1 wyrównanie) | **2** | **11** | **5** | |
+| 9 | Miny (opcjonalnie) [kod dla uruchomienia] | PPM → „Talking Heads: miny…” → „Generuj zaznaczone ($0.226)” → potwierdzenie; partia do 24 h; głębie min zamawiane same | +4 | 0 | +2 | +1 (godziny) | 23 |
+
+Wysokość tokenu w moinens-map-parallax: domyślnie liczona sama z mapy, **0 kliknięć**; zakładka „Parallax” w konfiguracji
+tokenu jest tylko do korekty [kod, moduł nie był na lane].
+
+Decyzje, które MG musi podjąć po drodze, a które wymagają znajomości bebechów (to one bolą bardziej niż same kliknięcia):
+1. „Teraz” czy „Partia” – osobno dla portretu i dla tokenu (każdy cel pamięta swój tryb).
+2. Silnik głębi: przeglądarka (darmowa, ale 669 MB pobrania, licencja NC) czy model obrazu (płatny, „eksperymentalny”).
+3. Kolejność: **głębia przed wycięciem**. Popiersie TH dostaje mapę głębi tylko wtedy, gdy istniała w chwili zapisu
+   wycięcia (`applyToTalkingHeads` czyta indeks raz, przy zapisie) [kod]. Odwrotna kolejność = popiersie bez paralaksy,
+   bez żadnego komunikatu.
+4. Dla tokenu zaznaczyć „Wyślij obecny obraz”, a ten „obecny obraz” to **obecny obraz tokenu** (stary portret, 941×1672),
+   nie nowy portret (zrzut 22).
+5. „Wyrównaj do obrazu” – czy trzeba? (okno pokazuje „edge hit 80%” – liczba bez skali).
+6. Paralaksa tokenów jest wyłączona na każdej scenie z osobna.
+7. Ptaszek „Użyj jako popiersia w Talking Heads” (domyślnie włączony – dobrze).
+
+Wniosek liczbowy: **ok. 40 kliknięć, 11 okien, 5 blokujących czekań i 7 decyzji technicznych** na jedną postać z
+portretem, tokenem i popiersiem z paralaksą. Z minami ok. 44 i godzina–doba czekania.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 2. Tarcia (od najdroższych)
+
+### T1. Brak łańcucha po wygenerowaniu obrazu (główna skarga właściciela)
+Portret → głębia → wycięcie → token → głębia tokenu → popiersie to sześć osobnych wejść przez to samo menu, każde z własnym
+oknem, przyciskiem startu i zamknięciem. Nic nie podpowiada następnego kroku. Tymczasem łańcuchy już istnieją w dwóch
+miejscach: Talking Heads po wycięciu miny **sam zamawia głębię** („zamawiane zaraz po wycięciu i wpinane, gdy przyjdą”),
+a tablica „Gotowość” ma silnik planów z jednym zatwierdzonym pułapem (`plan-engine.mjs`). Portret z ai-gen z tego nie
+korzysta.
+
+### T2. Kolejność ma znaczenie, a nikt o tym nie mówi
+Głębia po wycięciu nie trafia do popiersia (T1/decyzja 3). Wycięcie ToonOut i maska głębi (`birefnet-lite`) to dwa
+różne wycięcia tej samej postaci – właściciel już zdecydował „jedna maska ToonOut dla wycięcia i głębi” (pamięć TH,
+2026-11-24), w kodzie tego jeszcze nie ma.
+
+### T3. Wejście do generowania jest schowane
+Na karcie plus-ultra jedyne wejście z karty to ikona 13 px, **przezroczysta do najechania myszą**, w rogu portretu na
+6. zakładce bocznej (zrzut 11). W menu nagłówka karty („⋮”) nie ma pozycji AI-obrazu, choć decyzja 17 mówi, że jest.
+Pozostaje katalog aktorów (PPM → „Generuj obraz AI”). Kreator po „Zastosuj” proponuje „Otwórz kartę”, „Wylosuj
+kolejnego”, „Udostępnij na czacie” – ani słowa o portrecie (zrzut 06).
+
+### T4. Dane z karty nie trafiają do opisu
+Opis na start = sama nazwa („na start: nazwa”). Kreator właśnie wylosował rolę, moce, pochodzenie, osobowość; tablica
+Gotowość ma już `sheetDescription()`, który składa opis z karty. MG przepisuje to ręcznie albo płaci za „Ulepsz opis z
+Claude”.
+
+### T5. Token jest drugą płatną generacją z pułapką referencji
+Token domyślnie: albo zostaje stary/tymczasowy obraz (nowy portret NIE aktualizuje tokenu – na żywo: po drugim portrecie
+token został przy pierwszym), albo trzeba drugiej płatnej generacji z ręcznym ptaszkiem referencji, który wysyła stary
+obraz tokenu. Do tego głębia tokenu to trzecia płatna mapa (albo drugie pobranie modelu), choć token to w praktyce kadr
+portretu.
+
+### T6. Czekania blokują, okna się mnożą
+Każdy krok czeka w swoim oknie (59 s ToonOut, płatna głębia, dwie generacje). Kreator zostaje otwarty pod kartą, okno
+głębi trzeba zamykać. Pracownia zbiera partie i „Teraz”, ale nie wycięcia ani głębie portretu.
+
+### T7. GPU: kroki lokalne gryzą się z renderowaniem
+W trakcie ToonOut pojawił się toast „Paralaksa portretów chwilowo wyłączona na tym komputerze: jej rysowanie zajmowało
+za dużo czasu w każdej klatce. Wróci po przeładowaniu strony” (zrzut 19). Czyli wycięcie psuje paralaksę do przeładowania.
+ToonOut przy każdym wycięciu wczytuje model 451 MB (tekst w oknie). Łańcuch lokalnych kroków musi iść po kolei, z jednym
+modelem w pamięci naraz.
+
+### T8. Domyślne wartości nie pasują do „zrób postać teraz”
+- Tryb „Partia” (do 24 h) domyślny dla portretu i osobno dla tokenu; pierwszy portret nowej postaci MG prawie zawsze chce
+  zobaczyć od razu.
+- Paralaksa tokenów wyłączona na scenie (flaga sceny), włączona w świecie.
+- Na tablicy Gotowość kolumna „Głębia” = „wyłączona” (`depth.enabled` typu = false), a menu portretu i tak oferuje
+  „Generuj głębię” – dwa różne znaczenia „wyłączona”.
+- Nowy aktor nie pojawia się na tablicy Gotowość (źródło domyślne „Sceny”).
+- Okno „Create Actor” bierze ostatnio użyty folder („Team bases”) – rdzeń Foundry, ale dla tego przepływu mylące.
+
+### T9. MG musi znać bebechy
+Okno głębi pokazuje ścieżkę pliku, `da2-large · fp16 · 518 px · maska: birefnet-lite · invincible.Actor.superhero`,
+„edge hit 80%”; okno wycięcia pokazuje rozmiar modelu i ścieżkę `Data/ai-image-gen/_models/...`. Przydatne w trybie
+zaawansowanym, szum w zwykłym przepływie.
+
+### T10. Miny robią drugi, płatny „portret na kolorze”
+Warsztat min uznaje wycięcie ToonOut za neutralną minę („gotowa”), ale i tak pisze „Nie ma jeszcze wzorca: pierwsze
+uruchomienie zrobi go” – wzorzec to płatne przemalowanie portretu na cyjanie ($0.024 przy jakości high), z którego
+dopiero powstają miny. Ten nowy wzorzec zastępuje potem neutralne popiersie. Czyli kto robi miny, płaci za wycięcie
+dwa razy innymi drogami i dostaje dwa różne neutralne popiersia.
+
+### Drobne błędy znalezione po drodze (do naprawy bez decyzji)
+- B1. Kreator zmienia nazwę aktora („UX Flow Bohater” → „Captain Meta”), ale **nie nazwę prototypu tokenu**; Talking Heads
+  wystawił popiersie pod starą nazwą (na żywo).
+- B2. Okno tokenu: „Wyślij obecny obraz” wysyła obecny obraz tokenu zamiast aktualnego portretu (na żywo, T5).
+- B3. Głębia po wycięciu nie trafia do popiersia TH (T2) [kod].
+- B4. ToonOut wyłącza paralaksę portretów do przeładowania (T7, na żywo).
+- B5. Brak pozycji AI w menu nagłówka karty plus-ultra (T3, na żywo).
+- B6. Lane 1: stare kopie ai-gen/TH zamiast dowiązań (środowisko, nie moduł).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 3. Docelowy przepływ
+
+### 3.1 Zasada
+Jedno polecenie MG = jeden zatwierdzony koszt = cały łańcuch. Po „Użyj tej” (albo po przyjściu partii) potok sam robi:
+
+```
+obraz ─► wycięcie ─► głębia (z maską wycięcia) ─► wyrównanie ─► kompozyt z tłem ─► portret
+                                                              └► token (kadr kompozytu + ramka) ─► głębia tokenu (kadr mapy)
+           └────────────────────────────────────────────────────► popiersie TH (postać bez tła + jej głębia)
+```
+
+Kroki darmowe idą same. Kroki płatne idą same **tylko w kwocie, którą MG zatwierdził jednym przyciskiem** (cena na
+przycisku obejmuje cały łańcuch). Nigdy więcej.
+
+### 3.2 Gdzie są przełączniki [D1?]
+- **Domyślne na typ obrazu**: nowa zakładka **„Potok”** w ustawieniach typu (obok Obraz / Głębia / Upscale / Karta
+  postaci / Wycinanie / **Tło**): lista kroków z ptaszkami i metodą każdego (wycięcie: kolor kluczujący / ToonOut /
+  OpenAI; głębia: przeglądarka / model obrazu; tło: tak/nie; token: kadr z portretu / osobna generacja / bez zmian;
+  popiersie TH: tak/nie). Zakładki Głębia i Wycinanie zostają dla szczegółów.
+- **Na jedno uruchomienie**: w oknie „Generuj obraz” jeden wiersz pod opisem:
+  `Potem: ☑ wytnij · ☑ głębia · ☑ tło · ☑ token · ☑ popiersie   [szczegóły ▾]` z ceną dopisaną do przycisku.
+  Zmiana tutaj nie zmienia ustawień typu (jak dziś „Więcej opcji”).
+- **Przepisy tablicy Gotowość** dostają kolumny „Wycięcie” i „Tło”, żeby „Uzupełnij braki” robiło to samo hurtem.
+
+Alternatywa [D1?]: bez nowej zakładki, przełącznik „Automatycznie po wygenerowaniu” na górze zakładek Wycinanie,
+Głębia i Tło. Mniej nowego UI, ale łańcuch rozbity na trzy miejsca. Rekomenduję zakładkę „Potok” (jedno miejsce,
+kolejność widoczna).
+
+### 3.3 Przejście z kreatora
+Ekran „Bohater został zastosowany” dostaje główny przycisk **„Dalej: portret, token i popiersie”**. Otwiera okno
+generowania z:
+- celem **„Portret + token”** (nowa wartość; „Oba” dziś = jeden kwadratowy obraz),
+- opisem złożonym z karty (`sheetDescription` + rola, pochodzenie mocy, wygląd), do poprawienia,
+- trybem **„Teraz”** dla pierwszego portretu nowej postaci [D2?],
+- wierszem potoku z ustawień typu i łączną ceną.
+
+Kreator zamyka się sam po tym przycisku.
+
+### 3.4 Docelowe liczenie
+
+| # | Krok | K | P | O | W |
+|---|------|---|---|---|---|
+| 1 | Nowy aktor (bez zmian; folder: brak/ostatni z tej ścieżki [D3?]) | 2 | 1 | 1 | – |
+| 2 | Kreator: ikona → Wylosuj → Przegląd → Zastosuj | 4 | 0 | 1 | – |
+| 3 | „Dalej: portret, token i popiersie” | 1 | 0 | 1 | – |
+| 4 | „Generuj teraz · ~$0.026 (obraz $0.007 + głębia $0.019; reszta za darmo)” | 1 | 0 (opis gotowy) | – | – |
+| 5 | Podgląd: „Użyj tej” → potok rusza sam, postęp w oknie i w Pracowni | 1 | 0 | 1 | 1 (nieblokujące) |
+| 6 | Popiersie na scenę TH (bez zmian, albo przycisk „Wystaw” na końcu potoku) | 2 | 0 | 0 | – |
+| | **Razem** | **11** | **1** | **4** | **1** |
+| 7 | Miny (wzorzec = ten sam obraz na kolorze, patrz §5) | +4 | 0 | +2 | +1 |
+
+**Przed → po: 40 → 11 kliknięć, 11 → 4 okna, 5 → 1 czekanie (nieblokujące), 7 → 0 decyzji technicznych w zwykłej
+ścieżce** (wszystkie wybory metody siedzą w ustawieniach typu i w „szczegółach”).
+
+Paralaksa tokenu na scenie: flaga sceny domyślnie dziedziczy z ustawienia świata [D4?] – wtedy +0 zamiast +4 na scenę.
+
+### 3.5 Postęp i kolejka
+- Okno podglądu po „Użyj tej” nie znika, tylko zamienia się w **listę kroków potoku** (✓ wycięcie 0,4 s · ⟳ głębia… ·
+  ○ tło · ○ token · ○ popiersie), z „Zamknij – dokończy się w tle” i linkiem do Pracowni.
+- Pracownia dostaje typ zadania „Potok” (jedna pozycja na postać, rozwijana na kroki), żeby wycięcia i głębie portretu
+  nie były niewidzialne (T6).
+- Kroki GPU (ToonOut, głębia w przeglądarce) idą **po kolei**, jeden model w pamięci, a paralaksa portretów/TH jest na
+  ten czas **wstrzymana celowo** i wraca sama po kroku, zamiast toastu o wyłączeniu do przeładowania (B4).
+- Partia: potok czeka na wynik partii i rusza sam, gdy przyjdzie (silnik planów już to umie). Plany żyją w przeglądarce
+  MG (decyzja 2 z `ux-review/decisions.md`): zamknięta karta = potok czeka, Pracownia pokazuje „czeka na MG”.
+
+### 3.6 Błędy i pieniądze
+- **Cena z góry**: przycisk pokazuje sumę płatnych kroków i napis „reszta za darmo”. Krok darmowy ma etykietę „za
+  darmo”, krok płatny nazwę modelu i kwotę (wzór: dialog płatnej głębi, zrzut 16, ale w oknie generowania, nie jako
+  osobny modal).
+- **Nigdy ponad zatwierdzone**: krok płatny, którego cena po przeliczeniu przekroczy zatwierdzoną o > 2% (reguła z
+  decyzji 6), staje na „Do akceptacji”. Limity sprawdzane dla całego łańcucha przed startem (decyzja 7).
+- **Ponów nigdy nie płaci sam** (decyzja 23). Płatny wynik, który nie przeszedł obróbki, zostaje zachowany i „Zapisz
+  ponownie” go używa (mechanizm `recover` głębi już jest).
+- **Utrata GPU** (WebGPU device lost, brak WebGPU, zabrakło pamięci): krok darmowy jest raz ponawiany po ponownym
+  wczytaniu modelu; za drugim razem staje z „Ponów (za darmo)” i propozycją zamiany na metodę płatną **z ceną, tylko na
+  klik MG**. Reszta łańcucha, która od tego kroku nie zależy, idzie dalej (np. token z kompozytu bez głębi).
+- **Pierwsze pobranie modelu** (669 MB głębi) nigdy w potoku: jeśli modelu nie ma, potok pokazuje to w ustawieniach typu
+  („Pobierz model głębi raz”) i do tego czasu krok głębi jest wyszarzony z powodem.
+- Kolejność jest wymuszona przez potok, więc B3 znika. Niezależnie od potoku: zapis głębi powinien aktualizować
+  popiersie TH, jeśli to popiersie jest wycięciem tego portretu (naprawa B3 dla ręcznej ścieżki).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 4. Zakładka „Tło” (nowa funkcja właściciela)
+
+### 4.1 Co robi
+Na typ obrazu (zakładka obok Wycinanie): MG wybiera teksturę tła (FilePicker), kadruje ją i skaluje w podglądzie o
+proporcjach portretu tego typu (przeciąganie = przesunięcie, kółko/suwak = skala, przyciski „Wypełnij / Zmieść / Kafelki”).
+Wycięta postać jest nakładana na to tło: wynik = **portret** i źródło **tokenu**. Edycje, miny i popiersie TH używają
+postaci **bez tła**.
+
+### 4.2 Dane (osobno, nic nie ginie)
+- Ustawienia typu: `cfg.background = { src, fit: "cover"|"contain"|"tile", scale, x, y }` (+ opcjonalnie przyciemnienie /
+  rozmycie tła [D5?]).
+- Na dokumencie: `flags.moinens-ai-gen.figure` (oryginał + wycięcie + jego głębia), `.background` (kopia ustawień użytych
+  przy tym kompozycie, żeby zmiana typu nie przerabiała starych postaci), `.composite` (plik kompozytu + jego głębia).
+- `actor.img` = kompozyt. Historia wersji (już istnieje) obejmuje kompozyt jak każdy inny obraz.
+- Zmiana tła później: przycisk „Złóż ponownie z tłem” w menu portretu – darmowy, bez nowego wywołania (postać i jej
+  głębia już są).
+
+### 4.3 Kto czego używa
+| Odbiorca | Dostaje |
+|----------|---------|
+| Portret karty | kompozyt (tło + postać) |
+| Token | kadr kompozytu (twarz/górna część po masce wycięcia) + ramka Tokenizera; albo postać na tle tokenu [D6?] |
+| Popiersie TH | wycięcie bez tła + głębia postaci |
+| Miny, edycje („Wyślij obecny obraz”) | postać bez tła, wysyłana jako referencja na kolorze kluczującym, nie jako RGBA [D7?] |
+| Paralaksa portretu | kompozyt + mapa kompozytu |
+
+Uwaga do D7: znany kaprys OpenAI – edycje z dwiema referencjami RGBA wracają przezroczyste (pamięć:
+„multi-ref edits come back transparent”). Wysyłanie postaci spłaszczonej na kolor kluczujący omija to i od razu daje
+obraz gotowy do chroma.
+
+### 4.4 Głębia kompozytu
+- Tło = płaska daleka płaszczyzna: stała wartość głębi (domyślnie 0 = najdalej; suwak „Odległość tła” w zakładce Tło
+  [D8?]).
+- Postać = jej własna mapa (z oryginału, maskowana alfą wycięcia), na brzegu miękkie przejście po alfie, żeby nie było
+  „schodka” w paralaksie.
+- Mapa kompozytu powstaje lokalnie, za darmo, bez nowego wywołania. Token: kadr tej samej mapy (ten sam kadr co obraz
+  tokenu) – **głębia tokenu za darmo**, zamiast trzeciej płatnej mapy (T5).
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 5. Generowanie od razu na kolorze kluczującym (pytanie właściciela)
+
+Dziś: Talking Heads ma cały tor chroma (`expr/chroma.mjs`: 7 etapów, bez kadrowania, wykrywa brak tła i zwraca null;
+prompt i stopka „TECHNICAL CONSTRAINT” w `expr/catalog.mjs`; kolory cyjan / magenta / zielony). Używa go tylko do
+wzorca i min, po płatnym przemalowaniu. Portret w ai-gen tej opcji nie ma.
+
+Propozycja: w zakładce Potok (albo Obraz) na typ: **„Generuj na kolorze kluczującym”** = dopisek do promptu (tło
+jednolite, kolor typu, stopka zakazująca tego koloru na postaci) + chroma zaraz po wygenerowaniu. ToonOut jako zapas,
+gdy chroma się nie uda.
+
+### 5.1 Porównanie trzech dróg
+
+| | A. Zwykły obraz → ToonOut | B. Obraz na kolorze → chroma | C. Model zwraca przezroczyste tło |
+|---|---|---|---|
+| Dostawcy | wszyscy | wszyscy (prompt) | **tylko OpenAI**: GPT Image 2.5 Flare/Sunburst (wg przewodnika OpenAI), 2.6 Flare/Sunburst oznaczone `transparent: true`, ale **niesprawdzone na żywo**; Gemini i OpenRouter: brak |
+| Koszt wycięcia | $0 | $0 | $0 dodatkowo (ta sama generacja; PNG zamiast WebP = większy plik) |
+| Czas wycięcia | ~59 s na tym PC (GPU, 451 MB wczytywane za każdym razem) | ułamek sekundy (CPU, czysty JS) | 0 (gotowe w odpowiedzi) |
+| Jakość krawędzi | najlepsza z testowanych na włosach (test TH 24.11: ToonOut > BiRefNet; lite odrzucony) | dobra przy czystym tle; ryzyko **przebarwień koloru na włosach i półprzezroczystych krawędziach** (despill łagodzi, nie usuwa) | zależna od modelu; możliwe aureole i „zjedzone” cienkie elementy [nie mierzone] |
+| Ryzyka | GPU (B4), brak WebGPU, pamięć | model **nie trzyma koloru** (gradient, winieta, cień na tle; częściej Gemini [W]); postać w kolorze klucza (cyjanowy bohater) – trzeba zmienić kolor na typ/postać; **płaskie, studyjne światło** | tylko jeden dostawca; czasem tło nie jest przezroczyste mimo prośby [W] |
+| Wygląd z tłem | postać z oryginalnym tłem w świetle sceny; po wycięciu światło pasuje do starego tła | światło studyjne; kompozyt z teksturą może wyglądać „naklejony” | jak B, światło neutralne |
+| Pasuje do min TH | nie (wzorzec i tak przemalowuje na kolor: $0.024) | **tak: ten obraz JEST wzorcem** (keyed + chroma, jak dziś), miny robią edycje z niego; bez osobnego przemalowania | częściowo (trzeba spłaszczyć na kolor do edycji) |
+
+[W] = moje przypuszczenie, nie zmierzone tutaj.
+
+### 5.2 Jak to łączy się z „Tłem”
+Kompozyt i tak dostarcza tło, więc wada B („płaskie studyjne tło”) znika: tło kluczujące nigdy nie trafia do portretu.
+Zostaje światło postaci. Łagodzenie: dopisek do promptu „lighting consistent with: <opis tła z zakładki Tło>” (pole
+tekstowe przy teksturze) [D9?] i ewentualnie delikatne dopasowanie koloru postaci do tła przy składaniu [D10?].
+
+### 5.3 Automatyczny wybór i zapas
+Po generacji na kolorze: `chromaCutout` → jeśli zwróci null (pasy przy krawędziach nie są kolorem klucza) albo kontrola
+jakości wycięcia (udział pikseli półprzezroczystych, przebarwienie w paśmie krawędzi) przekroczy próg → automatycznie
+ToonOut na tym samym obrazie (darmowy, 59 s), a w podglądzie znaczek „wycięte ToonOut (kolor nie wyszedł czysto)”.
+Nigdy płatna metoda bez kliknięcia.
+
+### 5.4 Rekomendacja [D11?]
+Domyślnie dla typów portretowych aktorów: **B (kolor kluczujący + chroma, zapas ToonOut)**. Powody: darmowe i
+natychmiastowe u każdego dostawcy, ten sam tor co miny TH (jeden wzorzec zamiast dwóch, oszczędza przemalowanie przy
+minach), a tło i tak daje zakładka Tło. C jako opcja dla typów OpenAI, gdy właściciel woli mniej kroków (po teście
+na żywo 2.6). A zostaje dla obrazów już istniejących (wgrane portrety, stare postacie) i jako zapas.
+
+Do potwierdzenia testem przed wdrożeniem domyślnym: 10 portretów w stylu świata × (B na Gemini, B na OpenAI, C na
+OpenAI 2.5/2.6) z oceną włosów i krawędzi – płatny test, wymaga zgody właściciela.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 6. Heurystyki (skrót, 0–4)
+
+| Heurystyka | Teraz | Uwagi |
+|---|---|---|
+| Widoczność stanu | 2 | koszt i postęp w każdym oknie osobno; brak obrazu całości postaci (co jest, czego brak) poza tablicą |
+| Zgodność ze światem MG | 2 | „edge hit”, „fp16”, ścieżki plików, klucze typów w zwykłych oknach |
+| Kontrola i wolność | 3 | historia, cofnij, podgląd przed użyciem, Ponów bez płacenia – mocne |
+| Spójność | 2 | „wyłączona” głębia na tablicy vs dostępna w menu; „Oba” ≠ portret+token; tryb pamiętany osobno na cel |
+| Zapobieganie błędom | 2 | kolejność głębia/wycięcie, ptaszek referencji tokenu – pułapki bez ostrzeżeń |
+| Rozpoznawanie zamiast pamiętania | 1 | trzeba pamiętać kolejność 6 kroków i gdzie jest ukryta ikona |
+| Elastyczność | 3 | tablica Gotowość + przepisy to dobra ścieżka dla ekspertów, ale nowa postać na niej nie widnieje |
+| Estetyka / minimalizm | 2 | okna czytelne, ale dużo technicznego tekstu |
+| Pomoc przy błędach | 3 | komunikaty po polsku, płatne ostrzeżenia z ceną |
+| Pomoc / dokumentacja | 2 | podpowiedzi są, ale nie ma „co dalej” |
+
+Ścieżka emocjonalna: szczyt = losowanie bohatera i pierwszy portret (szybko, efektownie); dołki = szukanie ikony,
+pytanie o 669 MB, 59 s wycięcia z toastem o wyłączonej paralaksie, druga płatna generacja tokenu. Koniec (popiersie na
+scenie) jest efektowny, ale dociera się do niego zmęczonym. Potok przenosi koniec bliżej szczytu.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 7. Decyzje dla właściciela [D?] (tymczasowe wybory w nawiasie)
+
+1. **D1** Gdzie przełączniki potoku: nowa zakładka „Potok” na typ + wiersz w oknie generowania (rekomenduję), czy
+   przełączniki rozrzucone po Wycinanie / Głębia / Tło?
+2. **D2** Pierwszy portret nowej postaci zawsze „Teraz” (z podglądem), a dalsze wg zapamiętanego trybu? (tak)
+3. **D3** Folder nowego aktora z tej ścieżki: brak folderu czy ostatni? (to rdzeń Foundry; tylko jeśli kreator tworzy
+   aktora sam)
+4. **D4** Paralaksa tokenów: nowa scena dziedziczy z ustawienia świata zamiast „wyłączona”? (tak)
+5. **D5** Tło: tylko kadr/skala, czy też przyciemnienie i rozmycie? (kadr/skala + przyciemnienie)
+6. **D6** Token: kadr kompozytu (darmowy, rekomenduję) czy osobna płatna generacja jako domyślna?
+7. **D7** Referencja do edycji i min: postać spłaszczona na kolor kluczujący (rekomenduję) czy RGBA?
+8. **D8** Odległość tła w głębi kompozytu: stała „najdalej” czy suwak? (suwak, domyślnie najdalej)
+9. **D9** Pole „światło / opis tła” dopisywane do promptu przy generowaniu na kolorze? (tak)
+10. **D10** Dopasowanie koloru postaci do tła przy składaniu? (nie na start)
+11. **D11** Domyślna metoda wycięcia dla portretów: kolor kluczujący + chroma z zapasem ToonOut (rekomenduję),
+    ToonOut, czy przezroczystość OpenAI?
+12. **D12** Czy płatny test porównawczy z §5.4 (ok. 30 obrazów, rząd $0.3–1.5 zależnie od modeli) przed ustawieniem
+    domyślnej metody?
+13. **D13** Wystawić popiersie w TH automatycznie na końcu potoku, czy tylko przycisk „Wystaw”? (tylko przycisk – wystawienie
+    widzą gracze)
+14. **D14** Głębia w potoku: silnik przeglądarki (darmowy, licencja NC dla V2 Large, 669 MB raz) czy model obrazu
+    (płatny, $0.007 w partii / $0.019 teraz)? Dziś zależy od typu.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 8. Kolejność wdrożenia (propozycja, bez kodu)
+
+1. Błędy B1–B5 (bez decyzji).
+2. Przejście z kreatora + opis z karty + cel „Portret + token” (T3, T4).
+3. Potok: wycięcie → głębia → popiersie, po kolei, z listą kroków w podglądzie (T1, T2, T6, T7).
+4. Zakładka Tło + kompozyt + głębia kompozytu + token z kadru (T5, §4).
+5. Generowanie na kolorze kluczującym + zapas ToonOut + wzorzec TH z tego samego obrazu (§5, T10).
+6. Kolumny Wycięcie/Tło w tablicy Gotowość i przepisach.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 9. Sprzątanie po teście (stan przywrócony)
+
+- Lane 1 zatrzymany, `Config/options.json.lock` usunięty, slot i dzierżawa oddane, dowiązanie plus-ultra z powrotem na
+  `C:\ipu-tactics`.
+- Stare kopie `moinens-ai-gen` / `moinens-talking-heads` wróciły na miejsce w `FoundryVTT-1/Data/modules` (dowiązania
+  testowe usunięte). Tymczasowy `Data/ai-image-gen/_models/toonout` (dowiązanie do modelu w głównym Data) usunięty.
+- Aktor testowy usunięty, scena TH wyczyszczona (była pusta przed testem), fałszywy klucz usunięty, język klienta z
+  powrotem `en`.
+- Z logu wywołań lane (`_log/2026-11.json` i `.bak.json`) usunięte 4 wiersze z testu (kopie sprzed w scratchpadzie
+  `uxflow-logbak`), żeby atrapy nie psuły wyuczonych cen.
+- Zostały (lokalnie na lane, nieszkodliwe): pliki obrazów testu w `FoundryVTT-1/Data/ai-image-gen/invincible/actor-superhero/captain-meta-*`
+  i `_candidates/depth/captain-meta-*`, oraz wpisy indeksu głębi w ustawieniu świata lane.
+- Port 30000 nie był dotykany. Nic nie pobrano, nic nie zapłacono, kodu modułów nie zmieniano.
