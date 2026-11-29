@@ -7,3 +7,10 @@ dev/screenshots/
 relay.json
 /dry-*/
 .claude/
+
+# videos stay local, not in the repo (owner 2026-11-29)
+dev/**/*.webm
+dev/**/*.mp4
+dev/**/*.mov
+dev/**/*.mkv
+dev/**/*.gif
