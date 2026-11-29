@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, depthFactor, floatToHalf, halfToFloat,
-  toHalfArray, lookIsRest, TOKEN_VS, TOKEN_FS, STRENGTH_DEFAULT, gmOnList, gmOnListAfter, gmOnListAfterAll
+  toHalfArray, lookIsRest, TOKEN_VS, TOKEN_FS, STRENGTH_DEFAULT, gmOnList, gmOnListAfter, gmOnListAfterAll,
+  sceneFieldPlace, sceneOnShown, sceneNowKey
 } from "../scripts/parallax/token-core.mjs";
 import { offsetFor, MAX_SHIFT, marchRay } from "../scripts/parallax/parallax-core.mjs";
 
@@ -255,11 +256,51 @@ await test("lang: every AIIMG.TokenParallax.* key used exists in en and pl", () 
   const used = new Set(src.match(/AIIMG\.TokenParallax\.[A-Za-z.]+[A-Za-z]/g));
   used.delete("AIIMG.TokenParallax.Token"); // the template `AIIMG.TokenParallax.Token.${k}`
   for (const k of ["Inherit", "On", "Off"]) used.add(`AIIMG.TokenParallax.Token.${k}`);
+  used.delete("AIIMG.TokenParallax.Scene"); // the helper L(k) = `AIIMG.TokenParallax.Scene.${k}`
+  for (const k of ["Label", "Hint", "Legend", "Intro", "Tab", "Now.Unsaved", ...["World", "Slow", "Reduced", "On", "Off", "OnElsewhere", "OffElsewhere"].map((x) => `Now.${x}`)]) {
+    used.add(`AIIMG.TokenParallax.Scene.${k}`);
+  }
   for (const lang of ["en", "pl"]) {
     const j = JSON.parse(read(`lang/${lang}.json`));
     for (const k of used) assert.ok(typeof j[k] === "string" && j[k].length > 0, `${lang}: ${k}`);
   }
   assert.ok(used.size >= 17, `keys ${used.size}`);
+});
+
+await test("scene config: place, live preview value, now line", () => {
+  assert.equal(sceneFieldPlace({ hostTab: true, ownTab: true }), "host");
+  assert.equal(sceneFieldPlace({ hostTab: true }), "host");
+  assert.equal(sceneFieldPlace({ ownTab: true }), "own");
+  assert.equal(sceneFieldPlace({}), "basics");
+  assert.equal(sceneOnShown(true, null, "s1"), true);
+  assert.equal(sceneOnShown(undefined, null, "s1"), false);
+  assert.equal(sceneOnShown(true, { id: "s1", on: false }, "s1"), false, "the unsaved box wins on its own scene");
+  assert.equal(sceneOnShown(false, { id: "s1", on: true }, "s1"), true);
+  assert.equal(sceneOnShown(false, { id: "s1", on: true }, "s2"), false, "other scenes keep their saved value");
+  assert.equal(sceneOnShown(true, { id: "s1", on: false }, undefined), true);
+  assert.equal(sceneNowKey({ world: false, slow: true, on: true }), "World");
+  assert.equal(sceneNowKey({ slow: true, reducedMotion: true, on: true }), "Slow");
+  assert.equal(sceneNowKey({ reducedMotion: true, on: true }), "Reduced");
+  assert.equal(sceneNowKey({ on: true }), "On");
+  assert.equal(sceneNowKey({ on: false }), "Off");
+  assert.equal(sceneNowKey({ on: true, onCanvas: false }), "OnElsewhere");
+  assert.equal(sceneNowKey({ on: false, onCanvas: false }), "OffElsewhere");
+});
+
+await test("scene config wiring: own tab only without map-parallax, preview cleared on close, field out of Basics", () => {
+  const src = read("scripts/parallax/token-parallax.mjs");
+  assert.match(src, /if \(game\.modules\?\.get\?\.\(HOST_MODULE\)\?\.active\) return;/, "no own tab when map-parallax hosts the field");
+  assert.match(src, /const HOST_MODULE = "moinens-map-parallax";\s+const HOST_TAB = "mmpx";/);
+  assert.match(src, /SC\.PARTS\[SCENE_TAB\] = \{ template: `modules\/\$\{MODULE_ID\}\/templates\/scene-tab\.hbs`/);
+  assert.match(src, /if \(footer\) SC\.PARTS\.footer = footer;/, "footer stays the last part");
+  assert.match(src, /Hooks\.on\("closeSceneConfig", \(app\) => setScenePreview\(app\?\.document, null\)\)/);
+  assert.match(src, /return sceneOnShown\(scene\?\.getFlag\?\.\(MODULE_ID, FLAG\), scenePreview, scene\?\.id\);/);
+  assert.match(src, /input\.name = `flags\.\$\{MODULE_ID\}\.\$\{FLAG\}`;/, "saved by the window's own Save");
+  const tpl = read("templates/scene-tab.hbs");
+  assert.match(tpl, /class="tab scrollable[^"]*\{\{#if tab\.active\}\} active\{\{\/if\}\}" data-group="\{\{tab\.group\}\}" data-tab="\{\{tab\.id\}\}"/);
+  // the preview never writes: no update / setFlag / setting / socket in the preview path
+  const prev = src.slice(src.indexOf("function setScenePreview"), src.indexOf("function sceneConfigField"));
+  assert.ok(prev.length > 50 && !/update\(|setFlag|settings\.set|socket/.test(prev), "preview writes nothing");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

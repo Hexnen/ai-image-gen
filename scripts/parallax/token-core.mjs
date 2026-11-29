@@ -55,6 +55,37 @@ export function gmOnListAfterAll(raw, changes) {
   return list;
 }
 
+// ------------------------------------------------------------------ scene configuration: place + live preview (2026-11-29)
+
+/**
+ * Where the scene switch goes in the scene configuration: "host" = a fieldset in moinens-map-parallax's Parallax tab (one
+ * place for every depth/parallax switch of a scene), "own" = this module's own tab, "basics" = the end of the first tab
+ * (a sheet class without the tab system). `hostTab` = the host's tab element exists in this render, `ownTab` = ours does.
+ */
+export function sceneFieldPlace({ hostTab = false, ownTab = false } = {}) {
+  if (hostTab) return "host";
+  if (ownTab) return "own";
+  return "basics";
+}
+
+/** The scene switch as this client uses it: the unsaved value of an open scene configuration (preview {id, on}) wins. */
+export function sceneOnShown(saved, preview, sceneId) {
+  if (preview && sceneId && preview.id === sceneId) return !!preview.on;
+  return !!saved;
+}
+
+/**
+ * The "now" line under the scene switch (key under AIIMG.TokenParallax.Scene.Now.*): why nothing shows on this client
+ * first, then what the (unsaved) box gives. `onCanvas` = it is the viewed scene (only that one is previewed).
+ */
+export function sceneNowKey({ world = true, slow = false, reducedMotion = false, on = false, onCanvas = true } = {}) {
+  if (!world) return "World";
+  if (slow) return "Slow";
+  if (reducedMotion) return "Reduced";
+  if (!onCanvas) return on ? "OnElsewhere" : "OffElsewhere";
+  return on ? "On" : "Off";
+}
+
 // ------------------------------------------------------------------ W6-U: smoothing (dt-based, frame-rate independent)
 
 /** Look spring (|look| units): ω 11 rad/s ≈ the old 0.12 s half-life ease in lag, but with no velocity jump at the start. */
