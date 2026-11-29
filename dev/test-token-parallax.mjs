@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, depthFactor, floatToHalf, halfToFloat,
-  toHalfArray, lookIsRest, TOKEN_VS, TOKEN_FS, STRENGTH_DEFAULT, gmOnList, gmOnListAfter, gmOnListAfterAll,
+  toHalfArray, lookIsRest, TOKEN_VS, TOKEN_FS, STRENGTH_DEFAULT, gmOnList, gmOnListAfter, gmOnListAfterAll, gmOnToReapply,
   sceneFieldPlace, sceneOnShown, sceneNowKey
 } from "../scripts/parallax/token-core.mjs";
 import { offsetFor, MAX_SHIFT, marchRay } from "../scripts/parallax/parallax-core.mjs";
@@ -59,6 +59,24 @@ await test("W6-U F6: an owner's plain 'on' cannot beat an off scene; 'off' from 
   assert.match(src, /if \(!game\.user\?\.isGM \|\| !scene/, "only a GM writes the scene list");
   assert.match(src, /flagChanged\(changes\) && userId === game\.user\?\.id\) mirrorGmOn/, "only the user's OWN change is mirrored");
   assert.match(src, /flagChanged\(changes, FLAG_GM_ON\)/, "a list change re-checks the tokens");
+});
+
+await test("bughunt r4: GM-list writes of two GM clients reconcile; framed 404 reports the looked-up key", () => {
+  const rec = (mode, at = 1000) => ({ mode, at });
+  const modes = { t1: "on", t2: "on", t3: "", t4: "off" };
+  const opts = { now: 2000, ttl: 10000, modeOf: (id) => modes[id] };
+  // the other GM's later write dropped my t1: re-add it; t2 still there: nothing
+  assert.deepEqual(gmOnToReapply(["t2"], [["t1", rec("on")], ["t2", rec("on")]], opts), [["t1", "on"]]);
+  // my removal of t4 was undone by the other write: remove again
+  assert.deepEqual(gmOnToReapply(["t4"], [["t4", rec("off")]], opts), [["t4", "off"]]);
+  // token's mode changed since (another GM switched it): leave it; token gone: leave it; old memory: leave it
+  assert.deepEqual(gmOnToReapply([], [["t3", rec("on")], ["gone", rec("on")]], opts), []);
+  assert.deepEqual(gmOnToReapply([], [["t1", rec("on", -20000)]], opts), []);
+  assert.deepEqual(gmOnToReapply("junk", null, opts), []);
+  const src = read("scripts/parallax/token-parallax.mjs");
+  assert.match(src, /flagChanged\(changes, FLAG_GM_ON\)\) reconcileGmOn\(scene\)/, "a list change reconciles");
+  assert.match(src, /reportMissing\(this\.frame \? this\.frame\.image : this\.src\)/, "framed: report the unframed key");
+  assert.match(src, /depthIndex\.lookup\(fr \? fr\.image : src\)/, "lookup key matches the reported key");
 });
 
 await test("unsupported tokens are skipped with a reason", () => {

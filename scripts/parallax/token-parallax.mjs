@@ -46,7 +46,7 @@ import {
   MAX_ANIMATED_TOKENS, LIGHT
 } from "./parallax-fx.mjs";
 import {
-  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnList, gmOnListAfter, gmOnListAfterAll,
+  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnList, gmOnListAfter, gmOnListAfterAll, gmOnToReapply,
   stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame, createDepthCache,
   prepareDepthTexture, TOKEN_CONDITION, TOKEN_MODES, DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
   pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneFieldPlace, sceneOnShown, sceneNowKey
@@ -170,13 +170,14 @@ function gmOn(doc) {
     Bughunt r3: Foundry fires createToken / updateToken once per document of a batch in the same tick, and setFlag replaces
     the whole list, so per-token writes overwrote each other. The modes are collected per scene and written in one update,
     through a per-scene chain that reads the list only after the previous write has landed. */
-const gmOnQueues = new Map();   // scene uuid -> { pending: Map(tokenId -> mode), chain }
+const gmOnQueues = new Map();   // scene uuid -> { pending: Map(tokenId -> mode), recent: Map(tokenId -> {mode, at}), chain }
 function mirrorGmOn(doc, mode) {
   const scene = doc?.parent;
   if (!game.user?.isGM || !scene || scene.documentName !== "Scene" || !doc.id) return Promise.resolve();
   let q = gmOnQueues.get(scene.uuid);
-  if (!q) gmOnQueues.set(scene.uuid, (q = { pending: new Map(), chain: Promise.resolve() }));
+  if (!q) gmOnQueues.set(scene.uuid, (q = { pending: new Map(), recent: new Map(), chain: Promise.resolve() }));
   q.pending.set(doc.id, mode);
+  q.recent.set(doc.id, { mode, at: Date.now() });
   const run = q.chain.then(async () => {
     if (!q.pending.size) return;   // an earlier call of the same batch wrote this one too
     const changes = [...q.pending];
@@ -186,6 +187,23 @@ function mirrorGmOn(doc, mode) {
   });
   q.chain = run.catch(() => {});
   return run;
+}
+
+/** Bughunt r4: the scene's GM list changed (any client, also this one): another GM client's write may have dropped a mode
+    this client wrote moments ago (each writes its whole array). Re-apply those, if their token still has that mode. */
+const GM_ON_RECENT_MS = 10000;
+function reconcileGmOn(scene) {
+  const q = game.user?.isGM ? gmOnQueues.get(scene?.uuid) : null;
+  if (!q?.recent.size) return;
+  const now = Date.now();
+  for (const [id, r] of q.recent) if (now - r.at > GM_ON_RECENT_MS) q.recent.delete(id);
+  const redo = gmOnToReapply(scene.getFlag(MODULE_ID, FLAG_GM_ON), q.recent, {
+    now, ttl: GM_ON_RECENT_MS, modeOf: (id) => { const d = scene.tokens?.get(id); return d ? tokenMode(d) : undefined; }
+  });
+  for (const [id, mode] of redo) {
+    const d = scene.tokens.get(id);
+    if (d) mirrorGmOn(d, mode).catch((e) => console.warn(`${MODULE_ID} | token parallax`, e));
+  }
 }
 
 /** The token's Tokenizer frame record while it still shows the framed file (else null). */
@@ -468,7 +486,9 @@ class TokenView {
       if (this.destroyed) return;
       this.status = "error";
       this.error = String(err?.message ?? err);
-      if (err?.status === 404 || err?.status === 403) depthIndex.reportMissing(this.src);
+      // bughunt r4: report the key the map was looked up under (a Tokenizer-framed token's map belongs to the unframed
+      // picture); the framed file has no entry, so its cached answer stayed and the 404 refetched on every index change
+      if (err?.status === 404 || err?.status === 403) depthIndex.reportMissing(this.frame ? this.frame.image : this.src);
       console.warn(`${MODULE_ID} | token parallax: ${this.src}`, err);
       this.unbindMesh();
     }
@@ -1118,6 +1138,7 @@ export function registerTokenParallax() {
     if (userId === game.user?.id && tokenMode(doc) === "on") mirrorGmOn(doc, "on").catch(() => {});
   });
   Hooks.on("updateScene", (scene, changes) => {
+    if (flagChanged(changes, FLAG_GM_ON)) reconcileGmOn(scene);
     if (scene === canvas?.scene && (flagChanged(changes) || flagChanged(changes, FLAG_GM_ON))) refreshTokens();
   });
   Hooks.on("canvasPan", () => onPan());

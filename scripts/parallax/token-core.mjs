@@ -55,6 +55,20 @@ export function gmOnListAfterAll(raw, changes) {
   return list;
 }
 
+/** Bughunt r4: two GM clients (or two tabs) writing the list within one round trip: each writes its own full array, so the
+    later write drops the other's id. Each GM client remembers the modes it wrote (`recent`: [[tokenId, {mode, at}]]) and,
+    when the list changes, re-applies those still younger than `ttl` ms whose token still has that mode (`modeOf(id)`:
+    the token's current mode, undefined = token gone) but which the list now contradicts. Returns [[tokenId, mode]]. */
+export function gmOnToReapply(raw, recent, { now = Date.now(), ttl = 10000, modeOf = () => undefined } = {}) {
+  const list = gmOnList(raw);
+  const out = [];
+  for (const [id, r] of recent ?? []) {
+    if (!id || !r || !(now - r.at <= ttl) || modeOf(id) !== r.mode) continue;
+    if ((r.mode === "on") !== list.includes(id)) out.push([id, r.mode]);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ scene configuration: place + live preview (2026-11-29)
 
 /**

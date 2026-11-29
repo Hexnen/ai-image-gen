@@ -73,4 +73,6 @@
 
 /* Scene configuration: the token-depth switch (scripts/parallax/token-parallax.mjs), in map-parallax's tab or our own. */
 .aiimg-scene-tokens .aiimg-scene-now { margin: 4px 0 0; }
+/* a long label (pl) wraps: normal line height, not the input-height one (one-line labels stay centred by the flex row) */
+.aiimg-scene-tokens .form-group > label { line-height: 1.3; }
 .aiimg-scene-tokens .aiimg-scene-now-warn { color: var(--color-level-warning, #e0a030); }

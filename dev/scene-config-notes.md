@@ -60,3 +60,14 @@ w ustawieniach modułu.
 Na żywo nie sprawdzone (2026-11-29): na maszynie działał już Foundry właściciela (port 30000), a dozwolony jest tylko jeden
 serwer, więc linii testowej nie uruchomiono. Do sprawdzenia: wygląd w zakładce `mmpx` i we własnej zakładce (en+pl),
 podgląd na tokenie z mapą głębi, zamknięcie bez zapisu, Zapisz, gracz-właściciel sceny (zakładka usunięta).
+
+## Sprawdzone na żywo (2026-11-29, linia 8, świat invincible, sztuczna mapa głębi na tokenie Atom Eve)
+
+- Bez map-parallax: własna zakładka „Głębia tokenów” / „Token depth” (en+pl). Z map-parallax: zestaw pól na końcu zakładki
+  `mmpx`, własnej zakładki brak. Zrzuty: `dev/videos/scene-tab/`.
+- Podgląd: zaznaczenie od razu włącza paralaksę tokenu, odznaczenie wyłącza; linia „Teraz” z „Jeszcze niezapisane.”;
+  zamknięcie bez zapisu przywraca zapisany stan (oba kierunki); Zapisz zapisuje flagę. Tak samo w zakładce `mmpx`.
+- Gracz-właściciel sceny (Test Gracz 1): ani zakładki, ani pola — z map-parallax i bez.
+- Poprawione: długa etykieta po polsku zawijała się z wysokością wiersza pola (32 px) → `line-height: 1.3` w `styles/parallax.css`.
+- Uwaga (nie nasze): w niezacommitowanej wersji map-parallax `lang/*.json` mają klucz `MMPX.Depth.Ramp` i jednocześnie
+  `MMPX.Depth.Ramp.*`, więc `expandObject` odrzuca cały plik i zakładka „Paralaksa” pokazuje surowe klucze MMPX.*.
