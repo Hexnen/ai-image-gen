@@ -53,7 +53,8 @@ async function load({ url }) {
 }
 
 /** Kafel do wysłania: wycinek mapy przeskalowany do R×R (PNG); opcjonalnie obraz kontekstu z czerwoną ramką. */
-async function tile({ rect, R, context }) {
+async function tile({ url, rect, R, context }) {
+  if (url) await load({ url });   // bughunt r5: every window shares this worker; the job names its own image
   if (!src) throw new Error("No map loaded.");
   const { c, ctx } = canvas2d(R, R);
   ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, R, R);
@@ -81,7 +82,8 @@ async function tile({ rect, R, context }) {
  * Składanie. plan: wynik planUpscale (tiles, colSpans, rowSpans, out, gx); urls[idx] = adres pliku kafla.
  * opts: {lock, align, hard, format, quality}.
  */
-async function stitch({ plan, urls, opts = {} }, progress) {
+async function stitch({ url, plan, urls, opts = {} }, progress) {
+  if (url) await load({ url });
   if (!src) throw new Error("No map loaded.");
   const t0 = performance.now();
   const W = plan.out.width, H = plan.out.height;
@@ -162,7 +164,11 @@ async function stitch({ plan, urls, opts = {} }, progress) {
   };
 }
 
-self.onmessage = async (ev) => {
+// bughunt r5: one op at a time: a load for another window must not swap the image under a tile / stitch in progress
+let queue = Promise.resolve();
+self.onmessage = (ev) => { queue = queue.then(() => handle(ev)); };
+
+async function handle(ev) {
   const { id, op, ...arg } = ev.data ?? {};
   try {
     let r;
@@ -176,4 +182,4 @@ self.onmessage = async (ev) => {
   } catch (e) {
     self.postMessage({ id, ok: false, error: String(e?.message ?? e), tile: e?.tile ?? null });
   }
-};
+}

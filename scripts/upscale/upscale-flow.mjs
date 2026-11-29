@@ -87,6 +87,13 @@ export function settingsOf(t) {
 
 let worker = null, seq = 0;
 const waiting = new Map();
+// bughunt r5: every Upscale window shares this worker; a window closing while another one's call runs only asks for
+// the release, which happens once nothing is pending (each tile / stitch names its image, so a fresh worker reloads it)
+let releaseWanted = false;
+function stopWorker() {
+  releaseWanted = false;
+  worker?.terminate(); worker = null;
+}
 
 function getWorker() {
   if (worker) return worker;
@@ -98,6 +105,7 @@ function getWorker() {
     if (progress) { w.onProgress?.(progress); return; }
     waiting.delete(id);
     if (ok) w.resolve(r); else w.reject(Object.assign(new Error(error), { tile }));
+    if (releaseWanted && !waiting.size) stopWorker();
   };
   worker.onerror = (ev) => {
     for (const w of waiting.values()) w.reject(new Error(ev?.message || "Upscale worker failed."));
@@ -110,6 +118,7 @@ function getWorker() {
 /** Wywołanie workera. */
 export function rpc(op, arg = {}, { onProgress } = {}) {
   const id = ++seq;
+  releaseWanted = false;   // still in use: the window that issues this call releases it when it closes
   return new Promise((resolve, reject) => {
     waiting.set(id, { resolve, reject, onProgress });
     getWorker().postMessage({ id, op, ...arg });
@@ -119,9 +128,9 @@ export function rpc(op, arg = {}, { onProgress } = {}) {
 /** Zwolnij pamięć workera (obraz w ImageBitmap). */
 export function releaseWorker() {
   if (!worker) return;
-  for (const w of waiting.values()) w.reject(new Error("Upscale worker stopped."));
-  waiting.clear();
-  worker.terminate(); worker = null;
+  // bughunt r5: another window's run / stitch may still be waiting on it: stop only when idle
+  if (waiting.size) { releaseWanted = true; return; }
+  stopWorker();
 }
 
 /** Adres pliku z Data dla workera (ten sam serwer; prefiks trasy Foundry). */
@@ -288,7 +297,7 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
   let next = 0;
   const one = async (idx) => {
     const tile = plan.tiles[idx];
-    const { send, context } = await rpc("tile", { rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, R: st.R, context: st.opts.context });
+    const { send, context } = await rpc("tile", { url: fileUrl(st.src), rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, R: st.R, context: st.opts.context });
     if (signal?.aborted || run.stopped) return;
     let res;
     try {
@@ -342,7 +351,7 @@ export async function submitUpscaleBatch(t) {
   const items = [];
   for (const idx of todo) {
     const tile = plan.tiles[idx];
-    const { send, context } = await rpc("tile", { rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, R: st.R, context: st.opts.context });
+    const { send, context } = await rpc("tile", { url: fileUrl(st.src), rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, R: st.R, context: st.opts.context });
     items.push({
       id: `${st.jobId}-${idx}`, prompt, refs: context ? [send, context] : [send],
       width: cfg.width, height: cfg.height, quality: cfg.quality, transparent: false, imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel,
@@ -390,7 +399,7 @@ export async function stitchJob(t, { onProgress, opts: over } = {}) {
   const o = { ...st.opts, ...(over ?? {}) };
   const slim = { tiles: plan.tiles, colSpans: plan.colSpans, rowSpans: plan.rowSpans, out: plan.out, gx: plan.gx };
   const r = await rpc("stitch", {
-    plan: slim, urls: st.paths.map(fileUrl),
+    url: fileUrl(st.src), plan: slim, urls: st.paths.map(fileUrl),
     opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92 }
   }, { onProgress });
   const { path } = await saveImageBlobEx(r.blob, { dir: upscaleDir(t), name: resultName(st.src, st.scale, st.jobId), passthrough: true });

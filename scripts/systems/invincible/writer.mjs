@@ -938,6 +938,10 @@ export function createWriter(deps = {}) {
         if (D.lockSettle) await D.sleep(D.lockSettle);
         const got = getPath(srcOf(doc), LOCK_PATH);
         if (got?.runId !== lockId) return busy(doc, D.userName(got?.userId));
+        // bughunt r5: plus-ultra's chargen apply checks only its own flag, so a chargenLock that landed during our settle
+        // wait means both runs passed their first check; we back off (the finally releases our flag)
+        const pu = getPath(srcOf(doc), PU_LOCK_PATH);
+        if (pu?.runId && D.now() - (Number(pu.at) || 0) < LOCK_TTL) return busy(doc, D.userName(pu.userId));
       }
       return await fn();
     } finally {

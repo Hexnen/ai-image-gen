@@ -7,7 +7,7 @@ import { estimateBatchCost } from "./cost.mjs";
 import { estimateBatchLimit } from "../cost-learning.mjs";
 import { newBatchId, keyTag } from "./util.mjs";
 import { normalizeError } from "../providers/util.mjs";
-import { putBatch, patchBatch, removeBatch, localSubmits } from "./record.mjs";
+import { putBatch, patchBatch, removeBatch, getBatch, localSubmits } from "./record.mjs";
 import { submitOpenAI, cancelOpenAI } from "./openai.mjs";
 import { submitGemini, cancelGemini } from "./gemini.mjs";
 import { logCall, settleBatchLog, readLog } from "../call-log.mjs";
@@ -129,9 +129,27 @@ export async function submitBatch({ provider, model, items, pick = false }) {
 
     let saved;
     try {
-      saved = await patchBatch(id, { remoteId, endpoint, status: "pending", ...(files?.length ? { files } : {}) });
+      // Bughunt r5: the GM may have abandoned the record ("cancelled") while it was being sent: it must not come back to
+      // life. Only a record still "submitting", or one closed as interrupted ("error", closeStaleSubmits), turns pending.
+      let st = getBatch(id)?.status;
+      for (let k = 0; k < 3 && st !== "cancelled"; k++) {
+        saved = await patchBatch(id, { remoteId, endpoint, status: "pending", error: undefined, completedAt: undefined, ...(files?.length ? { files } : {}) },
+          st ? { onlyStatus: st } : {});
+        if (!saved || saved.status === "pending") break;
+        st = saved.status;   // changed between the read and the write (serial queue): decide again on the new status
+      }
+      if (st === "cancelled") {
+        let cancelled = true;
+        try { await CANCEL[provider](apiKey, { remoteId }); } catch { cancelled = false; }
+        await patchBatch(id, { remoteId, endpoint, ...(files?.length ? { files } : {}) }, { onlyStatus: "cancelled" }).catch(() => {});
+        await logItems({ kind: "batch-submit", status: "error", route: endpoint, batchId: id, durationMs: performance.now() - t0,
+          error: `Batch ${remoteId} was abandoned while it was being sent; cancel ${cancelled ? "requested" : "FAILED"}.` }, 0);
+        throw Object.assign(new Error(`Batch ${remoteId} was abandoned while it was being sent. ${cancelled ? "Cancellation was requested." : "Cancel it manually at the provider."}`), { abandoned: true });
+      }
       if (!saved) throw new Error("the batch record disappeared");
+      if (saved.status !== "pending") throw new Error(`the batch record changed to "${saved.status}"`);
     } catch (e) {
+      if (e?.abandoned) throw e;
       // Dostawca przyjął zlecenie, a my nie umiemy go zapisać: nie zostawiaj płatnego batcha bez nadzoru.
       let cancelled = true;
       try { await CANCEL[provider](apiKey, { remoteId }); } catch { cancelled = false; }

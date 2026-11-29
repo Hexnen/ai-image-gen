@@ -9,7 +9,7 @@
     </div>
     {{#if canCheck}}<p class="hint aiimg-keys-result" id="{{id}}-check" data-role="check-{{provider}}" role="status" aria-live="polite" hidden></p>{{/if}}
     {{#if bad}}<p class="hint aiimg-keys-bad" id="{{id}}-bad" role="alert"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{../badText}}</p>{{/if}}
-    {{#if conflict}}<p class="hint aiimg-keys-bad" role="status"><i class="fa-solid fa-code-compare" aria-hidden="true"></i> {{../conflictText}}</p>{{/if}}
+    {{#if conflict}}<p class="hint aiimg-keys-bad" data-role="conflict-{{provider}}" role="status"><i class="fa-solid fa-code-compare" aria-hidden="true"></i> {{../conflictText}}</p>{{/if}}
     {{#if hint}}<p class="hint">{{hint}}</p>{{/if}}
   </div>
   {{/each}}

@@ -444,4 +444,27 @@ await test("bughunt r4: two GM clients writing the whole index at once: the drop
   assert.ok(w.maps()["worlds/a/other.webp"], "B's entry kept");
 });
 
+await test("bughunt r5: a lookup in flight when the map is remembered does not overwrite the fresh answer", async () => {
+  const w = world();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const idx = createDepthIndex({
+    read: () => structuredClone(w.store),
+    write: async (x) => { w.writes++; w.store = structuredClone(x); idx.indexChanged(); },
+    listDir: async () => { await gate; return []; },   // a big folder: the listing is still running
+    readJson: async () => { throw new Error("404"); },
+    canBrowse: () => true, canWrite: () => true, now: () => w.t, writeDelayMs: 0
+  });
+  idx.entries();
+  const key = "worlds/a/first.webp";
+  const old = idx.lookup(key);                 // started before the depth run uploaded the map
+  await idx.remember(key, { depth: "worlds/a/first.browser-1_depth.png", format: "png", rev: 7 });
+  const again = idx.lookup(key);
+  release();
+  const [a, b] = await Promise.all([old, again]);
+  assert.equal(b?.depth, "worlds/a/first.browser-1_depth.png", "the fresh lookup answers with the new map");
+  assert.equal(a?.depth, "worlds/a/first.browser-1_depth.png", "the stale lookup hands back the fresh answer too");
+  assert.equal(idx.peek(key)?.depth, "worlds/a/first.browser-1_depth.png", "the cache keeps the new map");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

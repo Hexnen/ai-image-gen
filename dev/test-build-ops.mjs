@@ -1582,4 +1582,27 @@ await test("bughunt r4: a run id copied into another document's journal cannot d
   assert.equal(W1.deleted, true);
 });
 
+await test("bughunt r5: plus-ultra's lock landing during our settle wait -> busy, nothing written, our lock released; bridge refuses while the writer holds the hero", async () => {
+  const a = hero();
+  const prop = { ops: [{ opId: "x", kind: "updateActor", set: { "system.resources": 5 } }] };
+  const Wr = mkWriter({ lockSettle: 1, sleep: async () => { a._source.flags["invincible-plus-ultra"] = { chargenLock: { runId: "pu", userId: "u2", at: clock } }; } });
+  const r = await Wr.apply(a, prop);
+  assert.equal(r.busy, true);
+  assert.notEqual(a._source.system.resources, 5, "nothing written");
+  assert.equal(getPath(a._source, LOCK_PATH), undefined, "our lock released");
+  // the bridge: a fresh writer lock blocks plus-ultra's apply / undo; a stale one does not
+  const calls = [];
+  const chargen = { apply: { plan: async (ac) => (ac.type !== "superhero" ? { ok: false, errors: [{ code: "WrongType" }] } : { ok: true }), apply: async () => { calls.push("apply"); return { ok: true }; }, undo: async () => { calls.push("undo"); return { ok: true }; }, undoStatus: () => ({ available: true }) } };
+  const game = { modules: new Map([["invincible-plus-ultra", { active: true, version: "0.20.2", api: { chargen } }]]), user: { isGM: true }, users: new Map([["gm2", { name: "GM Two" }]]) };
+  const b = createBridge({ game: () => game, getCatalog: async () => cat, refToUuid: () => null, hooks: () => null });
+  assert.equal((await b.selfTest()).ok, true);
+  const actor = { type: "superhero", name: "X", _source: { flags: { "moinens-ai-gen": { lock: { runId: "w", userId: "gm2", at: Date.now() } } } } };
+  const busy = await b.fullRebuild.apply(actor, { proposal: {} }, { confirmed: true });
+  assert.equal(busy.busy, true); assert.match(busy.message, /GM Two/);
+  assert.equal((await b.fullRebuild.undo(actor)).busy, true);
+  assert.deepEqual(calls, []);
+  actor._source.flags["moinens-ai-gen"].lock.at = Date.now() - 100_000;
+  assert.equal((await b.fullRebuild.undo(actor)).ok, true, "a stale writer lock is ignored");
+});
+
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

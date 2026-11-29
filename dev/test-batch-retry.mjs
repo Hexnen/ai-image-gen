@@ -379,6 +379,37 @@ await test("bughunt r4: 'Ponów zapis' on a pick partia decided during the downl
   await R.removeBatch(b.id);
 });
 
+await test("bughunt r5: 'Ponów zapis' of a parked item does not re-open a parked partia decided during the download", async () => {
+  const R = await import("../scripts/batch/record.mjs");
+  mkActor("PK");
+  const b = await makeBatch("PK");
+  const items = getBatch(b.id).items.map((i) => ({ ...i, target: { ...i.target, expect: "before.webp" } }));   // image changed -> parked
+  await R.patchBatch(b.id, { items, status: "awaiting-pick", parked: "changed", candidates: [{ id: "A", path: "ai-image-gen/_candidates/z/A.png", parked: true }],
+    failed: [{ id: b.itemId, stage: "save", retry: true, error: "Upload failed" }], retryable: 1 });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith(`/files/${b.out}/content`)) await R.patchBatch(b.id, { candidates: undefined, status: "done", picked: "ai-image-gen/A.png" }, { onlyStatus: "awaiting-pick" });
+    return realFetch(url, init);
+  };
+  try {
+    const r = await retryBatchSave(b.id, { apiKey: KEY });
+    assert.deepEqual(r.saved, [b.itemId]);
+  } finally { globalThis.fetch = realFetch; }
+  const rec = getBatch(b.id);
+  assert.equal(rec.status, "done", "the decided pick stays decided");
+  assert.equal(rec.candidates, undefined, "A is not offered again");
+  assert.deepEqual(rec.recovered?.map((x) => x.id), [b.itemId], "the parked version is kept as a file");
+  // still waiting (nothing decided): the parked version joins the candidates as before
+  const c = await makeBatch("PK");
+  const items2 = getBatch(c.id).items.map((i) => ({ ...i, target: { ...i.target, expect: "before.webp" } }));
+  await R.patchBatch(c.id, { items: items2, status: "done", failed: [{ id: c.itemId, stage: "save", retry: true, error: "Upload failed" }], retryable: 1 });
+  await retryBatchSave(c.id, { apiKey: KEY });
+  const rec2 = getBatch(c.id);
+  assert.equal(rec2.status, "awaiting-pick"); assert.equal(rec2.parked, "changed");
+  assert.deepEqual(rec2.candidates.map((x) => x.id), [c.itemId]);
+  await R.removeBatch(b.id); await R.removeBatch(c.id);
+});
+
 await test("bughunt r4: 'Ponów zapis' on a waiting pick partia adds to the FRESH candidates; refused while a pick is claimed", async () => {
   const R = await import("../scripts/batch/record.mjs");
   mkActor("Q");
@@ -437,6 +468,69 @@ await test("bughunt r4: an interrupted 'submitting' record is closed by the poll
   assert.equal(getBatch("r4-here").status, "submitting", "one this page is still sending stays");
   assert.equal(getBatch("r4-young").status, "submitting", "a young one stays");
   for (const id of ["r4-stale", "r4-here", "r4-young"]) await R.removeBatch(id);
+});
+
+await test("bughunt r5: a partia abandoned while it is being sent is cancelled at the provider, not revived", async () => {
+  const R = await import("../scripts/batch/record.mjs");
+  const { submitBatch, abandonBatch } = await import("../scripts/batch/index.mjs");
+  store.set(`${MODULE_ID}.apiKey.openai`, KEY);
+  const realFetch = globalThis.fetch;
+  const cancels = [];
+  let mode = "abandon", seq = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url), method = (init.method ?? "GET").toUpperCase();
+    if (method === "POST" && u.endsWith("/v1/files")) return new Response(JSON.stringify({ id: `file-up-${++seq}` }));
+    if (method === "POST" && u.endsWith("/v1/batches")) {
+      // the GM abandons the 'submitting' row while the upload runs (or the poll loop closes it as interrupted)
+      const rec = R.listBatches().find((r) => r.status === "submitting");
+      if (mode === "abandon") await abandonBatch(rec.id);
+      else await R.patchBatch(rec.id, { status: "error", error: "Interrupted while sending.", completedAt: Date.now() });
+      return new Response(JSON.stringify({ id: `batch_sent${++seq}` }));
+    }
+    if (method === "POST" && /\/v1\/batches\/[^/]+\/cancel$/.test(u)) { cancels.push(u); return new Response("{}"); }
+    if (method === "DELETE") return new Response("{}");
+    return realFetch(url, init);
+  };
+  const items = [{ id: "s1", prompt: "a hero", width: 1024, height: 1024, target: { uuid: "Actor.S" }, meta: { name: "S" } }];
+  try {
+    await assert.rejects(submitBatch({ provider: "openai", model: "gpt-image-2", items }), /abandoned while it was being sent/);
+    const rec = R.listBatches().find((r) => r.remoteId?.startsWith("batch_sent"));
+    assert.ok(rec, "the record keeps the remote id");
+    assert.equal(rec.status, "cancelled", "not revived");
+    assert.equal(cancels.length, 1, "cancelled at the provider");
+    await R.removeBatch(rec.id);
+    // a record closed as interrupted by the poll loop still comes back as pending (with the error cleared)
+    mode = "stale";
+    const saved = await submitBatch({ provider: "openai", model: "gpt-image-2", items });
+    assert.equal(saved.status, "pending");
+    assert.equal(saved.error, undefined); assert.equal(saved.completedAt, undefined);
+    assert.equal(cancels.length, 1);
+    await R.removeBatch(saved.id);
+  } finally { globalThis.fetch = realFetch; store.delete(`${MODULE_ID}.apiKey.openai`); }
+});
+
+await test("bughunt r5: two clients adding a partia at once into a full store evict the same slot; both records survive", async () => {
+  const A = await import("../scripts/batch/record.mjs");
+  const B = await import(`../scripts/batch/record.mjs?putB=${Date.now()}`);
+  const keys = Array.from({ length: A.SLOTS }, (_, i) => `${MODULE_ID}.${A.slotKey(i)}`);
+  const saved = keys.map((k) => store.get(k));
+  keys.forEach((k, i) => store.set(k, { id: `old${i}`, status: "done", provider: "openai", createdAt: 1000 + i, completedAt: 2000 + i, items: [] }));
+  const realSet = game.settings.set;
+  game.settings.set = async (ns, key, v) => { const copy = structuredClone(v); await new Promise((r) => setTimeout(r, 5)); store.set(`${ns}.${key}`, copy); return v; };
+  const vA = A.tuning.verifyMs, vB = B.tuning.verifyMs;
+  A.tuning.verifyMs = 30; B.tuning.verifyMs = 30;
+  try {
+    await Promise.all([
+      A.putBatch({ id: "r5-new-A", status: "submitting", provider: "openai", createdAt: Date.now(), items: [] }),
+      B.putBatch({ id: "r5-new-B", status: "submitting", provider: "openai", createdAt: Date.now(), items: [] })
+    ]);
+    assert.ok(A.getBatch("r5-new-A"), "A's record is stored");
+    assert.ok(A.getBatch("r5-new-B"), "B's record is stored");
+    assert.equal(A.listBatches().length, A.SLOTS);
+  } finally {
+    game.settings.set = realSet; A.tuning.verifyMs = vA; B.tuning.verifyMs = vB;
+    keys.forEach((k, i) => (saved[i] === undefined ? store.delete(k) : store.set(k, saved[i])));
+  }
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

@@ -29,11 +29,25 @@ export const recipeStore = () => { try { return normalizeStore(game.settings.get
 
 // one write at a time (TH's Własny sync and the editor may both write)
 let chain = Promise.resolve();
+/** Bughunt r5: wait for another GM client's write before checking ours stuck (tests set 0). */
+export const recipeTuning = { verifyMs: 800 };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function write(fn) {
   const next = chain.then(async () => {
     if (!game.user?.isGM) throw new Error("Only a GM can change recipes.");
-    const s = fn(recipeStore());
+    let s = fn(recipeStore());
     await game.settings.set(MODULE_ID, RECIPE_SETTING, s);
+    // Bughunt r5: the setting is written whole, so another GM client writing at the same moment (from its own older
+    // copy) can erase this change. Re-read after a round trip and apply the change again onto the fresh store if it
+    // is missing (fn is idempotent: applied to a store that has the change, it returns the same store).
+    for (let k = 0; k < 3 && recipeTuning.verifyMs; k++) {
+      await new Promise((r) => setTimeout(r, recipeTuning.verifyMs));
+      const fresh = recipeStore();
+      const again = fn(fresh);
+      if (same(again, fresh)) break;
+      s = again;
+      await game.settings.set(MODULE_ID, RECIPE_SETTING, s);
+    }
     return s;
   });
   chain = next.catch(() => {});

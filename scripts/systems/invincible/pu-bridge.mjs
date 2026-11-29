@@ -16,7 +16,7 @@
 
 import { createState } from "./vendor/chargen/state.mjs";
 import { LEVEL_WORDS } from "./reader.mjs";
-import { normRef } from "./writer.mjs";
+import { normRef, LOCK_PATH, LOCK_TTL } from "./writer.mjs";
 
 export const PU_MODULE = "invincible-plus-ultra";
 const WIZARD_PREFIX = "ipc-chargen-";
@@ -77,6 +77,14 @@ export function createBridge({ game = () => globalThis.game, getCatalog = null, 
   const unavailable = (why) => ({ ok: false, unavailable: true, errors: [{ code: "pu.unavailable", message: `Full rebuild needs invincible-plus-ultra: ${why}.` }], message: `Full rebuild needs invincible-plus-ultra: ${why}.` });
   const whyNot = () => { const s = status(); return !s.active ? "not active" : !s.api ? "its API is incomplete" : `self-test failed (${s.selfTest?.error ?? "?"})`; };
   const stateOf = (proposal) => proposal?.proposal ?? proposal?.state ?? proposal;
+  // bughunt r5: plus-ultra's lock does not see the in-place writer's flag; refuse while a fresh writer lock is on the hero
+  const writerBusy = (actor) => {
+    const cur = LOCK_PATH.split(".").reduce((o, k) => o?.[k], actor?._source);
+    if (!cur?.runId || Date.now() - (Number(cur.at) || 0) >= LOCK_TTL) return null;
+    const by = game()?.users?.get?.(cur.userId)?.name ?? "?";
+    const message = `"${actor?.name}" is being written by ${by}; try again in a moment.`;
+    return { ok: false, busy: true, errors: [{ code: "write.busy", message }], message };
+  };
 
   const fullRebuild = {
     available: (actor) => usable() && actor?.type === "superhero",
@@ -89,11 +97,13 @@ export function createBridge({ game = () => globalThis.game, getCatalog = null, 
     async apply(actor, proposal, { confirmed = false, expect = null } = {}) {
       if (!game()?.user?.isGM) return { ok: false, errors: [{ code: "user.notGM", message: "Only the GM writes with the builder." }] };
       if (!usable()) return unavailable(whyNot());
+      const busy = writerBusy(actor); if (busy) return busy;
       try { return await chargen().apply.apply(actor, await toPuState(stateOf(proposal)), { confirmed, expect }); }
       catch (e) { log?.warn?.("moinens-ai-gen | plus-ultra apply failed", e); return { ok: false, errors: [{ code: "pu.failed", message: String(e?.message ?? e) }] }; }
     },
     async undo(actor, { confirmDrift = false } = {}) {
       if (!usable()) return unavailable(whyNot());
+      const busy = writerBusy(actor); if (busy) return busy;
       try { return await chargen().apply.undo(actor, { confirmDrift }); }
       catch (e) { return { ok: false, errors: [{ code: "pu.failed", message: String(e?.message ?? e) }] }; }
     },

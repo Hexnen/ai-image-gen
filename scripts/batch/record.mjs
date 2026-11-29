@@ -111,15 +111,25 @@ export function slotsError() {
   return Object.assign(new Error(msg), { code: "slots" });
 }
 
-export function putBatch(rec) {
-  return serial(async () => {
-    sanitize(rec);
-    let i = findSlot(rec.id);
-    if (i < 0) i = freeSlotFor(rec.id);
-    if (i < 0) throw slotsError();
-    await writeSlot(i, rec);
-    return rec;
-  });
+export async function putBatch(rec) {
+  // Bughunt r5: a NEW record is placed like a lease claim (write, wait, re-read): two GM clients adding a partia at
+  // once pick the same free / evictable slot (both read the same settings), and the later write would erase the other
+  // record. The client whose record did not stick places it again (that slot now holds a live record, so it is skipped).
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const placed = await serial(async () => {
+      sanitize(rec);
+      let i = findSlot(rec.id);
+      const isNew = i < 0;
+      if (isNew) i = freeSlotFor(rec.id);
+      if (i < 0) throw slotsError();
+      await writeSlot(i, rec);
+      return { i, isNew };
+    });
+    if (!placed.isNew || !tuning.verifyMs) return rec;
+    await sleep(tuning.verifyMs);
+    if (readSlot(placed.i)?.id === rec.id || findSlot(rec.id) >= 0) return rec;
+  }
+  throw slotsError();
 }
 
 export function removeBatch(id) {

@@ -19,7 +19,7 @@ globalThis.OffscreenCanvas = class {
 const settings = { "est.imageInPrice": 8, "est.imageOutPrice": 30, "est.outputTokens": "" };
 globalThis.game = { settings: { get: (_m, k) => settings[k] }, i18n: { localize: (k) => k, format: (k, d) => `${k}${JSON.stringify(d)}`, has: () => false } };
 
-const { prepareRefs, convertRef, estimateSettings, refOptsFor, purposeOverride, costBreakdown } = await import("../scripts/ref-convert.mjs");
+const { prepareRefs, convertRef, estimateSettings, refOptsFor, purposeOverride, costBreakdown, measureRef } = await import("../scripts/ref-convert.mjs");
 const img = (w, h, pad = 0) => new Blob([`${w}x${h}`, new Uint8Array(pad)], { type: "image/png" });
 
 let passed = 0;
@@ -89,6 +89,22 @@ await test("bugfix L-6: no cheaper-frame tip when the target keeps its frame (a 
   const t = costBreakdown(cfg, { keepAspect: true });
   assert.equal(t.hint, "");
   assert.equal(t.lines.length, 3, "the estimate lines stay");
+});
+
+await test("bughunt r5: a failed measurement is not cached; a successful one is", async () => {
+  const opts = refOptsFor({ provider: "openai", model: "gpt-image-2.5-flare" });
+  let n = 0, ok = false;
+  const ref = () => ({ key: "r5-k", get blob() { n++; return ok ? img(800, 600) : new Blob(["broken"], { type: "image/png" }); } });
+  const r1 = await measureRef(ref(), opts);
+  assert.ok(r1.error, "first read fails");
+  await new Promise((r) => setTimeout(r, 0));
+  ok = true;
+  const r2 = await measureRef(ref(), opts);
+  assert.ok(!r2.error, "measured again after the failure");
+  assert.equal(r2.src.w, 800);
+  const r3 = await measureRef(ref(), opts);
+  assert.equal(r3, r2, "a success stays cached");
+  assert.equal(n, 2);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

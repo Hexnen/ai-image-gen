@@ -144,6 +144,8 @@ export async function measureRef(ref, opts) {
   })();
   if (cache.size > MAX_CACHE) cache.delete(cache.keys().next().value);
   cache.set(key, p);
+  // bughunt r5: a failed measurement (file not readable yet, network blip) is not kept; the next render measures again
+  p.then((r) => { if (r?.error && cache.get(key) === p) cache.delete(key); });
   return p;
 }
 

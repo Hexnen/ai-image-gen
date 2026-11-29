@@ -102,6 +102,12 @@ export async function checkKeyInto(root, target) {
   out.textContent = game.i18n.format(`AIIMG.Keys.Probe.${res.state}`, { status: res.status ?? "", key: label });
 }
 
+/** bughunt r5: the conflict note of a provider was rendered and its section is shown (not inside a hidden panel). */
+function conflictNoteShown(form, provider) {
+  const note = form?.querySelector?.(`[data-role="conflict-${CSS.escape(provider)}"]`);
+  return !!note && !note.closest?.("[hidden]");
+}
+
 /**
  * Save the key fields of the hub form. Only providers whose value changed are written (the hub saves
  * other sections with the same button). Throws (names only, never values) when a key was refused or the store failed.
@@ -132,8 +138,11 @@ export async function saveKeysFromForm(form, data) {
     // (An untouched field still writes the cleaned form of the SAME stored key: invisible characters stripped.)
     const untouched = !!input && checkApiKey(input.defaultValue).key === v;
     const live = String(keyValue(key) ?? "");
-    // a conflicting browser copy is written too (as before: saving settles the conflict on the shown value)
-    if (conflicts.has(providerOf(key)) || (v !== live && (!untouched || checkApiKey(live).key === v))) {
+    // a conflicting browser copy is written too (saving settles the conflict on the shown value), but an untouched
+    // field only when the GM saved with the conflict note in view (bughunt r5): a hub Save from Budget / Types /
+    // Advanced, or a conflict that appeared after the render, must not push this browser's old copy over the store.
+    const settle = conflicts.has(providerOf(key)) && (!untouched || conflictNoteShown(form, providerOf(key)));
+    if (settle || (v !== live && (!untouched || checkApiKey(live).key === v))) {
       values[providerOf(key)] = v;
       if (input) savedInputs.push([input, v]);
     }

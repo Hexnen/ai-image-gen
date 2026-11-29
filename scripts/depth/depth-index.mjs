@@ -151,6 +151,10 @@ export function createDepthIndex(io) {
 
   const cache = new Map();     // key -> {info|null, at, neg}
   const inflight = new Map();  // key -> Promise
+  // bughunt r5: a lookup in flight when its key is dropped (remember / indexChanged / invalidate) must not write its
+  // older answer over the fresh one: each drop bumps the key's generation (a full clear bumps the epoch)
+  const gens = new Map();      // key -> generation
+  let epoch = 0;
   const dirs = new Map();      // dir -> {at, p: Promise<Set<string>>}
   const listeners = new Set();
   const verified = new Map();  // key -> d: old-form entries already checked this session
@@ -184,7 +188,23 @@ export function createDepthIndex(io) {
   const snapshot = (idx) => { const m = new Map(); for (const k of Object.keys(idx.maps)) m.set(k, sigOf(idx.maps[k])); return m; };
   const read = () => { const idx = stored(); if (!seen) seen = snapshot(idx); return idx; };
   const emit = (keys) => { for (const fn of [...listeners]) { try { fn(keys); } catch (e) { console.error(`${MODULE_ID} | depth index listener`, e); } } };
-  const dropKey = (key) => { cache.delete(key); verified.delete(key); try { dirs.delete(depthPathsFor(key).dir); } catch { /* bad key */ } };
+  const dropKey = (key) => { cache.delete(key); verified.delete(key); inflight.delete(key); gens.set(key, (gens.get(key) ?? 0) + 1); try { dirs.delete(depthPathsFor(key).dir); } catch { /* bad key */ } };
+  function lookupKey(key, again = 0) {
+    const c = cache.get(key);
+    if (c && (!c.neg || !canBrowse() || now() - c.at < negTtl)) { stats.hits++; return Promise.resolve(c.info); }
+    if (inflight.has(key)) return inflight.get(key);
+    const g = gens.get(key) ?? 0, ep = epoch;
+    const p = resolve(key).catch(() => null).then((info) => {
+      if (inflight.get(key) === p) inflight.delete(key);
+      // dropped meanwhile: this answer is stale; the fresh entry (or a fresh lookup) answers instead
+      if ((gens.get(key) ?? 0) !== g || epoch !== ep) return again < 2 ? lookupKey(key, again + 1) : info;
+      cache.set(key, { info, at: now(), neg: !info });
+      return info;
+    });
+    inflight.set(key, p);
+    return p;
+  }
+  const clearAll = () => { cache.clear(); dirs.clear(); verified.clear(); inflight.clear(); epoch++; };
 
   function listing(dir) {
     const hit = dirs.get(dir);
@@ -334,16 +354,7 @@ export function createDepthIndex(io) {
       stats.lookups++;
       const key = normalize(src);
       if (!isDepthCandidate(key)) return null;
-      const c = cache.get(key);
-      if (c && (!c.neg || !canBrowse() || now() - c.at < negTtl)) { stats.hits++; return c.info; }
-      if (inflight.has(key)) return inflight.get(key);
-      const p = resolve(key).catch(() => null).then((info) => {
-        inflight.delete(key);
-        cache.set(key, { info, at: now(), neg: !info });
-        return info;
-      });
-      inflight.set(key, p);
-      return p;
+      return lookupKey(key);
     },
 
     /** Cached answer without any I/O: info, null (known: no map) or undefined (not looked up yet). */
@@ -403,7 +414,7 @@ export function createDepthIndex(io) {
 
     /** Forget cached answers (all, or one image). Listeners fire. */
     invalidate(src) {
-      if (src === undefined || src === null) { cache.clear(); dirs.clear(); verified.clear(); emit(null); return; }
+      if (src === undefined || src === null) { clearAll(); emit(null); return; }
       dropKey(normalize(src));
       emit([normalize(src)]);
     },
@@ -414,7 +425,7 @@ export function createDepthIndex(io) {
      */
     indexChanged() {
       const next = snapshot(stored());
-      if (!seen) { seen = next; cache.clear(); dirs.clear(); verified.clear(); emit(null); return; }
+      if (!seen) { seen = next; clearAll(); emit(null); return; }
       const changed = [];
       for (const [k, s] of next) if (seen.get(k) !== s) changed.push(k);
       for (const k of seen.keys()) if (!next.has(k)) changed.push(k);

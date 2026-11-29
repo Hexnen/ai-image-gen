@@ -127,22 +127,22 @@ async function retryLocked(batchId, rec, key, apply) {
     // meanwhile is not re-opened: the recovered files are kept as `recovered`.
     const asRecovered = (rec, list) => [...(rec.recovered ?? []), ...list.map((c) => ({ id: c.id, path: c.path }))];
     let onlyStatus = null;
-    if (cur.pick && candidates.length) {
+    // UX phase 1: the document's image changed since submission: the recovered result waits for a pick (parked).
+    // Bughunt r5: the parked case gets the same guards as a pick partia (a pick claimed or decided meanwhile is not re-opened).
+    const parked = !cur.pick && candidates.some((c) => c.parked);
+    if ((cur.pick || parked) && candidates.length) {
       const claimed = fresh.status === "awaiting-pick" && fresh.pickClaim && fresh.pickClaim.until > Date.now();
       if (fresh.status === cur.status && !claimed) {
         patch.candidates = [...(fresh.candidates ?? []), ...candidates]; patch.status = "awaiting-pick"; onlyStatus = cur.status;
+        if (parked) patch.parked = "changed";
       } else patch.recovered = asRecovered(fresh, candidates);
-    }
-    // UX phase 1: the document's image changed since submission: the recovered result waits for a pick
-    else if (candidates.some((c) => c.parked)) {
-      patch.candidates = [...(fresh.candidates ?? []), ...candidates]; patch.status = "awaiting-pick"; patch.parked = "changed";
     }
     if (!apply && saved.length) patch.recovered = [...(patch.recovered ?? fresh.recovered ?? []), ...saved.map((id) => ({ id, path: paths[id] }))];
     let record = await patchBatch(batchId, patch, onlyStatus ? { onlyStatus } : {});
     if (onlyStatus && record && record.lastRetry?.at !== patch.lastRetry.at) {
       // decided between the read above and this write: keep the recovered versions as files, do not re-open the pick
       const now = getBatch(batchId) ?? record;
-      const { candidates: _c, status: _s, ...rest } = patch;
+      const { candidates: _c, status: _s, parked: _p, ...rest } = patch;
       record = await patchBatch(batchId, { ...rest, recovered: asRecovered(now, candidates) });
     }
     // Nic już nie czeka na ponowienie: plik wyników u OpenAI może zniknąć (prywatność, jak po zwykłym ingeście).
