@@ -30,7 +30,7 @@ import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
-import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT } from "./charref/charref-core.mjs";
+import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -536,6 +536,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       ...cr,
       templateSrc: cr.template ? foundry.utils.getRoute?.(cr.template) ?? cr.template : "",
       aspects: Object.keys(ASPECTS).map((id) => ({ id, label: `${L(`AIIMG.CharRef.Aspect.${id}`)} · ${ASPECTS[id].width}×${ASPECTS[id].height}`, selected: id === cr.aspect })),
+      sendSizes: Object.keys(SEND_SIZES).map((id) => ({ id, label: game.i18n.format(`AIIMG.CharRef.Send.${id}`, { px: SEND_SIZES[id] }), selected: id === cr.sendSize })),
       styleCount: cfg.refs?.length ?? 0,
       isDefaultPrompt: cr.prompt === DEFAULT_CHARREF_PROMPT,
       estimate: est > 0 ? game.i18n.format("AIIMG.CharRef.Cfg.Estimate", { usd: est.toFixed(3), n, w: sheet.width, h: sheet.height }) : ""
@@ -737,7 +738,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // Karta postaci tab: fields named charRef.<key> (the checkbox read from the form)
     if (form.querySelector("[name='charRef.prompt']")) {
       const c = { ...(d.charRef ?? {}) };
-      for (const k of ["prompt", "template", "aspect"]) if (fd[`charRef.${k}`] !== undefined) c[k] = fd[`charRef.${k}`];
+      for (const k of ["prompt", "template", "aspect", "sendSize"]) if (fd[`charRef.${k}`] !== undefined) c[k] = fd[`charRef.${k}`];
       const st = form.querySelector("input[name='charRef.styleRefs']");
       if (st) c.styleRefs = st.checked;
       d.charRef = normalizeCharRefSettings(c, normalizeCharRefSettings(d.charRef));

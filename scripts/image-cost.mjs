@@ -53,9 +53,10 @@ export const fitPurpose = (p) => (PURPOSE_IDS.includes(p) ? p : DEFAULTS.purpose
 /**
  * Plan wysyłki jednej referencji: wymiary docelowe (bez pikseli). Czysta funkcja.
  * @param {{width:number, height:number}} src  wymiary źródła
- * @param {{purpose?:string, maxEdge?:number, rules?:"openai"|"generic", genericMaxEdge?:number}} [o]
+ * `edge` (OpenAI rules only, > 512): a larger reference above the ladder (the character sheet, dev/charref-notes.md).
+ * @param {{purpose?:string, maxEdge?:number, rules?:"openai"|"generic", genericMaxEdge?:number, edge?:number}} [o]
  * @returns {{width:number, height:number, resize:boolean, target:number, tier:number|null, wide:boolean, aspect:number,
- *   reason:"cap"|"ladder"|"small"|"keep"}}  (generic: "cap"|"keep")
+ *   reason:"cap"|"ladder"|"small"|"keep"|"big"}}  (generic: "cap"|"keep")
  */
 export function planRef(src, o = {}) {
   const sw = Math.max(1, Math.round(Number(src?.width) || 0)), sh = Math.max(1, Math.round(Number(src?.height) || 0));
@@ -69,6 +70,8 @@ export function planRef(src, o = {}) {
     const k = cap / L;
     return out(land ? cap : Math.max(1, Math.round(sw * k)), land ? Math.max(1, Math.round(sh * k)) : cap, { target: cap, tier: null, reason: "cap" });
   }
+  const big = bigRef(L, S, Number(o.edge) || 0);
+  if (big) return out(land ? big.long : big.short, land ? big.short : big.long, { target: big.long, tier: null, reason: "big" });
   const cap = Math.min(REF_PURPOSES[fitPurpose(o.purpose)], clampMaxEdge(o.maxEdge ?? DEFAULTS.maxEdge));
   // Największy próg, który da się osiągnąć bez prawdziwego powiększania: ≤ dłuższy bok zaokrąglony w górę do kafelka.
   const reach = REF_TIERS.find((t) => t <= ceil16(L));
@@ -80,6 +83,23 @@ export function planRef(src, o = {}) {
   const short = Math.max(TILE, Math.min(target, round16(S * k), ceil16(S)));
   // "cap": ograniczył próg przeznaczenia / limit; "ladder": źródło mniejsze od progu, więc zeszło na niższy próg drabinki
   return out(land ? target : short, land ? short : target, { target, tier: target, reason: target === cap ? "cap" : "ladder" });
+}
+
+/**
+ * Referencja ponad drabinką (tylko na życzenie, `edge` > 512): OpenAI połowi dłuższy bok ≥1024, więc boki idą co 32 px
+ * (po połowieniu pełne kafelki 16), dłuższy ≤ edge i ≤ źródło (nie powiększamy), największy mieszczący się w limicie
+ * tokenów (z paddingiem 3:1). Gdy po połowieniu wyszłoby ≤512 (brak zysku nad drabinką) albo źródło jest za małe: null.
+ * @returns {{long:number, short:number}|null}
+ */
+export function bigRef(L, S, edge) {
+  if (!(edge > REF_TIERS[0])) return null;
+  const step = TILE * 2;
+  for (let t = Math.floor(Math.min(edge, L) / step) * step; t > 1024; t -= step) {
+    const short = Math.max(step, Math.min(t, Math.round((S * t) / L / step) * step));
+    const tiles = (t / step) * Math.max(short / step, Math.ceil(t / step / DEFAULTS.maxAspect));
+    if (tiles <= DEFAULTS.tokenCap) return { long: t, short };
+  }
+  return null;
 }
 
 /**

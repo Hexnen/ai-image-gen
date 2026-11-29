@@ -1884,5 +1884,9 @@
   "AIIMG.CharRef.Cfg.Aspect": "Kształt karty",
   "AIIMG.CharRef.Cfg.StyleRefs": "Wysyłaj referencje stylu typu",
   "AIIMG.CharRef.Cfg.StyleRefsHint": "Referencje z zakładki Obraz idą po wzorze, więc karty mają styl typu.",
-  "AIIMG.CharRef.Cfg.Estimate": "Jedna karta ({w}×{h}, obrazów na wejściu: {n}): do ~${usd}."
+  "AIIMG.CharRef.Cfg.Estimate": "Jedna karta ({w}×{h}, obrazów na wejściu: {n}): do ~${usd}.",
+  "AIIMG.CharRef.Cfg.SendSize": "Karta wysyłana jako referencja",
+  "AIIMG.CharRef.Cfg.SendSizeHint": "Rozmiar karty, gdy idzie z kolejnymi obrazami postaci. OpenAI widzi ostrą kartę 1536×1024 jako 768×512 zamiast 512×341 (~1536 tokenów zamiast ~670, ok. $0.007 więcej za przebieg). Gemini zawsze dostaje do 1536 px.",
+  "AIIMG.CharRef.Send.standard": "Standard · {px} px",
+  "AIIMG.CharRef.Send.sharp": "Ostra · do {px} px"
 }

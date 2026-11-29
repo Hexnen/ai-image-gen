@@ -1884,5 +1884,9 @@
   "AIIMG.CharRef.Cfg.Aspect": "Sheet shape",
   "AIIMG.CharRef.Cfg.StyleRefs": "Send the type's style references",
   "AIIMG.CharRef.Cfg.StyleRefsHint": "The Image tab's references go after the template, so sheets share the type's style.",
-  "AIIMG.CharRef.Cfg.Estimate": "One sheet ({w}×{h}, {n} images in): up to ~${usd}."
+  "AIIMG.CharRef.Cfg.Estimate": "One sheet ({w}×{h}, {n} images in): up to ~${usd}.",
+  "AIIMG.CharRef.Cfg.SendSize": "Sheet sent as a reference at",
+  "AIIMG.CharRef.Cfg.SendSizeHint": "Size of the sheet when it goes with later images of the character. OpenAI sees a sharp 1536×1024 sheet at 768×512 instead of 512×341 (~1536 tokens instead of ~670, about $0.007 more per run). Gemini always gets up to 1536 px.",
+  "AIIMG.CharRef.Send.standard": "Standard · {px} px",
+  "AIIMG.CharRef.Send.sharp": "Sharp · up to {px} px"
 }

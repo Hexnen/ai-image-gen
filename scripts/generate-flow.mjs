@@ -16,6 +16,7 @@ import { outputFamily, outputTokens } from "./image-cost.mjs";
 import { applyTargets, snapshotTargets } from "./history.mjs";
 import { resolveTargets, isTokenKey, targetOfList } from "./history-core.mjs";
 import { subjectPrompt, SUBJECT_PURPOSE } from "./current-ref.mjs";
+import { sendEdge } from "./charref/charref-core.mjs";
 
 /** Localized text (English fallback when Foundry's i18n is not there, e.g. in Node tests). */
 const tr = (key, data, fallback) => {
@@ -97,12 +98,14 @@ export async function loadRefs(paths = [], signal) {
  * (cfg.refs, nadpisania per ścieżka), potem dodatkowe (extraPurposes).
  * @returns {Promise<{refs:Blob[], estTokens:{refs?:number, out?:number}|undefined}>}
  */
-export async function sendableRefs(cfg, typeRefs, extraRefs, extraPurposes = [], subjectRef = null, sheetRef = null) {
+export async function sendableRefs(cfg, typeRefs, extraRefs, extraPurposes = [], subjectRef = null, sheetRef = null, sheetEdge = 0) {
   const paths = [...new Set(cfg.refs ?? [])];
-  // the character sheet (dev/charref-notes.md) right after the current image, also a subject ("max")
+  // the character sheet (dev/charref-notes.md) right after the current image, also a subject ("max"); its longer side
+  // from the actor type's "Karta postaci" setting (sheetSendEdge), above the 512 ladder when "sharp"
   const head = [subjectRef, sheetRef].filter(Boolean);
   const purposes = [...head.map(() => SUBJECT_PURPOSE), ...paths.map((p) => purposeOverride(cfg, p)), ...extraRefs.map((_, i) => extraPurposes[i] ?? "")];
-  const r = await prepareRefs([...head, ...typeRefs, ...extraRefs], cfg, purposes);
+  const edges = head.map((b) => (b === sheetRef ? sheetEdge : 0));
+  const r = await prepareRefs([...head, ...typeRefs, ...extraRefs], cfg, purposes, edges);
   const fam = outputFamily(cfg.provider, cfg.model);
   const out = fam ? outputTokens(fam, cfg.quality, cfg.width, cfg.height, { tables: estimateSettings().tables }) : null;
   const est = {};
@@ -119,6 +122,14 @@ export function assertCanApply(doc) {
   if (!doc?.uuid) throw preflight("unsaved", "AIIMG.Gen.Unsaved", null, "Save the document first: it has no UUID, so the image could not be applied.");
   if (doc.canUserModify && !doc.canUserModify(game.user, "update")) throw preflight("no-permission", "AIIMG.Err.NoPermission", null, "You do not have permission to modify this document.");
   if (doc.compendium?.locked ?? doc.parent?.compendium?.locked) throw preflight("locked", "AIIMG.Err.Locked", null, "This document is in a locked compendium.");
+}
+
+/** Longer side (px) the actor's character sheet is sent at: the "Karta postaci" setting of its portrait type. */
+export function sheetSendEdge(doc) {
+  try {
+    const key = resolveTypeKey(doc);
+    return sendEdge(key ? getConfig(key).charRef?.sendSize : undefined);
+  } catch { return sendEdge(); }
 }
 
 /** Maks. liczba obrazów referencyjnych dla modelu (OpenAI edits 16, Gemini wg katalogu, reszta 14). */
@@ -394,7 +405,7 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
   const sheet = sheetRef ? await normalizeRef(sheetRef, sheetLabel()) : null;
   let refs, estTokens;
   try {
-    ({ refs, estTokens } = await sendableRefs(cfg, await loadRefs(cfg.refs, signal), normalizedExtra, extraRefPurposes, subject, sheet));
+    ({ refs, estTokens } = await sendableRefs(cfg, await loadRefs(cfg.refs, signal), normalizedExtra, extraRefPurposes, subject, sheet, sheet ? sheetSendEdge(document) : 0));
   } catch (e) {
     if (e?.name === "AbortError") throw cancelledEarly();
     throw e;
@@ -589,7 +600,7 @@ export async function prepareBatch(document, description, { count = 1, extraRefs
   for (const [i, b] of extraRefs.entries()) extra.push(await normalizeRef(b, `#${i + 1}`));
   const subject = subjectRef ? await normalizeRef(subjectRef, subjectLabel()) : null;
   const sheet = sheetRef ? await normalizeRef(sheetRef, sheetLabel()) : null;
-  const { refs } = await sendableRefs(cfg, await loadRefs(cfg.refs), extra, extraRefPurposes, subject, sheet);
+  const { refs } = await sendableRefs(cfg, await loadRefs(cfg.refs), extra, extraRefPurposes, subject, sheet, sheet ? sheetSendEdge(document) : 0);
   const [main, ...also] = await snapshotTargets(targets ?? defaultTargets(document));
   const target = { ...main, ...(also.length ? { also } : {}) };
   const items = Array.from({ length: count }, (_, i) => ({

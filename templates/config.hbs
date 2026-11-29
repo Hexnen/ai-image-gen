@@ -703,6 +703,13 @@
               </select>
             </div>
             <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-crsend">{{localize "AIIMG.CharRef.Cfg.SendSize"}}</label>
+              <select id="aiimg-crsend" name="charRef.sendSize" aria-describedby="aiimg-crsend-hint" {{#unless isGM}}disabled{{/unless}}>
+                {{#each charRef.sendSizes}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              <p class="hint" id="aiimg-crsend-hint">{{localize "AIIMG.CharRef.Cfg.SendSizeHint"}}</p>
+            </div>
+            <div class="aiimg-field">
               <label class="aiimg-check">
                 <input type="checkbox" name="charRef.styleRefs" {{#if charRef.styleRefs}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
                 <span>{{localize "AIIMG.CharRef.Cfg.StyleRefs"}} ({{charRef.styleCount}})</span>

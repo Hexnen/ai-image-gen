@@ -83,16 +83,17 @@ export async function convertRef(blob, opts) {
  * @param {Blob[]} blobs
  * @param {object} cfg  konfiguracja typu (provider, model, refPurpose, refMaxEdge)
  * @param {string[]} [purposes]  przeznaczenie per obraz ("" / brak = domyślne typu)
+ * @param {number[]} [edges]  dłuższy bok ponad drabinką per obraz (planRef `edge`; 0 / brak = drabinka)
  * @returns {Promise<{blobs:Blob[], infos:object[], tokens:number|null}>}  tokens = suma (tylko reguły OpenAI)
  */
-export async function prepareRefs(blobs, cfg, purposes = []) {
+export async function prepareRefs(blobs, cfg, purposes = [], edges = []) {
   const base = refOptsFor(cfg);
   const out = [], infos = [];
   let tokens = base.rules === "openai" ? 0 : null;
   for (const [i, b] of blobs.entries()) {
     const purpose = REF_PURPOSES[purposes[i]] ? purposes[i] : base.purpose;
     try {
-      const r = await convertRef(b, { ...base, purpose });
+      const r = await convertRef(b, { ...base, purpose, ...(edges[i] > 0 ? { edge: edges[i] } : {}) });
       out.push(r.blob);
       infos.push({ ...r, blob: undefined, purpose });
       if (tokens != null) tokens += r.tokens ?? 0;
@@ -130,7 +131,7 @@ async function sourceBlob(path) {
  * @returns {Promise<object>} wynik convertRef bez blobu albo {error}
  */
 export async function measureRef(ref, opts) {
-  const key = `${typeof ref === "string" ? ref : ref.key}|${opts.rules}|${opts.purpose}|${opts.maxEdge}`;
+  const key = `${typeof ref === "string" ? ref : ref.key}|${opts.rules}|${opts.purpose}|${opts.maxEdge}|${opts.edge ?? 0}`;
   if (cache.has(key)) return cache.get(key);
   const p = (async () => {
     try {

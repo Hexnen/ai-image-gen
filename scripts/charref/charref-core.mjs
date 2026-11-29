@@ -25,6 +25,16 @@ export const ASPECTS = Object.freeze({
   portrait: { width: 1024, height: 1536 }
 });
 
+/**
+ * Longer side of the finished sheet when it goes as a reference to later generations (setting "charRef.sendSize").
+ * OpenAI rules only (planRef `edge`): standard = the usual 512 px subject ladder; sharp = up to 1536 px, which OpenAI sees
+ * halved (a 1536×1024 sheet at 768×512, its 1536-token cap) instead of 512×341. Gemini always gets up to 1536 px.
+ */
+export const SEND_SIZES = Object.freeze({ standard: 512, sharp: 1536 });
+/** The send edge (px) of a setting value; unknown = the default. */
+export const sendEdge = (size) => SEND_SIZES[size] ?? SEND_SIZES[DEFAULT_SEND_SIZE];
+const DEFAULT_SEND_SIZE = "sharp";
+
 /** The default main prompt ({name}, {description}, {type} like the Image tab's template). Sent in English. */
 export const DEFAULT_CHARREF_PROMPT = "Character reference sheet of {name}: {description}. "
   + "Full-body turnaround in a neutral standing pose: front, three-quarter, side and back views, all the same height and scale. "
@@ -36,7 +46,8 @@ export const DEFAULT_CHARREF = Object.freeze({
   prompt: DEFAULT_CHARREF_PROMPT,
   template: "",
   aspect: "landscape",
-  styleRefs: true
+  styleRefs: true,
+  sendSize: DEFAULT_SEND_SIZE
 });
 
 /** A Data path (like the type's references): no URLs, drive letters, `//` or `..`. "" = none. */
@@ -56,7 +67,8 @@ export function normalizeCharRefSettings(x, base = DEFAULT_CHARREF) {
     prompt: prompt.trim() ? prompt : DEFAULT_CHARREF_PROMPT,
     template: o.template === undefined ? cleanPath(b.template) : cleanPath(o.template),
     aspect: ASPECTS[o.aspect] ? o.aspect : ASPECTS[b.aspect] ? b.aspect : "landscape",
-    styleRefs: o.styleRefs === undefined ? b.styleRefs !== false : !!o.styleRefs
+    styleRefs: o.styleRefs === undefined ? b.styleRefs !== false : !!o.styleRefs,
+    sendSize: SEND_SIZES[o.sendSize] ? o.sendSize : SEND_SIZES[b.sendSize] ? b.sendSize : DEFAULT_SEND_SIZE
   };
 }
 

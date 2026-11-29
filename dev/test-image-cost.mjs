@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import {
   planRef, openaiInputTokens, clampMaxEdge, rulesFor, outputFamily, outputTokens, estimateRequest, cheaperSize,
-  mergeTables, usd, REF_PURPOSES, OUTPUT_TABLES, DEFAULTS
+  mergeTables, usd, REF_PURPOSES, OUTPUT_TABLES, DEFAULTS, bigRef
 } from "../scripts/image-cost.mjs";
 import { OPENAI_26_TOKENS, openaiOutputTokens, openaiPriceFloor } from "../scripts/providers/models.mjs";
 import { estimateSyncCost, estimateBatchCost } from "../scripts/batch/cost.mjs";
@@ -231,6 +231,25 @@ test("W6-F: sync table estimate (limits) for 2.6 is about 4x the 2.5 one at low"
   assert.equal(s26.toFixed(6), (824 * 30 / 1e6 + 150 * 5 / 1e6).toFixed(6));
   assert.ok(s26 / s25 > 3.5 && s26 / s25 < 4.5, String(s26 / s25));
   assert.ok(estimateBatchCost("openai", "gpt-image-2.6-flare", it) > 0, "estimator still answers (batch itself is refused elsewhere)");
+});
+
+test("charref: `edge` above the ladder (OpenAI only): 32 px steps, within the token cap, never upscaled, no gain = ladder", () => {
+  const p = planRef({ width: 1536, height: 1024 }, { purpose: "max", edge: 1536 });
+  assert.equal(dims(p), "1536x1024");
+  assert.equal(p.reason, "big");
+  assert.equal(openaiInputTokens(p.width, p.height).tokens, 1536, "seen at 768x512, exactly the cap");
+  assert.equal(openaiInputTokens(p.width, p.height).capped, false);
+  assert.equal(dims(planRef({ width: 1024, height: 1536 }, { purpose: "max", edge: 1536 })), "1024x1536");
+  const s = planRef(sq(1536), { purpose: "max", edge: 1536 });
+  assert.equal(dims(s), "1248x1248", "square: the largest that fits 1536 tokens (39x39)");
+  assert.ok(openaiInputTokens(s.width, s.height).tokens <= DEFAULTS.tokenCap);
+  assert.equal(dims(planRef({ width: 2048, height: 1365 }, { purpose: "max", edge: 1536 })), "1536x1024");
+  assert.equal(dims(planRef({ width: 1536, height: 1024 }, { purpose: "max", edge: 512 })), "512x336", "512 = the ladder");
+  assert.equal(dims(planRef({ width: 1536, height: 1024 }, { purpose: "max" })), "512x336", "no edge = unchanged");
+  assert.equal(dims(planRef(sq(1024), { purpose: "max", edge: 1536 })), "512x512", "1024 source: seen 512 anyway -> ladder");
+  assert.equal(dims(planRef(sq(800), { purpose: "max", edge: 1536 })), "512x512", "small source: ladder, never the 513-1023 trap");
+  assert.equal(dims(planRef({ width: 3000, height: 2000 }, { rules: "generic", edge: 1536 })), "1536x1024", "generic: the usual cap");
+  assert.equal(bigRef(1536, 1024, 0), null);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

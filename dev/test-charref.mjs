@@ -95,6 +95,16 @@ await test("settings: defaults, bad aspect, URL template dropped, empty prompt =
   assert.deepEqual(core.sheetSize("portrait"), { width: 1024, height: 1536 });
 });
 
+await test("settings: sheet send size (default sharp 1536, standard 512, bad value = base / default)", () => {
+  assert.equal(core.normalizeCharRefSettings(undefined).sendSize, "sharp");
+  assert.equal(core.normalizeCharRefSettings({ sendSize: "standard" }).sendSize, "standard");
+  assert.equal(core.normalizeCharRefSettings({ sendSize: "huge" }).sendSize, "sharp");
+  assert.equal(core.normalizeCharRefSettings({ sendSize: "huge" }, { sendSize: "standard" }).sendSize, "standard");
+  assert.equal(core.sendEdge("standard"), 512);
+  assert.equal(core.sendEdge("sharp"), 1536);
+  assert.equal(core.sendEdge(undefined), 1536);
+});
+
 await test("state: versions newest first, max kept, use / remove (file stays), the one in use moves on", () => {
   let s = core.normalizeState(null);
   assert.deepEqual(s, { path: "", versions: [], inputs: [], usePortrait: true, useToken: false, use: true, notes: "" });
@@ -173,7 +183,7 @@ await test("config: getConfig gives default charRef; setConfig keeps a sent one 
   setType({ provider: "openai", model: "gpt-image-2.6-flare" });
   assert.equal(store.getConfig(TYPE).charRef.aspect, "landscape");
   await store.setConfig(TYPE, { ...store.getConfig(TYPE), charRef: { prompt: "Sheet of {name}", template: TEMPLATE, aspect: "square", styleRefs: false } });
-  assert.deepEqual(store.getConfig(TYPE).charRef, { prompt: "Sheet of {name}", template: TEMPLATE, aspect: "square", styleRefs: false });
+  assert.deepEqual(store.getConfig(TYPE).charRef, { prompt: "Sheet of {name}", template: TEMPLATE, aspect: "square", styleRefs: false, sendSize: "sharp" });
   const { charRef, ...rest } = store.getConfig(TYPE);
   await store.setConfig(TYPE, rest); // a caller that sends no charRef keeps the saved one
   assert.equal(store.getConfig(TYPE).charRef.template, TEMPLATE);
@@ -218,7 +228,7 @@ await test("run (OpenAI): portrait, outside image, template, style in that order
 
 await test("run: no template, style refs off, portrait off -> only the outside image; Gemini gets no background", async () => {
   setType({ provider: "gemini", model: "gemini-3.1-flash-image", imageSize: "1K", width: 1024, height: 1024 },
-    { prompt: "Sheet of {name}", template: "", aspect: "square", styleRefs: false });
+    { prompt: "Sheet of {name}", template: "", aspect: "square", styleRefs: false, sendSize: "sharp" });
   const actor = makeActor({ inputs: [{ path: "ai-image-gen/_charref/in/cape.png" }], usePortrait: false });
   const calls = mockFetch(() => ({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: B64 } }] } }] }));
   await crflow.runCharRef(actor);
@@ -312,6 +322,28 @@ await test("batch with the sheet: every item has current, sheet, style + opaque"
   }
 });
 
+await test("sheet send size: the actor type's setting drives the sheet's longer side (OpenAI); other refs unchanged", async () => {
+  const drawn = [];
+  globalThis.createImageBitmap = async () => ({ width: 1536, height: 1024, close() {} });
+  globalThis.OffscreenCanvas = class { constructor(w, h) { drawn.push(`${w}x${h}`); }
+    getContext() { return { drawImage() {} }; }
+    async convertToBlob({ type }) { return new Blob([new Uint8Array(8)], { type }); } };
+  try {
+    const actor = makeActor({});
+    setType({ provider: "openai", model: "gpt-image-2.6-flare", quality: "medium", width: 1024, height: 1024 });
+    assert.equal(flow.sheetSendEdge(actor), 1536, "default sharp");
+    const cfg = flow.effectiveConfig(TYPE);
+    await flow.sendableRefs(cfg, [png(2)], [], [], png(1), png(6), flow.sheetSendEdge(actor));
+    assert.deepEqual(drawn.slice(0, 2), ["512x336", "1536x1024"], "current image 512, sheet 1536 (seen 768x512)");
+    setType({ provider: "openai", model: "gpt-image-2.6-flare", quality: "medium", width: 1024, height: 1024 }, { sendSize: "standard" });
+    assert.equal(flow.sheetSendEdge(actor), 512);
+    drawn.length = 0;
+    await flow.sendableRefs(cfg, [png(2)], [], [], null, png(6), flow.sheetSendEdge(actor));
+    assert.equal(drawn[0], "512x336", "standard = the old 512 subject size");
+    assert.equal(flow.sheetSendEdge({ documentName: "Item" }), 1536, "no type: default");
+  } finally { delete globalThis.createImageBitmap; delete globalThis.OffscreenCanvas; }
+});
+
 // ------------------------------------------------------------------ source contracts (UI)
 
 await test("UI source: menu entry, window, config tab fields, generate dialog row (Teraz, Again, Batch), lang keys", () => {
@@ -319,9 +351,9 @@ await test("UI source: menu entry, window, config tab fields, generate dialog ro
   assert.match(read("scripts/portrait-menu-core.mjs"), /id: "charref", order: 15/);
   assert.match(read("scripts/portrait-menu.mjs"), /case "charref": \{ const \{ CharRefApp \} = await import\("\.\/charref\/charref-app\.mjs"\)/);
   const hbs = read("templates/config.hbs");
-  for (const n of ["charRef.prompt", "charRef.template", "charRef.aspect", "charRef.styleRefs"]) assert.ok(hbs.includes(`name="${n}"`), n);
+  for (const n of ["charRef.prompt", "charRef.template", "charRef.aspect", "charRef.styleRefs", "charRef.sendSize"]) assert.ok(hbs.includes(`name="${n}"`), n);
   const app = read("scripts/config-app.mjs");
-  assert.match(app, /for \(const k of \["prompt", "template", "aspect"\]\) if \(fd\[`charRef\.\$\{k\}`\] !== undefined\)/);
+  assert.match(app, /for \(const k of \["prompt", "template", "aspect", "sendSize"\]\) if \(fd\[`charRef\.\$\{k\}`\] !== undefined\)/);
   const d = read("scripts/generate-dialog.mjs");
   assert.equal((d.match(/subjectRef, sheetRef, overrides/g) ?? []).length, 3, "Teraz, Again, Batch");
   assert.match(d, /this\.useSheet = typePrefs\(key\)\.sheetRef !== false;/, "on when a sheet exists");
@@ -332,9 +364,11 @@ await test("UI source: menu entry, window, config tab fields, generate dialog ro
   }
   for (const k of ["noPrompt", "noSubject", "tooMany", "noKey"]) used.add(`AIIMG.CharRef.Block.${k}`);
   for (const k of ["landscape", "square", "portrait"]) used.add(`AIIMG.CharRef.Aspect.${k}`);
+  for (const k of Object.keys(core.SEND_SIZES)) used.add(`AIIMG.CharRef.Send.${k}`);
+  assert.match(d, /measureRef\(sheetPath, \{ \.\.\.ro, purpose: SUBJECT_PURPOSE, edge: sheetSendEdge\(this\.doc\) \}\)/, "the row measures what is sent");
   for (const l of ["en", "pl"]) {
     const j = JSON.parse(read(`lang/${l}.json`));
-    for (const k of used) if (!k.endsWith(".Block") && !k.endsWith(".Aspect")) assert.ok(j[k], `${l}: ${k}`);
+    for (const k of used) if (!k.endsWith(".Block") && !k.endsWith(".Aspect") && !k.endsWith(".Send")) assert.ok(j[k], `${l}: ${k}`);
     assert.ok(j["AIIMG.PortraitMenu.CharRef"] && j["AIIMG.Tabs.CharRef"]);
   }
 });

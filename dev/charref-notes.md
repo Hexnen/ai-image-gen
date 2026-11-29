@@ -62,9 +62,26 @@ idzie do modelu jako wzór układu. Gotowa karta służy potem jako referencja p
    dokładają wersje). Przebieg jest w logu wywołań i w Pracowni („W toku”) jak każdy inny, liczy się do limitów.
 10. **Karta jako referencja później**: domyślnie WŁĄCZONA, gdy postać ma kartę z „Używaj przy generowaniu”
     (zapamiętywane per typ obrazu w oknie generowania, jak „Wyślij obecny obraz”). Wysyłana jak obecny obraz
-    („max”, OpenAI 512 px dłuższy bok — szczegóły karty przy 512×341 są drobne; do decyzji, czy dać jej więcej).
-    Liczy się do limitu obrazów i do ceny.
+    (rozmiar wysyłki: punkt 12). Liczy się do limitu obrazów i do ceny.
 11. Publiczne API, tablica Gotowości i HUD tokenu: bez karty (nie były w prośbie).
+12. **Rozmiar karty wysyłanej jako referencja** (prośba właściciela 2026-11-29: do wyboru w ustawieniach). Pole
+    „Karta wysyłana jako referencja” w zakładce „Karta postaci” ustawień typu (`cfg.charRef.sendSize`, obok kształtu
+    karty; rządzi typ portretu aktora, także gdy generujemy inny obraz tej postaci). Dwie opcje, bo tyle ma sens przy
+    tym, jak OpenAI przyjmuje obrazy (dłuższy bok ≤512 bez zmian, 513–1023 → zmniejszane do 512, ≥1024 → połowa, limit
+    1536 tokenów na obraz):
+    - „Standard · 512 px” = dotychczasowe zachowanie (karta 1536×1024 idzie jako 512×336, ~670 tok.),
+    - **„Ostra · do 1536 px” (DOMYŚLNA)**: karta idzie jako 1536×1024, OpenAI widzi ją jako 768×512 (1536 tok., dokładnie
+      limit), ok. $0.007 więcej za przebieg przy $8/1M; kwadrat 1536 → 1248×1248 (39×39 kafelków ≤ limit). Boki co 32 px,
+      nigdy powiększanie; źródło ≤1024 px idzie zwykłą drabinką (po połowieniu i tak ≤512, więc bez zysku).
+      Domyślna „Ostra”, bo przy 512×341 widoki i twarze na karcie mają po kilkadziesiąt pikseli.
+    - Gemini / Google przez OpenRouter: bez zmian, zawsze do 1536 px (ostrożny górny limit modułu) — pole działa tylko na
+      reguły OpenAI (także `openai/*` przez OpenRouter); podpowiedź pod polem to mówi.
+    - Kod: `SEND_SIZES` / `sendEdge` w `charref-core.mjs`; `planRef({edge})` + `bigRef` w `image-cost.mjs`;
+      `prepareRefs(…, edges)` + klucz `measureRef` w `ref-convert.mjs`; `sheetSendEdge(doc)` i parametr `sheetEdge`
+      w `sendableRefs` (Teraz, Jeszcze raz, Batch) w `generate-flow.mjs`; wiersz okna generowania mierzy to samo.
+      Testy: `dev/test-image-cost.mjs` (edge), `dev/test-charref.mjs` (ustawienie, przebieg z udawanym canvasem).
+    - Niesprawdzone na żywo (pole w zakładce, wiersz „Wyślij kartę postaci” z nowym rozmiarem) i bez płatnego wywołania:
+      czy OpenAI naprawdę liczy 1536 tok. i czy model trzyma postać lepiej przy ostrzejszej karcie.
 
 ## Sprawdzone
 - testy node: `dev/test-charref.mjs` + wszystkie `dev/test-*.mjs`.

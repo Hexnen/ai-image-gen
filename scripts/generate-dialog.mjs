@@ -4,7 +4,7 @@ import { redact } from "./redact.mjs";
 import { reasonSentence } from "./reason-text.mjs";
 import {
   readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, effectiveConfig, MAX_VERSIONS, MAX_EXTRA_REF_BYTES,
-  loadRefs, subjectOf
+  loadRefs, subjectOf, sheetSendEdge
 } from "./generate-flow.mjs";
 import { pickCurrentImage, SUBJECT_PURPOSE } from "./current-ref.mjs";
 import { sheetFor } from "./charref/charref-flow.mjs";
@@ -297,7 +297,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const ro = refOptsFor(cfg);
     const subjM = cur?.src ? await measureRef(cur.src, { ...ro, purpose: SUBJECT_PURPOSE }) : null;
     const sheetPath = this.#sheet();
-    const sheetM = sheetPath ? await measureRef(sheetPath, { ...ro, purpose: SUBJECT_PURPOSE }) : null;
+    const sheetM = sheetPath ? await measureRef(sheetPath, { ...ro, purpose: SUBJECT_PURPOSE, edge: sheetSendEdge(this.doc) }) : null;
     const { inPrice } = estimateSettings();
     const L = (k) => game.i18n.localize(k);
     const typeM = await Promise.all((cfg.refs ?? []).map((p) => measureRef(p, { ...ro, purpose: purposeOverride(cfg, p) || ro.purpose })));
