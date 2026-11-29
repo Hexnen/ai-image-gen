@@ -33,6 +33,14 @@
     <button type="button" data-action="retrySave"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.RetrySave"}}</button>
   </div>
   {{/if}}
+  {{#if realign}}
+  <div class="aiimg-depthrun-realign">
+    <p>{{localize "AIIMG.DepthRun.RealignText"}}</p>
+    <p class="hint"><code title="{{realign.path}}">{{realign.file}}</code> · {{realign.state}}</p>
+    <button type="button" data-action="realign" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-crosshairs" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.RealignButton"}}</button>
+    {{#if realign.message}}<p class="hint" role="status">{{realign.message}}</p>{{/if}}
+  </div>
+  {{/if}}
 
   {{!-- layout pass: before a run the window shows the image that will be processed (it was an empty 760 px window) --}}
   {{#unless result}}{{#if src}}
@@ -62,6 +70,7 @@
     <dt>WebGPU</dt><dd>{{result.gpuLine}}</dd>
     <dt>{{localize "AIIMG.DepthRun.File"}}</dt><dd><code>{{result.depthPath}}</code> · {{result.size}} · {{result.bytes}}{{#if result.maskPath}}<br><code>{{result.maskPath}}</code>{{/if}}{{#if result.metaPath}}<br><code>{{result.metaPath}}</code>{{/if}}</dd>
     {{#if result.candidatePath}}<dt>{{localize "AIIMG.DepthRun.Candidate"}}</dt><dd><code>{{result.candidatePath}}</code></dd>{{/if}}
+    {{#if result.realignOf}}<dt>{{localize "AIIMG.DepthRun.RealignOf"}}</dt><dd><code>{{result.realignOf}}</code></dd>{{/if}}
     <dt>{{localize "AIIMG.DepthRun.Timings"}}</dt><dd>{{#each timings}}<span class="aiimg-depthrun-t">{{label}} {{value}}</span>{{/each}}</dd>
     {{#each result.notes}}<dt></dt><dd class="hint">{{this}}</dd>{{/each}}
   </dl>

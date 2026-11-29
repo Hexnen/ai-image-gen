@@ -723,6 +723,75 @@
     </div>
     {{/if}}
 
+    {{!-- Wycinanie (cfg.cutout, scripts/cutout/): background removal of this actor type's portraits from the portrait menu
+         ("Obraz AI" > "Wytnij tło"): ToonOut in the browser (free) or an OpenAI model with a transparent background (paid). --}}
+    {{#if cutout}}
+    <div class="aiimg-tabpanel aiimg-cutout-tab" role="tabpanel" id="aiimg-panel-cutout" aria-labelledby="aiimg-tab-cutout" data-tab="cutout" {{#unless tabCutout}}hidden{{/unless}}>
+      <p class="aiimg-depth-banner" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span>{{localize "AIIMG.Cutout.Cfg.Banner"}}</span></p>
+      <div class="aiimg-cols">
+        <div class="aiimg-col">
+          <section class="aiimg-card" aria-labelledby="aiimg-c-cutmethod">
+            <h3 id="aiimg-c-cutmethod">{{localize "AIIMG.Cutout.Cfg.CardMethod"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="cutout.enabled" {{#if cutout.enabled}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.Cutout.Cfg.Enabled"}}</span>
+              </label>
+              <p class="hint">{{localize "AIIMG.Cutout.Cfg.EnabledHint"}}</p>
+            </div>
+            <fieldset class="aiimg-field aiimg-cutout-method">
+              <legend class="aiimg-lbl">{{localize "AIIMG.Cutout.MethodLabel"}}</legend>
+              {{#each cutout.methods}}
+              <label><input type="radio" name="cutout.method" value="{{id}}" {{#if checked}}checked{{/if}} {{#unless ../isGM}}disabled{{/unless}}> <strong>{{label}}</strong> <small class="hint">{{hint}}</small></label>
+              {{/each}}
+            </fieldset>
+            {{#unless cutout.isOpenai}}<p class="hint">{{localize "AIIMG.Cutout.Cfg.ModelFile"}} <code>{{cutout.modelPath}}</code></p>{{/unless}}
+            {{#if cutout.thActive}}
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="cutout.talkingHeads" {{#if cutout.talkingHeads}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.Cutout.ToTH"}}</span>
+              </label>
+              <p class="hint">{{localize "AIIMG.Cutout.ToTHHint"}}</p>
+            </div>
+            {{/if}}
+          </section>
+        </div>
+        <div class="aiimg-col">
+          <section class="aiimg-card" aria-labelledby="aiimg-c-cutopenai">
+            <h3 id="aiimg-c-cutopenai">{{localize "AIIMG.Cutout.Cfg.CardOpenai"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-cutmodel">{{localize "AIIMG.Cutout.Model"}}</label>
+              <select id="aiimg-cutmodel" name="cutout.model" {{#unless isGM}}disabled{{/unless}}>
+                {{#each cutout.models}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-cutq">{{localize "AIIMG.Cutout.Quality"}}</label>
+              <select id="aiimg-cutq" name="cutout.quality" {{#unless isGM}}disabled{{/unless}}>
+                {{#each cutout.qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="cutout.keepPixels" {{#if cutout.keepPixels}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.Cutout.KeepPixels"}}</span>
+              </label>
+              <p class="hint">{{localize "AIIMG.Cutout.KeepPixelsHint"}}</p>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-cutprompt">{{localize "AIIMG.Cutout.Cfg.Prompt"}}</label>
+              <textarea id="aiimg-cutprompt" name="cutout.prompt" rows="5" maxlength="4000" {{#unless isGM}}disabled{{/unless}}>{{cutout.prompt}}</textarea>
+              {{#unless cutout.isDefaultPrompt}}<button type="button" data-action="cutoutPromptDefault" {{#unless isGM}}disabled{{/unless}}><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.Cutout.Cfg.PromptDefault"}}</button>{{/unless}}
+            </div>
+            {{#if cutout.estimate}}<p class="hint">{{cutout.estimate}}</p>{{/if}}
+            {{#unless cutout.hasKey}}<p class="aiimg-warn">{{localize "AIIMG.Cutout.Problem.noKey"}}</p>{{/unless}}
+          </section>
+        </div>
+      </div>
+    </div>
+    {{/if}}
+
     {{#if isGM}}
     <footer class="aiimg-footer">
       <span class="aiimg-dirty-note" data-role="dirtyNote" role="status" hidden><i class="fa-solid fa-circle" aria-hidden="true"></i> {{localize "AIIMG.Config.Unsaved"}}</span>

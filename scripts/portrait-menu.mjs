@@ -1,5 +1,5 @@
 // 2026-11-29 portrait menu: ONE AI entry point on document sheets. The icon on the portrait (shown on hover / keyboard focus,
-// always on touch screens) opens a small menu: Generate image, [Upscale when its entry registers], Generate depth, Show
+// always on touch screens) opens a small menu: Generate image, Cut out background, [Upscale when its entry registers], Generate depth, Show
 // parallax, History. It replaces the separate wand / depth / history / parallax buttons, the visible title-bar picture and
 // the "Generate image" / "Generate depth (portrait)" entries of the header's three-dot menu. A sheet whose portrait is not
 // found gets the same icon in its title bar instead (the only way to reach the actions there).
@@ -48,6 +48,7 @@ function facts(doc, canGenerate) {
     isGM, canGenerate: canGenerate(doc), upscale: isGM && realImage(img) && !isVideo(img) && safe(() => upscaleEnabled(doc, "img")), realImage: realImage(img), isActor: doc?.documentName === "Actor", depthOn,
     hasDepthMap: peek === undefined ? undefined : !!peek, hasHistory: isGM && hasHistory(doc),
     charRef: isGM && doc?.documentName === "Actor" && !!doc?.uuid && !!resolveTypeKey(doc),
+    cutout: isGM && realImage(img) && !isVideo(img) && safe(() => { const k = resolveTypeKey(doc); return !!k && getConfig(k).cutout?.enabled !== false; }),
     extra: [...extras.values()].filter((x) => { try { return !!x.visible?.(doc) || (x.visible === undefined && isGM); } catch { return false; } })
   };
 }
@@ -78,6 +79,7 @@ async function run(id, doc) {
       return openParallax({ image: doc.img, depths: [{ name: info.depth.split("/").pop(), path: info.depth, format: info.format }], parallax: typeParallax(resolveTypeKey(doc)) });
     }
     case "history": { const { HistoryApp } = await import("./history-app.mjs"); return HistoryApp.open(doc); }
+    case "cutout": { const { CutoutApp } = await import("./cutout/cutout-app.mjs"); return CutoutApp.open(doc); }
     case "charref": { const { CharRefApp } = await import("./charref/charref-app.mjs"); return CharRefApp.open(doc); }
     default: return extras.get(id)?.run(doc);
   }

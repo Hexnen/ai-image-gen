@@ -58,6 +58,22 @@ export function registerDepth() {
         });
       },
       /**
+       * 2026-11-29: align the image's active GENERATIVE map (or `depthPath`) to the picture. Free: no paid call, no
+       * download (source = the kept paid picture in _candidates/depth, else the saved map). A warped result is saved as
+       * a NEW map version and made active (the original file stays); `r.realign.saved` false = nothing changed.
+       * Before / after numbers in `r.align` (summary, before, after). Never rejected: a map still off gets a warning.
+       */
+      realign: async ({ path, depthPath = null, typeKey = "", depth } = {}) => {
+        const [{ realignDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
+        const d = normalizeDepth(depth ?? (typeKey ? getConfig(typeKey).depth : {}), { webgpu: !!navigator.gpu });
+        const r = await realignDepth({ path, depthPath, depth: d });
+        import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks()).catch(() => {});
+        delete r.depth; delete r.maskA;
+        return r;
+      },
+      /** The image's active map when it is generative ({depthPath, metaPath, format, run, meta}), else null. */
+      activeGenerative: (path) => import("./run.mjs").then((m) => m.activeGenerativeMap(path)),
+      /**
        * Generative depth maps through the provider's Batch API (half price, later; see gen-batch.mjs). Nothing is asked
        * here: the CALLER shows the cost and gets the GM's yes first. Results go to the handler registered under `apply`.
        */

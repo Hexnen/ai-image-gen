@@ -1,0 +1,59 @@
+<section class="aiimg-cutout-body">
+  <div class="aiimg-cutout-pair">
+    <figure>
+      {{#if src}}<img src="{{src}}" alt="{{srcName}}">{{/if}}
+      <figcaption>{{localize "AIIMG.Cutout.Original"}}</figcaption>
+    </figure>
+    <figure class="aiimg-cutout-checker">
+      {{#if preview}}<img src="{{preview}}" alt="{{localize 'AIIMG.Cutout.Result'}}">
+      {{else}}<div class="aiimg-cutout-empty" role="status">{{#if running}}<i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> {{stageText}}{{else}}{{localize "AIIMG.Cutout.NoResult"}}{{/if}}</div>{{/if}}
+      <figcaption>{{localize "AIIMG.Cutout.Result"}}</figcaption>
+    </figure>
+  </div>
+  {{#if current}}<p class="notes">{{current}}</p>{{/if}}
+
+  <fieldset class="aiimg-cutout-method">
+    <legend>{{localize "AIIMG.Cutout.MethodLabel"}}</legend>
+    {{#each methods}}
+    <label><input type="radio" name="method" value="{{id}}" {{#if checked}}checked{{/if}} {{#if ../busy}}disabled{{/if}}> <strong>{{label}}</strong> <small class="notes">{{hint}}</small></label>
+    {{/each}}
+  </fieldset>
+
+  {{#if isOpenai}}
+  <div class="aiimg-tile-grid">
+    <label><span>{{localize "AIIMG.Cutout.Model"}}</span>
+      <select name="model" {{#if busy}}disabled{{/if}}>{{#each models}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+    <label><span>{{localize "AIIMG.Cutout.Quality"}}</span>
+      <select name="quality" {{#if busy}}disabled{{/if}}>{{#each qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+  </div>
+  <label class="aiimg-check" data-tooltip="AIIMG.Cutout.KeepPixelsHint"><input type="checkbox" name="keepPixels" {{#if keepPixels}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Cutout.KeepPixels"}}</label>
+  {{#if noKey}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Cutout.Problem.noKey"}}</p>{{/if}}
+  {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid fa-coins"></i> {{estimate}}</p>{{/if}}
+  <div class="aiimg-tile-wallet">{{{wallet}}}</div>
+  <p class="aiimg-error aiimg-tile-limit" role="status" {{#unless limitText}}hidden{{/unless}}><i class="fa-solid fa-sack-dollar"></i> <span>{{limitText}}</span> <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>
+  {{else}}
+  {{#if checking}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Cutout.Checking"}}</p>{{/if}}
+  {{#if noToonout}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{noToonout}}</p>{{/if}}
+  <p class="notes"><i class="fa-solid fa-coins"></i> {{localize "AIIMG.Cutout.Free"}}</p>
+  {{/if}}
+
+  {{#if thActive}}
+  <label class="aiimg-check" data-tooltip="AIIMG.Cutout.ToTHHint"><input type="checkbox" name="toTH" {{#if toTH}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Cutout.ToTH"}}</label>
+  {{/if}}
+
+  {{#if resultInfo}}<p class="notes">{{resultInfo}}</p>{{/if}}
+  {{#if saved}}<p class="aiimg-cutout-saved" role="status"><i class="fa-solid fa-check"></i> {{saved}}</p>{{/if}}
+  {{#if savedNote}}<p class="aiimg-warn">{{savedNote}}</p>{{/if}}
+  {{#if error}}<p class="aiimg-error" role="alert"><i class="fa-solid fa-circle-xmark"></i> {{error}}</p>{{/if}}
+
+  <footer class="aiimg-footer">
+    <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Cutout.TypeSettings"}}</button>
+    {{#if canSave}}<button type="button" data-action="discard"><i class="fa-solid fa-xmark"></i> {{localize "AIIMG.Cutout.Discard"}}</button>{{/if}}
+    {{#if running}}
+    <button type="button" data-action="cancelRun"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Cutout.Cancel"}}</button>
+    {{else}}
+    <button type="submit" {{#unless canSave}}class="primary"{{/unless}} {{#unless canRun}}disabled{{/unless}}><i class="fa-solid fa-scissors"></i> {{runLabel}}</button>
+    {{/if}}
+    {{#if canSave}}<button type="button" class="primary" data-action="save"><i class="fa-solid fa-floppy-disk"></i> {{localize "AIIMG.Cutout.Save"}}</button>{{/if}}
+  </footer>
+</section>

@@ -10,7 +10,7 @@
 // any later failure (flat, encode, mask, upload, session lost) leaves `e.recover`, and `runDepth({recover})` saves it
 // again from that picture without a new paid call.
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
-import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, imageToDepth } from "./post.mjs";
+import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, imageToDepth, maskUsable, parseRunFile, resizeBilinear } from "./post.mjs";
 import { planBrowserRun } from "./plan.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
 
@@ -21,11 +21,17 @@ export const DEPTH_CANDIDATE_DIR = `${DATA_ROOT}/_candidates/depth`;
 /** Upload retry delays for errors that may pass (network / unknown); session and permission errors are not retried. */
 export const UPLOAD_RETRY_MS = [1000, 3000];
 
+/** The one fetch of the depth run: a Data-relative key or URL (images, and the sidecar / 16-bit map of a realign). */
+async function fetchPath(path, init = undefined) {
+  const url = /^(https?:|data:|blob:)/.test(path) ? path : foundry.utils.getRoute(encodeDataPath(path));
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  return { res, url };
+}
+
 /** Read an image path (Data-relative key or URL) into RGBA bytes. */
 export async function loadImage(path) {
-  const url = /^(https?:|data:|blob:)/.test(path) ? path : foundry.utils.getRoute(encodeDataPath(path));
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  const { res, url } = await fetchPath(path);
   const blob = await res.blob();
   return { ...(await decodeBlob(blob)), blob, url };
 }
@@ -107,6 +113,70 @@ export function freeRunPaths(key, engine, runId, listed) {
 }
 
 const MIME_EXT = { "image/png": "png", "image/webp": "webp", "image/jpeg": "jpg" };
+
+/**
+ * Newest map of the same image made by a local engine (browser / ComfyUI: geometry follows the picture), from a folder
+ * listing. Generative maps are never a reference. @returns {string|null}
+ */
+export function referenceMapPath(key, listed) {
+  const prefix = depthPathsFor(key).prefix;
+  let best = null;
+  for (const f of listed ?? []) {
+    const p = parseRunFile(f, prefix);
+    if (p?.kind === "depth" && p.engine !== "generative" && (!best || p.rev > best.rev)) best = { path: f, rev: p.rev };
+  }
+  return best?.path ?? null;
+}
+
+/**
+ * Reference + check + alignment of a generative map (align.mjs). Reference, best first: the figure mask of this run,
+ * a local-engine map of the same image on disk, a fresh local depth run when that model needs no download (cached or
+ * loaded, no swap), else the picture's edges (measure only). Never throws: a failing reference only lowers the level.
+ * @returns {Promise<{D:Float32Array, note:string, info:object}>}
+ */
+export async function alignGenerative({ D, img, key, mask, plan, E, io, load, decode, deps = {} }) {
+  const AL = deps.align ?? (await import("./align.mjs"));
+  const { w, h } = img;
+  let ref = null, reference = "none", refPath = null;
+  if (Math.min(w, h) >= AL.ALIGN_LIMITS.minSide) {
+    if (mask && maskUsable(mask)) { ref = { mask }; reference = "mask"; }
+    if (!ref) {
+      try {
+        refPath = referenceMapPath(key, await io.list(depthPathsFor(key).dir));
+        if (refPath) {
+          const pic = await decode((await load(refPath)).blob);
+          // channel R: a png16 map decodes to 8-bit grey, a png-rg16 map keeps its high byte in R
+          let R = new Float32Array(pic.w * pic.h);
+          for (let i = 0; i < R.length; i++) R[i] = pic.rgba[i * 4] / 255;
+          if (pic.w !== w || pic.h !== h) R = AL.resample(R, pic.w, pic.h, w, h);
+          ref = { depth: R }; reference = "map";
+        }
+      } catch (e) { console.warn(`${MODULE_ID} | depth align: reference map ${refPath ?? ""}`, e); refPath = null; }
+    }
+    if (!ref && plan?.primary && !plan.error && !plan.swap) {
+      try {
+        const s = plan.primary;
+        const ready = (await E.isCached(s.repo, s.dtype, s.file)) || E.isLoaded?.(s.repo, s.dtype, s.device, s.task ?? "depth-estimation");
+        if (ready) {
+          const r = await E.estimateDepth({ primary: s, fallbacks: [] }, img, {});
+          if (r?.D?.length === w * h) { ref = { depth: r.D }; reference = "local"; refPath = s.label; }
+        }
+      } catch (e) { console.warn(`${MODULE_ID} | depth align: local reference run failed`, e); }
+    }
+  }
+  const r = AL.alignDepth(D, w, h, { ref, L: luminance(img.rgba, w, h) });
+  const pct = (v) => (v == null ? "" : `${(v * 100).toFixed(1)}%`);
+  const info = {
+    status: r.status, reference, referencePath: refPath, warped: r.warped, reason: r.reason ?? null,
+    before: r.before, after: r.after, global: r.global ?? null, field: r.field ?? null, ms: Math.round(r.ms),
+    summary: AL.alignSummary(r),
+    // for the localized texts
+    iou: (r.after ?? r.before)?.iou?.toFixed?.(3) ?? "", edgePx: (r.after ?? r.before)?.edgeMeanPx?.toFixed?.(1) ?? "",
+    edgePct: pct((r.after ?? r.before)?.edge), edgeHit: pct(r.before?.edgeHit)
+  };
+  const note = { ok: "alignOk", aligned: "aligned", warn: "alignWarn", unchecked: "alignUnchecked" }[r.status] ?? "alignUnchecked";
+  return { D: r.D, note, info };
+}
 
 /**
  * The whole run. `ui` callbacks: status(code, data), progress({file, loaded, total}), confirmDownload(items) → bool,
@@ -236,6 +306,21 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     }
     if (aborted()) throw cancelled();
 
+    // 2026-11-29: an image model re-draws the figure, so a generative map is checked against the picture and warped onto
+    // its figure when it is off (align.mjs). Never rejected (owner): a map still off is saved with a warning + numbers.
+    if (engine === "generative") {
+      status("align");
+      t0 = now();
+      const r = await alignGenerative({ D, img, key, mask: A, plan, E, io, load, decode, deps });
+      t.alignMs = now() - t0;
+      D = r.D;
+      res.align = r.info;
+      res.notes.push(r.note);
+      if (r.note === "alignWarn") {
+        try { globalThis.ui?.notifications?.warn?.(globalThis.game?.i18n?.format?.("AIIMG.DepthRun.Note.alignWarn", r.info) ?? `Depth map still misaligned: ${r.info.summary}`, { permanent: true }); } catch { /* no UI (tests) */ }
+      }
+    }
+
     status("post");
     t0 = now();
     const guide = depth.post.guided ? luminance(img.rgba, img.w, img.h) : null;
@@ -264,7 +349,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: A && depth.output.maskChannel ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: res.maskPath ?? null },
       engine, model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
       ...(engine === "generative" ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),
-      maskModel: res.mask?.ok ? res.mask.repo : null, post: depth.post, timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
+      maskModel: res.mask?.ok ? res.mask.repo : null, post: depth.post,
+      ...(res.align ? { align: res.align } : {}), timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
     };
     // the sidecar has a fresh name, so it is written next to its own map; if it still fails the map is fine and the
     // index records "no sidecar" (loaders then use the index format)
@@ -290,4 +376,213 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   } catch (e) {
     throw withRecover(e);
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 2026-11-29: align an EXISTING generative map (made before the automatic alignment, or accepted as it was). Free:
+// no paid call, no download. Source = the kept paid picture (`_candidates/depth/`) when it is still there (same
+// post-processing as the original run), else the saved map itself (already post-processed: only warped). The result is
+// a NEW map version (new run name, the original file stays) that becomes the image's active map. Never rejected (owner):
+// a map still off after the warp is saved with a warning; when the warp does not help at all nothing new is written and
+// the active map stays (with the same warning).
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Sidecar path of a W6-R map (`…_depth.png` -> `…_depth.json`). */
+export const sidecarPathOf = (depthPath) => String(depthPath ?? "").replace(/_depth\.png$/i, "_depth.json");
+
+const fetchJson = async (path) => (await fetchPath(path, { cache: "no-cache" })).res.json();
+const fetchBytes = async (path) => new Uint8Array(await (await fetchPath(path, { cache: "no-cache" })).res.arrayBuffer());
+
+/**
+ * The image's active map (or `depthPath`) when it is a generative one, else null. Engine from the sidecar, else from
+ * the W6-R file name. @returns {Promise<{key, depthPath, metaPath, format, run, meta}|null>}  meta = sidecar or null
+ */
+export async function activeGenerativeMap(path, { index = depthIndex, readJson = fetchJson, depthPath = null } = {}) {
+  const key = index.keyOf(path);
+  if (!key) return null;
+  let info = null;
+  if (!depthPath) {
+    info = await index.lookup(key);
+    depthPath = info?.depth ?? null;
+  }
+  if (!depthPath) return null;
+  depthPath = normalizeImagePath(depthPath);
+  const parsed = parseRunFile(depthPath, depthPathsFor(key).prefix);
+  // a sidecar is asked for only when it should exist (W6-R name, or the index says so): no 404 noise
+  const metaPath = parsed ? sidecarPathOf(depthPath) : (info?.sidecar ? depthPathsFor(key).legacy.meta : null);
+  let meta = null;
+  if (metaPath && !(info && !info.sidecar)) {
+    try { meta = await readJson(metaPath); } catch { meta = null; }
+    if (!meta || typeof meta !== "object") meta = null;
+  }
+  const engine = meta?.engine ?? parsed?.engine ?? null;
+  if (engine !== "generative") return null;
+  return { key, depthPath, metaPath: meta ? metaPath : null, format: meta?.encoding?.format ?? info?.format ?? null, run: parsed?.run ?? meta?.run ?? null, meta };
+}
+
+/** The kept paid picture of a generative map, when it is still on disk: sidecar `candidate`, else by run name. */
+export function candidateFor(key, map, listed) {
+  const named = map.meta?.candidate ? normalizeImagePath(map.meta.candidate) : null;
+  if (named && listed.has(named)) return named;
+  const run = String(map.run ?? "").replace(/-\d+$/, "");
+  if (!run) return null;
+  const stem = depthPathsFor(key).stem;
+  for (const ext of ["png", "webp", "jpg"]) {
+    const p = `${DEPTH_CANDIDATE_DIR}/${stem}.${run}.${ext}`;
+    if (listed.has(p)) return p;
+  }
+  return null;
+}
+
+/**
+ * Align the image's active generative map (or `depthPath`) to the picture and save the result as a new version.
+ * `depth` = depth settings (only the local model, for a reference run that needs no download, and `post` for maps
+ * without a sidecar). `ui.status(code)`. `deps` (tests): {loadImage, loadBytes, readJson, decode, engine, io, index,
+ * now, align}.
+ * @returns {Promise<object>} like runDepth's result, plus `realign` {of, from, candidatePath, saved, previous};
+ *   `saved: false` = nothing new written (already lined up, nothing to compare with, or the warp did not help): the
+ *   active map stays and there is no depthPath.
+ */
+export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}, deps = {} }) {
+  if (!game.user.isGM) throw new Error("Only a GM can add depth.");
+  const io = deps.io ?? foundryIO;
+  const index = deps.index ?? depthIndex;
+  const load = deps.loadImage ?? loadImage;
+  const loadBytes = deps.loadBytes ?? fetchBytes;
+  const decode = deps.decode ?? decodeBlob;
+  const clock = deps.now ?? (() => Date.now());
+  const status = (c, d) => ui.status?.(c, d);
+  const t = {};
+  const key = index.keyOf(path);
+  if (!key) throw new Error("No image path.");
+  const map = await activeGenerativeMap(key, { index, readJson: deps.readJson ?? fetchJson, depthPath });
+  if (!map) {
+    throw Object.assign(new Error(depthPath ? "This depth map was not made by the generative engine." : "This image has no generative depth map."), { code: depthPath ? "realignNotGenerative" : "realignNoMap" });
+  }
+  const meta = map.meta ?? {};
+  status("read");
+  let t0 = now();
+  const img = await load(key);
+  t.readMs = now() - t0;
+  const runAt = clock();
+  const runId = runAt.toString(36);
+  const res = { source: key, key, engine: "generative", runId, rev: runAt, w: img.w, h: img.h, notes: [], timings: t, model: meta.model ?? "generative", device: "api", dtype: meta.dtype ?? "", cost: 0 };
+
+  // source: the kept paid picture (raw, post-processed like the original run) or the saved map (warp only)
+  // a map already warped at generation is the aligned version of its picture: starting again from the raw picture
+  // would only repeat that warp, so the saved map is the source then (a newer reference can still move it)
+  const candidatePath = meta.align?.warped ? null : candidateFor(key, map, await io.list(DEPTH_CANDIDATE_DIR));
+  const fmtIn = map.format === "png-rg16" ? "png-rg16" : "png16";
+  let D, A = null, modelSize = 518;
+  const from = candidatePath ? "candidate" : "map";
+  if (candidatePath) {
+    const pic = await decode((await load(candidatePath)).blob);
+    if (!(pic?.w > 0 && pic?.h > 0)) throw new Error("The stored picture could not be read.");
+    D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
+    const g = Array.isArray(meta.generated) && meta.generated.length === 2 && meta.generated.every((v) => v > 0) ? meta.generated : [pic.w, pic.h];
+    modelSize = Math.min(...g);
+    res.candidatePath = candidatePath;
+  }
+  // the saved map: the source when the picture is gone, and the carrier of the original figure mask (rg16 channel B)
+  if (!candidatePath || (fmtIn === "png-rg16" && meta.encoding?.mask === "B")) {
+    const PC = await import("../parallax/parallax-core.mjs");
+    const d = PC.depthFromPng(await PC.decodePng(await loadBytes(map.depthPath)), { hint: fmtIn });
+    const fit = (M) => (d.w === img.w && d.h === img.h ? M : resizeBilinear(M, d.w, d.h, img.w, img.h));
+    if (!candidatePath) D = fit(d.D);
+    if (d.mask) A = fit(d.mask);
+  }
+  // a separate mask file of the original run (png16 + mask) = the picture's figure mask (the best reference)
+  const maskFile = typeof meta.encoding?.mask === "string" && meta.encoding.mask.endsWith(".png") ? meta.encoding.mask : null;
+  if (!A && maskFile) {
+    try {
+      const m = await decode((await load(maskFile)).blob);
+      const M = new Float32Array(m.w * m.h);
+      for (let i = 0; i < M.length; i++) M[i] = m.rgba[i * 4] / 255;
+      A = m.w === img.w && m.h === img.h ? M : resizeBilinear(M, m.w, m.h, img.w, img.h);
+    } catch (e) { console.warn(`${MODULE_ID} | realign: mask ${maskFile}`, e); }
+  }
+  res.realign = { of: map.depthPath, from, candidatePath: candidatePath ?? null, saved: false, previous: meta.align?.status ?? null };
+  res.notes.push(from === "candidate" ? "realignCandidate" : "realignMap");
+
+  status("align");
+  t0 = now();
+  const E = deps.engine ?? (await import("./engine.mjs"));
+  let plan = null;
+  try { res.gpu = await E.probeWebGPU(); plan = planBrowserRun(depth, res.gpu); } catch { plan = null; }
+  const al = await alignGenerative({ D, img, key, mask: A, plan, E, io, load, decode, deps });
+  t.alignMs = now() - t0;
+  res.align = al.info;
+  const warn = () => {
+    try { globalThis.ui?.notifications?.warn?.(globalThis.game?.i18n?.format?.("AIIMG.DepthRun.Note.alignWarn", al.info) ?? `Depth map still misaligned: ${al.info.summary}`, { permanent: true }); } catch { /* no UI (tests) */ }
+  };
+  if (!al.info.warped) {
+    // nothing moved: no duplicate file, the active map stays; a map still off gets the owner's warning (never rejected)
+    // edge check only / nothing to measure = no reference: say how to get one (a browser-engine map of the picture)
+    const noRef = al.info.reference === "none" || al.info.status === "unchecked";
+    res.notes.push(noRef ? "realignNoRef" : al.note === "alignWarn" ? "realignNoGain" : "realignSame");
+    if (al.note === "alignWarn") warn();
+    status("done");
+    return res;
+  }
+  res.notes.push(al.note);
+  if (al.note === "alignWarn") warn();
+  D = al.D;
+
+  const post = meta.post && typeof meta.post === "object" ? meta.post : (depth.post ?? {});
+  if (from === "candidate") {
+    status("post");
+    t0 = now();
+    const guide = post.guided ? luminance(img.rgba, img.w, img.h) : null;
+    const p = postProcess(D, { w: img.w, h: img.h, mask: A, guide, post, modelSize, now });
+    t.postMs = now() - t0;
+    if (p.flat) throw Object.assign(new Error("The depth map is flat (no depth difference)."), { code: "flat" });
+    D = p.depth;
+    res.postSteps = p.steps;
+  } else {
+    // the saved map was post-processed already: warped values only (bilinear, never outside 0..1)
+    for (let i = 0; i < D.length; i++) D[i] = D[i] < 0 ? 0 : D[i] > 1 ? 1 : D[i];
+  }
+
+  status("save");
+  t0 = now();
+  const fmt = fmtIn;
+  const keepMask = fmt === "png-rg16" && meta.encoding?.mask === "B" ? A : null;
+  const bytes = fmt === "png-rg16" ? await encodeDepthRG16(D, keepMask, img.w, img.h) : await encodeDepthPng16(D, img.w, img.h);
+  t.encodeMs = now() - t0;
+  t0 = now();
+  const dir = depthPathsFor(key).dir;
+  await io.ensureDir(dir);
+  const listed = new Set(await io.list(dir));
+  listed.add(map.depthPath);   // never the original's name, even when the listing missed it
+  const paths = freeRunPaths(key, "generative", runId, listed);
+  res.paths = paths;
+  res.depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
+  const maskPath = fmt === "png16" && maskFile ? maskFile : null;   // the original mask file still fits the picture
+  const side = {
+    ...meta, v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
+    size: [img.w, img.h], near: "bright",
+    encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: keepMask ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: maskPath },
+    engine: "generative", candidate: candidatePath ?? meta.candidate ?? null, recovered: false, post,
+    align: al.info, realign: { of: map.depthPath, from, at: new Date(runAt).toISOString() },
+    timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
+  };
+  try {
+    res.metaPath = await uploadWithRetry(io, paths.meta, new TextEncoder().encode(JSON.stringify(side, null, 2)), "application/json", { delays: [] });
+  } catch (e) {
+    console.warn(`${MODULE_ID} | depth sidecar not written: ${paths.meta}`, e);
+    res.notes.push("metaFailed");
+    res.metaPath = null;
+  }
+  t.uploadMs = now() - t0;
+  res.format = fmt;
+  res.maskPath = maskPath;
+  res.realign.saved = true;
+  try {
+    await index.remember(key, { depth: res.depthPath, format: fmt, mask: maskPath, sidecar: !!res.metaPath, rev: runAt });
+  } catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
+  res.depth = D;
+  res.maskA = A;
+  res.bytes = bytes.length;
+  status("done");
+  return res;
 }

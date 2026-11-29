@@ -28,6 +28,7 @@ import { kindOfTypeKey } from "./tiers.mjs";
 import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
+import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOONOUT_SIZE_MB, TOONOUT_DIR, TOONOUT_FILE, openaiSize } from "./cutout/cutout-core.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
 import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
@@ -46,7 +47,9 @@ const TABS = [
   { id: "depth", icon: "fa-solid fa-layer-group", label: "AIIMG.Tabs.Depth" },
   { id: "upscale", icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.Tabs.Upscale" },
   // character reference sheets (dev/charref-notes.md): only on actor portrait types
-  { id: "charref", icon: "fa-solid fa-id-card", label: "AIIMG.Tabs.CharRef" }
+  { id: "charref", icon: "fa-solid fa-id-card", label: "AIIMG.Tabs.CharRef" },
+  // background removal of portraits (scripts/cutout/): only on actor portrait types, like Karta postaci
+  { id: "cutout", icon: "fa-solid fa-scissors", label: "AIIMG.Tabs.Cutout" }
 ];
 /** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
 const fmtSlider = (fmt, v) => {
@@ -78,6 +81,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       charRefTemplate: ImageConfigApp.#onCharRefTemplate,
       charRefTemplateClear: ImageConfigApp.#onCharRefTemplateClear,
       charRefPromptDefault: ImageConfigApp.#onCharRefPromptDefault,
+      cutoutPromptDefault: ImageConfigApp.#onCutoutPromptDefault,
       openKeys: ImageConfigApp.#onOpenKeys,
       copyFrom: ImageConfigApp.#onCopyFrom,
       applyGroup: ImageConfigApp.#onApplyGroup,
@@ -545,6 +549,34 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
+  /**
+   * Wycinanie tab: the portrait-menu switch, the method (ToonOut in the browser, free / an OpenAI model with a transparent
+   * background, paid), the OpenAI model, quality, "keep the portrait's pixels", the prompt, the Talking Heads switch, and
+   * the price of one OpenAI cutout of a 2:3 portrait (the same estimate the cutout window shows).
+   */
+  #cutoutContext(cfg) {
+    const L = (k) => game.i18n.localize(k);
+    const ids = transparentModels(providers.listModels("openai"));
+    const c = normalizeCutoutSettings(cfg.cutout, ids);
+    let est = null;
+    try {
+      est = estimateInfo(fitConfig({ provider: "openai", model: c.model, quality: c.quality, ...openaiSize(1024, 1536), custom: false, refs: [], transparent: true }), 1, "sync").limit;
+    } catch { est = null; }
+    return {
+      ...c,
+      isOpenai: c.method === "openai",
+      methods: ["toonout", "openai"].map((id) => ({ id, label: L(`AIIMG.Cutout.Method.${id}`), checked: id === c.method,
+        hint: game.i18n.format(`AIIMG.Cutout.Method.${id}Hint`, { mb: TOONOUT_SIZE_MB }) })),
+      models: ids.map((id) => ({ id, label: providers.getModel("openai", id)?.label ?? id, selected: id === c.model })),
+      qualities: ["low", "medium", "high"].map((q) => ({ id: q, label: L(`AIIMG.Quality.${q}`), selected: q === c.quality })),
+      isDefaultPrompt: c.prompt === DEFAULT_CUTOUT_PROMPT,
+      modelPath: `Data/${TOONOUT_DIR}/${TOONOUT_FILE}`,
+      thActive: !!game.modules.get("moinens-talking-heads")?.active,
+      hasKey: !!getKey("openai"),
+      estimate: est != null ? game.i18n.format("AIIMG.Cutout.Cfg.Estimate", { usd: est.toFixed(3) }) : ""
+    };
+  }
+
   /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
   #genContext(dp) {
     const L = (k) => game.i18n.localize(k);
@@ -613,7 +645,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const usage = getUsage();
     const refInfo = this.selectedKey ? await this.#refsContext(cfg) : null;
     const crOn = kindOfTypeKey(this.selectedKey) === "portrait";
-    if (this.activeTab === "charref" && !crOn) this.activeTab = "image";
+    if ((this.activeTab === "charref" || this.activeTab === "cutout") && !crOn) this.activeTab = "image";
 
     return {
       filters: [...new Set(["all", "Actor", "Item", "Macro", ...virtualGroups()])].map((g) => ({
@@ -690,7 +722,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         ? startersFor(kindOfTypeKey(this.selectedKey)).map((s) => ({ id: s.id, recommended: s.recommended, label: L(`AIIMG.Starter.${s.id}`), hint: L(`AIIMG.Starter.${s.id}Hint`) }))
         : null,
       // W6-G: tabs + depth settings (Karta postaci only on actor portrait types)
-      tabs: TABS.filter((t) => t.id !== "charref" || crOn).map((t) => ({
+      tabs: TABS.filter((t) => (t.id !== "charref" && t.id !== "cutout") || crOn).map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
         badge: t.id === "depth" && cfg.depth?.enabled ? L("AIIMG.Tabs.DepthOn") : ""
       })),
@@ -700,7 +732,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       tabUpscale: this.activeTab === "upscale",
       upscale: this.#upscaleContext(cfg),
       tabCharRef: this.activeTab === "charref",
-      charRef: crOn ? this.#charRefContext(cfg) : null
+      charRef: crOn ? this.#charRefContext(cfg) : null,
+      tabCutout: this.activeTab === "cutout",
+      cutout: crOn ? this.#cutoutContext(cfg) : null
     };
   }
 
@@ -744,6 +778,18 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const st = form.querySelector("input[name='charRef.styleRefs']");
       if (st) c.styleRefs = st.checked;
       d.charRef = normalizeCharRefSettings(c, normalizeCharRefSettings(d.charRef));
+    }
+    // Wycinanie tab: fields named cutout.<key> (checkboxes read from the form)
+    if (form.querySelector("[name='cutout.method']")) {
+      const c = { ...(d.cutout ?? {}) };
+      const m = form.querySelector("input[name='cutout.method']:checked");
+      if (m) c.method = m.value;
+      for (const k of ["model", "quality", "prompt"]) if (fd[`cutout.${k}`] !== undefined) c[k] = fd[`cutout.${k}`];
+      for (const k of ["enabled", "keepPixels", "talkingHeads"]) {
+        const el = form.querySelector(`input[name='cutout.${k}']`);
+        if (el) c[k] = el.checked;
+      }
+      d.cutout = normalizeCutoutSettings(c, transparentModels(providers.listModels("openai")), normalizeCutoutSettings(d.cutout, transparentModels(providers.listModels("openai"))));
     }
     if (fd.size && fd.size !== "custom") {
       const [w, h] = fd.size.split("x").map(Number);
@@ -846,6 +892,12 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         this.render().then(() => this.element?.querySelector(`select[name="${name}"]`)?.focus());
       });
     }
+    // Wycinanie tab: the method shows / hides the OpenAI fields, model and quality change the estimate
+    el.querySelectorAll("input[name='cutout.method'], select[name='cutout.model'], select[name='cutout.quality']").forEach((x) => x.addEventListener("change", () => {
+      const name = x.name, val = x.value;
+      this.#readForm();
+      this.render().then(() => this.element?.querySelector(x.type === "radio" ? `input[name="${name}"][value="${val}"]` : `select[name="${name}"]`)?.focus());
+    }));
     // Provider change: fall back to that provider's first model (and Fast if no batch).
     el.querySelectorAll("input[name=provider]").forEach((r) => r.addEventListener("change", () => {
       this.#focusAfterRender = "provider";
@@ -1295,6 +1347,14 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!game.user.isGM) return;
     this.#readForm();
     this.draft.charRef = normalizeCharRefSettings({ ...this.draft.charRef, prompt: DEFAULT_CHARREF_PROMPT });
+    this.render();
+  }
+
+  /** Wycinanie: the default OpenAI prompt back into the draft (saved only with Save). */
+  static #onCutoutPromptDefault() {
+    if (!game.user.isGM) return;
+    this.#readForm();
+    this.draft.cutout = normalizeCutoutSettings({ ...this.draft.cutout, prompt: DEFAULT_CUTOUT_PROMPT }, transparentModels(providers.listModels("openai")));
     this.render();
   }
 

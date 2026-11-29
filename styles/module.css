@@ -828,3 +828,21 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-charref-tab .aiimg-depth-style button { flex: 0 0 auto; width: auto; }
 .aiimg-charref-tab .aiimg-field > button { width: auto; margin-top: 4px; }
 .aiimg-cr-tplprev { display: block; max-width: 100%; max-height: 160px; margin: 0 0 8px; object-fit: contain; border: 1px solid var(--color-border-dark-4, #333); border-radius: 4px; }
+
+/* Cutout window (scripts/cutout/cutout-app.mjs) */
+.aiimg-cutout-body { display: flex; flex-direction: column; gap: 8px; }
+.aiimg-cutout-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.aiimg-cutout-pair figure { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.aiimg-cutout-pair img { width: 100%; aspect-ratio: 1; object-fit: contain; border: none; border-radius: 4px; }
+.aiimg-cutout-pair figcaption { font-size: var(--font-size-12, 12px); opacity: .75; text-align: center; }
+.aiimg-cutout-checker img, .aiimg-cutout-checker .aiimg-cutout-empty {
+  background-color: #8a8a8a;
+  background-image: linear-gradient(45deg, #b8b8b8 25%, transparent 25%, transparent 75%, #b8b8b8 75%),
+    linear-gradient(45deg, #b8b8b8 25%, transparent 25%, transparent 75%, #b8b8b8 75%);
+  background-size: 24px 24px; background-position: 0 0, 12px 12px;
+}
+.aiimg-cutout-empty { width: 100%; aspect-ratio: 1; border-radius: 4px; display: flex; align-items: center; justify-content: center; gap: 6px; color: #fff; text-shadow: 0 1px 2px #000; padding: 8px; text-align: center; }
+.aiimg-cutout-method { display: flex; flex-direction: column; gap: 4px; }
+.aiimg-cutout-method label { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.aiimg-cutout-saved { color: var(--color-level-success, #4caf50); margin: 4px 0; }
+.aiimg-cutout .aiimg-footer .link { margin-right: auto; }

@@ -7,8 +7,12 @@ import { DEFAULTS as EST, fitPurpose, clampMaxEdge, PURPOSE_IDS } from "./image-
 import { normalizeDepth } from "./depth-settings.mjs";
 import { normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { normalizeCharRefSettings } from "./charref/charref-core.mjs";
+import { normalizeCutoutSettings, transparentModels } from "./cutout/cutout-core.mjs";
 import { fillPromptTemplate } from "./config-ui-model.mjs";
 import { isTokenKey, portraitKeyOf, deriveTokenConfig } from "./history-core.mjs";
+
+/** OpenAI models that take a transparent background (the cutout's OpenAI method). */
+const cutoutModelIds = () => transparentModels(providers.listModels("openai"));
 
 // The default model is the provider's first catalogue entry (W6-F: gpt-image-2.6-flare). It only fills types with no
 // saved model: setConfig always stores the chosen model, so existing saves keep theirs (no migration needed).
@@ -189,6 +193,8 @@ export function getConfig(key) {
   cfg.upscale = normalizeUpscaleSettings(saved.upscale, vd?.upscale);
   // Character reference sheets (tab "Karta postaci") live under cfg.charRef: main prompt, template sheet, aspect.
   cfg.charRef = normalizeCharRefSettings(saved.charRef, vd?.charRef);
+  // Cutout (tab "Wycinanie"): method ToonOut / OpenAI, the OpenAI model and quality, Talking Heads switch.
+  cfg.cutout = normalizeCutoutSettings(saved.cutout, cutoutModelIds(), vd?.cutout);
   // Zapis z nieznanym dostawcą (usunięty/przemianowany) psułby każde renderowanie okien: wróć do domyślnego.
   if (!PROVIDER_IDS.includes(cfg.provider)) { cfg.provider = DEFAULT_CONFIG.provider; cfg.model = DEFAULT_CONFIG.model; }
   if (!QUALITIES.includes(cfg.quality)) cfg.quality = DEFAULT_CONFIG.quality; // old saves lack it
@@ -239,7 +245,9 @@ export async function setConfig(key, data) {
     // Upscale: same rule (no upscale sent = keep the saved one)
     upscale: normalizeUpscaleSettings(data.upscale ?? all()[sk(key)]?.upscale, virtualDefaults(key)?.upscale),
     // Karta postaci: same rule
-    charRef: normalizeCharRefSettings(data.charRef ?? all()[sk(key)]?.charRef, virtualDefaults(key)?.charRef)
+    charRef: normalizeCharRefSettings(data.charRef ?? all()[sk(key)]?.charRef, virtualDefaults(key)?.charRef),
+    // Wycinanie: same rule
+    cutout: normalizeCutoutSettings(data.cutout ?? all()[sk(key)]?.cutout, cutoutModelIds(), virtualDefaults(key)?.cutout)
   };
   clean = fitConfig(clean);
   if (!providers.supportsBatchFor(clean.provider, clean.model)) clean.defaultMode = "fast";

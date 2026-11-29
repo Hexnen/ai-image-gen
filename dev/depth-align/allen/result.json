@@ -1,0 +1,51 @@
+{
+  "image": "allen",
+  "refSelf": {
+    "kind": "depth",
+    "iou": 1,
+    "edgeMeanPx": 0,
+    "edgeP95Px": 0,
+    "edge": 0
+  },
+  "refEdges": {
+    "kind": "edges",
+    "edgeHit": 0.9458762886597938
+  },
+  "genEdges": {
+    "kind": "edges",
+    "edgeHit": 0.8830606352261791
+  },
+  "status": "aligned",
+  "warped": true,
+  "before": {
+    "kind": "depth",
+    "iou": 0.9393500831498045,
+    "edgeMeanPx": 20.69412024021149,
+    "edgeP95Px": 132.81566619873047,
+    "edge": 0.013472734531387687
+  },
+  "after": {
+    "kind": "depth",
+    "iou": 0.9847673643033548,
+    "edgeMeanPx": 10.616921409510653,
+    "edgeP95Px": 123.69316864013672,
+    "edge": 0.006912058209316832
+  },
+  "global": {
+    "kx": 0.9792780752325645,
+    "ky": 0.9777062544250369,
+    "dx": -0.0069561902328682135,
+    "dy": -0.007374175357747449
+  },
+  "field": {
+    "fold": 0,
+    "maxShift": 0.051487090055345255,
+    "used": true
+  },
+  "ms": 937,
+  "summary": "IoU 0.939, edge 20.7 px (p95 132.8 px) → IoU 0.985, edge 10.6 px (p95 123.7 px)",
+  "alignedEdges": {
+    "kind": "edges",
+    "edgeHit": 0.8854881266490765
+  }
+}

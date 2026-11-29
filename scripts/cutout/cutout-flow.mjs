@@ -1,0 +1,180 @@
+// Cutout (background removal) of a document's portrait: run (ToonOut in this browser or an OpenAI edit), save the
+// lossless RGBA PNG, remember it on the document, and (setting "talkingHeads") make it the Talking Heads bust picture
+// with the portrait's depth map. UI: cutout-app.mjs; pure parts: cutout-core.mjs; settings: tab "Wycinanie" (cfg.cutout).
+import { MODULE_ID } from "../constants.mjs";
+import { getConfig, fitConfig } from "../config-store.mjs";
+import { getKey } from "../settings.mjs";
+import * as providers from "../providers/index.mjs";
+import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
+import { saveImageBlobEx } from "../save-image.mjs";
+import { resolveTypeKey } from "../image-types.mjs";
+import { encodePng } from "../depth/post.mjs";
+import { depthIndex } from "../depth/depth-index.mjs";
+import { toonoutMask, pixelsOf } from "./toonout.mjs";
+import {
+  normalizeCutoutSettings, transparentModels, openaiSize, resizeMap, composeCutout, alphaOf, maskProblem, cutoutTarget,
+  talkingHeadsArt
+} from "./cutout-core.mjs";
+
+export const CUTOUT_FLAG = "cutout";
+export const TH_ID = "moinens-talking-heads";
+
+/** OpenAI models that take a transparent background (catalog: transparent: true). */
+export const cutoutModels = () => transparentModels(providers.listModels("openai"));
+
+/** The type's cutout settings (tab Wycinanie). */
+export function settingsFor(typeKey) {
+  let raw = null;
+  try { raw = typeKey ? getConfig(typeKey).cutout : null; } catch { raw = null; }
+  return normalizeCutoutSettings(raw, cutoutModels());
+}
+
+/** Is the cutout entry on for this document (GM, the type's switch)? */
+export function cutoutEnabled(doc) {
+  if (!game.user?.isGM || !doc) return false;
+  const key = resolveTypeKey(doc);
+  return !!key && settingsFor(key).enabled;
+}
+
+/** The request config of the OpenAI method for a w×h portrait. */
+export function openaiConfig(s, w, h) {
+  return fitConfig({
+    provider: "openai", model: s.model, quality: s.quality, ...openaiSize(w, h), custom: false, refs: [], transparent: true,
+    outFormat: "png", outMaxEdge: 0
+  });
+}
+
+/** Estimated USD of one OpenAI cutout (the same estimate the limits use), or null when it cannot be estimated. */
+export function estimateOpenai(s, w = 1024, h = 1024) {
+  try { return estimateInfo(openaiConfig(s, w, h), 1, "sync").limit; } catch { return null; }
+}
+
+export const hasOpenaiKey = () => !!getKey("openai");
+
+/** Decoded picture of a path. */
+export async function loadPicture(path) {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.src = foundry.utils.getRoute(path);
+  await img.decode();
+  return img;
+}
+
+const L = (k) => game.i18n.localize(k);
+const problemError = (code) => Object.assign(new Error(L(`AIIMG.Cutout.Problem.${code}`)), { code });
+
+/**
+ * Cut out the document's portrait. method: "toonout" | "openai" (default: the type's setting).
+ * @returns {Promise<{rgba:Uint8ClampedArray, w:number, h:number, method:string, cost:number, src:string, model?:string, ms:number}>}
+ */
+export async function runCutout(doc, { method, settings, signal, onStage, onProgress } = {}) {
+  if (!game.user?.isGM) throw new Error("Only a GM can cut out pictures.");
+  const typeKey = resolveTypeKey(doc);
+  const s = settings ?? settingsFor(typeKey);
+  const m = method ?? s.method;
+  const src = String(doc.img ?? "");
+  if (!src) throw problemError("noPicture");
+  const t0 = performance.now();
+  const img = await loadPicture(src);
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const rgba = pixelsOf(img, w, h);
+  let A, cost = 0, own = null;
+  if (m === "toonout") {
+    let r;
+    try { r = await toonoutMask(img, { onStage, onProgress, signal }); }
+    catch (e) {
+      // a lost GPU device / a broken runtime: say what happened in plain words (the raw ONNX Runtime text goes to the console)
+      if (e?.code === "gpuLost" || e?.code === "runtimeBroken" || e?.code === "noModel") {
+        console.error(`${MODULE_ID} | toonout`, e);
+        throw problemError(e.code);
+      }
+      throw e;
+    }
+    if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
+    A = resizeMap(r.A, r.size, r.size, w, h);
+  } else {
+    if (!hasOpenaiKey()) throw problemError("noKey");
+    onStage?.("send");
+    const cfg = openaiConfig(s, w, h);
+    const blob = await (await fetch(img.src)).blob();
+    const res = await executeGeneration({
+      doc, description: "", key: typeKey, cfg, prompt: s.prompt, count: 1, extraRefs: [], signal, runKind: "fast", caller: "cutout",
+      editImage: blob,
+      meta: { system: game.system.id, docType: `${doc.documentName}-cutout`, name: `${doc.name ?? "portrait"} cutout`, typeKey, cutout: true }
+    });
+    const c = res.candidates?.[0];
+    if (!c) throw new Error(res.failed?.[0]?.error ?? L("AIIMG.Cutout.Problem.noResult"));
+    cost = res.cost ?? c.cost ?? 0;
+    onStage?.("mask");
+    const back = await createImageBitmap(c.blob);
+    const got = pixelsOf(back, w, h);   // the result stretched back onto the portrait's frame
+    A = alphaOf(got, w * h);
+    if (!s.keepPixels) own = got;
+  }
+  const bad = A ? maskProblem(A) : "noResult";
+  if (bad) throw Object.assign(problemError(bad), { cost });
+  onStage?.("clean");
+  // the soft edge's old background colour is cleaned from the portrait's own pixels; a repainted OpenAI picture is kept as sent
+  const out = own ? composeCutout(own, A, w, h, { clean: false }) : composeCutout(rgba, A, w, h);
+  return { rgba: out, w, h, method: m, cost, src, model: m === "openai" ? s.model : "toonout", ms: performance.now() - t0 };
+}
+
+/** Lossless PNG (RGBA, straight alpha) of a result. */
+export async function cutoutPng(r) {
+  const bytes = await encodePng({ width: r.w, height: r.h, colorType: 6, bitDepth: 8, raw: new Uint8Array(r.rgba.buffer, r.rgba.byteOffset, r.rgba.byteLength) });
+  return new Blob([bytes], { type: "image/png" });
+}
+
+/** Object URL of a result for the preview (caller revokes it). */
+export async function previewUrl(r) {
+  const c = new OffscreenCanvas(r.w, r.h);
+  c.getContext("2d").putImageData(new ImageData(r.rgba, r.w, r.h), 0, 0);
+  return URL.createObjectURL(await c.convertToBlob({ type: "image/png" }));
+}
+
+/** The cutout record of a document: {path, src, method, model, cost, at, history:[path...]} or null. */
+export function cutoutOf(doc) {
+  const c = doc?.getFlag?.(MODULE_ID, CUTOUT_FLAG);
+  return c && typeof c === "object" && c.path ? c : null;
+}
+
+/**
+ * Save a result next to the portrait (or in ai-image-gen/_cutout), remember it on the document and, when the setting
+ * is on and Talking Heads is active on an Actor, make it the bust picture there.
+ * @returns {Promise<{path:string, th:{applied:boolean, reason?:string, depth?:string}}>}
+ */
+export async function saveCutout(doc, r, { talkingHeads } = {}) {
+  const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const { dir, name } = cutoutTarget(r.src, tag);
+  const { path } = await saveImageBlobEx(await cutoutPng(r), { dir, name, passthrough: true, exactName: true });
+  const prev = cutoutOf(doc);
+  const history = [prev?.path, ...(prev?.history ?? [])].filter((p) => p && p !== path).slice(0, 5);
+  await doc.setFlag(MODULE_ID, CUTOUT_FLAG, { path, src: r.src, method: r.method, model: r.model ?? "", cost: r.cost ?? 0, at: Date.now(), history });
+  const s = settingsFor(resolveTypeKey(doc));
+  const th = (talkingHeads ?? s.talkingHeads) ? await applyToTalkingHeads(doc, path, r.src, [prev?.path, ...history]) : { applied: false, reason: "off" };
+  return { path, th };
+}
+
+/** Talking Heads: the cutout becomes the actor's bust picture, with the portrait's depth map (when it has one). */
+export async function applyToTalkingHeads(doc, cutout, portrait, previous = []) {
+  if (doc?.documentName !== "Actor") return { applied: false, reason: "notActor" };
+  if (!game.modules.get(TH_ID)?.active) return { applied: false, reason: "inactive" };
+  let depth = "";
+  try { depth = (await depthIndex.lookup(portrait))?.depth ?? ""; } catch { depth = ""; }
+  const art = doc.getFlag(TH_ID, "art");
+  const r = talkingHeadsArt(art, { portrait, cutout, depth, previous: previous.filter(Boolean) });
+  if (r.skip) return { applied: false, reason: r.skip };
+  // the whole art object is replaced (a merge could keep fields of another version), as Talking Heads itself writes it
+  await doc.update({ [`flags.${TH_ID}.art`]: foundry.data.operators.ForcedReplacement.create(r.set) });
+  // busts of this actor already on stage switch to the cutout (their default look) without hide / show
+  let restaged = 0;
+  const api = game.modules.get(TH_ID)?.api;
+  try {
+    for (const e of Object.values(api?.getState?.()?.entries ?? {})) {
+      if (e.actorUuid !== doc.uuid) continue;
+      await api.setExpression(e.id, e.emotion || null);
+      restaged++;
+    }
+  } catch (e) { console.warn(`${MODULE_ID} | cutout: refresh Talking Heads stage`, e); }
+  return { applied: true, depth, restaged };
+}

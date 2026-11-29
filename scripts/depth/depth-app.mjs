@@ -3,7 +3,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { normalizeDepth, fmtMB } from "../depth-settings.mjs";
-import { runDepth, previewUrl } from "./run.mjs";
+import { runDepth, previewUrl, realignDepth, activeGenerativeMap } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
 
@@ -44,7 +44,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       run: DepthApp.#onRun,
       view: DepthApp.#onView,
       parallax: DepthApp.#onParallax,
-      retrySave: DepthApp.#onRetrySave
+      retrySave: DepthApp.#onRetrySave,
+      realign: DepthApp.#onRealign
     }
   };
 
@@ -82,6 +83,10 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
   results = {};
   /** W6-R: a paid generative picture whose map was not saved ({blob, candidatePath, cost, estimate, model, key}) */
   recover = null;
+  /** 2026-11-29: the image's active generative map ({key, map|null}; looked up once per image) and the last "nothing
+      changed" text of "Align to picture" */
+  #genMap = null;
+  realignMsg = "";
   #urls = [];
   #abort = null;
   /** bughunt r3: this window started a run (so its close may free the models it loaded) */
@@ -98,6 +103,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.results = {};
     this.error = "";
     this.recover = null;
+    this.#genMap = null;
+    this.realignMsg = "";
     this.view = "after";
   }
 
@@ -114,8 +121,22 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return super._onClose?.(options);
   }
 
+  /** The current image's active generative map, or null (cached per image; never throws). */
+  async #activeGen() {
+    const key = this.key;
+    if (!key) return null;
+    if (this.#genMap?.key !== key) {
+      let map = null;
+      try { map = await activeGenerativeMap(key); } catch { map = null; }
+      if (key !== this.key) return null;
+      this.#genMap = { key, map };
+    }
+    return this.#genMap.map;
+  }
+
   async _prepareContext() {
     const d = this.settings();
+    const gen = this.path ? await this.#activeGen() : null;
     const r = this.results[this.engine];
     const other = this.results[this.engine === "browser" ? "generative" : "browser"];
     const src = this.path ? foundry.utils.getRoute(this.path) : "";
@@ -128,7 +149,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const t = r?.timings ?? {};
     const timings = r ? [
       ["Read", t.readMs], ["Load", t.loadMs], ["Infer", t.inferMs], ["Generate", t.generateMs], ["MaskLoad", t.maskLoadMs], ["MaskInfer", t.maskInferMs],
-      ["Post", t.postMs], ["Encode", t.encodeMs], ["Upload", t.uploadMs]
+      ["Align", t.alignMs], ["Post", t.postMs], ["Encode", t.encodeMs], ["Upload", t.uploadMs]
     ].filter(([, v]) => v != null).map(([k, v]) => ({ label: L(`AIIMG.DepthRun.T.${k}`), value: ms(v) })) : [];
     return {
       path: this.path, src, busy: this.busy, error: this.error, statusText: this.statusText,
@@ -145,12 +166,18 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       recover: this.recover && !this.busy && this.recover.key === this.key ? {
         candidatePath: this.recover.candidatePath ?? "", cost: this.recover.cost != null ? usd(this.recover.cost) : ""
       } : null,
+      realign: gen ? {
+        file: gen.depthPath.split("/").pop(), path: gen.depthPath,
+        state: gen.meta?.realign ? F("AIIMG.DepthRun.RealignStateDone", { summary: gen.meta.align?.summary ?? "" })
+          : gen.meta?.align ? F("AIIMG.DepthRun.RealignStateChecked", { summary: gen.meta.align.summary ?? "" }) : L("AIIMG.DepthRun.RealignStateNone"),
+        message: this.realignMsg
+      } : null,
       result: r ? {
-        url: r.url, maskUrl: r.maskUrl, model: r.model, device: r.device, dtype: r.dtype, depthPath: r.depthPath, maskPath: r.maskPath, metaPath: r.metaPath, candidatePath: r.candidatePath ?? "",
+        url: r.url, maskUrl: r.maskUrl, model: r.model, device: r.device, dtype: r.dtype, depthPath: r.depthPath, maskPath: r.maskPath, metaPath: r.metaPath, candidatePath: r.candidatePath ?? "", realignOf: r.realign?.of ?? "",
         size: `${r.w}×${r.h}`, bytes: fmtMB(Math.round(r.bytes / 1e4) / 100), cost: r.cost != null ? usd(r.cost) : "",
         maskLine: r.mask ? (r.mask.ok ? F("AIIMG.DepthRun.MaskOk", { model: r.mask.model, device: r.mask.device, dtype: r.mask.dtype }) : F("AIIMG.DepthRun.MaskFailed", { error: r.mask.error ?? "" })) : "",
         gpuLine: r.gpu?.ok ? F("AIIMG.DepthRun.GpuYes", { desc: [r.gpu.vendor, r.gpu.architecture, r.gpu.description].filter(Boolean).join(" ") || "?", f16: r.gpu.f16 ? "shader-f16" : "no shader-f16" }) : F("AIIMG.DepthRun.GpuNo", { reason: r.gpu?.reason ?? "" }),
-        notes: [...(r.notes ?? []).map((n) => L(`AIIMG.DepthRun.Note.${n}`)), ...(r.fallbackErrors ?? []).map((e) => F("AIIMG.DepthRun.FallbackErr", { error: e }))]
+        notes: [...(r.notes ?? []).map((n) => (r.align ? F(`AIIMG.DepthRun.Note.${n}`, r.align) : L(`AIIMG.DepthRun.Note.${n}`))), ...(r.fallbackErrors ?? []).map((e) => F("AIIMG.DepthRun.FallbackErr", { error: e }))]
       } : null,
       compare: this.view === "compare" && r && other ? { a: { url: this.results.browser.url, label: `${L("AIIMG.Depth.Engine.browser")} · ${this.results.browser.model}` }, b: { url: this.results.generative.url, label: `${L("AIIMG.Depth.Engine.generative")} · ${this.results.generative.model}` } } : null,
       views, view: this.view, timings,
@@ -205,6 +232,48 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async #onRun() { return this.#run(null); }
 
+  /**
+   * 2026-11-29: align the active generative map to the picture (free: kept paid picture or the saved map, no paid call,
+   * no download). A warped result = new map version, applied, shown as the generative result; otherwise the active map
+   * stays and the numbers are shown under the button.
+   */
+  static async #onRealign() {
+    if (this.busy || !this.path) return;
+    this.busy = true;
+    this.error = "";
+    this.realignMsg = "";
+    await this.render();
+    const key = this.key;
+    try {
+      const r = await realignDepth({
+        path: this.path, depth: this.settings(),
+        ui: { status: (code) => this.#setStatus(F(`AIIMG.DepthRun.S.${code}`, { model: "", device: "", dtype: "" })) }
+      });
+      import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks()).catch(() => {});
+      this.#genMap = null;
+      const text = (r.notes ?? []).map((n) => F(`AIIMG.DepthRun.Note.${n}`, { ...(r.align ?? {}) })).join(" ");
+      if (key !== this.key) return;
+      if (!r.realign?.saved) { this.realignMsg = text; return; }
+      ui.notifications.info(F("AIIMG.DepthRun.RealignSaved", { path: esc(r.depthPath) }));
+      r.url = await previewUrl(r.depth, r.w, r.h);
+      this.#urls.push(r.url);
+      if (r.maskA) { r.maskUrl = await previewUrl(r.maskA, r.w, r.h); this.#urls.push(r.maskUrl); }
+      delete r.depth; delete r.maskA;
+      const old = this.results.generative;
+      if (old?.url) URL.revokeObjectURL(old.url);
+      this.results.generative = r;
+      this.engine = "generative";
+      this.view = "after";
+    } catch (e) {
+      console.error(`${MODULE_ID} | depth realign failed`, e);
+      this.error = depthErrorText(e, { has: (k) => game.i18n.has(k), localize: L });
+    } finally {
+      this.busy = false;
+      this.statusText = "";
+      if (this.rendered) this.render();
+    }
+  }
+
   /** W6-R: save the kept paid picture again (no new paid call). */
   static async #onRetrySave() { if (this.recover && this.recover.key === this.key) return this.#run(this.recover); }
 
@@ -231,6 +300,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
         }
       });
       import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks()).catch(() => {});
+      this.#genMap = null;
+      this.realignMsg = "";
       ui.notifications.info(F("AIIMG.DepthRun.Saved", { path: esc(r.depthPath) }));
       if (recover) this.recover = null;
       // W6-R: shown only for the image and engine it was made for (closed window / other image: dropped, map is saved)
