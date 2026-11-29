@@ -22,7 +22,9 @@ function requestTimeout(quality, size, n) {
 }
 
 // W7-A: `mask` (Blob PNG, wymiary jak PIERWSZA referencja; przezroczyste = wolno zmieniać) idzie tylko z refs (images/edits).
-export async function generate({ apiKey, model, prompt, refs = [], mask, width, height, aspectRatio, quality = "medium", n = 1, transparent = false, signal }) {
+// `opaque` (the current image sent as the subject): `background: "opaque"` on edits, because edits with several images
+// can come back with a transparent background nobody asked for. Never together with transparent.
+export async function generate({ apiKey, model, prompt, refs = [], mask, width, height, aspectRatio, quality = "medium", n = 1, transparent = false, opaque = false, signal }) {
   // `background: "transparent"` only for models that take it; it needs PNG (or WebP) output, so we ask for PNG.
   const alpha = !!transparent && supportsTransparent("openai", model);
   quality = fitOpenAIQuality(model, quality);
@@ -41,6 +43,7 @@ export async function generate({ apiKey, model, prompt, refs = [], mask, width, 
     form.set("size", size);
     form.set("quality", quality);
     if (alpha) { form.set("background", "transparent"); form.set("output_format", "png"); }
+    else if (opaque) form.set("background", "opaque");
     if (n > 1) form.set("n", String(n));
     let i = 0;
     for (const blob of refs) {

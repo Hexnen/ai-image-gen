@@ -1,0 +1,71 @@
+// "Obecny obraz jako wzór" (2026-11-29): the document's CURRENT image (portrait / token) sent as the subject of a run,
+// first, before the type's style references. Pure logic (no Foundry globals), tested in dev/test-current-ref.mjs.
+// Decisions (provisional): dev/current-ref-notes.md.
+
+/** Purpose (ref-convert / image-cost) of the subject image: the largest one, identity needs detail. */
+export const SUBJECT_PURPOSE = "max";
+
+const VIDEO = /\.(webm|mp4|m4v|ogv|ogg|mov)$/i;
+const SVG = /\.svg$/i;
+/** Path without query / hash, for the extension checks. */
+const bare = (src) => String(src ?? "").trim().split(/[?#]/)[0];
+
+/**
+ * Why an image cannot be the subject ("" = it can). `defaults` = the default icons of this document kind
+ * (CONST.DEFAULT_TOKEN, the class's DEFAULT_ICON): nothing to keep in them.
+ * @returns {""|"none"|"default"|"svg"|"video"}
+ */
+export function currentImageProblem(src, { defaults = [] } = {}) {
+  const p = bare(src);
+  if (!p) return "none";
+  if (defaults.filter(Boolean).some((d) => bare(d) === p) || /^\/?icons\/svg\//i.test(p)) return "default";
+  if (VIDEO.test(p)) return "video";
+  if (SVG.test(p)) return "svg";
+  return "";
+}
+
+/**
+ * Where the current image may come from, in order, for one run target. The run's own slot first; then the other slot
+ * (a token with only the default icon still has a portrait worth keeping, and the reverse).
+ * "both" (one image for portrait + token) starts with the portrait: the richer picture.
+ * @param {{documentName?:string, img?:string, prototypeToken?:{texture?:{src?:string}}}} doc
+ * @param {"portrait"|"token"|"both"} target
+ * @param {{texture?:{src?:string}}|null} [token]  the placed token (token HUD), if any
+ * @returns {{src:string, slot:"portrait"|"token"}[]}
+ */
+export function currentImageSources(doc, target = "portrait", token = null) {
+  const portrait = { src: doc?.img ?? "", slot: "portrait" };
+  if (doc?.documentName !== "Actor") return [portrait];
+  const tokens = [
+    { src: token?.texture?.src ?? "", slot: "token" },
+    { src: doc?.prototypeToken?.texture?.src ?? "", slot: "token" }
+  ];
+  return target === "token" ? [...tokens, portrait] : [portrait, ...tokens];
+}
+
+/**
+ * The image to send as the subject: the first usable source; none = `src` "" and why the run's own slot is unusable.
+ * @returns {{src:string, slot:string, problem:""|"none"|"default"|"svg"|"video"}}
+ */
+export function pickCurrentImage(doc, target = "portrait", { token = null, defaults = [] } = {}) {
+  const list = currentImageSources(doc, target, token);
+  for (const s of list) if (!currentImageProblem(s.src, { defaults })) return { ...s, problem: "" };
+  const own = list.find((s) => s.src) ?? list[0];
+  return { src: "", slot: own.slot, problem: currentImageProblem(own.src, { defaults }) };
+}
+
+/**
+ * The prompt with the image roles said first: image 1 = the subject (keep who it is, not its style), the other images
+ * = style. `otherRefs` = how many images follow the subject. An empty prompt stays empty (the empty-prompt check holds).
+ */
+export function subjectPrompt(prompt, otherRefs = 0) {
+  const p = String(prompt ?? "");
+  if (!p.trim()) return p;
+  const n = Math.max(0, Math.floor(Number(otherRefs) || 0));
+  const head = "Image 1 is the subject: redraw this same character. Keep who it is: face, build, hair, costume, "
+    + "colours and recognisable features; keep the pose unless the description asks for another one. Do not copy its art style.";
+  const style = n === 0 ? " Draw it in the style described below."
+    : n === 1 ? " Image 2 is a style reference only: take the art style, linework, colouring and rendering from it, not its content."
+    : ` Images 2-${n + 1} are style references only: take the art style, linework, colouring and rendering from them, not their content.`;
+  return `${head}${style}\n\n${p}`;
+}

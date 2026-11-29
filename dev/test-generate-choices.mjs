@@ -151,12 +151,12 @@ await test("runButton: label and consequence per timing and version count", () =
 // ---------- source contracts ----------
 await test("dialog: one price source (estimateTotalInfo) for tiers, timings and the button; one run button", () => {
   const d = src("scripts/generate-dialog.mjs");
-  assert.match(d, /estimateTotalInfo\(this\.doc, \{ count: this\.count, extraRefs: this\.extraRefs\.length, mode: m, cfg, typeKey \}\)/);
+  assert.match(d, /estimateTotalInfo\(this\.doc, \{ count: this\.count, extraRefs: extraCount, mode: m, cfg, typeKey \}\)/);
   const imports = d.slice(0, d.indexOf("const { ApplicationV2"));
   assert.doesNotMatch(imports, /\bestimate(Info|Fast|SyncCost|BatchCost|Test)\b/, "no second price path in the dialog");
   assert.match(d, /readiness\(this\.doc, typeKey, ov\)/, "key/batch/refs checks follow the tier's model");
   // p2fix R-4/R-7: "Again" / "Generate more" is priced by the same estimate, for the count it really sends
-  assert.match(d, /regenerateInfo: \(\) => \(\{ count, cost: estimateTotalInfo\(this\.doc, \{ count, extraRefs: refs\.length, mode: "fast", cfg: runCfg, typeKey \}\)\.cost \}\)/);
+  assert.match(d, /regenerateInfo: \(\) => \(\{ count, cost: estimateTotalInfo\(this\.doc, \{ count, extraRefs: refs\.length \+ \(subjectRef \? 1 : 0\), mode: "fast", cfg: runCfg, typeKey \}\)\.cost \}\)/);
   // p2fix R-2: the blocking limit goes to "Open limits"
   assert.match(d, /openLimitSettings\(which \|\| undefined\)/);
   assert.match(d, /act\.dataset\.which = b\.info\.which/);

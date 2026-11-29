@@ -81,7 +81,7 @@ export async function submitOpenAI({ apiKey, model, items }) {
         quality: fitOpenAIQuality(model, it.quality ?? "medium"),
         n: 1,
         output_format: "png",
-        ...(it.transparent && supportsTransparent("openai", model) ? { background: "transparent" } : {}),
+        ...(it.transparent && supportsTransparent("openai", model) ? { background: "transparent" } : it.opaque ? { background: "opaque" } : {}),
       },
     }));
 

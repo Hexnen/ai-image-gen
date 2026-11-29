@@ -3,8 +3,10 @@ import { optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs"
 import { redact } from "./redact.mjs";
 import { reasonSentence } from "./reason-text.mjs";
 import {
-  readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, effectiveConfig, MAX_VERSIONS, MAX_EXTRA_REF_BYTES
+  readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, effectiveConfig, MAX_VERSIONS, MAX_EXTRA_REF_BYTES,
+  loadRefs, subjectOf
 } from "./generate-flow.mjs";
+import { pickCurrentImage, SUBJECT_PURPOSE } from "./current-ref.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { ImageConfigApp } from "./config-app.mjs";
 import { PickApp } from "./pick-app.mjs";
@@ -219,6 +221,24 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     this.size = null;
     // One-off override of the type's transparent background; starts from the type's own setting.
     this.transparent = !!cfg.transparent;
+    /** The current image sent as the subject: off until chosen, then remembered per image type (dev/current-ref-notes.md). */
+    this.useCurrent = !!typePrefs(key).currentRef;
+  }
+
+  /** The document's current image for this target ({src, slot, problem}; src "" = nothing usable to send). */
+  #current() {
+    const defaults = [globalThis.CONST?.DEFAULT_TOKEN, this.doc.constructor?.DEFAULT_ICON];
+    return pickCurrentImage(this.doc, this.target, { token: this.token, defaults });
+  }
+
+  /** Does this run send the current image? (chosen and there is one) */
+  #subjectOn(cur = this.#current()) {
+    return this.useCurrent && !!cur.src;
+  }
+
+  /** Images this run adds besides the type's references: the extra ones and the current image. */
+  #extraCount(cur) {
+    return this.extraRefs.length + (this.#subjectOn(cur) ? 1 : 0);
   }
 
   /** The image type of this run: the token sub-type for "token", the document's own type otherwise. */
@@ -260,8 +280,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   /** W6-D: sizes of the type's and the extra references as they will be sent, and the token/cost estimate. */
-  async #refsInfo(cfg) {
+  async #refsInfo(cfg, cur = null) {
     const ro = refOptsFor(cfg);
+    const subjM = cur?.src ? await measureRef(cur.src, { ...ro, purpose: SUBJECT_PURPOSE }) : null;
     const { inPrice } = estimateSettings();
     const L = (k) => game.i18n.localize(k);
     const typeM = await Promise.all((cfg.refs ?? []).map((p) => measureRef(p, { ...ro, purpose: purposeOverride(cfg, p) || ro.purpose })));
@@ -284,7 +305,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       typeLine = game.i18n.format("AIIMG.RefSize.TypeRefs", { n: typeM.length, before: fmtBytes(bytes("src")), after: fmtBytes(bytes("sent")) })
         + (tiles ? ` · ${game.i18n.format("AIIMG.RefSize.Tokens", { tok: sum, usd: fmtUsd(usd(sum, inPrice)) })}` : "");
     }
-    return { extra, typeLine, tiles, refTokens: tiles ? [...typeTok, ...extra.map((e) => e.tokens)] : [] };
+    const subject = subjM ? { ...refLine(subjM, inPrice), tokens: subjM.error ? null : subjM.tokens ?? null } : null;
+    const subjTok = subject && this.#subjectOn(cur) ? [subject.tokens] : [];
+    return { extra, typeLine, tiles, subject, refTokens: tiles ? [...subjTok, ...typeTok, ...extra.map((e) => e.tokens)] : [] };
   }
 
   /** Model label and the quality word of a config ("GPT Image 2.5 Flare · Niska" / "Nano Banana 2 · 1K"). */
@@ -299,12 +322,15 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const ov = this.#overrides();
     const r = readiness(this.doc, typeKey, ov);
     const effCfg = r.cfg; // the config this run really uses (tier / custom model, size, transparent), fitted to the model
-    const refsTotal = (effCfg.refs?.length ?? 0) + this.extraRefs.length;
+    const cur = this.#current();
+    const subjectOn = this.#subjectOn(cur);
+    const extraCount = this.#extraCount(cur);
+    const refsTotal = (effCfg.refs?.length ?? 0) + extraCount;
     const canTransparent = supportsTransparent(effCfg.provider, effCfg.model);
     const mode = this.#effMode(effCfg);
     // N4/F8: ONE price. Every number here is estimateTotalInfo (estimateInfo().limit), the amount the limits check, for
     // exactly the config the run would use: the tiers, the timings and the main button never disagree.
-    const est = (m, cfg = effCfg) => estimateTotalInfo(this.doc, { count: this.count, extraRefs: this.extraRefs.length, mode: m, cfg, typeKey });
+    const est = (m, cfg = effCfg) => estimateTotalInfo(this.doc, { count: this.count, extraRefs: extraCount, mode: m, cfg, typeKey });
     const runI = est(mode);
     const fastI = mode === "fast" ? runI : est("fast");
     const batchI = r.canBatch ? (mode === "batch" ? runI : est("batch")) : null;
@@ -319,8 +345,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     // same numbers the limit check uses (liveWallet: getUsage + committedCost; the order = this run's one price)
     const wallet = moneyMeterHTML(liveWallet({ cost: runI.cost, perImage: runI.perImage, count: this.count,
       mode: mode === "batch" ? "batch" : "fast", source: runI.source, n: runI.n }), { compact: true });
-    const prompt = buildPrompt(this.doc, this.description, effCfg);
-    const ri = await this.#refsInfo(effCfg);
+    const prompt = buildPrompt(this.doc, this.description, effCfg, subjectOf(effCfg, this.extraRefs.length, subjectOn));
+    const ri = await this.#refsInfo(effCfg, cur);
     let breakdown = null;
     // bugfix L-6: a token (or "both", one image for both) must stay square: no tip to make it 3:2
     const keepAspect = this.doc.documentName === "Actor" && this.target !== "portrait";
@@ -403,8 +429,17 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       transparent: canTransparent && this.transparent,
       maxMb: MAX_EXTRA_REF_BYTES / 1048576,
       canSaveRef: game.user.isGM && !!resolveTypeKey(this.doc) && this.extraRefs.length > 0,
-      saveRef: this.saveRef
+      saveRef: this.saveRef,
+      current: this.#currentContext(cur, ri.subject)
     };
+  }
+
+  /** The "current image" row: the checkbox, a thumbnail of what would be sent, and where it comes from (or why not). */
+  #currentContext(cur, measured) {
+    const L = (k) => game.i18n.localize(k);
+    if (!cur.src) return { src: "", checked: false, disabled: true, note: L(`AIIMG.Gen.Current.Why.${cur.problem || "none"}`) };
+    const from = L(`AIIMG.Gen.Current.From.${cur.slot}`);
+    return { src: cur.src, checked: this.useCurrent, disabled: !!this.busy, note: measured?.text ? `${from} · ${measured.text}` : from };
   }
 
   /** "Więcej opcji" model list: every provider's models, the run's one selected; a provider without a key says so. */
@@ -589,6 +624,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     }));
     el.querySelector("input[name=transparent]")?.addEventListener("change", (ev) => { this.transparent = ev.target.checked; this.render(); });
     el.querySelector("input[name=saveRef]")?.addEventListener("change", (ev) => { this.saveRef = ev.target.checked; });
+    el.querySelector("input[name=useCurrent]")?.addEventListener("change", (ev) => { this.useCurrent = ev.target.checked; this.render(); });
     el.querySelectorAll("select[data-ref-purpose]").forEach((sel) => sel.addEventListener("change", () => {
       const x = this.extraRefs.find((r) => r.uid === sel.dataset.uid);
       if (!x) return;
@@ -677,7 +713,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #currentPrompt() {
-    return buildPrompt(this.doc, this.description, this.#currentCfg());
+    const cfg = this.#currentCfg();
+    return buildPrompt(this.doc, this.description, cfg, subjectOf(cfg, this.extraRefs.length, this.#subjectOn()));
   }
 
   /** The config this run uses right now (tier or custom model, size, transparent). */
@@ -745,8 +782,10 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const typeKey = this.#typeKey();
     const targets = this.#targets();
     const overrides = this.#overrides();
+    const cur = this.#current();
+    const subjectSrc = this.#subjectOn(cur) ? cur.src : "";
     // UX phase 2: what was chosen is what this type starts with next time; the description is kept for this document
-    saveTypePrefs(typeKey, { tier: this.tier, mode: this.mode, count, custom: this.tier === "custom" ? this.custom : {} });
+    saveTypePrefs(typeKey, { tier: this.tier, mode: this.mode, count, custom: this.tier === "custom" ? this.custom : {}, currentRef: this.useCurrent });
     savePrefs({ count });
     saveDesc(this.doc.uuid, this.description);
     this.#descEdited = false;
@@ -761,11 +800,20 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const signal = this.#runCtl?.signal;
     await this.render();
     try {
+      // the current image is read once, at the click: "Again" in the picker sends the same picture even after "Use"
+      let subjectRef = null;
+      if (subjectSrc) {
+        try { [subjectRef] = await loadRefs([subjectSrc], signal); }
+        catch (e) {
+          if (e?.name === "AbortError") throw e;
+          throw Object.assign(new Error(game.i18n.format("AIIMG.Gen.Current.LoadFailed", { error: e?.message ?? String(e) })), { code: "current-ref" });
+        }
+      }
       if (mode === "fast") {
         // Owner decision B: nothing is applied unseen. One version opens as a preview next to the current image
         // (Use / Discard / Again); more versions open the picker. "Use" keeps the old image in the history.
         const description = this.description;
-        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, signal, typeKey, targets });
+        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, overrides, signal, typeKey, targets });
         if (res.failed.length) {
           const d = describeError({ message: res.failed[0].error });
           ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(reasonSentence(d.title)) }));
@@ -775,11 +823,11 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         const runCfg = effectiveConfig(typeKey, overrides);
         PickApp.open({
           document: this.doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey, targets }),
-          regenerateInfo: () => ({ count, cost: estimateTotalInfo(this.doc, { count, extraRefs: refs.length, mode: "fast", cfg: runCfg, typeKey }).cost })
+          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, overrides, typeKey, targets }),
+          regenerateInfo: () => ({ count, cost: estimateTotalInfo(this.doc, { count, extraRefs: refs.length + (subjectRef ? 1 : 0), mode: "fast", cfg: runCfg, typeKey }).cost })
         });
       } else {
-        await runBatch(this.doc, this.description, { count, extraRefs: refs, extraRefPurposes, overrides, typeKey, targets });
+        await runBatch(this.doc, this.description, { count, extraRefs: refs, extraRefPurposes, subjectRef, overrides, typeKey, targets });
         ui.notifications.info(game.i18n.format(count > 1 ? "AIIMG.Gen.QueuedMany" : "AIIMG.Gen.Queued", { name, n: count }));
       }
       savePrefs({ count: this.count });
