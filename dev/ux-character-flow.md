@@ -572,3 +572,106 @@ Lane 8: serwer zatrzymany, `options.json.lock` usunięty, slot oddany. Aktor tes
 usunięte; log wywołań przywrócony z kopii; ustawienia świata ai-gen i TH (powstały w tym teście z migracji) usunięte,
 `moduleConfiguration` bez ai-gen i TH, język `en`, klucz i wpisy ai-gen w localStorage karty usunięte. Port 30000
 nietknięty, nic nie pobrano, nic nie zapłacono.
+
+## 12. Faza 3 – kolor kluczujący (wdrożona 2026-11-30)
+
+Zakres: §5 (generowanie od razu na kolorze kluczującym), D9 (opis światła sceny), D11 (domyślnie klucz + wycięcie
+chroma, zapas ToonOut), D37 (kolor wybierany sam). D12 (płatny test porównawczy) **nie uruchomiony** – przygotowany
+skrypt, niżej koszt.
+
+### 12.1 Co jest
+
+- **Potok, zakładka „Potok” typu:** nowy zestaw „Tło obrazu”: *Kolor kluczujący + wycięcie od razu* (domyślnie),
+  *Przezroczyste tło z modelu* (tylko modele OpenAI, które to umieją; inne spadają na klucz, z ostrzeżeniem w
+  zakładce), *Zwykły obraz* (jak dotąd). Wybór koloru: *Sam* / cyjan / magenta / zieleń. Zapis:
+  `cfg.pipeline.genBg` (`key|transparent|none`) i `cfg.pipeline.keyColour` (`auto|cyan|magenta|green`).
+- **Prompt:** przy kluczu do opisu dochodzi blok `--- BACKGROUND ---` (płaski kolor od brzegu do brzegu, bez cienia,
+  głowa w kadrze), `LIGHTING` ze światłem sceny z zakładki Tło (D9; pole „Światło na postaci”, po angielsku, maks. 300
+  znaków; puste = równe światło studyjne) i na końcu stopka `TECHNICAL CONSTRAINT` przeniesiona słowo w słowo z TH
+  (`scripts/expr/catalog.mjs`). Sprawdzone na żywo: prompt ma wszystkie trzy części z cyjanem i tekstem światła.
+- **Wycięcie:** `scripts/keycut/chroma.mjs` = kopia `chroma.mjs` z TH bajt w bajt (nagłówek VENDORED; test pilnuje
+  zgodności z TH; TH nieruszone, nic nie importowane z TH w czasie działania). `keycut-core.mjs` dokłada kontrolę
+  jakości: czy coś usunięto / czy coś zostało, nierówne tło (cień, winieta przy brzegach), kolor klucza na postaci
+  (ciemniejszy odcień klucza wycięty daleko od brzegu = ubranie w kolorze klucza), przebarwienie brzegów (spill),
+  za dużo półprzezroczystych pikseli. Gdy jakość nie przejdzie albo tła nie da się rozpoznać – **ToonOut sam**, w tym
+  samym kroku, z notatką dlaczego. Przezroczyste tło z modelu: najpierw jego alfa, przy braku alfy ToonOut.
+- **Kolor sam (D37/D43):** pierwszy z cyjan → magenta → zieleń, którego nie ma w opisie (słowa EN i PL: teal, turkus,
+  różowy, fiolet, zielony…) i którego nie zapisano na postaci (`flags.moinens-ai-gen.keyAvoid`, ustawiane, gdy kontrola
+  znajdzie kolor klucza na postaci; maks. 2, najnowszy pierwszy).
+- **Krok „Tło” przy kluczu:** obraz na kolorze nigdy nie zostaje portretem. Z teksturą = kompozyt jak w fazie 2; bez
+  tekstury = sama postać na przezroczystym tle jest „kompozytem” (WebP z alfą), token wycinany z niego (tryb
+  `clear`, notatka „Bez tła: sama postać jest portretem”).
+- **Lista kroków** pokazuje metodę: „Kolor kluczujący (cyjan) wycięty od razu, w tej przeglądarce.” / „Przezroczyste
+  tło z modelu użyte bez zmian.” / „Wycięte ToonOut: kolor kluczujący nie wyszedł czysto (powód).”; w Szczegółach:
+  `chroma-cyan · 210 ms · clear…, inner…, shaded…, spill…, junk…, soft…` albo `chroma: noKey · 39 ms → toonout · 56.6 s`.
+  Wiersz „Potem:” w oknie generowania ma podpowiedź z kolorem; krok Tło w wierszu ukryty, gdy będzie „bez tła”.
+- Pliki nowe: `scripts/keycut/{chroma,keycut-core,keycut-flow}.mjs`, `dev/test-keycut.mjs` (16 testów),
+  `dev/keycut-compare.mjs` (D12). Zmienione: `pipeline/pipeline-core.mjs`, `pipeline/pipeline-run.mjs`,
+  `background/background-core.mjs` (`light`), `background/background-flow.mjs` (`clear`), `generate-flow.mjs`,
+  `generate-dialog.mjs`, `pick-app.mjs`, `config-app.mjs`, `templates/config.hbs`, `lang/{en,pl}.json` (+37 kluczy w
+  każdym), `dev/test-pipeline.mjs`, `dev/test-background.mjs`. Wszystkie `dev/test-*.mjs` (80) przechodzą, w tym
+  `test-lang-expand`.
+
+### 12.2 Pomiar na żywo (lane 8, `claude` = MG, PL, 1600×900, atrapa OpenAI malująca postać na kolorze z promptu, ToonOut lokalnie)
+
+| Ścieżka | Wynik |
+|---|---|
+| Nowa postać → ⋮ → „Obraz AI” → Generuj teraz → Użyj tej | wycięcie chroma 0.4 s (cyjan, 210 ms samego cięcia), Tło „clear” 0.4 s, Token 0.5 s, Popiersie; `actor.img` = WebP 1024×1536 z przezroczystym rogiem i kryjącą postacią, token = kadr; kliknięć tyle co w fazie 1 |
+| Wymuszona porażka (atrapa maluje brązowy gradient zamiast koloru) | chroma `noKey` po 39 ms → ToonOut 57 s (pierwsze uruchomienie na stronie) → Tło clear, Token, Popiersie; notatka z powodem; `keyAvoid` nie ustawione (to nie kolor na postaci) |
+| Tryb „Partia” | wiersz bez klucza (D42) |
+
+Film: `dev/videos/pipeline/keycut-phase3-walk.webm` (pokaz 8 zrzutów, 24 s). Sieć: tylko atrapy `api.openai.com`.
+
+**„Obraz AI” z menu ⋮ karty (pytanie z §11.3):** to nie błąd. Pozycja otwiera okno generowania (tak ją zrobiono w
+`sheet-button.mjs`, zgodnie z decyzją 17 przeglądu UX: „jest też w menu nagłówka”), nie menu portretu. Na żywo:
+kliknięcie otwiera „Generuj obraz” (zrzut zaraz po kliknięciu pokazał jeszcze menu – zrzuty na lane chwilę się
+spóźniają; stąd mylne „nie otworzył” w fazie 2). Kod bez zmian (D48).
+
+### 12.3 Niezweryfikowane
+
+- Prawdziwe modele: czy Nano Banana / GPT Image naprawdę malują płaski kolor, jak często kontrola odrzuca, czy progi
+  (D44) nie są za ostre/za łagodne – tylko obrazy syntetyczne (testy) i atrapa. To jest pytanie D12.
+- Przezroczyste tło z modelu na żywo (GPT Image 2.5 / 2.6; 2.6 z przezroczystością tylko w katalogu, nie sprawdzone).
+  `gpt-image-2` nie ma przezroczystości i nie ma go w katalogu modułu.
+- Klucz + tekstura (kompozyt) w jednym przebiegu na żywo – ścieżka kompozytu ta sama co w fazie 2, sprawdzona tylko
+  testami; na lane typ nie miał tekstury.
+- Ustawienie `keyAvoid` po prawdziwym „kolor na postaci” i następny obraz w innym kolorze – tylko testy.
+- Zakładka Potok: przy kroku Tło nadal stoi stara uwaga „Brak tekstury w zakładce Tło tego typu”, choć przy kluczu krok
+  i tak działa (tryb bez tła) – kosmetyka, nie zmieniana.
+- Pozycja „Złóż ponownie z tłem” klikana z menu portretu (ikona portretu na karcie) – dalej nie klikana na żywo.
+- Widok gracza, Gemini/OpenRouter przez prawdziwe API.
+
+### 12.4 D12 – płatny test porównawczy (gotowy, NIE uruchomiony)
+
+`dev/keycut-compare.mjs`: 10 portretów (luźne włosy, cyjanowy kostium, poświata, peleryna, skrzydła…) × 4 drogi:
+B-gemini (Nano Banana 2.1 na kluczu → chroma), B-openai26 (GPT Image 2.6 Flare medium na kluczu → chroma),
+C-openai25 / C-openai26 (przezroczyste tło z modelu → alfa). Zapis bez strat do `ai-image-gen/_keycut-test/<data>/`,
+raport `report.json` + `report.html` (obraz, wycięcie na szachownicy i na czerni, metryki, co spadłoby na ToonOut).
+Uruchomienie z konsoli MG: `T.plan({typeKey})` (za darmo, tabela kosztu), potem `T.run({typeKey, yes: true})`.
+**Koszt (szacunek z tabel modułu): ~0,136 $ na portret, ~1,36 $ za całość (≈0,82 $ przy jakości „low”).**
+
+### 12.5 Nowe decyzje [D?] (wybór tymczasowy, wdrożony)
+
+41. **D41** Klucz + brak tekstury w typie → portretem jest sama postać na przezroczystym tle (kompozyt „clear”);
+    obraz na kolorze nigdy nie zostaje portretem.
+42. **D42** Klucz tylko dla „Teraz”; „Partia” zawsze zwykły obraz (wyniki partii mogą wejść bez potoku).
+43. **D43** Kolor sam: słowa koloru z nazwy i opisu (EN/PL) + flaga postaci `keyAvoid` (maks. 2) → pierwszy wolny z
+    cyjan, magenta, zieleń.
+44. **D44** Progi kontroli jakości tymczasowe, zmierzone tylko na obrazach syntetycznych; D12 je dostroi.
+45. **D45** „Przezroczyste tło” dla modelu bez tej opcji → kolor kluczujący (ostrzeżenie w zakładce); kandydat z alfą
+    cięty najpierw po alfie, ToonOut przy braku alfy.
+46. **D46** Światło D9 jako osobne pole w zakładce Tło (po angielsku, maks. 300 znaków); trafia do promptu tylko przy
+    kluczu.
+47. **D47** Zapas zawsze ToonOut (lokalny, darmowy), nigdy automatycznie płatny; ponowienie kroku wycięcia przechodzi
+    cały łańcuch od nowa (chroma → ToonOut).
+48. **D48** „Obraz AI” w menu ⋮ karty zostaje skrótem do generatora (bez zmian); menu portretu = ikona portretu.
+49. **D49** Popiersie/miny TH bez zmian (D39): kotwica = oryginał; obraz na kluczu nie jest dawany TH jako gotowy
+    materiał.
+50. **D50** Cięcie chroma w głównym wątku przeglądarki (~0,1–1 s dla 1024×1536), bez workera.
+
+### 12.6 Sprzątanie po teście
+
+Lane 8: serwer zatrzymany, `options.json.lock` usunięty, slot oddany. Aktor „Klucz Test” i jego pliki
+(`klucz-test-*`, `klucz_test.Token.*`), folder atrapy `_p3mock`, dodane dowiązania (TH, `_models`) usunięte; dane
+świata `invincible` i log wywołań przywrócone z kopii; klucz atrapy wyczyszczony, `moduleConfiguration` przywrócone,
+język `en`, rozmiar widoku zresetowany, karta zamknięta. Port 30000 nietknięty, nic nie pobrano, nic nie zapłacono.

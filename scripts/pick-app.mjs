@@ -355,7 +355,9 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const typeKey = this.pipeline?.typeKey ?? this.meta?.typeKey;
       // a batch pick (no row from the dialog) follows the type's switches; its paid steps wait for a click
       if (!this.pipeline && !pipelineSettings(typeKey).auto) return false;
-      const run = await startPipeline({ doc: this.doc, typeKey, row: this.pipeline?.row ?? null, approved: this.pipeline?.approved ?? {}, source: this.pipeline ? "use" : "pick" });
+      // phase 3: a picture painted on a key colour (meta.keyBg) is cut by chroma, one with its own transparency by its alpha
+      const prep = this.meta?.keyBg ? { kind: "key", key: this.meta.keyBg } : this.meta?.transparent ? { kind: "alpha" } : null;
+      const run = await startPipeline({ doc: this.doc, typeKey, row: this.pipeline?.row ?? null, approved: this.pipeline?.approved ?? {}, source: this.pipeline ? "use" : "pick", prep });
       if (!run) return false;
       const { PipelineApp } = await import("./pipeline/pipeline-app.mjs");
       PipelineApp.open(run.id, { position: this.position });

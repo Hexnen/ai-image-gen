@@ -9,7 +9,9 @@ const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error(`FAIL ${n
 const near = (a, b, eps = 1e-6, msg = "") => assert.ok(Math.abs(a - b) <= eps, `${msg} ${a} != ${b}`);
 
 t("normalizeBackground: defaults, clamps, base", () => {
-  assert.deepEqual(B.normalizeBackground(null), { src: "", fit: "cover", scale: 1, x: 0, y: 0, dim: 0, depth: 0 });
+  assert.deepEqual(B.normalizeBackground(null), { src: "", fit: "cover", scale: 1, x: 0, y: 0, dim: 0, depth: 0, light: "" });
+  assert.equal(B.normalizeBackground({ light: "  rainy\n neon alley " }).light, "rainy neon alley", "D9 light (phase 3)");
+  assert.equal(B.normalizeBackground({}, { light: "dusk" }).light, "dusk");
   const b = B.normalizeBackground({ src: "  a/b.webp ", fit: "bogus", scale: 99, x: -5, y: "0.25", dim: 3, depth: -1 });
   assert.equal(b.src, "a/b.webp"); assert.equal(b.fit, "cover"); assert.equal(b.scale, 4); assert.equal(b.x, -1);
   assert.equal(b.y, 0.25); assert.equal(b.dim, 0.8); assert.equal(b.depth, 0);

@@ -29,6 +29,7 @@ import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
+import { GEN_BG, KEY_CHOICES } from "./keycut/keycut-core.mjs";
 import { ensureBgPartial, editorContext as bgEditorContext, readEditor as readBgEditor, mountBgEditor } from "./background/background-editor.mjs";
 import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOONOUT_SIZE_MB, TOONOUT_DIR, TOONOUT_FILE, openaiSize } from "./cutout/cutout-core.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
@@ -604,10 +605,23 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: `$${s.price.toFixed(3)}` }) : L("AIIMG.Pipe.Free"); };
     const cut = normalizeCutoutSettings(cfg.cutout, transparentModels(providers.listModels("openai")));
     const eng = cfg.depth?.engine ?? "browser";
+    // phase 3: what the generation paints behind the figure; "transparent" only for a model that takes it (else the
+    // run falls back to the key colour, said here)
+    const canT = providers.supportsTransparent(cfg.provider, cfg.model);
+    const modelLabel = providers.getModel(cfg.provider, cfg.model)?.label ?? cfg.model;
+    const gen = {
+      modes: GEN_BG.map((id) => ({ id, label: L(`AIIMG.Pipe.Gen.${id}`), hint: L(`AIIMG.Pipe.Gen.Hint.${id}`), checked: p.genBg === id, disabled: id === "transparent" && !canT && p.genBg !== "transparent" })),
+      warn: p.genBg === "transparent" && !canT ? F("AIIMG.Pipe.Gen.NoTransparent", { model: modelLabel }) : "",
+      keys: KEY_CHOICES.map((id) => ({ id, label: L(`AIIMG.Key.${id}`), selected: p.keyColour === id })),
+      showKeys: p.genBg !== "none"
+    };
+    const cutMethod = p.genBg === "none" ? `${L(`AIIMG.Cutout.Method.${cut.method}`)} · ${price("cutout")}`
+      : `${L(p.genBg === "transparent" && canT ? "AIIMG.Pipe.Cfg.CutAlpha" : "AIIMG.Pipe.Cfg.CutKey")} · ${L("AIIMG.Pipe.Free")}`;
     return {
       auto: p.auto,
+      gen,
       rows: [
-        { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: `${L(`AIIMG.Cutout.Method.${cut.method}`)} · ${price("cutout")}`, why: why("cutout"), tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
+        { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: cutMethod, why: p.genBg === "none" ? why("cutout") : "", tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "background", label: L("AIIMG.Pipe.Step.background"), checked: p.background, method: `${L("AIIMG.Pipe.Cfg.BgHint")} · ${price("background")}`, why: why("background"), tab: "background", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "token", label: L("AIIMG.Pipe.Step.token"), radio: true, method: L("AIIMG.Pipe.Cfg.TokenHint"),
@@ -777,6 +791,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       cutout: crOn ? this.#cutoutContext(cfg) : null,
       tabBackground: this.activeTab === "background",
       background: crOn ? (await ensureBgPartial(), bgEditorContext(cfg.background, { prefix: "background", idp: "aiimg-bg", w: cfg.width, h: cfg.height, canEdit: game.user.isGM })) : null,
+      backgroundLight: cfg.background?.light ?? "",
       tabPipeline: this.activeTab === "pipeline",
       pipeline: crOn ? await this.#pipelineContext(cfg) : null
     };
@@ -837,6 +852,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     // Tło tab (phase 2): fields named background.<key>
     if (form.querySelector("[name='background.src']")) d.background = readBgEditor(form.querySelector("#aiimg-panel-background")) ?? d.background;
+    // phase 3 (D9): the scene words that light a figure painted on a key colour (outside the shared editor partial)
+    const lightEl = form.querySelector("[name='background.light']");
+    if (lightEl && d.background) d.background = { ...d.background, light: String(lightEl.value ?? "").replace(/\s+/g, " ").trim().slice(0, 300) };
     // Potok tab: fields named pipeline.<key> (checkboxes read from the form)
     if (form.querySelector("[name='pipeline.auto']")) {
       const c = { ...(d.pipeline ?? {}) };
@@ -846,6 +864,10 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       const tk = form.querySelector("input[name='pipeline.token']:checked");
       if (tk) c.token = tk.value;
+      const gb = form.querySelector("input[name='pipeline.genBg']:checked");
+      if (gb) c.genBg = gb.value;
+      const kc = form.querySelector("select[name='pipeline.keyColour']");
+      if (kc) c.keyColour = kc.value;
       d.pipeline = normalizePipelineSettings(c);
     }
     if (fd.size && fd.size !== "custom") {

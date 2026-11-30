@@ -8,11 +8,11 @@ const { artUsesCutout } = await import("../scripts/cutout/cutout-core.mjs");
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
 
-t("defaults + key-colour seam off (background built in phase 2)", () => {
-  assert.deepEqual(P.normalizePipelineSettings(null), { auto: true, cutout: true, depth: true, token: "crop", bust: true, background: true, keyColour: false });
+t("defaults (background phase 2, key colour phase 3)", () => {
+  assert.deepEqual(P.normalizePipelineSettings(null), { auto: true, cutout: true, depth: true, token: "crop", bust: true, background: true, genBg: "key", keyColour: "auto" });
   const s = P.normalizePipelineSettings({ auto: false, token: "bogus", background: false, keyColour: true }, { depth: false, token: "keep" });
   assert.equal(s.auto, false); assert.equal(s.depth, false); assert.equal(s.token, "keep");
-  assert.equal(s.background, false); assert.equal(s.keyColour, false);
+  assert.equal(s.background, false); assert.equal(s.keyColour, "auto", "a boolean is not a key choice");
   assert.deepEqual(P.STEPS, ["cutout", "depth", "background", "token", "bust"]);
 });
 

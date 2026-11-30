@@ -17,6 +17,7 @@ import { applyTargets, snapshotTargets } from "./history.mjs";
 import { resolveTargets, isTokenKey, targetOfList } from "./history-core.mjs";
 import { subjectPrompt, SUBJECT_PURPOSE } from "./current-ref.mjs";
 import { sendEdge } from "./charref/charref-core.mjs";
+import { withKeyPrompt } from "./keycut/keycut-core.mjs";
 
 /** Localized text (English fallback when Foundry's i18n is not there, e.g. in Node tests). */
 const tr = (key, data, fallback) => {
@@ -175,6 +176,8 @@ export function effectiveConfig(key, overrides) {
 /**
  * The exact prompt text sent to the provider. The dialog preview uses this same function. `subject` (the current image
  * sent as the subject): {otherRefs} = how many images follow it; the image roles are then said first.
+ * Phase 3 of the character pipeline: `cfg.keyBg` (a key colour id, set by the generate dialog's one-off overrides for a
+ * run whose pipeline cuts the figure out) adds the flat key-colour background + lighting (D9) + the key guard, last.
  */
 export function buildPrompt(document, description, cfg = getConfig(resolveTypeKey(document)), subject = null) {
   const prompt = renderPrompt(cfg.promptTemplate, {
@@ -182,7 +185,8 @@ export function buildPrompt(document, description, cfg = getConfig(resolveTypeKe
     name: document.name ?? "",
     type: document.type ?? document.documentName
   });
-  return subject ? subjectPrompt(prompt, subject.otherRefs, { current: subject.current !== false, sheet: !!subject.sheet }) : prompt;
+  const p = subject ? subjectPrompt(prompt, subject.otherRefs, { current: subject.current !== false, sheet: !!subject.sheet }) : prompt;
+  return cfg?.keyBg ? withKeyPrompt(p, cfg.keyBg, { light: cfg.background?.light ?? "" }) : p;
 }
 
 /** buildPrompt's `subject` for a run that sends the current image: the type's and the extra references follow it. */
@@ -202,6 +206,7 @@ function describe(document, description, overrides = {}, typeKey, { extraCount =
     typeKey: key,
     description: description.trim(),
     ...(cfg.transparent ? { transparent: true } : {}),
+    ...(cfg.keyBg ? { keyBg: cfg.keyBg } : {}),
     ...(subjectRef ? { subjectRef: true } : {}),
     ...(sheetRef ? { sheetRef: true } : {})
   };

@@ -25,6 +25,7 @@ import {
   freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings
 } from "./pipeline-core.mjs";
 import { normalizeBackground } from "../background/background-core.mjs";
+import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
 
 const L = (k) => game.i18n.localize(k);
 const F = (k, d) => game.i18n.format(k, d ?? {});
@@ -86,12 +87,15 @@ export function depthPriceOf(d) {
 /**
  * The plan of one run right now (sync, from caches; `onChange` re-asks when a background check answers).
  * `size` = the portrait size the price is estimated for. `overrides` = {cutoutMethod, depthEngine} of a retry,
- * {background, hasFigure} of a re-composite (another background; the actor's figure stands in for the cutout step).
+ * {background, hasFigure} of a re-composite (another background; the actor's figure stands in for the cutout step),
+ * {prep: "key"|"alpha"} of a picture painted on a key colour / with its own transparency (phase 3: cut by chroma / its
+ * alpha, free; the background step always runs so the key colour never stays as the portrait).
  */
 export async function planFor(typeKey, row = null, { onChange, size = null, overrides = {} } = {}) {
   const cfg = getConfig(typeKey);
   const [{ settingsFor, estimateOpenai }] = await Promise.all([import("../cutout/cutout-flow.mjs")]);
   const cs = settingsFor(typeKey);
+  const prep = overrides.prep === "key" || overrides.prep === "alpha" ? overrides.prep : "";
   const method = overrides.cutoutMethod ?? cs.method;
   const d = normalizeDepth(cfg.depth ?? {}, { webgpu: !!navigator.gpu });
   const depthEngine = overrides.depthEngine ?? d.engine;
@@ -99,15 +103,16 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
   const env = {
     isActor: true,
     thActive: !!game.modules.get("moinens-talking-heads")?.active,
-    cutoutMethod: method,
-    cutoutProblem: method === "toonout" ? toonoutNow(onChange) ?? "" : "",
+    cutoutMethod: prep || method,
+    cutoutProblem: !prep && method === "toonout" ? toonoutNow(onChange) ?? "" : "",
     cutoutPrice: method === "openai" ? estimateOpenai({ ...cs, method }, w, h) : 0,
     depthEngine,
     depthReady: depthEngine === "browser" ? depthReadyNow(d, onChange) : true,
     depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0,
     // phase 2: the background step needs a texture (the type's tab "Tło", or the one a re-composite was given)
     bgTexture: !!normalizeBackground(overrides.background ?? cfg.background).src,
-    hasFigure: !!overrides.hasFigure
+    hasFigure: !!overrides.hasFigure,
+    keyed: !!prep
   };
   return planSteps(runSwitches(cfg.pipeline, row), env);
 }
@@ -137,19 +142,21 @@ export const runOf = (uuid) => [...runs.values()].filter((r) => r.uuid === uuid)
 
 /**
  * Start the pipeline for an actor whose portrait was just applied.
- * @param {{doc, typeKey?, row?:{cutout?,depth?,background?,token?,bust?}, approved?:{cutout?:number, depth?:number}, source?:string, background?:object}} o
+ * @param {{doc, typeKey?, row?:{cutout?,depth?,background?,token?,bust?}, approved?:{cutout?:number, depth?:number}, source?:string, background?:object, prep?:{kind:"key"|"alpha", key?:string}}} o
  *   approved = the USD per paid step the GM approved with the main button (a batch pick approves nothing: its paid
- *   steps wait for a click); background = another background than the type's (a re-composite)
+ *   steps wait for a click); background = another background than the type's (a re-composite); prep = how the
+ *   picture was generated (phase 3: on key colour `key` / with the model's own transparency)
  */
-export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use", background = null } = {}) {
+export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use", background = null, prep = null } = {}) {
   if (!pipelineApplies(doc, typeKey)) return null;
   const recompose = source === "recomposite";
-  const plan = await planFor(typeKey, row, { overrides: { ...(background ? { background } : {}), hasFigure: recompose } });
+  const pr = !recompose && (prep?.kind === "key" || prep?.kind === "alpha") ? { kind: prep.kind, key: prep.key ?? "" } : null;
+  const plan = await planFor(typeKey, row, { overrides: { ...(background ? { background } : {}), hasFigure: recompose, ...(pr ? { prep: pr.kind } : {}) } });
   if (!plan.some((s) => s.on || (s.want && s.reason))) return null;
   const run = {
     id: `p${++seq}`, uuid: doc.uuid, name: doc.name ?? "", img: doc.img ?? "", typeKey, source, at: Date.now(), approved: { ...approved },
-    abort: new AbortController(), finished: false, ctx: {}, bg: background ? normalizeBackground(background) : null, recompose,
-    steps: plan.map((s) => ({ id: s.id, state: s.on ? "wait" : "skip", reason: s.on ? "" : s.reason, want: s.want, paid: s.paid, price: s.price, note: "", ms: 0, cost: 0, attempts: 0, offer: null, detail: "" }))
+    abort: new AbortController(), finished: false, ctx: {}, bg: background ? normalizeBackground(background) : null, recompose, prep: pr,
+    steps: plan.map((s) => ({ id: s.id, state: s.on ? "wait" : "skip", reason: s.on ? "" : s.reason, want: s.want, paid: s.paid, price: s.price, note: "", ms: 0, cost: 0, attempts: 0, offer: null, detail: "", ...(s.mode ? { mode: s.mode } : {}) }))
   };
   runs.set(run.id, run);
   // a run older than this one for the same actor and already finished is dropped from the list
@@ -208,7 +215,10 @@ function handleFailure(run, s, e, t0) {
     offer.paid = paidAlternative(run, s.id);
   } else if (!s.paid) offer.free = true;
   else offer.paidAgain = { price: s.price };           // never by itself (decision 23)
-  set(run, s, { state: "fail", ms, note: String(e?.message ?? e).slice(0, 300), offer });
+  // phase 3: a keyed picture whose cut failed (chroma and ToonOut) stays on the key colour until a retry works
+  const keyedNote = s.id === "cutout" && run.prep ? ` ${L("AIIMG.Pipe.Note.keyStays")}` : "";
+  const fellNote = s.id === "cutout" && run.ctx.keyFail ? `${F("AIIMG.Pipe.Note.keyFell", { why: L(`AIIMG.Pipe.KeyWhy.${run.ctx.keyFail}`) })} ` : "";
+  set(run, s, { state: "fail", ms, note: `${fellNote}${String(e?.message ?? e).slice(0, 300)}${keyedNote}`, offer });
   // the bust needs the cutout: a failed cutout leaves it waiting for the retry
   if (s.id === "cutout") for (const id of ["background", "bust"]) { const b = step(run, id); if (b?.state === "wait") set(run, b, { state: "skip", reason: "needsCutout", afterRetry: true }); }
 }
@@ -294,9 +304,35 @@ const RUNNERS = {
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
     const C = await import("../cutout/cutout-flow.mjs");
     const cs = C.settingsFor(run.typeKey);
-    const method = run.ctx.method?.cutout ?? cs.method;
     const img = await C.loadPicture(doc.img);
     run.ctx.altCutoutPrice = C.estimateOpenai({ ...cs, method: "openai" }, img.naturalWidth, img.naturalHeight);
+    // phase 3: a keyed / transparent picture is cut by chroma / its alpha first (free, this page's CPU); ToonOut is the
+    // automatic fallback when that fails or a check fails; a paid method only after the GM's click (ctx.method)
+    const chain = run.ctx.method?.cutout ? [run.ctx.method.cutout] : cutoutChain(run.prep?.kind ?? "", cs.method);
+    run.ctx.keyFail = "";
+    run.ctx.keyTech = "";
+    if (chain[0] === "chroma" || chain[0] === "alpha") {
+      set(run, s, { detail: L(chain[0] === "alpha" ? "AIIMG.Pipe.AlphaStage" : "AIIMG.Pipe.KeyStage") });
+      await new Promise((r) => setTimeout(r, 30));   // let the step list paint before the CPU work
+      const K = await import("../keycut/keycut-flow.mjs");
+      const first = K.firstCut(img, { kind: chain[0], key: run.prep?.key || "cyan", src: doc.img });
+      const j = judgeFirstCut(first.res);
+      const m = first.res.m ? Object.entries(first.res.m).map(([k, v]) => `${k} ${v}`).join(", ") : "";
+      if (j.use) {
+        const r = first.result;
+        const saved = await C.saveCutout(doc, r, { talkingHeads: false });
+        Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [], cutMethod: r.method });
+        s.note = r.method === "alpha" ? L("AIIMG.Pipe.Note.cutAlpha") : F("AIIMG.Pipe.Note.cutChroma", { key: L(`AIIMG.Key.${r.key}`) });
+        s.tech = `${r.model} · ${Math.round(r.ms)} ms · ${m} · ${saved.path}`;
+        return;
+      }
+      run.ctx.keyFail = j.reason;
+      if (j.avoidKey) await K.rememberAvoid(doc, j.avoidKey);
+      run.ctx.keyTech = `${chain[0]}${first.res.key ? `-${first.res.key}` : ""}: ${j.reason}${m ? ` (${m})` : ""} · ${Math.round(first.ms)} ms`;
+      set(run, s, { detail: F("AIIMG.Pipe.Note.keyFell", { why: L(`AIIMG.Pipe.KeyWhy.${j.reason}`) }) });
+    }
+    const last = chain[chain.length - 1];
+    const method = last === "openai" || last === "toonout" ? last : cs.method;
     if (method === "openai") {
       const est = C.estimateOpenai({ ...cs, method }, img.naturalWidth, img.naturalHeight);
       if (!withinApproval(est, run.approved.cutout)) throw Object.assign(new Error("approve"), { code: "approve", price: est });
@@ -314,10 +350,12 @@ const RUNNERS = {
       r = await go();
     }
     const saved = await C.saveCutout(doc, r, { talkingHeads: false });   // the bust comes last, with the depth map
-    Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [] });
+    Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [], cutMethod: r.method });
     s.cost = r.cost ?? 0;
-    s.note = L(r.method === "openai" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
-    s.tech = `${r.model} · ${Math.round(r.ms / 100) / 10} s · ${saved.path}`;
+    const base = L(r.method === "openai" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
+    // phase 3: say why ToonOut cut a picture painted on a key colour (the fallback)
+    s.note = run.ctx.keyFail ? `${F("AIIMG.Pipe.Note.keyFell", { why: L(`AIIMG.Pipe.KeyWhy.${run.ctx.keyFail}`) })} ${base}` : base;
+    s.tech = `${run.ctx.keyTech ? `${run.ctx.keyTech} → ` : ""}${r.model} · ${Math.round(r.ms / 100) / 10} s · ${saved.path}`;
   },
 
   async depth(run, s) {
@@ -365,7 +403,9 @@ const RUNNERS = {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
     const B = await import("../background/background-flow.mjs");
-    const bg = run.bg ?? B.backgroundSettings(run.typeKey);
+    // phase 3: "clear" = a keyed picture without a texture (or with the row's switch off): the figure alone is the portrait
+    const clear = s.mode === "clear" && !run.bg;
+    const bg = clear ? normalizeBackground(null) : run.bg ?? B.backgroundSettings(run.typeKey);
     let figure, figRGBA = null, w = 0, h = 0, depth = null;
     if (run.ctx.cutoutPath && run.ctx.portrait) {
       // this run's own cutout (and its depth map, when the depth step made one of the same picture)
@@ -381,13 +421,13 @@ const RUNNERS = {
       if (!figure) throw Object.assign(new Error(L("AIIMG.Bg.Err.noFigure")), { code: "noFigure" });
     }
     set(run, s, { detail: L("AIIMG.Pipe.BgStage") });
-    const out = await B.composeFigure({ doc, figure, background: bg, figRGBA, w, h, depth, typeKey: run.typeKey, signal: run.abort.signal });
-    Object.assign(run.ctx, { alphaFor: out.path, bgPath: out.path });
+    const out = await B.composeFigure({ doc, figure, background: bg, figRGBA, w, h, depth, typeKey: run.typeKey, signal: run.abort.signal, clear });
+    Object.assign(run.ctx, { alphaFor: out.path, bgPath: out.path, clear });
     if (!run.ctx.A || run.ctx.w !== out.w || run.ctx.h !== out.h) Object.assign(run.ctx, { A: alphaFloat(out.fig, out.w * out.h), w: out.w, h: out.h });
     if (out.D) Object.assign(run.ctx, { D: out.D, Dw: out.Dw, Dh: out.Dh, depthOf: out.path, depthPath: out.depthPath });
     run.ctx.rgba = null;   // the figure's pixels are not needed any more (memory)
-    s.note = L(out.D ? "AIIMG.Pipe.Note.bgDepth" : "AIIMG.Pipe.Note.bgNoDepth");
-    s.tech = `${bg.src} · ${bg.fit} ×${bg.scale} · ${out.path}${out.depthPath ? ` · ${out.depthPath}` : ""}`;
+    s.note = clear ? L("AIIMG.Pipe.Note.bgClear") : L(out.D ? "AIIMG.Pipe.Note.bgDepth" : "AIIMG.Pipe.Note.bgNoDepth");
+    s.tech = `${clear ? "clear" : `${bg.src} · ${bg.fit} ×${bg.scale}`} · ${out.path}${out.depthPath ? ` · ${out.depthPath}` : ""}`;
   },
 
   async token(run, s) {
@@ -409,7 +449,8 @@ const RUNNERS = {
     const tokenKey = configKeyFor(run.typeKey, "token");
     const { path } = await saveImageBlobEx(blob, {
       system: game.system.id, docType: [doc.documentName, doc.type].filter(Boolean).join("-"), name: `${doc.name ?? "token"} token`,
-      optimize: outputOptsFromConfig(getConfig(tokenKey))
+      // phase 3: a token cut from the figure without a background keeps its transparency (never a JPEG)
+      optimize: { ...outputOptsFromConfig(getConfig(tokenKey)), ...(run.ctx.clear ? { alpha: true } : {}) }
     });
     await applyTargets(resolveTargets("token", { uuid: doc.uuid, documentName: "Actor" }), path, { source: "pipeline" });
     s.tech = `${rect.s}×${rect.s} @ ${rect.x},${rect.y} · ${path}`;

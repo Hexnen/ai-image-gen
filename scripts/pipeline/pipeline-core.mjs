@@ -6,8 +6,12 @@
 //
 // Phase 2 (2026-11-30): step "background" (composite of the figure over the type's background texture, tab "Tło", §4)
 // runs between depth and token: the portrait and the token become the composite, the bust keeps the figure alone.
-// Seam for a later phase (not built): the cutout method "key" (generation on a key colour + chroma, §5); its switch is
-// in the settings already (always off and not shown until its phase lands).
+// Phase 3 (2026-11-30): generation on a key colour (§5, keycut/keycut-core.mjs): `genBg` = "key" (D11 default) |
+// "transparent" | "none". A keyed / transparent picture is cut by chroma / its own alpha (free, no GPU), ToonOut as the
+// fallback; its background step always runs (with the texture, or "clear": the figure without a background is the
+// portrait), so the key colour never stays as the portrait.
+
+import { GEN_BG, DEFAULT_GEN_BG, KEY_CHOICES } from "../keycut/keycut-core.mjs";
 
 /** Steps in run order. */
 export const STEPS = Object.freeze(["cutout", "depth", "background", "token", "bust"]);
@@ -32,8 +36,9 @@ export function normalizePipelineSettings(raw, base = null) {
     bust: bool("bust", true),
     // phase 2: composite with the type's background (runs only when the tab "Tło" has a texture)
     background: bool("background", true),
-    // seam (later phase): kept false and hidden until built
-    keyColour: false
+    // phase 3: what the generation paints behind the figure (GEN_BG) and the key colour ("auto" = picked per run)
+    genBg: pick("genBg", GEN_BG, DEFAULT_GEN_BG),
+    keyColour: pick("keyColour", KEY_CHOICES, "auto")
   };
 }
 
@@ -48,12 +53,16 @@ export function runSwitches(settings, row = null) {
 /**
  * Which steps run and why the others do not. `env`:
  *   isActor, thActive              actor portrait / Talking Heads active
- *   cutoutMethod  "toonout"|"openai"   cutoutProblem: "" or a ToonOut reason (noModel / noWebGPU / reload) when toonout
+ *   cutoutMethod  "toonout"|"openai"|"key"|"alpha"   cutoutProblem: "" or a ToonOut reason (noModel / noWebGPU / reload)
+ *                 when toonout; "key" / "alpha" = the picture was painted on a key colour / came back transparent (phase 3:
+ *                 chroma / its alpha, free, no GPU; ToonOut only as the fallback)
  *   cutoutPrice   USD of an OpenAI cutout (null = cannot estimate)
  *   depthEngine   "browser"|"generative"|"comfyui"   depthReady: true | false (model not downloaded) | null (unknown yet)
  *   depthPrice    USD of a generative map (null = cannot estimate)
  *   bgTexture     the type's tab "Tło" has a texture (phase 2)
- * @returns {{id:string, on:boolean, want:boolean, reason:string, paid:boolean, price:number}[]}  reason "" when it runs
+ *   keyed         the picture has no usable background of its own (key colour / transparent, phase 3): the background
+ *                 step always runs; without a texture (or with the row's switch off) in mode "clear" = the figure alone
+ * @returns {{id:string, on:boolean, want:boolean, reason:string, paid:boolean, price:number, mode?:string}[]}  reason "" when it runs
  */
 export function planSteps(switches, env = {}) {
   const sw = switches ?? {};
@@ -62,7 +71,8 @@ export function planSteps(switches, env = {}) {
   const actor = env.isActor !== false;
   // cutout
   const cutPaid = env.cutoutMethod === "openai";
-  const cutWhy = !actor ? "notActor" : cutPaid ? (env.cutoutPrice == null ? "noEstimate" : "") : (env.cutoutProblem || "");
+  const cutOwn = env.cutoutMethod === "key" || env.cutoutMethod === "alpha";
+  const cutWhy = !actor ? "notActor" : cutPaid ? (env.cutoutPrice == null ? "noEstimate" : "") : cutOwn ? "" : (env.cutoutProblem || "");
   add("cutout", sw.cutout, cutWhy, cutPaid, env.cutoutPrice);
   // depth (D14: the type's own engine; never a download)
   const eng = env.depthEngine ?? "browser";
@@ -72,7 +82,10 @@ export function planSteps(switches, env = {}) {
   // background (phase 2, free): the cut-out figure over the type's texture; needs the cutout (or, for a re-composite,
   // the actor's figure: env.hasFigure) and a texture
   const cutOn0 = out[0].on || !!env.hasFigure;
-  add("background", sw.background, !actor ? "notActor" : !env.bgTexture ? "noTexture" : !cutOn0 ? "needsCutout" : "");
+  const keyed = !!env.keyed;
+  const bgMode = env.bgTexture && sw.background ? "texture" : keyed ? "clear" : "texture";
+  add("background", sw.background || keyed, !actor ? "notActor" : !env.bgTexture && !keyed ? "noTexture" : !cutOn0 ? "needsCutout" : "");
+  out[out.length - 1].mode = bgMode;
   // token: a crop of the portrait (works without the cutout: then a centred top crop)
   add("token", sw.token, actor ? "" : "notActor");
   // bust: the cutout picture is the bust

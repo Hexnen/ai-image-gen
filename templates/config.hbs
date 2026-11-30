@@ -798,6 +798,15 @@
     <div class="aiimg-tabpanel aiimg-bg-tab" role="tabpanel" id="aiimg-panel-background" aria-labelledby="aiimg-tab-background" data-tab="background" {{#unless tabBackground}}hidden{{/unless}}>
       <p class="aiimg-depth-banner" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span>{{localize "AIIMG.Bg.Banner"}}</span></p>
       {{> aiimg-bg-editor bg=background}}
+      {{!-- phase 3 (D9): words about this background's scene; a portrait painted on a key colour is lit for it --}}
+      <section class="aiimg-card" aria-labelledby="aiimg-c-bglight">
+        <h3 id="aiimg-c-bglight">{{localize "AIIMG.Bg.Light"}}</h3>
+        <div class="aiimg-field">
+          <label class="aiimg-lbl" for="aiimg-bg-light">{{localize "AIIMG.Bg.LightLabel"}}</label>
+          <textarea id="aiimg-bg-light" name="background.light" rows="2" maxlength="300" placeholder="{{localize "AIIMG.Bg.LightPlaceholder"}}" {{#unless isGM}}disabled{{/unless}}>{{backgroundLight}}</textarea>
+          <p class="hint">{{localize "AIIMG.Bg.LightHint"}}</p>
+        </div>
+      </section>
     </div>
     {{/if}}
 
@@ -812,6 +821,22 @@
           <label class="aiimg-check"><input type="checkbox" name="pipeline.auto" {{#if pipeline.auto}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}> <span>{{localize "AIIMG.Pipe.Cfg.Auto"}}</span></label>
           <p class="hint">{{localize "AIIMG.Pipe.Cfg.AutoHint"}}</p>
         </div>
+        {{!-- phase 3: what the generation paints behind the figure (dev/ux-character-flow.md §5, D11) --}}
+        <fieldset class="aiimg-field aiimg-pipe-gen">
+          <legend class="aiimg-lbl">{{localize "AIIMG.Pipe.Gen.Legend"}}</legend>
+          {{#each pipeline.gen.modes}}
+          <label class="aiimg-check"><input type="radio" name="pipeline.genBg" value="{{id}}" {{#if checked}}checked{{/if}} {{#if disabled}}disabled{{/if}} {{#unless @root.isGM}}disabled{{/unless}}> <span>{{label}}</span></label>
+          <p class="hint">{{hint}}</p>
+          {{/each}}
+          {{#if pipeline.gen.warn}}<p class="hint aiimg-warn">{{pipeline.gen.warn}}</p>{{/if}}
+          {{#if pipeline.gen.showKeys}}
+          <label class="aiimg-lbl" for="aiimg-pipe-key">{{localize "AIIMG.Pipe.Gen.Key"}}</label>
+          <select id="aiimg-pipe-key" name="pipeline.keyColour" {{#unless @root.isGM}}disabled{{/unless}}>
+            {{#each pipeline.gen.keys}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+          </select>
+          <p class="hint">{{localize "AIIMG.Pipe.Gen.KeyHint"}}</p>
+          {{/if}}
+        </fieldset>
         <ol class="aiimg-pipe-cfg">
           {{#each pipeline.rows}}
           <li>

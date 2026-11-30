@@ -45,7 +45,10 @@ export function normalizeBackground(raw, base = null) {
     x: +clamp(pn("x", 0), R.offset.min, R.offset.max).toFixed(4),
     y: +clamp(pn("y", 0), R.offset.min, R.offset.max).toFixed(4),
     dim: +clamp(pn("dim", 0), R.dim.min, R.dim.max).toFixed(3),
-    depth: +clamp(pn("depth", 0), R.depth.min, R.depth.max).toFixed(3)
+    depth: +clamp(pn("depth", 0), R.depth.min, R.depth.max).toFixed(3),
+    // phase 3 (D9): a few words about the scene of this background; a picture painted on a key colour lights the
+    // figure as if it stood there (keycut-core keyPrompt). "" = the default studio lighting.
+    light: String(pick("light", "") ?? "").replace(/\s+/g, " ").trim().slice(0, 300)
   };
 }
 

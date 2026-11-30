@@ -94,14 +94,16 @@ export async function loadDepthMap(path, hint = null) {
  * @param {object} o.background                  background settings (the type's, or another one for a re-composite)
  * @param {Uint8ClampedArray} [o.figRGBA]        the cutout's pixels when the caller has them (w×h = the original's size)
  * @param {{D, w, h}} [o.depth]                  the figure's depth map when the caller has it (else read from figure.depth)
+ * @param {boolean} [o.clear]                    phase 3: no texture, the figure alone (transparent around it) is the
+ *                                               "composite" (a picture painted on a key colour never stays the portrait)
  * @returns {Promise<{path, depthPath, D, Dw, Dh, w, h, fig}>}  fig = the figure's RGBA at w×h (its alpha = the token crop's mask)
  */
-export async function composeFigure({ doc, figure, background, figRGBA = null, w = 0, h = 0, depth = null, typeKey = resolveTypeKey(doc), signal = null }) {
+export async function composeFigure({ doc, figure, background, figRGBA = null, w = 0, h = 0, depth = null, typeKey = resolveTypeKey(doc), signal = null, clear = false }) {
   if (!game.user?.isGM) throw new Error("Only a GM can compose pictures.");
   const f = figureOf(figure);
   if (!f) throw new Error(game.i18n.localize("AIIMG.Bg.Err.noFigure"));
-  const bg = normalizeBackground(background);
-  if (!bg.src) throw new Error(game.i18n.localize("AIIMG.Bg.Err.noTexture"));
+  const bg = clear ? normalizeBackground(null) : normalizeBackground(background);
+  if (!bg.src && !clear) throw new Error(game.i18n.localize("AIIMG.Bg.Err.noTexture"));
   // the figure at the original's size
   let fig = figRGBA;
   if (!fig || !(w > 0 && h > 0)) {
@@ -111,13 +113,17 @@ export async function composeFigure({ doc, figure, background, figRGBA = null, w
     orig?.close?.(); cut.close?.();
   }
   if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
-  let tex;
-  try { tex = await loadBitmap(bg.src); }
-  catch (e) { throw Object.assign(new Error(game.i18n.format("AIIMG.Bg.Err.texture", { src: bg.src })), { cause: e }); }
-  const back = await backgroundPixels(bg, w, h, tex);
-  tex.close?.();
   const n = w * h;
-  const rgba = compositeRGBA(back, fig, n, { dim: bg.dim });
+  let rgba;
+  if (clear) rgba = new Uint8ClampedArray(fig);   // straight alpha kept: the figure without any background
+  else {
+    let tex;
+    try { tex = await loadBitmap(bg.src); }
+    catch (e) { throw Object.assign(new Error(game.i18n.format("AIIMG.Bg.Err.texture", { src: bg.src })), { cause: e }); }
+    const back = await backgroundPixels(bg, w, h, tex);
+    tex.close?.();
+    rgba = compositeRGBA(back, fig, n, { dim: bg.dim });
+  }
   const c = new OffscreenCanvas(w, h);
   c.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
   const blob = await c.convertToBlob({ type: "image/png" });
@@ -125,7 +131,7 @@ export async function composeFigure({ doc, figure, background, figRGBA = null, w
   const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const { dir } = cutoutTarget(f.original, tag);
   const stem = f.original.split(/[?#]/)[0].split("/").pop().replace(/\.[^.]+$/, "");
-  const { path } = await saveImageBlobEx(blob, { dir, name: compositeName(stem, tag), exactName: true, optimize: outputOptsFromConfig(getConfig(typeKey)) });
+  const { path } = await saveImageBlobEx(blob, { dir, name: compositeName(stem, tag), exactName: true, optimize: { ...outputOptsFromConfig(getConfig(typeKey)), ...(clear ? { alpha: true } : {}) } });
   // the composite depth: background = one flat plane, the figure its own masked map with a feathered edge
   let depthPath = "", D = null, Dw = 0, Dh = 0;
   let fd = depth;

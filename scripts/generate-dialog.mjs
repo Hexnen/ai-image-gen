@@ -33,6 +33,7 @@ import { hasHistory } from "./history.mjs";
 import { pipelineApplies, planFor, pipelineSettings } from "./pipeline/pipeline-run.mjs";
 import { chainPrice, approvalOf, STEPS as PIPE_STEPS } from "./pipeline/pipeline-core.mjs";
 import { figureReference } from "./background/background-core.mjs";
+import { genPrep } from "./keycut/keycut-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -323,7 +324,25 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const ov = { ...tierOverrides(tier, this.#tierChoices(key), tier === this.tier ? this.custom : {}), ...(this.size ?? {}) };
     const c = effectiveConfig(key, ov);
     if (supportsTransparent(c.provider, c.model)) ov.transparent = this.transparent;
+    // phase 3 (§5): a run whose pipeline cuts the figure out is painted on a key colour (buildPrompt adds it from
+    // cfg.keyBg) or, for a model that takes it and a type set so, asks for the model's own transparent background
+    const prep = this.#genPrep(key, c);
+    if (prep.prep === "key") ov.keyBg = prep.key;
+    else if (prep.prep === "alpha") ov.transparent = true;
     return ov;
+  }
+
+  /** Phase 3: what this run's generation gets (keycut-core genPrep) for the config `c` it would use. */
+  #genPrep(key, c) {
+    const row = this.#pipeRowFor(key);
+    const s = row ? pipelineSettings(key) : null;
+    let avoid = [];
+    try { avoid = this.doc.getFlag?.(MODULE_ID, "keyAvoid") ?? []; } catch { avoid = []; }
+    return genPrep({
+      mode: s?.genBg, applies: !!row, cutoutOn: !!row?.cutout, fast: this.#effMode(c) === "fast",
+      canTransparent: supportsTransparent(c.provider, c.model), keyChoice: s?.keyColour,
+      text: `${this.doc.name ?? ""} ${this.description ?? ""}`, avoid
+    });
   }
 
   /** The timing this run really uses: "Taniej, później" only when the model has a Batch API. */
@@ -510,18 +529,23 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const row = this.#pipeRowFor(typeKey);
     if (!row) return null;
     let plan;
-    try { plan = await planFor(typeKey, row, { onChange: () => { if (this.rendered && !this.busy) this.render(); }, size: { w: cfg.width, h: cfg.height } }); }
+    // phase 3: the cutout of a picture painted on a key colour / with its own transparency (chroma / alpha, free)
+    const prep = this.#genPrep(typeKey, cfg);
+    try { plan = await planFor(typeKey, row, { onChange: () => { if (this.rendered && !this.busy) this.render(); }, size: { w: cfg.width, h: cfg.height }, overrides: { prep: prep.prep } }); }
     catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); return null; }
     this.#pipePlan = plan;
     const L = (k) => game.i18n.localize(k);
     const F = (k, d) => game.i18n.format(k, d);
     const chain = chainPrice(plan);
     // phase 2: a type without a background texture does not show the step here (the Potok tab says why, with a link)
-    const steps = plan.filter((p) => !(p.id === "background" && p.reason === "noTexture")).map((p) => ({
+    // phase 3: a keyed picture's "clear" background step (the figure alone becomes the portrait) is part of its cutout
+    const steps = plan.filter((p) => !(p.id === "background" && (p.reason === "noTexture" || (prep.prep && p.mode === "clear")))).map((p) => ({
       id: p.id, label: L(`AIIMG.Pipe.Step.${p.id}`), checked: p.on, on: p.on,
       // a step that cannot run is shown off with the reason; ticking it does nothing until the reason is gone
       disabled: !!this.busy || (!!p.reason && p.reason !== "off"),
-      why: p.reason && p.reason !== "off" ? L(`AIIMG.Pipe.Why.${p.reason}`) : p.paid ? F("AIIMG.Pipe.PaidTip", { price: fmtMoney(p.price) }) : L("AIIMG.Pipe.Free")
+      why: p.reason && p.reason !== "off" ? L(`AIIMG.Pipe.Why.${p.reason}`) : p.paid ? F("AIIMG.Pipe.PaidTip", { price: fmtMoney(p.price) })
+        : p.id === "cutout" && prep.prep === "key" ? F("AIIMG.Pipe.KeyTip", { key: L(`AIIMG.Key.${prep.key}`) })
+        : p.id === "cutout" && prep.prep === "alpha" ? L("AIIMG.Pipe.AlphaTip") : L("AIIMG.Pipe.Free")
     }));
     const any = plan.some((p) => p.on);
     let note = "";
