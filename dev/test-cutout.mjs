@@ -7,7 +7,7 @@ import zlib from "node:zlib";
 import {
   normalizeCutoutSettings, transparentModels, openaiSize, toonoutInput, resizeMap, dropSpecks, decontaminate, composeCutout,
   alphaOf, clearShare, maskProblem, cutoutTarget, talkingHeadsArt, DEFAULT_CUTOUT_PROMPT, CUTOUT_METHODS,
-  segmentProblem, segmentBytes, freeAfter, progressParts
+  segmentProblem, segmentBytes, freeAfter, progressParts, realLoss
 } from "../scripts/cutout/cutout-core.mjs";
 import { encodePng } from "../scripts/depth/post.mjs";
 import { menuEntries, BUILTIN } from "../scripts/portrait-menu-core.mjs";
@@ -201,7 +201,20 @@ await test("errors: shown as plain text escaped once by the template; a lost GPU
   assert.match(src("templates/cutout.hbs"), /\{\{error\}\}/);
   const t = src("scripts/cutout/toonout.mjs");
   assert.match(t, /deviceDead = true/);
-  assert.match(t, /model\.dispose/);
+  assert.match(t, /model\?\.dispose/);
+});
+await test("device loss (D26): ORT's own destroy after our release is not a loss; anything else is", () => {
+  assert.equal(realLoss("destroyed", true), false, "planned: ORT destroys the device when its last session is released");
+  assert.equal(realLoss("destroyed", false), true, "destroyed while our session still runs on it");
+  assert.equal(realLoss("unknown", true), true, "OOM / driver reset after release");
+  assert.equal(realLoss("unknown", false), true);
+  assert.equal(realLoss(undefined, false), true);
+  const t = src("scripts/cutout/toonout.mjs");
+  assert.match(t, /released\.add\(s\.device\);\s*await s\.model\?\.dispose/, "the device is marked released before dispose (ORT destroys it inside)");
+  assert.match(t, /realLoss\(info\?\.reason, released\.has\(dev\)\)/);
+  assert.equal((t.match(/if \(deviceDead\) throw gpuLostError\(\)/g) ?? []).length, 2, "checked at the start and before each segment");
+  assert.match(t, /if \(deviceDead \|\| await isLost\(session\.device\)\) \{ deviceDead = true; throw gpuLostError\(\); \}[\s\S]*?releaseSession\(done1\)/,
+    "after each segment: a device already lost before our release is a real loss");
   const en = JSON.parse(src("lang/en.json")), pl = JSON.parse(src("lang/pl.json"));
   for (const k of ["gpuLost", "runtimeBroken", "reload", "noModel"]) assert.ok(en[`AIIMG.Cutout.Problem.${k}`] && pl[`AIIMG.Cutout.Problem.${k}`], k);
 });

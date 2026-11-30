@@ -46,6 +46,12 @@ export const segmentBytes = (man) => (Number(man?.weights?.bytes) || 0) + (man?.
 
 /** Tensors no later segment needs once segment i has run (free them at once). */
 export const freeAfter = (man, i) => Object.entries(man?.lastUse ?? {}).filter(([k, last]) => last === i && k !== man.output).map(([k]) => k);
+/**
+ * ToonOut: is a WebGPU `lost` a real device loss? ONNX Runtime destroys its device on purpose when the last session on it
+ * is released (reason "destroyed"); that is not a loss when we had released the device's session ourselves. A destroy
+ * while our session still runs on it, or any other reason ("unknown": OOM, driver reset, GPU process), is.
+ */
+export const realLoss = (reason, wasReleased) => !(reason === "destroyed" && wasReleased);
 
 /**
  * The status line of a run: stage + honest progress. p = {loaded, total, unit: "bytes" | "steps"}; no percentage

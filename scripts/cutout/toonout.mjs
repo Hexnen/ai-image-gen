@@ -12,20 +12,27 @@
 // session is released, so one run holds at most ~the split budget. The same weights, maths and 1024² input: the chain's
 // mask equals the whole graph's (split-onnx.py checks it; the browser run gives the same mask).
 //
+// Device lifetime (2026-11-30, D26 "ToonOut works once per page load"): ONNX Runtime Web's native WebGPU EP keeps one
+// shared WebGPU context (id 0) while at least one session uses it; releasing the LAST session destroys that context and
+// calls GPUDevice.destroy() on its device (`lost.reason === "destroyed"`), and the next session makes a fresh device
+// (and sets env.webgpu.device to it). With one session at a time that happens after every segment, which is what frees
+// the segment's GPU memory. That planned destroy is not a crash: a device counts as lost only when it goes while its
+// session is still ours (not yet released) or for any other reason ("unknown": OOM, driver reset, GPU process).
+//
 // Progress is ours, never the library's: the library reports loaded == total when the server sends no
 // Content-Length (Foundry does not for these files), which read as "100%" from the start. The download is measured
 // against the byte counts in the manifest, then the run counts finished segments.
 import { MODULE_ID } from "../constants.mjs";
 import { holdGpu } from "../gpu-hold.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
-import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, segmentBytes, freeAfter } from "./cutout-core.mjs";
+import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, segmentBytes, freeAfter, realLoss } from "./cutout-core.mjs";
 
 const route = (p) => foundry.utils.getRoute(p);
 const fileUrl = (f) => route(`${TOONOUT_DIR}/${f}`);
 /** URL of the model manifest on this server. */
 export const toonoutUrl = () => fileUrl(TOONOUT_FILE);
 
-/** Set when the WebGPU device of this page was lost: ONNX Runtime keeps the dead device, so only a reload helps. */
+/** Set when the WebGPU device of this page was really lost (not ORT's own destroy after a release): only a reload helps. */
 let deviceDead = false;
 export const toonoutNeedsReload = () => deviceDead;
 
@@ -100,27 +107,45 @@ async function segmentSession(T, file, bytes) {
       config: { model_type: "custom" }, subfolder: "", model_file_name: file.replace(/\.onnx$/, ""), dtype: "fp32",
       device: "webgpu", local_files_only: true
     });
-    watchDevice(T);
-    return model;
+    const device = await watchDevice(T);
+    return { model, device };
   } finally {
     // other loads of the page (depth models from Hugging Face) never look on this server
     Object.assign(env, prev);
   }
 }
 
-let watched = null;
-/** Mark the page's runtime dead as soon as ONNX Runtime's GPU device is lost (also when it happens between runs). */
+const watched = new WeakSet();
+/** Devices whose sessions we released ourselves: ONNX Runtime destroys such a device on purpose (see the header). */
+const released = new WeakSet();
+/** Watch ONNX Runtime's current GPU device (it is a new one after every planned destroy) -> the device or null. */
 async function watchDevice(T) {
   try {
     const dev = await T.env?.backends?.onnx?.webgpu?.device;
-    if (!dev?.lost || dev === watched) return;
-    watched = dev;
+    if (!dev?.lost) return null;
+    if (watched.has(dev)) return dev;
+    watched.add(dev);
     dev.lost.then((info) => {
+      if (!realLoss(info?.reason, released.has(dev))) return;   // planned: GPU memory of the released session freed
       deviceDead = true;
       console.warn(`${MODULE_ID} | toonout: WebGPU device lost (${info?.reason ?? ""}): ${info?.message ?? ""}`);
     });
-  } catch { /* no device handle in this runtime */ }
+    return dev;
+  } catch { return null; }   // no device handle in this runtime
 }
+
+const PENDING = Symbol("pending");
+/** Has this device's `lost` already settled? (A settled promise wins the race against a fresh resolved one.) */
+const isLost = async (dev) => !!dev?.lost && (await Promise.race([dev.lost, Promise.resolve(PENDING)])) !== PENDING;
+
+/** Release a segment session; its device may be destroyed by ONNX Runtime right inside dispose (planned). */
+async function releaseSession(s) {
+  if (!s) return;
+  if (s.device) released.add(s.device);
+  await s.model?.dispose?.();
+}
+
+const gpuLostError = () => Object.assign(new Error("WebGPU device lost"), { code: "gpuLost" });
 
 /** Draw `img` (an HTMLImageElement / ImageBitmap) to w×h and return its RGBA bytes. */
 export function pixelsOf(img, w, h) {
@@ -143,11 +168,11 @@ let busy = null;
  * @returns {Promise<{A:Float32Array, size:number, loadMs:number, inferMs:number, segments:number}>}
  */
 export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
-  if (deviceDead) throw Object.assign(new Error("WebGPU device lost"), { code: "gpuLost" });
+  if (deviceDead) throw gpuLostError();
   while (busy) await busy.catch(() => {});
   let done;
   busy = new Promise((r) => { done = r; });
-  let model = null;
+  let session = null;
   const release = holdGpu();   // B4: the parallax pauses on purpose while the model runs, then comes back by itself
   try {
     const man = await manifest();
@@ -176,15 +201,19 @@ export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
     const t1 = performance.now();
     for (const [i, s] of man.segments.entries()) {
       if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
-      model = await segmentSession(T, s.file, graphs[i]);
+      if (deviceDead) throw gpuLostError();   // lost between segments (the watcher saw it)
+      session = await segmentSession(T, s.file, graphs[i]);
       graphs[i] = null;
       const feeds = {};
       for (const k of s.inputs) feeds[k] = vals[k];
       for (const k of s.weights ?? []) feeds[k] = W(k);
-      const out = await model(feeds);
+      const out = await session.model(feeds);
+      // a lost device can still hand back a (garbage) result; checked before the release that makes a destroy "planned"
+      if (deviceDead || await isLost(session.device)) { deviceDead = true; throw gpuLostError(); }
       for (const k of s.outputs) vals[k] = out[k];
-      await model.dispose?.();
-      model = null;
+      const done1 = session;
+      session = null;
+      await releaseSession(done1);
       for (const k of freeAfter(man, i)) { vals[k]?.dispose?.(); delete vals[k]; }
       onProgress?.({ loaded: i + 1, total: steps, unit: "steps" });
     }
@@ -193,9 +222,10 @@ export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
   } catch (e) {
     if (deviceLost(e)) { deviceDead = true; e.code = "gpuLost"; }
     else if (runtimeBroken(e)) { deviceDead = true; e.code = "runtimeBroken"; }
+    else if (deviceDead && e?.name !== "AbortError") e.code ??= "gpuLost";   // the watcher saw the loss; ORT's own words vary
     throw e;
   } finally {
-    try { await model?.dispose?.(); } catch (e) { console.warn(`${MODULE_ID} | toonout dispose`, e); }
+    try { await releaseSession(session); } catch (e) { console.warn(`${MODULE_ID} | toonout dispose`, e); }
     busy = null;
     release();
     done();
