@@ -847,4 +847,4 @@ slot oddany. Port 30000 nietknięty, nic nie pobrano, nic nie zapłacono.
 Otwarte pytania (do właściciela, bez blokowania):
 - Czy „obecny portret” ma mieć opcję „licz głębię od nowa” / „wytnij od nowa” w oknie (dziś: osobne okna Głębia / Wytnij tło)?
 - Czy pozycja powinna być też dla właściciela-gracza (wymagałoby przekazania biegu MG przez relay)?
-- Grafiki systemu z alfą (D66) dostają tło z zakładki Tło – czy to pożądane dla gotowych grafik z podręcznika?
+- ~~Grafiki systemu z alfą (D66) dostają tło z zakładki Tło?~~ Właściciel 2026-11-30: tak, dostają tło (D66 przyjęte).
