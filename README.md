@@ -205,3 +205,10 @@ folder to carry the id, so the folder is `Data/modules/moinens-ai-gen`.
 - **Hooks keep their names** (`aiImageGen.ready`, `aiImageGen.batchUpdate`, `aiImageGen.logUpdate`).
 - **Both enabled at once:** if the old `ai-image-gen` is still active, Moinens AI Gen stays idle (no API, no batch poller,
   no buttons, no copy) and shows one GM warning, so a batch is never collected twice.
+
+## Development
+
+Node tests (mocks only: no Foundry, no network, no paid calls), from the module folder:
+`node dev/run-tests.mjs` runs every `dev/test-*.mjs` in its own node process and prints ok/FAIL per file plus a summary;
+the exit code is 1 when any file fails. `node dev/run-tests.mjs depth` runs only the files whose name contains `depth`.
+A single file still runs on its own, e.g. `node dev/test-ui-kit.mjs`.

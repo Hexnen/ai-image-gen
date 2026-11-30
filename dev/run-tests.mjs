@@ -1,0 +1,36 @@
+// ai-gen's node test run: every dev/test-*.mjs, one node process each, from the module folder.
+// No network, no Foundry, no paid calls (the tests use mocks).
+//   node dev/run-tests.mjs [filter]      (filter = part of a test file name, e.g. "depth" or "test-plan-")
+// Prints ok/FAIL per file with its time and last output line, the tail of a failing file's output, and a summary.
+// Exit code 1 when any file fails (or the filter matches nothing).
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const mod = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const filter = process.argv[2] ?? "";
+const files = readdirSync(path.join(mod, "dev")).filter((f) => /^test-.*\.mjs$/.test(f) && f.includes(filter)).sort();
+if (!files.length) {
+  console.log(`no dev/test-*.mjs matches "${filter}"`);
+  process.exit(1);
+}
+
+const failed = [];
+const t00 = Date.now();
+for (const f of files) {
+  const t0 = Date.now();
+  const r = spawnSync(process.execPath, [path.join("dev", f)], { cwd: mod, encoding: "utf8", timeout: 300000, maxBuffer: 64 * 1024 * 1024 });
+  const out = `${r.stderr ?? ""}${r.stdout ?? ""}`.trim();
+  const last = ((r.stdout ?? "").trim() || out).split(/\r?\n/).at(-1) ?? "";
+  const ok = r.status === 0;
+  if (!ok) failed.push(f);
+  const why = r.error ? ` [${r.error.code ?? r.error.message}]` : r.signal ? ` [${r.signal}]` : "";
+  console.log(`${ok ? "ok  " : "FAIL"} ${f} (${((Date.now() - t0) / 1000).toFixed(1)} s)${why} ${last.slice(0, 160)}`);
+  if (!ok) console.log(out.split(/\r?\n/).slice(-30).map((l) => `     ${l}`).join("\n"));
+}
+const secs = ((Date.now() - t00) / 1000).toFixed(1);
+console.log(failed.length
+  ? `\n${files.length - failed.length}/${files.length} files passed in ${secs} s; FAILED: ${failed.join(", ")}`
+  : `\nall ${files.length} files passed in ${secs} s`);
+process.exitCode = failed.length ? 1 : 0;
