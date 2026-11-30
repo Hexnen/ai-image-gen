@@ -77,7 +77,8 @@ await test("sources: own slot first, then the other one; both = portrait first; 
   const tok = { texture: { src: "worlds/x/placed.webp" } };
   const a = { ...actor, prototypeToken: { texture: { src: "worlds/x/proto.webp" } } };
   assert.deepEqual(cur.currentImageSources(a, "portrait").map((s) => s.src), ["worlds/x/kid.webp", "", "worlds/x/proto.webp"]);
-  assert.deepEqual(cur.currentImageSources(a, "token", tok).map((s) => s.src), ["worlds/x/placed.webp", "worlds/x/proto.webp", "worlds/x/kid.webp"]);
+  // B2 (2026-11-30): the portrait first for a token run too (the token is the old picture)
+  assert.deepEqual(cur.currentImageSources(a, "token", tok).map((s) => s.src), ["worlds/x/kid.webp", "worlds/x/placed.webp", "worlds/x/proto.webp"]);
   assert.deepEqual(cur.currentImageSources(a, "both", tok).map((s) => s.slot), ["portrait", "token", "token"]);
   assert.deepEqual(cur.currentImageSources({ documentName: "Item", img: "i.png" }, "portrait"), [{ src: "i.png", slot: "portrait" }]);
 });

@@ -93,7 +93,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
       preview: this.preview,
       busy: !!this.busy, running: this.busy === "run",
       methods: [
-        { id: "toonout", label: L("AIIMG.Cutout.Method.toonout"), hint: F("AIIMG.Cutout.Method.toonoutHint", { mb: TOONOUT_SIZE_MB }), checked: !isOpenai },
+        { id: "toonout", label: L("AIIMG.Cutout.Method.toonout"), hint: L("AIIMG.Cutout.Method.toonoutHintShort"), checked: !isOpenai },
         { id: "openai", label: L("AIIMG.Cutout.Method.openai"), hint: L("AIIMG.Cutout.Method.openaiHint"), checked: isOpenai }
       ],
       isOpenai,
@@ -106,11 +106,17 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
       thActive, toTH: this.toTH,
       stageText,
       error: this.error,
-      resultInfo: this.result ? F("AIIMG.Cutout.ResultInfo", { w: this.result.w, h: this.result.h, s: (this.result.ms / 1000).toFixed(1), cost: money(this.result.cost) }) : "",
-      saved: this.saved ? F(this.saved.th?.applied ? "AIIMG.Cutout.SavedTH" : "AIIMG.Cutout.Saved", { file: fileName(this.saved.path) }) : "",
+      // T9: numbers, files and the model size go behind "Szczegóły"
+      tech: [
+        F("AIIMG.Cutout.Method.toonoutHint", { mb: TOONOUT_SIZE_MB }),
+        this.result ? F("AIIMG.Cutout.ResultInfo", { w: this.result.w, h: this.result.h, s: (this.result.ms / 1000).toFixed(1), cost: money(this.result.cost) }) : "",
+        rec ? F("AIIMG.Cutout.Current", { file: fileName(rec.path) }) : "",
+        this.saved ? F("AIIMG.Cutout.Saved", { file: this.saved.path }) : ""
+      ].filter(Boolean),
+      saved: this.saved ? L(this.saved.th?.applied ? "AIIMG.Cutout.SavedShortTH" : "AIIMG.Cutout.SavedShort") : "",
       savedNote: this.saved && !this.saved.th?.applied && this.saved.th?.reason && !["off", "notActor", "inactive"].includes(this.saved.th.reason)
         ? L(`AIIMG.Cutout.THSkip.${this.saved.th.reason}`) : "",
-      current: rec ? F("AIIMG.Cutout.Current", { file: fileName(rec.path) }) : "",
+      current: rec ? L("AIIMG.Cutout.CurrentShort") : "",
       canRun: !this.busy && !(isOpenai ? noKey || !models.length || this.#limit : !!this.toonout || this.toonout === null),
       canSave: !!this.result && !this.busy && !this.saved,
       runLabel: L(this.result ? "AIIMG.Cutout.Again" : "AIIMG.Cutout.Run")

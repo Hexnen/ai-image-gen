@@ -11,7 +11,7 @@
 // - Drive (world setting): "pointer" (default) = the pointer near a token tilts it, only tokens within a few token sizes
 //   of the pointer carry an ENABLED filter; eased; the frame loop (canvas ticker) runs only while looks move and stops
 //   at rest. "camera" = the token's place on the screen (panning moves the layers), computed inside the filter's apply.
-// - Switches: world `tokenParallax` (off = nothing anywhere), scene flag `tokenParallax` (default off), token flag
+// - Switches: world `tokenParallax` (off = nothing anywhere), scene flag `tokenParallax` (default off; since 2026-11-30 a NEW scene gets true when the world setting is on, D4: pipeline/entry.mjs registerSceneDefault), token flag
 //   `tokenParallax` ("" inherit / "on" / "off"). `prefers-reduced-motion: reduce` = off. A frame guard turns the
 //   feature off for this page with one notice when frames get slow while it animates.
 // - Depth textures: one per map file (RGBA16F, ≤ 512 px), shared by every token showing that image, destroyed 10 s
@@ -37,6 +37,7 @@
 // - GM: a token HUD button opens the "Generate depth" window on the token image (its own estimate + confirmation before
 //   every paid call; nothing runs in bulk).
 import { MODULE_ID } from "../constants.mjs";
+import { gpuHeld } from "../gpu-hold.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
 import { stepsFor } from "./parallax-core.mjs";
 import { createFrameGuard, effectAmount } from "./portrait-core.mjs";
@@ -855,7 +856,8 @@ function tick() {
   const panning = now < panUntil;
   const animating = (fx.animates && animatedNow() > 0) || extras;
   // the guard only listens while the effect moves on screen (frames of a still scene say nothing about us)
-  if ((moving || panning || animating) && enabled > 0 && guardFrame(gap, now)) return;
+  // B4: no guard samples while a local GPU step (cutout / depth model) holds the page: its frame time is not ours
+  if ((moving || panning || animating) && enabled > 0 && !gpuHeld() && guardFrame(gap, now)) return;
   frameCpu = 0;
   // W6-X: camera drive keeps the loop until a pending re-pick ran (pan / resize / a token moved)
   if (!moving && !panning && !animating && !(camera && pickDue)) stopLoop();
@@ -1108,6 +1110,8 @@ let registered = false;
 export function registerTokenParallax() {
   if (registered) return;
   registered = true;
+  // B4: after a local GPU step the guard starts fresh (its frames were the model's, not ours)
+  Hooks.on("moinensAiGen.gpuHold", (held) => { if (!held) { guard?.reset(); cpuHist.length = 0; } });
   // thick tokens (token-coin.mjs): the coin side follows this module's own eased tilt of a token with a depth view
   registerTokenCoins({ look: (t) => { const v = views.get(t); return v?.status === "ready" && v.filter ? v.effLook() : null; } });
   Hooks.on("canvasReady", () => refreshTokens());

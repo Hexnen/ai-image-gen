@@ -8,6 +8,7 @@ import { normalizeDepth } from "./depth-settings.mjs";
 import { normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { normalizeCharRefSettings } from "./charref/charref-core.mjs";
 import { normalizeCutoutSettings, transparentModels } from "./cutout/cutout-core.mjs";
+import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
 import { fillPromptTemplate } from "./config-ui-model.mjs";
 import { isTokenKey, portraitKeyOf, deriveTokenConfig } from "./history-core.mjs";
 
@@ -195,6 +196,8 @@ export function getConfig(key) {
   cfg.charRef = normalizeCharRefSettings(saved.charRef, vd?.charRef);
   // Cutout (tab "Wycinanie"): method ToonOut / OpenAI, the OpenAI model and quality, Talking Heads switch.
   cfg.cutout = normalizeCutoutSettings(saved.cutout, cutoutModelIds(), vd?.cutout);
+  // 2026-11-30 character pipeline (tab "Potok"): what runs after "Użyj tej" on a portrait
+  cfg.pipeline = normalizePipelineSettings(saved.pipeline, vd?.pipeline);
   // Zapis z nieznanym dostawcą (usunięty/przemianowany) psułby każde renderowanie okien: wróć do domyślnego.
   if (!PROVIDER_IDS.includes(cfg.provider)) { cfg.provider = DEFAULT_CONFIG.provider; cfg.model = DEFAULT_CONFIG.model; }
   if (!QUALITIES.includes(cfg.quality)) cfg.quality = DEFAULT_CONFIG.quality; // old saves lack it
@@ -247,7 +250,9 @@ export async function setConfig(key, data) {
     // Karta postaci: same rule
     charRef: normalizeCharRefSettings(data.charRef ?? all()[sk(key)]?.charRef, virtualDefaults(key)?.charRef),
     // Wycinanie: same rule
-    cutout: normalizeCutoutSettings(data.cutout ?? all()[sk(key)]?.cutout, cutoutModelIds(), virtualDefaults(key)?.cutout)
+    cutout: normalizeCutoutSettings(data.cutout ?? all()[sk(key)]?.cutout, cutoutModelIds(), virtualDefaults(key)?.cutout),
+    // Potok: same rule
+    pipeline: normalizePipelineSettings(data.pipeline ?? all()[sk(key)]?.pipeline, virtualDefaults(key)?.pipeline)
   };
   clean = fitConfig(clean);
   if (!providers.supportsBatchFor(clean.provider, clean.model)) clean.defaultMode = "fast";

@@ -792,6 +792,37 @@
     </div>
     {{/if}}
 
+    {{!-- 2026-11-30 character pipeline ("Potok"): what runs by itself after "Użyj tej" on a portrait of this type, in
+         order. Methods come from the Wycinanie / Głębia tabs (shown here, changed there). --}}
+    {{#if pipeline}}
+    <div class="aiimg-tabpanel aiimg-pipe-tab" role="tabpanel" id="aiimg-panel-pipeline" aria-labelledby="aiimg-tab-pipeline" data-tab="pipeline" {{#unless tabPipeline}}hidden{{/unless}}>
+      <p class="aiimg-depth-banner" role="note"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> <span>{{localize "AIIMG.Pipe.Cfg.Banner"}}</span></p>
+      <section class="aiimg-card" aria-labelledby="aiimg-c-pipe">
+        <h3 id="aiimg-c-pipe">{{localize "AIIMG.Pipe.Cfg.Card"}}</h3>
+        <div class="aiimg-field">
+          <label class="aiimg-check"><input type="checkbox" name="pipeline.auto" {{#if pipeline.auto}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}> <span>{{localize "AIIMG.Pipe.Cfg.Auto"}}</span></label>
+          <p class="hint">{{localize "AIIMG.Pipe.Cfg.AutoHint"}}</p>
+        </div>
+        <ol class="aiimg-pipe-cfg">
+          {{#each pipeline.rows}}
+          <li>
+            {{#if radio}}
+            <fieldset class="aiimg-field">
+              <legend class="aiimg-lbl">{{label}}</legend>
+              {{#each options}}<label><input type="radio" name="pipeline.token" value="{{id}}" {{#if checked}}checked{{/if}} {{#unless @root.isGM}}disabled{{/unless}}> {{label}}</label>{{/each}}
+            </fieldset>
+            {{else}}
+            <label class="aiimg-check"><input type="checkbox" name="pipeline.{{id}}" {{#if checked}}checked{{/if}} {{#unless @root.isGM}}disabled{{/unless}}> <span>{{label}}</span></label>
+            {{/if}}
+            <p class="hint">{{method}}{{#if why}} <span class="aiimg-warn">{{why}}</span>{{/if}}
+              {{#if tab}}<button type="button" class="aiimg-kit-link" data-action="pipeTab" data-tab-to="{{tab}}">{{tabLabel}}</button>{{/if}}</p>
+          </li>
+          {{/each}}
+        </ol>
+      </section>
+    </div>
+    {{/if}}
+
     {{#if isGM}}
     <footer class="aiimg-footer">
       <span class="aiimg-dirty-note" data-role="dirtyNote" role="status" hidden><i class="fa-solid fa-circle" aria-hidden="true"></i> {{localize "AIIMG.Config.Unsaved"}}</span>

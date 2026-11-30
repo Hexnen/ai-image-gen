@@ -25,8 +25,8 @@ export function currentImageProblem(src, { defaults = [] } = {}) {
 }
 
 /**
- * Where the current image may come from, in order, for one run target. The run's own slot first; then the other slot
- * (a token with only the default icon still has a portrait worth keeping, and the reverse).
+ * Where the current image may come from, in order, for one run target: the portrait first (B2: also for a token run,
+ * the portrait is the character's newest picture), then the placed / prototype token.
  * "both" (one image for portrait + token) starts with the portrait: the richer picture.
  * @param {{documentName?:string, img?:string, prototypeToken?:{texture?:{src?:string}}}} doc
  * @param {"portrait"|"token"|"both"} target
@@ -40,7 +40,9 @@ export function currentImageSources(doc, target = "portrait", token = null) {
     { src: token?.texture?.src ?? "", slot: "token" },
     { src: doc?.prototypeToken?.texture?.src ?? "", slot: "token" }
   ];
-  return target === "token" ? [...tokens, portrait] : [portrait, ...tokens];
+  // B2 (2026-11-30, dev/ux-character-flow.md): a token run sends the PORTRAIT first too: the token is the old picture
+  // (a new portrait does not change it), so sending it redrew the old character. The token is the fallback.
+  return [portrait, ...tokens];
 }
 
 /**

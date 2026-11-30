@@ -183,8 +183,19 @@ export function registerSheetButtons() {
   // ApplicationV2 (arkusze v13/v14, MacroConfig) oraz stare arkusze v1 (np. stonetop).
   Hooks.on("renderApplicationV2", (app, element) => inject(app, element));
   Hooks.on("renderDocumentSheet", (app, html) => inject(app, html));
-  // 2026-11-29: the old title-bar entries (visible picture icon, "Generate image" in the three-dot menu, v1 header button)
-  // are gone: everything is in the portrait menu (a title-bar icon only on sheets without a found portrait, see inject).
+  // B5 / decision 17 (2026-11-30): the AI picture entry is also in the sheet's three-dot header menu (the portrait icon
+  // shows only on hover and on one tab of some sheets): it opens the generate dialog of the sheet's document
+  Hooks.on("getHeaderControlsApplicationV2", (app, controls) => {
+    const doc = documentOf(app);
+    if (!doc || !Array.isArray(controls) || controls.some((c) => c?.action === "aiimgGenerate") || !canGenerate(doc)) return;
+    controls.push({
+      action: "aiimgGenerate", icon: "fa-solid fa-image", label: "AIIMG.Header.Generate", ownership: "OWNER",
+      onClick: () => GenerateDialog.open(doc)
+    });
+  });
+  // 2026-11-29: the old title-bar entries (visible picture icon, v1 header button) are gone: everything is in the portrait
+  // menu (a title-bar icon only on sheets without a found portrait, see inject). B5 (2026-11-30, decision 17) brought
+  // back the one "Generate image" entry in the three-dot menu above.
   Hooks.on("aiImageGen.ready", (api) => { if (api) api.portraitMenu = portraitMenuApi; });
   registerDepth(); // W6-I: api.depth + nothing else at init (the depth code loads on first use)
   registerParallax(); // W6-L: api.parallax (the window loads on first use)

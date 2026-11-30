@@ -41,7 +41,13 @@
   <label class="aiimg-check" data-tooltip="AIIMG.Cutout.ToTHHint"><input type="checkbox" name="toTH" {{#if toTH}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Cutout.ToTH"}}</label>
   {{/if}}
 
-  {{#if resultInfo}}<p class="notes">{{resultInfo}}</p>{{/if}}
+  {{!-- 2026-11-30 (T9): sizes, files and the model's size behind "Szczegóły" --}}
+  {{#if tech.length}}
+  <details class="aiimg-tech">
+    <summary>{{localize "AIIMG.Pipe.Details"}}</summary>
+    <ul>{{#each tech}}<li>{{this}}</li>{{/each}}</ul>
+  </details>
+  {{/if}}
   {{#if saved}}<p class="aiimg-cutout-saved" role="status"><i class="fa-solid fa-check"></i> {{saved}}</p>{{/if}}
   {{#if savedNote}}<p class="aiimg-warn">{{savedNote}}</p>{{/if}}
   {{#if error}}<p class="aiimg-error" role="alert"><i class="fa-solid fa-circle-xmark"></i> {{error}}</p>{{/if}}

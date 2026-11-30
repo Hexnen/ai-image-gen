@@ -16,6 +16,7 @@
 // Content-Length (Foundry does not for these files), which read as "100%" from the start. The download is measured
 // against the byte counts in the manifest, then the run counts finished segments.
 import { MODULE_ID } from "../constants.mjs";
+import { holdGpu } from "../gpu-hold.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
 import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, segmentBytes, freeAfter } from "./cutout-core.mjs";
 
@@ -147,6 +148,7 @@ export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
   let done;
   busy = new Promise((r) => { done = r; });
   let model = null;
+  const release = holdGpu();   // B4: the parallax pauses on purpose while the model runs, then comes back by itself
   try {
     const man = await manifest();
     if (!man) throw Object.assign(new Error("ToonOut model missing"), { code: "noModel" });
@@ -195,6 +197,7 @@ export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
   } finally {
     try { await model?.dispose?.(); } catch (e) { console.warn(`${MODULE_ID} | toonout dispose`, e); }
     busy = null;
+    release();
     done();
   }
 }

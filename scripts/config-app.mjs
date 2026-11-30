@@ -28,6 +28,7 @@ import { kindOfTypeKey } from "./tiers.mjs";
 import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
+import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
 import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOONOUT_SIZE_MB, TOONOUT_DIR, TOONOUT_FILE, openaiSize } from "./cutout/cutout-core.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
@@ -49,8 +50,11 @@ const TABS = [
   // character reference sheets (dev/charref-notes.md): only on actor portrait types
   { id: "charref", icon: "fa-solid fa-id-card", label: "AIIMG.Tabs.CharRef" },
   // background removal of portraits (scripts/cutout/): only on actor portrait types, like Karta postaci
-  { id: "cutout", icon: "fa-solid fa-scissors", label: "AIIMG.Tabs.Cutout" }
+  { id: "cutout", icon: "fa-solid fa-scissors", label: "AIIMG.Tabs.Cutout" },
+  // 2026-11-30 character pipeline: what runs after "Użyj tej" on a portrait (actor portrait types only)
+  { id: "pipeline", icon: "fa-solid fa-diagram-next", label: "AIIMG.Tabs.Pipeline" }
 ];
+const PORTRAIT_TABS = new Set(["charref", "cutout", "pipeline"]);
 /** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
 const fmtSlider = (fmt, v) => {
   const n = Number(v);
@@ -82,6 +86,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       charRefTemplateClear: ImageConfigApp.#onCharRefTemplateClear,
       charRefPromptDefault: ImageConfigApp.#onCharRefPromptDefault,
       cutoutPromptDefault: ImageConfigApp.#onCutoutPromptDefault,
+      pipeTab: ImageConfigApp.#onPipeTab,
       openKeys: ImageConfigApp.#onOpenKeys,
       copyFrom: ImageConfigApp.#onCopyFrom,
       applyGroup: ImageConfigApp.#onApplyGroup,
@@ -577,6 +582,35 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
+  /**
+   * Potok tab (2026-11-30): the steps in run order with their switch, the method each uses (from the Wycinanie / Głębia
+   * tabs, read here) and why a step cannot run now (a model not downloaded yet, Talking Heads off).
+   */
+  async #pipelineContext(cfg) {
+    const L = (k) => game.i18n.localize(k);
+    const F = (k, d) => game.i18n.format(k, d ?? {});
+    const p = normalizePipelineSettings(cfg.pipeline);
+    let plan = [];
+    try {
+      const { planFor } = await import("./pipeline/pipeline-run.mjs");
+      plan = await planFor(this.selectedKey, { cutout: true, depth: true, token: true, bust: true }, { onChange: () => { if (this.rendered) this.render(); } });
+    } catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); }
+    const why = (id) => { const s = plan.find((x) => x.id === id); return s?.reason && s.reason !== "off" ? L(`AIIMG.Pipe.Why.${s.reason}`) : ""; };
+    const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: `$${s.price.toFixed(3)}` }) : L("AIIMG.Pipe.Free"); };
+    const cut = normalizeCutoutSettings(cfg.cutout, transparentModels(providers.listModels("openai")));
+    const eng = cfg.depth?.engine ?? "browser";
+    return {
+      auto: p.auto,
+      rows: [
+        { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: `${L(`AIIMG.Cutout.Method.${cut.method}`)} · ${price("cutout")}`, why: why("cutout"), tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
+        { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
+        { id: "token", label: L("AIIMG.Pipe.Step.token"), radio: true, method: L("AIIMG.Pipe.Cfg.TokenHint"),
+          options: ["crop", "keep"].map((id) => ({ id, label: L(`AIIMG.Pipe.Token.${id}`), checked: p.token === id })) },
+        { id: "bust", label: L("AIIMG.Pipe.Step.bust"), checked: p.bust, method: L("AIIMG.Pipe.Cfg.BustHint"), why: why("bust") }
+      ]
+    };
+  }
+
   /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
   #genContext(dp) {
     const L = (k) => game.i18n.localize(k);
@@ -645,7 +679,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const usage = getUsage();
     const refInfo = this.selectedKey ? await this.#refsContext(cfg) : null;
     const crOn = kindOfTypeKey(this.selectedKey) === "portrait";
-    if ((this.activeTab === "charref" || this.activeTab === "cutout") && !crOn) this.activeTab = "image";
+    if (PORTRAIT_TABS.has(this.activeTab) && !crOn) this.activeTab = "image";
 
     return {
       filters: [...new Set(["all", "Actor", "Item", "Macro", ...virtualGroups()])].map((g) => ({
@@ -722,7 +756,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         ? startersFor(kindOfTypeKey(this.selectedKey)).map((s) => ({ id: s.id, recommended: s.recommended, label: L(`AIIMG.Starter.${s.id}`), hint: L(`AIIMG.Starter.${s.id}Hint`) }))
         : null,
       // W6-G: tabs + depth settings (Karta postaci only on actor portrait types)
-      tabs: TABS.filter((t) => (t.id !== "charref" && t.id !== "cutout") || crOn).map((t) => ({
+      tabs: TABS.filter((t) => !PORTRAIT_TABS.has(t.id) || crOn).map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
         badge: t.id === "depth" && cfg.depth?.enabled ? L("AIIMG.Tabs.DepthOn") : ""
       })),
@@ -734,7 +768,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       tabCharRef: this.activeTab === "charref",
       charRef: crOn ? this.#charRefContext(cfg) : null,
       tabCutout: this.activeTab === "cutout",
-      cutout: crOn ? this.#cutoutContext(cfg) : null
+      cutout: crOn ? this.#cutoutContext(cfg) : null,
+      tabPipeline: this.activeTab === "pipeline",
+      pipeline: crOn ? await this.#pipelineContext(cfg) : null
     };
   }
 
@@ -790,6 +826,17 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (el) c[k] = el.checked;
       }
       d.cutout = normalizeCutoutSettings(c, transparentModels(providers.listModels("openai")), normalizeCutoutSettings(d.cutout, transparentModels(providers.listModels("openai"))));
+    }
+    // Potok tab: fields named pipeline.<key> (checkboxes read from the form)
+    if (form.querySelector("[name='pipeline.auto']")) {
+      const c = { ...(d.pipeline ?? {}) };
+      for (const k of ["auto", "cutout", "depth", "bust"]) {
+        const el = form.querySelector(`input[name='pipeline.${k}']`);
+        if (el) c[k] = el.checked;
+      }
+      const tk = form.querySelector("input[name='pipeline.token']:checked");
+      if (tk) c.token = tk.value;
+      d.pipeline = normalizePipelineSettings(c);
     }
     if (fd.size && fd.size !== "custom") {
       const [w, h] = fd.size.split("x").map(Number);
@@ -1351,6 +1398,13 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   /** Wycinanie: the default OpenAI prompt back into the draft (saved only with Save). */
+  /** Potok tab: "Zmień" next to a step's method switches to its own tab (no re-render: like a tab click). */
+  static #onPipeTab(event, target) {
+    const tab = this.element?.querySelector(`[role=tab][data-tab="${target.dataset.tabTo}"]`);
+    tab?.click();
+    tab?.focus();
+  }
+
   static #onCutoutPromptDefault() {
     if (!game.user.isGM) return;
     this.#readForm();

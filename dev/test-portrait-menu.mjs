@@ -75,7 +75,9 @@ await test("stepIndex: arrows wrap, Home/End, other keys -1", () => {
 });
 await test("source: the old separate entries are gone; the depth header control too", () => {
   const s = src("scripts/sheet-button.mjs");
-  assert.ok(!/depthButtonFor|parallaxButtonFor|upscaleButtonFor|historyButton\(|getHeaderControlsApplicationV2/.test(s));
+  assert.ok(!/depthButtonFor|parallaxButtonFor|upscaleButtonFor|historyButton\(/.test(s));
+  // B5 (2026-11-30, decision 17): the header menu carries the Generate entry only, never depth / parallax / history
+  assert.ok(!/action: "aiimg(?!Generate")/.test(s), "no other header controls");
   assert.ok(!/getHeaderControlsApplicationV2|getActorSheetHeaderButtons/.test(src("scripts/parallax/portrait.mjs")));
   assert.match(s, /layoutOffset\(anchor, op\)/, "placement in layout pixels (the fly-in fix)");
   const css = src("styles/module.css");

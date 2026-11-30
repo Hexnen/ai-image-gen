@@ -162,6 +162,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
         ? F("AIIMG.DepthRun.SetGen", { provider: d.gen.provider, model: d.gen.model, quality: d.gen.quality })
           + (d.gen.styleRef ? ` · ${F("AIIMG.DepthRun.SetGenStyle", { file: d.gen.styleRef.split("/").pop() })}` : "")
         : F("AIIMG.DepthRun.SetBrowser", { model: d.model, precision: d.precision, res: d.resolution, mask: d.mask.enabled ? d.mask.model : L("AIIMG.DepthRun.NoMask") }),
+      // T9 (2026-11-30): plain words in the window; the model / precision line is in its tooltip and under "Szczegóły"
+      plainLine: L(this.engine === "generative" ? "AIIMG.DepthRun.UsingGen" : "AIIMG.DepthRun.UsingBrowser"),
       typeKey: this.typeKey,
       recover: this.recover && !this.busy && this.recover.key === this.key ? {
         candidatePath: this.recover.candidatePath ?? "", cost: this.recover.cost != null ? usd(this.recover.cost) : ""

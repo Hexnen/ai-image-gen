@@ -385,3 +385,106 @@ scenie) jest efektowny, ale dociera się do niego zmęczonym. Potok przenosi kon
 - Zostały (lokalnie na lane, nieszkodliwe): pliki obrazów testu w `FoundryVTT-1/Data/ai-image-gen/invincible/actor-superhero/captain-meta-*`
   i `_candidates/depth/captain-meta-*`, oraz wpisy indeksu głębi w ustawieniu świata lane.
 - Port 30000 nie był dotykany. Nic nie pobrano, nic nie zapłacono, kodu modułów nie zmieniano.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 10. Faza 1 – wdrożona (2026-11-30)
+
+Zakres: B1–B5, potok wycięcie → głębia (z maską wycięcia) → token (kadr portretu, jego głębia = ten sam kadr mapy
+portretu, D6) → popiersie TH (tylko obraz; wystawienie to przycisk, D13), zakładka „Potok” + wiersz „Potem:” w oknie
+generowania (D1), przejście z kreatora z opisem z karty i „Teraz” dla pierwszego portretu (D2), D4 dla nowych scen,
+ukrycie bebechów w zwykłych oknach. Szwy na później: kroki `background` i `keyColour` są w ustawieniach (zawsze
+wyłączone i niewidoczne), krok tła wejdzie między głębię a token. Nic z §4/§5 nie zbudowane.
+
+### 10.1 Błędy z audytu
+
+| | Stan | Sprawdzone |
+|---|---|---|
+| B1 token bez nowej nazwy | kreator zmienia też `prototypeToken.name`, gdy był pusty albo równy starej nazwie aktora (część migawki, „Cofnij” go przywraca) [D18?] | na żywo: aktor i token „Password” |
+| B2 „Wyślij obecny obraz” dla tokenu brał stary token | najpierw zawsze portret, potem tokeny [D17?] | test `test-current-ref` |
+| B3 głębia po wycięciu nie trafiała do popiersia | po zapisie mapy (hook `moinensAiGen.depthSaved`) popiersie, którego obraz to wycięcie tego portretu, dostaje głębię | na żywo: `art.depth` ustawione po kroku głębi |
+| B4 ToonOut wyłączał paralaksę portretów do przeładowania | kroki GPU biorą „blokadę GPU”; paralaksa portretów i tokenów czeka i wraca sama (strażnik klatek wyzerowany) | na żywo: brak toastu przy 51–53 s ToonOut; samo wstrzymanie/powrót paralaksy nieoglądane |
+| B5 brak „Obraz AI” w menu ⋮ karty | jedna pozycja „Obraz AI” (decyzja 17) | na żywo, zrzut 26 |
+
+### 10.2 Pomiar na żywo (lane 8, `claude` = MG, PL, 1600×900, atrapy OpenAI, ToonOut lokalnie)
+
+Przejście 1 (ustawienia typu bez zmian: ToonOut + głębia w przeglądarce; modelu głębi nie ma w tej przeglądarce):
+
+| # | Krok | K | P | O | W | Zrzut |
+|---|------|---|---|---|---|-------|
+| 1 | Nowy aktor (bez zmian w kodzie, nie przeklikany ponownie; liczba z audytu) | 2 | 1 | 1 | – | – |
+| 2 | Kreator: ikona → „Wylosuj bohatera” → „Przegląd” → „Zastosuj” | 4 | 0 | 1 | – | – |
+| 3 | „Dalej: portret, żeton i popiersie” (kreator zamyka się sam; „żeton” wg słownika plus-ultra, D28) | 1 | 0 | 1 | – | 27 |
+| 4 | Okno generowania: opis z karty, „Teraz” już wybrane, wiersz „Potem:” → „Generuj teraz” | 1 | 0 | – | 1 (generacja) | 28 |
+| 5 | Podgląd: „Użyj tej” → podgląd zamienia się w listę kroków; potok idzie sam (35 s, w tle) | 1 | 0 | 1 | – (nieblokujące) | 29–31 |
+| 6 | „Wystaw w Talking Heads” na końcu listy kroków | 1 | 0 | 0 | – | 31–32 |
+| | **Razem** | **10** (+1, jeśli MG zamyka listę kroków) | **1** | **4** | **1** | |
+
+**Przed → po (zmierzone): 40 → 10 kliknięć (11 z zamknięciem listy), 11 → 4 okna, 5 → 1 czekanie, 7 → 0 decyzji
+technicznych.** Głębia w tym przejściu: pominięta z powodem „Modelu głębi nie ma jeszcze w tej przeglądarce. Pobierz go
+raz w oknie głębi…” (potok nigdy nic nie pobiera); token z kadru bez głębi, popiersie bez głębi.
+
+Przejście 2 (głębia typu = model obrazu, płatna, atrapa): okno generowania pokazuje „Cena obejmuje: głębia $0.019;
+reszta za darmo” i „Generuj teraz · do ~$0.026” (zrzut 33). Głębia ruszyła bez dodatkowego kliknięcia (mieści się w
+zatwierdzonej kwocie), maska z wycięcia, token z kadrem mapy portretu, popiersie z głębią (zrzuty 34–36). Te same
+kliknięcia co wyżej. Koszt w wierszu ($0.030) pochodzi ze zmyślonego `usage` atrapy, nie z cennika.
+
+Zrzuty 26–37 w `dev/screenshots/ux-flow/` (26 menu ⋮, 37 zakładka „Potok”). Film (pokaz klatek z obu przejść, 33 s):
+`dev/videos/pipeline/character-pipeline-walk.webm`.
+
+### 10.3 Niezweryfikowane na żywo
+
+- Krok głębi silnikiem przeglądarki w potoku (model nie był pobrany; pobierania nie robiłem), w tym maska wycięcia
+  zamiast BiRefNet i powtórka po utracie GPU.
+- Ścieżki błędów: utrata GPU → „Ponów (za darmo)” / płatna alternatywa, „Do akceptacji” (wycena wyższa niż
+  zatwierdzona), „Zapisz ponownie” po płatnym kroku – tylko kod i testy czystych reguł.
+- Wybór z partii (D16), wiersz „Potok” w Pracowni (zarejestrowany, nieoglądany), widok gracza, paralaksa tokenu
+  na płótnie z nową mapą, wstrzymanie i powrót paralaksy portretu w trakcie kroku GPU (widać tylko brak toastu).
+
+### 10.4 Znalezione przy teście, nie naprawione
+
+- **ToonOut raz na wczytanie strony.** Po udanym wycięciu ONNX Runtime niszczy swoje urządzenie WebGPU (`lost.reason =
+  "destroyed"`), a ToonOut traktuje to jak awarię: następne wycięcie w tej samej karcie chce F5. Potok pokazuje to
+  poprawnie (krok wyłączony z powodem, potem przeładowanie albo płatna metoda), ale dwie postacie pod rząd = F5
+  pomiędzy [D26?].
+- Notatka kroku wycięcia mówi „Pobieram model”, choć to wczytanie lokalnych segmentów z `_models` (istniejący napis).
+- Środowisko: pakiet `chargen-tables` plus-ultra nie otwiera się na lane'ach przez dowiązanie (LevelDB nie umie
+  zmienić nazwy pliku przez junction; to samo w logu lane 20). Na teście folder modułu był prawdziwy, z dowiązaniami
+  dzieci i własnym `packs`.
+
+### 10.5 Nowe decyzje [D?] (wybór tymczasowy, wdrożony)
+
+15. **D15** Zakładka „Potok” pokazuje metodę wycięcia i głębi tylko do odczytu, z „Zmień” prowadzącym do zakładek
+    Wycinanie / Głębia (bez dublowania pól). Token: „Kadr z portretu” albo „Bez zmian”; osobna płatna generacja tokenu
+    zostaje celem „Token” w oknie generowania.
+16. **D16** Wybór z partii: darmowe kroki ruszają same, płatne czekają na klik (partia nie niesie zgody na cenę). Partie
+    wstawiane same (bez podglądu) w fazie 1 potoku nie uruchamiają.
+17. **D17** B2: portret idzie jako pierwszy obraz także przy generowaniu tokenu.
+18. **D18** B1: nazwa tokenu zmienia się tylko, gdy była pusta albo równa starej nazwie aktora (ręcznie nadanej nie
+    ruszamy).
+19. **D19** „Portret + token” to portret + krok tokenu z kadru w potoku, nie nowy cel w oknie.
+20. **D20** Postęp: osobne okno listy kroków otwierane w miejscu podglądu (podgląd się zamyka); zamknięcie nie
+    zatrzymuje potoku, Pracownia ma swój wiersz.
+21. **D21** Opis z karty po angielsku (to tekst promptu): imię, rola, moce (do 5), wygląd; plus-ultra składa go sam.
+22. **D22** D4 tylko dla nowych scen (hook `preCreateScene`); istniejące sceny bez zmian; jawne `false` przy tworzeniu
+    zostaje.
+23. **D23** Jedna kolejka potoku na stronę: kroki idą po kolei także między postaciami (płatna głębia jednej może
+    opóźnić ToonOut drugiej).
+24. **D24** Głębia tokenu tylko wtedy, gdy krok głębi zrobił mapę w tym samym uruchomieniu (inaczej token bez głębi,
+    z notatką).
+25. **D25** Po utracie GPU darmowa powtórka wymaga przeładowania: automatyczna powtórka kończy się od razu i proponuje
+    F5 albo płatną metodę na klik (nigdy sama).
+26. **D26** ToonOut po udanym wycięciu wymaga F5 przed następnym (§10.4): zostawić (tak jest dziś) czy traktować
+    `reason: "destroyed"` jako zwykłe zwolnienie i tworzyć urządzenie od nowa (do sprawdzenia na żywo)?
+27. **D27** W potoku ostrzeżenie o niedopasowaniu mapy generatywnej nie wyskakuje jako trwały toast z IoU / px; mówi
+    o nim notatka kroku, liczby są w „Szczegóły” (okno Głębia bez zmian).
+
+### 10.6 Sprzątanie po teście
+
+Lane 8 (lane 1 odrzucił dowiązania do głównego Data – tryb ścisły): serwer zatrzymany, `options.json.lock` brak, slot
+oddany, `invincible-plus-ultra` z powrotem dowiązane do `C:\ipu-tactics`, dodane na czas testu dowiązania (TH,
+`_models`) i folder atrapy usunięte, aktor testowy, pliki `password-*`, wpisy indeksu głębi i 5 wierszy logu wywołań
+usunięte, ustawienia świata (moduły, typ obrazu, klucz, język) przywrócone. Został pusty folder `C:\ux-pipeline-ipu`
+(narzędzie nie pozwala usunąć folderu w katalogu głównym dysku). Port 30000 nietknięty, nic nie pobrano, nic nie
+zapłacono.
+28. **D28** Przycisk kreatora w plus-ultra brzmi „Dalej: portret, żeton i popiersie”: słownik plus-ultra (A12) zakazuje „token” po polsku; w ai-gen zostaje „Token”. Zrzut 27 pokazuje jeszcze starą wersję.

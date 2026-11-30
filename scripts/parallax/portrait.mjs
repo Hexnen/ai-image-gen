@@ -31,6 +31,7 @@
 // - GM: "Generate depth" in the portrait menu (portrait-menu.mjs) opens the depth window on the portrait (its own estimate +
 //   confirmation before every paid call). The finished map lands in the index and every client's open sheet picks it up.
 import { MODULE_ID } from "../constants.mjs";
+import { gpuHeld } from "../gpu-hold.mjs";
 import { FX_DEFAULTS, FX_KEYS, FX_RANGES, FX_DEVICE_OFF_KEY, fxSettingKey, normalizeFx, effectiveFx, breathLook, LIGHT } from "./parallax-fx.mjs";
 import { depthIndex, normalizeImagePath } from "../depth/depth-index.mjs";
 import { offsetFor, overscanFor, stepsFor, backingSize, normalizeView } from "./parallax-core.mjs";
@@ -299,7 +300,7 @@ function mainClock(t, W) {
 }
 
 function kick() {
-  if (!host || !views.size) return;
+  if (!host || !views.size || gpuHeld()) return;
   const W = loopWin();
   if (!W) return;
   if (host.raf) {
@@ -317,6 +318,8 @@ function frame(tRaf) {
   if (!host) return;
   host.raf = 0;
   if (!host.gl || host.gl.lost) return;
+  // B4: a local GPU step (cutout / depth model) runs: pause on purpose, no guard sample (its time is not ours)
+  if (gpuHeld()) { host.prev = null; return; }
   const t = mainClock(tRaf, host.win);
   const gap = t - host.lastT;
   const dt = Math.min(0.1, Math.max(0, gap / 1000));
@@ -793,6 +796,8 @@ let registered = false;
 export function registerPortraitParallax() {
   if (registered) return;
   registered = true;
+  // B4: the hold of a local GPU step ended: the guard starts fresh and the loop picks up where it paused
+  Hooks.on("moinensAiGen.gpuHold", (held) => { if (held) return; guard.reset(); if (host) host.prev = null; kick(); });
   Hooks.on("renderApplicationV2", (app, el) => {
     if (!isActorSheet(app, false)) return;
     attach(app, rootOf(app, el)).catch((e) => console.warn(`${MODULE_ID} | portrait parallax`, e));

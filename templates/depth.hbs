@@ -14,7 +14,7 @@
     </select>
     {{#if generative}}<em class="aiimg-tag aiimg-exp">{{localize "AIIMG.Depth.Experimental"}}</em>{{/if}}
   </div>
-  <p class="hint">{{setLine}}{{#if typeKey}} · <code>{{typeKey}}</code>{{/if}}</p>
+  <p class="hint" data-tooltip-text="{{setLine}}">{{plainLine}}</p>
   {{#if generative}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.GenWarn"}}</p>{{/if}}
 
   <div class="aiimg-depthrun-row">
@@ -36,7 +36,7 @@
   {{#if realign}}
   <div class="aiimg-depthrun-realign">
     <p>{{localize "AIIMG.DepthRun.RealignText"}}</p>
-    <p class="hint"><code title="{{realign.path}}">{{realign.file}}</code> · {{realign.state}}</p>
+    <p class="hint" data-tooltip-text="{{realign.path}}">{{realign.state}}</p>
     <button type="button" data-action="realign" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-crosshairs" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.RealignButton"}}</button>
     {{#if realign.message}}<p class="hint" role="status">{{realign.message}}</p>{{/if}}
   </div>
@@ -64,7 +64,13 @@
     {{#if showMask}}<img src="{{result.maskUrl}}" alt="{{localize 'AIIMG.DepthRun.Mask'}}">{{/if}}
   </figure>
   {{/if}}
+  {{#if result.notes.length}}<ul class="aiimg-depthrun-notes">{{#each result.notes}}<li class="hint">{{this}}</li>{{/each}}</ul>{{/if}}
+  {{!-- 2026-11-30 (T9): model ids, devices, files and timings are for checking, not for the normal flow --}}
+  <details class="aiimg-tech">
+  <summary>{{localize "AIIMG.Pipe.Details"}}</summary>
   <dl class="aiimg-depthrun-facts">
+    {{#if typeKey}}<dt>{{localize "AIIMG.Tech.Type"}}</dt><dd><code>{{typeKey}}</code></dd>{{/if}}
+    <dt>{{localize "AIIMG.Tech.Settings"}}</dt><dd>{{setLine}}</dd>
     <dt>{{localize "AIIMG.DepthRun.Model"}}</dt><dd>{{result.model}} · {{result.device}} · {{result.dtype}}{{#if result.cost}} · {{result.cost}}{{/if}}</dd>
     {{#if result.maskLine}}<dt>{{localize "AIIMG.DepthRun.Mask"}}</dt><dd>{{result.maskLine}}</dd>{{/if}}
     <dt>WebGPU</dt><dd>{{result.gpuLine}}</dd>
@@ -72,7 +78,7 @@
     {{#if result.candidatePath}}<dt>{{localize "AIIMG.DepthRun.Candidate"}}</dt><dd><code>{{result.candidatePath}}</code></dd>{{/if}}
     {{#if result.realignOf}}<dt>{{localize "AIIMG.DepthRun.RealignOf"}}</dt><dd><code>{{result.realignOf}}</code></dd>{{/if}}
     <dt>{{localize "AIIMG.DepthRun.Timings"}}</dt><dd>{{#each timings}}<span class="aiimg-depthrun-t">{{label}} {{value}}</span>{{/each}}</dd>
-    {{#each result.notes}}<dt></dt><dd class="hint">{{this}}</dd>{{/each}}
   </dl>
+  </details>
   {{/if}}
 </section>

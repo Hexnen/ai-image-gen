@@ -297,7 +297,7 @@ await test("wiring: W6-Q world settings (GM) + one device opt-out next to the pa
   assert.match(token, /cap: MAX_ANIMATED_TOKENS/);
   // W6-T: the portrait guard samples every drawn frame (idle runs included) from the module's own cost
   assert.match(portrait, /if \(drew\) host\.prev = \{ cpu, gpu: host\.gl\.timerSupported \? host\.gpuMs : null \};/, "guard also during idle runs");
-  assert.match(token, /\(moving \|\| panning \|\| animating\) && enabled > 0 && guardFrame\(gap, now\)/, "token guard also while animating at rest");
+  assert.match(token, /\(moving \|\| panning \|\| animating\) && enabled > 0 && (?:!gpuHeld\(\) && )?guardFrame\(gap, now\)/, "token guard also while animating at rest");
   // all switches off: nothing new runs (no extra loop, filter enabled exactly as before)
   // (W6-X: camera drive also needs an eased amount above zero: the capped set or fading out of it)
   assert.match(token, /this\.filter\.enabled = this\.drive === "camera"\s+\? this\.onScreen && \(this\.arming \|\| this\.ampC > AMP_ON \|\| this\.ampB > AMP_ON \|\| this\.ampD > AMP_ON\)\s+: !\(this\.settled && lookIsRest\(this\.look\)\) \|\| this\.ampD > 0\.001;/);

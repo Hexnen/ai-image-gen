@@ -1,0 +1,41 @@
+<section class="aiimg-pipe-body">
+  {{#if gone}}
+  <p class="aiimg-pick-hint">{{localize "AIIMG.Pipe.Gone"}}</p>
+  {{else}}
+  <ol class="aiimg-pipe-steps" aria-live="polite">
+    {{#each steps}}
+    <li class="aiimg-pipe-step is-{{state}}">
+      <i class="{{icon}} aiimg-pipe-icon" aria-hidden="true"></i>
+      <div class="aiimg-pipe-main">
+        <div class="aiimg-pipe-head">
+          <strong>{{label}}</strong>
+          <span class="aiimg-pipe-meta"><span class="visually-hidden">{{stateText}}</span>{{#if time}}{{time}} · {{/if}}{{price}}</span>
+        </div>
+        {{#if note}}<p class="aiimg-pipe-note">{{note}}</p>{{/if}}
+        {{#if needsReload}}<p class="aiimg-pipe-note aiimg-warn">{{localize "AIIMG.Pipe.NeedsReload"}}</p>{{/if}}
+        {{#if actions.length}}
+        <div class="aiimg-pipe-acts">
+          {{#each actions}}
+          <button type="button" data-action="{{act}}" data-step="{{../id}}" {{#if kind}}data-kind="{{kind}}"{{/if}}><i class="{{icon}}" aria-hidden="true"></i> {{label}}</button>
+          {{/each}}
+        </div>
+        {{/if}}
+      </div>
+    </li>
+    {{/each}}
+  </ol>
+  {{#if spent}}<p class="aiimg-pick-hint">{{spent}}</p>{{/if}}
+  {{#if hasTech}}
+  <details class="aiimg-pipe-tech">
+    <summary>{{localize "AIIMG.Pipe.Details"}}</summary>
+    <ul>{{#each steps}}{{#if tech}}<li><b>{{label}}:</b> <code>{{tech}}</code></li>{{/if}}{{/each}}</ul>
+  </details>
+  {{/if}}
+  <footer class="aiimg-footer aiimg-pipe-footer">
+    <button type="button" class="aiimg-kit-link" data-action="pracownia"><i class="fa-solid fa-swatchbook" aria-hidden="true"></i> {{localize "AIIMG.Pipe.Pracownia"}}</button>
+    {{#if running}}<button type="button" data-action="cancel"><i class="fa-solid fa-stop" aria-hidden="true"></i> {{localize "AIIMG.Pipe.Cancel"}}</button>{{/if}}
+    {{#if canStage}}<button type="button" class="primary" data-action="stage"><i class="fa-solid fa-masks-theater" aria-hidden="true"></i> {{localize "AIIMG.Pipe.Stage"}}</button>{{/if}}
+    <button type="button" {{#unless canStage}}class="primary"{{/unless}} data-action="closeWin"><i class="fa-solid fa-xmark" aria-hidden="true"></i> {{#if running}}{{localize "AIIMG.Pipe.CloseBackground"}}{{else}}{{localize "AIIMG.Pipe.Close"}}{{/if}}</button>
+  </footer>
+  {{/if}}
+</section>

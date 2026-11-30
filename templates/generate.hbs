@@ -44,6 +44,17 @@
   </div>
   {{/if}}
 
+  {{#if pipe}}
+  <div class="aiimg-gen-pipe" role="group" aria-labelledby="{{descId}}-pipe">
+    <span class="aiimg-lbl" id="{{descId}}-pipe" data-tooltip="{{localize 'AIIMG.Pipe.RowTip'}}">{{localize "AIIMG.Pipe.Row"}}</span>
+    {{#each pipe.steps}}
+    <label class="{{#unless on}}is-off{{/unless}}" data-tooltip="{{why}}"><input type="checkbox" data-pipe="{{id}}" {{#if checked}}checked{{/if}} {{#if disabled}}disabled{{/if}}> {{label}}</label>
+    {{/each}}
+    {{#if isGM}}<button type="button" class="aiimg-kit-link" data-action="openPipeConfig" data-tooltip="{{localize 'AIIMG.Pipe.SettingsTip'}}"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {{localize "AIIMG.Pipe.Settings"}}</button>{{/if}}
+    {{#if pipe.note}}<p class="aiimg-gen-pipe-note">{{pipe.note}}</p>{{/if}}
+  </div>
+  {{/if}}
+
   <div class="aiimg-gen-row aiimg-tiers" role="radiogroup" aria-labelledby="{{descId}}-tier">
     <span class="aiimg-gen-label" id="{{descId}}-tier">{{localize "AIIMG.GenUi.Quality"}}</span>
     <div class="aiimg-seg aiimg-seg-priced">

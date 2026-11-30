@@ -13,7 +13,7 @@ import { depthIndex } from "../depth/depth-index.mjs";
 import { toonoutMask, pixelsOf } from "./toonout.mjs";
 import {
   normalizeCutoutSettings, transparentModels, openaiSize, resizeMap, composeCutout, alphaOf, maskProblem, cutoutTarget,
-  talkingHeadsArt
+  talkingHeadsArt, artUsesCutout
 } from "./cutout-core.mjs";
 
 export const CUTOUT_FLAG = "cutout";
@@ -177,4 +177,23 @@ export async function applyToTalkingHeads(doc, cutout, portrait, previous = []) 
     }
   } catch (e) { console.warn(`${MODULE_ID} | cutout: refresh Talking Heads stage`, e); }
   return { applied: true, depth, restaged };
+}
+
+/**
+ * B3 (2026-11-30): a depth map saved for a portrait AFTER its cutout became the Talking Heads bust reaches that bust
+ * (hook "moinensAiGen.depthSaved" from depth/run.mjs; this GM's page only, the one that saved the map).
+ */
+export async function onDepthSaved({ key } = {}) {
+  if (!game.user?.isGM || !key || !game.modules.get(TH_ID)?.active) return 0;
+  let n = 0;
+  for (const actor of game.actors ?? []) {
+    const c = cutoutOf(actor);
+    if (!c?.src || depthIndex.keyOf(c.src) !== key) continue;
+    if (!artUsesCutout(actor.getFlag(TH_ID, "art"), c.path)) continue;
+    try {
+      const r = await applyToTalkingHeads(actor, c.path, c.src, [c.path, ...(c.history ?? [])]);
+      if (r.applied) n++;
+    } catch (e) { console.warn(`${MODULE_ID} | cutout: depth to Talking Heads`, e); }
+  }
+  return n;
 }

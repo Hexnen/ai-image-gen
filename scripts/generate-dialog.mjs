@@ -30,6 +30,9 @@ import { liveWallet } from "./ui-kit/live.mjs";
 import { runBlockers, runOutcome, classifyError, fmtMoney } from "./gen-rules.mjs";
 import { targetChoices, defaultTarget, resolveTargets, configKeyFor, portraitKeyOf } from "./history-core.mjs";
 import { hasHistory } from "./history.mjs";
+import { pipelineApplies, planFor, pipelineSettings } from "./pipeline/pipeline-run.mjs";
+import { chainPrice, approvalOf, STEPS as PIPE_STEPS } from "./pipeline/pipeline-core.mjs";
+import { currentImageProblem } from "./current-ref.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -114,6 +117,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     actions: {
       run: GenerateDialog.#onRun,
       openConfig: GenerateDialog.#onOpenConfig,
+      openPipeConfig: GenerateDialog.#onOpenPipeConfig,
       cancelRun: GenerateDialog.#onCancel,
       errorAction: GenerateDialog.#onErrorAction,
       blockAction: GenerateDialog.#onBlockAction,
@@ -131,7 +135,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
    * Open (or focus) the dialog for a document. `token` (UX F3): the placed TokenDocument when opened from the token HUD:
    * the run then targets the token (prototype + this placed token) by default.
    */
-  static open(document, { token = null, target = null } = {}) {
+  static open(document, { token = null, target = null, description = "", fresh = false } = {}) {
     // An unsaved document has no uuid: the image would be paid for and then have nowhere to go.
     if (!document?.uuid || !document.id) {
       ui.notifications.warn(game.i18n.localize("AIIMG.Gen.Unsaved"));
@@ -144,6 +148,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     // the failed job's slot (and its placed token), so a token retry never lands on the portrait
     const okTarget = target && targetChoices(document.documentName).includes(target) ? target : null;
     if (existing) {
+      // the character flow (chargen "Dalej"): a sheet description the GM has not typed over replaces the field
+      if (!existing.busy && description && !existing.descEdited) { existing.description = description; existing.descOrigin = "sheet"; existing.render(); }
       if (!existing.busy && (token || okTarget)) {
         if (token) existing.token = token;
         existing.#setTarget(okTarget ?? "token");
@@ -153,7 +159,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       return existing;
     }
     // the slot is known before the first choices are made: they are that slot's type's remembered ones
-    const app = new this({ id, document, token, target: okTarget });
+    const app = new this({ id, document, token, target: okTarget, presetDescription: description, fresh });
     app.render({ force: true });
     return app;
   }
@@ -173,7 +179,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** F24: what the buttons depend on besides the description (from the last render; the description is live). */
   #gate = null;
 
-  constructor({ document, token = null, target = null, ...options }) {
+  constructor({ document, token = null, target = null, presetDescription = "", fresh = false, ...options }) {
     super(options);
     this.doc = document;
     /** UX F3: a placed token (token HUD) and the target: "portrait" | "token" | "both" (actors only). */
@@ -191,7 +197,40 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const tpl = getConfig(this.#typeKey()).promptTemplate;
     this.description = initialDescription({ remembered, name: document.name, template: tpl });
     this.descOrigin = remembered?.t ? "remembered" : this.description ? "name" : "";
+    // 2026-11-30 character flow: a description built from the sheet (chargen "Dalej: portret, token i popiersie")
+    if (presetDescription) { this.description = String(presetDescription); this.descOrigin = "sheet"; }
+    this.fresh = !!fresh;
     this.#startChoices({ keepCount: false });
+  }
+
+  /** Did the GM type in the description (the character flow then never replaces it)? */
+  get descEdited() { return this.#descEdited; }
+
+  /**
+   * D2 (2026-11-30): the first portrait of a new character is always "Teraz" (preview), whatever the type remembers;
+   * the remembered timing is not overwritten by it. New = opened from the chargen flow, or a portrait with no history
+   * still on a default icon.
+   */
+  #firstPortrait() {
+    if (this.target !== "portrait" || this.doc.documentName !== "Actor") return false;
+    if (this.fresh) return true;
+    const defaults = [globalThis.CONST?.DEFAULT_TOKEN, this.doc.constructor?.DEFAULT_ICON];
+    return !hasHistory(this.doc) && currentImageProblem(this.doc.img, { defaults }) !== "";
+  }
+
+  /** The pipeline row's switches of this run (null = no pipeline for this target). */
+  #pipeRow = null;
+  #pipeKey = "";
+
+  /** Start (or keep) the row for this run's type: the type's switches, all off when the type does not run it by itself. */
+  #pipeRowFor(typeKey) {
+    if (this.target !== "portrait" || !pipelineApplies(this.doc, typeKey)) { this.#pipeRow = null; this.#pipeKey = ""; return null; }
+    if (this.#pipeKey !== typeKey || !this.#pipeRow) {
+      const s = pipelineSettings(typeKey);
+      this.#pipeRow = { cutout: s.auto && s.cutout, depth: s.auto && s.depth, token: s.auto && s.token === "crop", bust: s.auto && s.bust };
+      this.#pipeKey = typeKey;
+    }
+    return this.#pipeRow;
   }
 
   /** UX F15: the user typed in the description (it is then remembered on close, run or not). */
@@ -216,6 +255,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     /** R-1: the remembered tier that could not run and was replaced by the type's settings ("" = none). */
     this.fellBack = start.fellBack;
     this.mode = start.mode;
+    /** D2: "Teraz" forced for this run (the type's remembered timing stays as it was). */
+    this.modeForced = false;
+    if (this.mode === "batch" && this.#firstPortrait()) { this.mode = "fast"; this.modeForced = true; }
     this.custom = start.custom;
     if (!keepCount) this.count = start.count;
     /** One-off size for this run ({width, height}) or null = the model's size from the type. */
@@ -351,10 +393,14 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const runI = est(mode);
     const fastI = mode === "fast" ? runI : est("fast");
     const batchI = r.canBatch ? (mode === "batch" ? runI : est("batch")) : null;
+    // 2026-11-30 pipeline row: what runs after "Użyj tej" and the price of its paid steps (approved with this button)
+    const pipe = await this.#pipeContext(typeKey, effCfg, mode);
+    const chainUsd = mode === "fast" ? pipe?.chain ?? 0 : 0;
     this.#gate = {
       hasKey: r.hasKey, provider: r.providerLabel, refsTotal, maxRefs: r.maxRefs, canBatch: r.canBatch, mode,
       template: effCfg.promptTemplate,
-      limit: limitStatus(runI.cost, { count: this.count, ...(mode === "batch" ? { batch: true } : {}), perRequest: runI.perImage })
+      // decision 7: the limits are checked for the whole chain before anything starts
+      limit: limitStatus(runI.cost + chainUsd, { count: this.count, ...(mode === "batch" ? { batch: true } : {}), perRequest: runI.perImage })
     };
     const L = (k) => game.i18n.localize(k);
     const F = (k, d) => game.i18n.format(k, d);
@@ -422,7 +468,9 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       modelGroups: this.#modelGroups(effCfg),
       ...this.#qualityField(effCfg),
       sizeOptions: this.#sizeOptions(effCfg),
-      run: { icon: rb.icon, label: L(rb.labelKey), outcome: F(rb.outcomeKey, { n: this.count }), price: upTo(runI.cost) },
+      run: { icon: rb.icon, label: L(rb.labelKey), outcome: F(rb.outcomeKey, { n: this.count }), price: upTo(runI.cost + chainUsd) },
+      pipe,
+      isGM: !!game.user?.isGM,
       estLine: runI.cost > 0 ? `${upTo(runI.cost)}${sourceTag(runI.source, runI.n) ? ` (${sourceTag(runI.source, runI.n)})` : ""}` : "?",
       cfg: effCfg,
       configured: r.configured,
@@ -451,6 +499,38 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       sheet: this.#sheetContext(ri.sheet)
     };
   }
+
+  /**
+   * The "Potem" row (D1): one switch per step of the type's pipeline for this run only, each off with its reason when
+   * it cannot run (model not downloaded, Talking Heads off...), and the price line: the image + the paid steps, the rest
+   * free. `chain` = the paid steps' USD the main button approves (Teraz only: a batch pick asks for paid steps later).
+   */
+  async #pipeContext(typeKey, cfg, mode) {
+    const row = this.#pipeRowFor(typeKey);
+    if (!row) return null;
+    let plan;
+    try { plan = await planFor(typeKey, row, { onChange: () => { if (this.rendered && !this.busy) this.render(); }, size: { w: cfg.width, h: cfg.height } }); }
+    catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); return null; }
+    this.#pipePlan = plan;
+    const L = (k) => game.i18n.localize(k);
+    const F = (k, d) => game.i18n.format(k, d);
+    const chain = chainPrice(plan);
+    const steps = plan.map((p) => ({
+      id: p.id, label: L(`AIIMG.Pipe.Step.${p.id}`), checked: p.on, on: p.on,
+      // a step that cannot run is shown off with the reason; ticking it does nothing until the reason is gone
+      disabled: !!this.busy || (!!p.reason && p.reason !== "off"),
+      why: p.reason && p.reason !== "off" ? L(`AIIMG.Pipe.Why.${p.reason}`) : p.paid ? F("AIIMG.Pipe.PaidTip", { price: fmtMoney(p.price) }) : L("AIIMG.Pipe.Free")
+    }));
+    const any = plan.some((p) => p.on);
+    let note = "";
+    if (any && mode === "batch") note = L(chain.total > 0 ? "AIIMG.Pipe.BatchPaidNote" : "AIIMG.Pipe.BatchNote");
+    else if (chain.total > 0) note = F("AIIMG.Pipe.PriceSplit", { parts: chain.parts.map((x) => `${L(`AIIMG.Pipe.Step.${x.id}`).toLowerCase()} ${fmtMoney(x.price)}`).join(" + ") });
+    else if (any) note = L("AIIMG.Pipe.AllFree");
+    return { steps, note, chain: chain.total };
+  }
+
+  /** @type {object[]|null} the last pipeline plan (the run starts from it) */
+  #pipePlan = null;
 
   /** The "current image" row: the checkbox, a thumbnail of what would be sent, and where it comes from (or why not). */
   #currentContext(cur, measured) {
@@ -612,6 +692,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     el.querySelectorAll("input[name=mode]").forEach((inp) => inp.addEventListener("change", (ev) => {
       if (!ev.target.checked) return;
       this.mode = ev.target.value === "batch" ? "batch" : "fast";
+      this.modeForced = false;
       this.render();
     }));
     // "Więcej opcji": a model or quality chosen here overrides the tier (it then shows "Własne")
@@ -652,6 +733,11 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     el.querySelector("input[name=saveRef]")?.addEventListener("change", (ev) => { this.saveRef = ev.target.checked; });
     el.querySelector("input[name=useCurrent]")?.addEventListener("change", (ev) => { this.useCurrent = ev.target.checked; this.render(); });
     el.querySelector("input[name=useSheet]")?.addEventListener("change", (ev) => { this.useSheet = ev.target.checked; this.render(); });
+    // the "Potem" row: this run only (the type's Potok tab keeps its own switches)
+    el.querySelectorAll("input[data-pipe]").forEach((inp) => inp.addEventListener("change", (ev) => {
+      if (this.#pipeRow && PIPE_STEPS.includes(ev.target.dataset.pipe)) this.#pipeRow[ev.target.dataset.pipe] = ev.target.checked;
+      this.render();
+    }));
     el.querySelectorAll("select[data-ref-purpose]").forEach((sel) => sel.addEventListener("change", () => {
       const x = this.extraRefs.find((r) => r.uid === sel.dataset.uid);
       if (!x) return;
@@ -813,11 +899,15 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const subjectSrc = this.#subjectOn(cur) ? cur.src : "";
     const sheetSrc = this.#sheetOn() ? this.#sheet() : "";
     // UX phase 2: what was chosen is what this type starts with next time; the description is kept for this document
-    saveTypePrefs(typeKey, { tier: this.tier, mode: this.mode, count, custom: this.tier === "custom" ? this.custom : {}, currentRef: this.useCurrent, sheetRef: this.useSheet });
+    // D2: a forced "Teraz" (first portrait) leaves the remembered timing as it was
+    saveTypePrefs(typeKey, { tier: this.tier, mode: this.modeForced ? (typePrefs(typeKey).mode ?? "batch") : this.mode, count, custom: this.tier === "custom" ? this.custom : {}, currentRef: this.useCurrent, sheetRef: this.useSheet });
     savePrefs({ count });
     saveDesc(this.doc.uuid, this.description);
     this.#descEdited = false;
     const name = esc(this.doc.name);
+    // the pipeline of this run, with the paid amounts the main button approved (Teraz: its price included them)
+    const pipeline = this.#pipeRow && this.#pipePlan?.some((p) => p.on)
+      ? { row: { ...this.#pipeRow }, approved: mode === "fast" ? approvalOf(this.#pipePlan) : {}, typeKey } : null;
     this.busy = mode;
     this.#detached = false;
     if (mode === "fast") {
@@ -859,7 +949,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         // run reserves (the dialog's own price), asked fresh each time, not the first run's successful versions.
         const runCfg = effectiveConfig(typeKey, overrides);
         PickApp.open({
-          document: this.doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
+          document: this.doc, candidates: res.candidates, meta: res.meta, source: "memory", targets, pipeline,
           regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, sheetRef, overrides, typeKey, targets }),
           regenerateInfo: () => ({ count, cost: estimateTotalInfo(this.doc, { count, extraRefs: refs.length + (subjectRef ? 1 : 0) + (sheetRef ? 1 : 0), mode: "fast", cfg: runCfg, typeKey }).cost })
         });
@@ -918,6 +1008,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   static #onRun() { return this.#run(this.#effMode(this.#currentCfg())); }
   /** F13: open the settings on THIS document's type. */
   static #onOpenConfig() { ImageConfigApp.open({ typeKey: this.#typeKey() }); }
+  /** The "Potem" row's settings: the type's Potok tab. */
+  static #onOpenPipeConfig() { ImageConfigApp.open({ typeKey: this.#typeKey(), tab: "pipeline" }); }
 
   /** UX phase 1: the last versions of this document's images (portrait, token), any one restorable. */
   static async #onOpenHistory() {

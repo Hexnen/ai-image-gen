@@ -279,3 +279,15 @@ export function talkingHeadsArt(art, { portrait, cutout, depth = "", previous = 
   const items = { ...set.items, [key]: { ...it, img: cutout, ...(depth ? { depth } : {}) } };
   return { set: { ...a, sets: { ...a.sets, base: { ...set, items } } } };
 }
+
+/**
+ * B3 (2026-11-30): does the Talking Heads art show this cutout as its default bust picture? (A depth map saved for the
+ * portrait after the cutout then belongs in that bust.)
+ */
+export function artUsesCutout(art, cutout) {
+  if (!art || typeof art !== "object" || !cutout) return false;
+  if (art.v !== 2) return art.cutout === cutout;
+  const set = art.sets?.base;
+  const it = set?.default ? set.items?.[set.default] : null;
+  return !!it && it.img === cutout;
+}

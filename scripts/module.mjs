@@ -30,6 +30,7 @@ import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPT
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
+import { registerPipeline, registerSceneDefault } from "./pipeline/entry.mjs";
 
 /**
  * The old module (id "ai-image-gen") is enabled at the same time: this one stays dormant (no API, no poller, no buttons,
@@ -53,6 +54,7 @@ Hooks.once("init", () => {
   registerRecipeSetting(); // UX phase 4 (I-4): recipes (world setting, no secrets)
   if (oldModuleActive()) return;
   registerSheetButtons();
+  registerSceneDefault(); // D4: a new scene's token parallax follows the world setting
   registerContextMenus();
   installTileFade();   // W8: AI Tile fade-in on every client (create by this GM / reveal to players)
   installTileLayer();  // W10: AI Tile mesh under the scene's map overlays (darkness/zones/wet ground apply to it)
@@ -163,6 +165,8 @@ Hooks.once("ready", async () => {
       typeKey: TILE_TYPE_KEY
     };
   }
+  // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)
+  registerPipeline(api);
   game.modules.get(MODULE_ID).api = api;
   // AI builder pack registry (spec 3.3): GM only, loaded dynamically; it imports a system pack only for the matching system, and a failure never touches image generation.
   if (game.user.isGM) import("./build/registry.mjs").then((m) => m.startBuildRegistry(api)).catch((e) => console.error(`${MODULE_ID} | AI builder registry failed to load`, e));

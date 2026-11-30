@@ -1,0 +1,181 @@
+// 2026-11-30 character pipeline, phase 1 (dev/ux-character-flow.md §3): after "Użyj tej" on an actor portrait the
+// pipeline runs cutout -> depth (with the cutout's mask; a generative map is aligned inside the depth step) -> token
+// (a crop of the portrait, its map = the same crop of the portrait's map) -> Talking Heads bust picture. Pure parts
+// only (no Foundry globals): settings, which steps run and why not, the chain price, the token crop, failure kinds.
+// Tested in dev/test-pipeline.mjs. Runner: pipeline-run.mjs; window: pipeline-app.mjs; settings: the type tab "Potok".
+//
+// Seams for the later phases (not built here): step "background" (composite with the type's background, §4) goes
+// between depth and token, and the cutout method "key" (generation on a key colour + chroma, §5) is one more cutout
+// method; both have their switch in the settings already (always off and not shown until their phase lands).
+
+/** Steps in run order. The later phases add "background" between "depth" and "token". */
+export const STEPS = Object.freeze(["cutout", "depth", "token", "bust"]);
+/** Token methods: a crop of the portrait (free) or leave the token as it is. ("generate" = the generate dialog's Token target.) */
+export const TOKEN_METHODS = Object.freeze(["crop", "keep"]);
+/** Price tolerance of a paid step against what the GM approved (decision 6 of ux-review: 2 %). */
+export const APPROVE_SLACK = 0.02;
+/** Saved token edge (px) of a crop: the same as a generated token (history-core TOKEN_OUT_EDGE). */
+export const TOKEN_CROP_EDGE = 512;
+
+/** The type's pipeline settings (tab "Potok"), every field defined. `base` = a registered type's own defaults. */
+export function normalizePipelineSettings(raw, base = null) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const b = base && typeof base === "object" ? base : {};
+  const bool = (k, d) => (typeof r[k] === "boolean" ? r[k] : typeof b[k] === "boolean" ? b[k] : d);
+  const pick = (k, list, d) => (list.includes(r[k]) ? r[k] : list.includes(b[k]) ? b[k] : d);
+  return {
+    auto: bool("auto", true),          // run after "Użyj tej" (off = the steps stay in the portrait menu only)
+    cutout: bool("cutout", true),
+    depth: bool("depth", true),
+    token: pick("token", TOKEN_METHODS, "crop"),
+    bust: bool("bust", true),
+    // seams (later phases): kept false and hidden until built
+    background: false,
+    keyColour: false
+  };
+}
+
+/** One run's switches: the type's settings with the generate dialog's one-off row on top ({cutout, depth, token, bust} booleans). */
+export function runSwitches(settings, row = null) {
+  const s = normalizePipelineSettings(settings);
+  const on = { cutout: s.cutout, depth: s.depth, token: s.token === "crop", bust: s.bust };
+  if (row && typeof row === "object") for (const k of STEPS) if (typeof row[k] === "boolean") on[k] = row[k];
+  return on;
+}
+
+/**
+ * Which steps run and why the others do not. `env`:
+ *   isActor, thActive              actor portrait / Talking Heads active
+ *   cutoutMethod  "toonout"|"openai"   cutoutProblem: "" or a ToonOut reason (noModel / noWebGPU / reload) when toonout
+ *   cutoutPrice   USD of an OpenAI cutout (null = cannot estimate)
+ *   depthEngine   "browser"|"generative"|"comfyui"   depthReady: true | false (model not downloaded) | null (unknown yet)
+ *   depthPrice    USD of a generative map (null = cannot estimate)
+ * @returns {{id:string, on:boolean, want:boolean, reason:string, paid:boolean, price:number}[]}  reason "" when it runs
+ */
+export function planSteps(switches, env = {}) {
+  const sw = switches ?? {};
+  const out = [];
+  const add = (id, want, reason, paid = false, price = 0) => out.push({ id, want: !!want, on: !!want && !reason, reason: want ? reason : "off", paid: !!want && !reason && paid, price: !!want && !reason && paid ? Math.max(0, Number(price) || 0) : 0 });
+  const actor = env.isActor !== false;
+  // cutout
+  const cutPaid = env.cutoutMethod === "openai";
+  const cutWhy = !actor ? "notActor" : cutPaid ? (env.cutoutPrice == null ? "noEstimate" : "") : (env.cutoutProblem || "");
+  add("cutout", sw.cutout, cutWhy, cutPaid, env.cutoutPrice);
+  // depth (D14: the type's own engine; never a download)
+  const eng = env.depthEngine ?? "browser";
+  const depPaid = eng === "generative";
+  const depWhy = eng === "comfyui" ? "comfy" : depPaid ? (env.depthPrice == null ? "noEstimate" : "") : env.depthReady === false ? "needsDownload" : "";
+  add("depth", sw.depth, depWhy, depPaid, env.depthPrice);
+  // token: a crop of the portrait (works without the cutout: then a centred top crop)
+  add("token", sw.token, actor ? "" : "notActor");
+  // bust: the cutout picture is the bust
+  const cutOn = out[0].on;
+  const bustWhy = !actor ? "notActor" : !env.thActive ? "noTalkingHeads" : !cutOn ? "needsCutout" : "";
+  add("bust", sw.bust, bustWhy);
+  return out;
+}
+
+/** The chain's paid steps: {total, parts:[{id, price}]} (only the steps that run). */
+export function chainPrice(steps) {
+  const parts = (steps ?? []).filter((s) => s.on && s.paid).map((s) => ({ id: s.id, price: s.price }));
+  return { total: parts.reduce((a, p) => a + p.price, 0), parts };
+}
+
+/** What the GM approves with one click: {stepId: USD} of every paid step that runs. */
+export const approvalOf = (steps) => Object.fromEntries(chainPrice(steps).parts.map((p) => [p.id, p.price]));
+
+/** May a paid step spend `usd` against the approved amount (+2 %)? Nothing approved = no. */
+export const withinApproval = (usd, approved) => Number(approved) > 0 && (Number(usd) || 0) <= Number(approved) * (1 + APPROVE_SLACK) + 1e-6;
+
+/**
+ * The figure's box in an alpha map (values 0..1, w*h): {x0, y0, x1, y1, cx} or null when nothing is opaque enough.
+ * `cx` = the centre of the figure's top quarter (the head), from the alpha weights there.
+ */
+export function figureBox(A, w, h, t = 0.5) {
+  if (!A || A.length < w * h) return null;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) if (A[row + x] >= t) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return null;
+  const top = y0 + Math.max(1, Math.round((y1 - y0 + 1) * 0.25));
+  let sx = 0, sw = 0;
+  for (let y = y0; y < top; y++) for (let x = x0; x <= x1; x++) { const a = A[y * w + x]; if (a >= t) { sx += x * a; sw += a; } }
+  return { x0, y0, x1, y1, cx: sw > 0 ? sx / sw : (x0 + x1) / 2 };
+}
+
+/**
+ * The token's square in the portrait (integer px, inside the picture): head and shoulders of the figure when its alpha
+ * map is known, else a centred square from the top. A tall full figure gets about the upper half of its height as the
+ * square's side, a bust-like figure its own width; the square starts a little above the head.
+ * @returns {{x:number, y:number, s:number}}
+ */
+export function tokenCrop({ w, h, A = null }) {
+  const side = Math.min(w, h);
+  const box = A ? figureBox(A, w, h) : null;
+  if (!box) return { x: Math.round((w - side) / 2), y: 0, s: side };
+  const fw = box.x1 - box.x0 + 1, fh = box.y1 - box.y0 + 1;
+  let s = Math.min(fw, fh * 0.5) * 1.15;
+  s = Math.round(Math.max(Math.min(side, Math.max(32, side * 0.2)), Math.min(side, s)));
+  let x = Math.round(box.cx - s / 2);
+  let y = Math.round(box.y0 - s * 0.08);
+  x = Math.max(0, Math.min(w - s, x));
+  y = Math.max(0, Math.min(h - s, y));
+  return { x, y, s };
+}
+
+/** Crop + bilinear resize of a float map (w*h) to n*n. */
+export function cropMap(D, w, h, { x, y, s }, n) {
+  const out = new Float32Array(n * n);
+  const k = s / n;
+  for (let j = 0; j < n; j++) {
+    const sy = Math.min(h - 1, Math.max(0, y + (j + 0.5) * k - 0.5));
+    const y0 = Math.floor(sy), y1 = Math.min(h - 1, y0 + 1), fy = sy - y0;
+    for (let i = 0; i < n; i++) {
+      const sx = Math.min(w - 1, Math.max(0, x + (i + 0.5) * k - 0.5));
+      const x0 = Math.floor(sx), x1 = Math.min(w - 1, x0 + 1), fx = sx - x0;
+      const a = D[y0 * w + x0], b = D[y0 * w + x1], c = D[y1 * w + x0], d = D[y1 * w + x1];
+      out[j * n + i] = (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+    }
+  }
+  return out;
+}
+
+/** Straight alpha (0..1) of RGBA bytes. */
+export function alphaFloat(rgba, n) {
+  const A = new Float32Array(n);
+  for (let i = 0; i < n; i++) A[i] = rgba[i * 4 + 3] / 255;
+  return A;
+}
+
+/**
+ * A failure's kind: "cancelled" | "gpu" (device lost / runtime broken / out of memory / no WebGPU: the free step is
+ * retried once, then offered "Ponów (za darmo)" or the paid method on a click) | "download" (a model is missing: never
+ * fetched by the pipeline) | "approve" (a paid estimate above what was approved) | "other".
+ */
+export function failureKind(e) {
+  if (!e) return "other";
+  if (e.name === "AbortError" || e.cancelled) return "cancelled";
+  if (e.code === "needsDownload" || e.code === "noModel") return "download";
+  if (e.code === "approve") return "approve";
+  if (["gpuLost", "runtimeBroken", "noWebGPU", "reload"].includes(e.code)) return "gpu";
+  if (/bad_alloc|out of memory|Device (is )?lost|device was lost|external Instance reference|Too many storage buffers|DXGI_ERROR_DEVICE|GPU process/i.test(String(e.message ?? e))) return "gpu";
+  return "other";
+}
+
+/** Step states shown in the window / Pracownia. */
+export const STATES = Object.freeze(["wait", "run", "done", "skip", "fail", "approve"]);
+
+/** Pracownia row state of a whole run (its steps' states). */
+export function runState(steps) {
+  const st = (steps ?? []).map((s) => s.state);
+  if (st.includes("run")) return "running";
+  if (st.includes("approve")) return "approve";
+  if (st.includes("fail")) return "error";
+  if (st.includes("wait")) return "waiting";
+  return "done";
+}
+
+/** Can the free step be retried after this failure? (A lost device needs a page reload first.) */
+export const freeRetryNeedsReload = (e) => e?.code === "gpuLost" || e?.code === "runtimeBroken" || e?.code === "reload";

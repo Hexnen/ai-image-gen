@@ -4,6 +4,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { HF_HOST, fileUrl } from "./plan.mjs";
 import { da3Input, da3Output, snapDa3Size } from "./da3.mjs";
+import { holdGpu } from "../gpu-hold.mjs";
 
 const VENDOR = `modules/${MODULE_ID}/vendor/transformers/`;
 const vendorUrl = (f) => new URL(foundry.utils.getRoute(`${VENDOR}${f}`), window.location.href).href;
@@ -115,7 +116,8 @@ export async function releaseIdle() {
   await releaseAll();
   return true;
 }
-const inUse = (fn) => async (...a) => { active++; try { return await fn(...a); } finally { active--; } };
+// B4 (2026-11-30): a model run also holds the page's parallax (gpu-hold.mjs): paused on purpose, back by itself after
+const inUse = (fn) => async (...a) => { active++; const release = holdGpu(); try { return await fn(...a); } finally { active--; release(); } };
 
 async function dropPipe(task, s) {
   const k = `${task}|${keyOf(s)}`;

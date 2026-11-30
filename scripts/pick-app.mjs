@@ -59,11 +59,11 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
    *   token); default the document's own image. The current image of each slot is shown first (F30).
    * @param {string} [p.parked]  why a batch result waits here instead of applying by itself ("changed")
    */
-  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked }) {
+  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline }) {
     const id = `${MODULE_ID}-pick-${batchId ?? foundry.utils.randomID()}`;
     const existing = foundry.applications.instances.get(id);
     if (existing) { existing.bringToFront?.(); return existing; }
-    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked });
+    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline });
     app.render({ force: true });
     return app;
   }
@@ -79,8 +79,10 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #hooks = [];
   #focused = false;
 
-  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, ...options }) {
+  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline, ...options }) {
     super(options);
+    /** 2026-11-30: the character pipeline of this run ({row, approved, typeKey}) or null (a batch pick: the type's own switches). */
+    this.pipeline = pipeline ?? null;
     this.parked = parked ?? "";
     this.outOpts = outOpts ?? null; // saved-file settings of the caller (handoff mode); measured and used at commit
     this.customTitle = title ?? "";
@@ -333,6 +335,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       this.#decided = true;
       notifyApplied(applied, { name: this.doc.name });
+      // 2026-11-30: the portrait landed: the pipeline starts and this window becomes its step list (same place)
+      if (await this.#startPipeline()) return;
       return this.close({ force: true });
     } catch (e) {
       console.error(`${MODULE_ID} |`, e);
@@ -340,6 +344,26 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.#error = safeMessage(e?.message ?? String(e)); // F31
       this.#busy = false;
       return this.render();
+    }
+  }
+
+  /** Start the character pipeline after "Use" (portrait targets only). @returns {Promise<boolean>} the step list opened */
+  async #startPipeline() {
+    if (!this.targets.some((t) => t.slot === "portrait") || this.doc?.documentName !== "Actor") return false;
+    try {
+      const { startPipeline, pipelineSettings } = await import("./pipeline/pipeline-run.mjs");
+      const typeKey = this.pipeline?.typeKey ?? this.meta?.typeKey;
+      // a batch pick (no row from the dialog) follows the type's switches; its paid steps wait for a click
+      if (!this.pipeline && !pipelineSettings(typeKey).auto) return false;
+      const run = await startPipeline({ doc: this.doc, typeKey, row: this.pipeline?.row ?? null, approved: this.pipeline?.approved ?? {}, source: this.pipeline ? "use" : "pick" });
+      if (!run) return false;
+      const { PipelineApp } = await import("./pipeline/pipeline-app.mjs");
+      PipelineApp.open(run.id, { position: this.position });
+      await this.close({ force: true });
+      return true;
+    } catch (e) {
+      console.error(`${MODULE_ID} | pipeline start`, e);
+      return false;
     }
   }
 

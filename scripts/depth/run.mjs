@@ -185,7 +185,7 @@ export async function alignGenerative({ D, img, key, mask, plan, E, io, load, de
  * (no generation, no cost). `deps` (tests): {loadImage, decode, engine, generative, io, index, now}.
  * @returns {Promise<object>} result for the window (paths, timings, model, preview data)
  */
-export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, deps = {} }) {
+export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -213,6 +213,10 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   // mask plan (both engines can use the local BiRefNet)
   const plan = planBrowserRun(depth, gpu);
   res.notes.push(...plan.notes);
+  // 2026-11-30 pipeline: the caller's own figure mask (the portrait's cutout, same frame) replaces the BiRefNet mask
+  // ("one ToonOut mask for the cutout and the depth"); a mask of another size is ignored
+  const ownMask = maskA && maskA.length === img.w * img.h ? maskA : null;
+  if (ownMask) { plan.mask = null; res.notes.push("ownMask"); }
 
   // downloads the GM has to agree to (first use only)
   const steps = engine === "browser" ? [plan.primary, plan.mask].filter(Boolean) : [plan.mask].filter(Boolean);
@@ -222,8 +226,14 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   if (engine === "browser" && plan.swap && !(await ui.confirmSwap?.(plan.swap, plan.primary))) {
     throw Object.assign(new Error(`${plan.swap.from} cannot run here (${plan.swap.reason}); ${plan.swap.to} was not used.`), { code: "modelSwapDeclined", swap: plan.swap });
   }
-  const missing = [];
+  let missing = [];
   for (const s of steps) if (!(await E.isCached(s.repo, s.dtype, s.file)) && !E.isLoaded?.(s.repo, s.dtype, s.device, s === plan.mask ? "background-removal" : (s.task ?? "depth-estimation"))) missing.push(s);
+  // 2026-11-30 pipeline (D14): never a download from an automatic run: a missing mask model is simply left out, a missing
+  // depth model stops the run with code "needsDownload" (the GM downloads it once from the depth window)
+  if (missing.length && noDownload) {
+    if (missing.every((s) => s === plan.mask)) { plan.mask = null; res.notes.push("maskSkipped"); missing = []; }
+    else throw Object.assign(new Error("The depth model is not downloaded yet."), { code: "needsDownload", items: missing });
+  }
   if (missing.length && !(await ui.confirmDownload?.(missing))) throw cancelled();
   if (aborted()) throw cancelled();
 
@@ -296,7 +306,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   };
   try {
     if (aborted()) throw cancelled();
-    let A = null;
+    let A = ownMask;
     if (plan.mask) {
       status("mask");
       const m = await E.figureMask(plan.mask, img, { onProgress: ui.progress });
@@ -316,7 +326,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       D = r.D;
       res.align = r.info;
       res.notes.push(r.note);
-      if (r.note === "alignWarn") {
+      // ui.quietAlign (2026-11-30, character pipeline): the caller shows the misfit in its own words (no toast with IoU / px)
+      if (r.note === "alignWarn" && !ui.quietAlign) {
         try { globalThis.ui?.notifications?.warn?.(globalThis.game?.i18n?.format?.("AIIMG.DepthRun.Note.alignWarn", r.info) ?? `Depth map still misaligned: ${r.info.summary}`, { permanent: true }); } catch { /* no UI (tests) */ }
       }
     }
@@ -349,7 +360,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: A && depth.output.maskChannel ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: res.maskPath ?? null },
       engine, model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
       ...(engine === "generative" ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),
-      maskModel: res.mask?.ok ? res.mask.repo : null, post: depth.post,
+      maskModel: res.mask?.ok ? res.mask.repo : ownMask ? "cutout" : null, post: depth.post,
       ...(res.align ? { align: res.align } : {}), timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
     };
     // the sidecar has a fresh name, so it is written next to its own map; if it still fails the map is fine and the
@@ -368,6 +379,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     try {
       await index.remember(key, { depth: res.depthPath, format: fmt, mask: res.maskPath ?? null, sidecar: !!res.metaPath, rev: runAt });
     } catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
+    // B3 (2026-11-30): listeners (the cutout's Talking Heads bust) pick up a map made after them
+    try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: res.depthPath, format: fmt }); } catch (e) { console.warn(`${MODULE_ID} | depthSaved hook`, e); }
     res.depth = p.depth;
     res.maskA = A;
     res.bytes = bytes.length;
@@ -585,4 +598,32 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
   res.bytes = bytes.length;
   status("done");
   return res;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 2026-11-30 pipeline (D6): a map made from another map without any model run, e.g. the token cut from the portrait:
+// the token's map is the same crop of the portrait's map (free, no download, no paid call). Saved like a run of the
+// engine "crop" (new names, sidecar with the source map) and remembered in the shared index.
+// ---------------------------------------------------------------------------------------------------------------
+/** @returns {Promise<{depthPath:string, metaPath:string|null}>} */
+export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, deps = {} }) {
+  if (!game.user.isGM) throw new Error("Only a GM can add depth.");
+  const io = deps.io ?? foundryIO;
+  const index = deps.index ?? depthIndex;
+  const key = index.keyOf(path);
+  if (!key) throw new Error("No image path.");
+  const runAt = (deps.now ?? (() => Date.now()))();
+  const bytes = await encodeDepthPng16(D, w, h);
+  const dir = depthPathsFor(key).dir;
+  await io.ensureDir(dir);
+  const paths = freeRunPaths(key, "crop", runAt.toString(36), await io.list(dir));
+  const depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
+  const meta = { v: 2, module: MODULE_ID, source: key, depth: depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
+    size: [w, h], near: "bright", encoding: { format: "png16", decode: "d = gray / 65535", mask: null }, engine: "crop", from, crop };
+  let metaPath = null;
+  try { metaPath = await uploadWithRetry(io, paths.meta, new TextEncoder().encode(JSON.stringify(meta, null, 2)), "application/json", { delays: [] }); }
+  catch (e) { console.warn(`${MODULE_ID} | depth sidecar not written: ${paths.meta}`, e); }
+  await index.remember(key, { depth: depthPath, format: "png16", mask: null, sidecar: !!metaPath, rev: runAt });
+  try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: depthPath, format: "png16" }); } catch { /* no hooks (tests) */ }
+  return { depthPath, metaPath };
 }

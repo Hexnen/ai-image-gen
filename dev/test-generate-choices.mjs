@@ -184,9 +184,11 @@ await test("flow: describe() and the dialog build the run's config with the same
   assert.match(f, /const cfg = effectiveConfig\(key, overrides\);\n  const prompt = buildPrompt/);
   assert.match(f, /export function readiness\(document, typeKey, overrides\)/);
 });
-await test("sheet entry (2026-11-29): one portrait menu; no header-controls / visible picture / v1 header entries; title-bar icon only without a portrait", () => {
+await test("sheet entry (2026-11-29, B5 2026-11-30): one portrait menu + ONE header-menu entry (Generate, decision 17); no visible picture / v1 header entries; title-bar icon only without a portrait", () => {
   const s = src("scripts/sheet-button.mjs");
-  assert.ok(!/getHeaderControlsApplicationV2|getDocumentSheetHeaderButtons|aiimg-header-gen/.test(s));
+  assert.ok(!/getDocumentSheetHeaderButtons|aiimg-header-gen/.test(s));
+  assert.equal((s.match(/action: "aiimg[A-Za-z]+"/g) ?? []).join(), 'action: "aiimgGenerate"', "the header menu gets the Generate entry only");
+  assert.match(s, /getHeaderControlsApplicationV2[\s\S]{0,600}canGenerate\(doc\)[\s\S]{0,300}GenerateDialog\.open\(doc\)/);
   assert.match(s, /createMenuButton\(doc, canGenerate, "portrait"\)/);
   assert.match(s, /if \(!anchor \|\| !host\) \{ headerFallback\(root, doc\); return; \}/);
   const m = src("scripts/portrait-menu-core.mjs");

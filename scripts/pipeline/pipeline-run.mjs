@@ -1,0 +1,420 @@
+// 2026-11-30 character pipeline, phase 1: the runner (Foundry side). One run per actor portrait, started by "Użyj tej"
+// (pick-app.mjs) or from the API. Runs are queued and execute strictly one after another on this GM's page (one GPU
+// model in memory at a time: ToonOut, then the depth model). Rules (dev/ux-character-flow.md §3.5-3.6):
+//  - free steps run by themselves; a paid step runs only within the amount the GM approved with the main button (+2 %),
+//    otherwise it stops at "Do akceptacji" and waits for a click; a paid step is never retried by itself
+//  - a lost GPU / broken runtime: the free step is retried once; after that it stops with "Ponów (za darmo)" and, when
+//    there is one, the paid method with its price (only on a click)
+//  - a missing model is never downloaded here (the depth step is off with the reason; the depth window downloads it)
+//  - the rest of the chain that does not depend on a failed step goes on (the token is cut without a depth map)
+// Progress: the hook "moinensAiGen.pipelineUpdate" (pipeline-app.mjs re-renders) and a Pracownia job source "pipeline".
+import { MODULE_ID } from "../constants.mjs";
+import { getConfig } from "../config-store.mjs";
+import { resolveTypeKey } from "../image-types.mjs";
+import { configKeyFor, resolveTargets } from "../history-core.mjs";
+import { applyTargets } from "../history.mjs";
+import { saveImageBlobEx } from "../save-image.mjs";
+import { outputOptsFromConfig } from "../optimize.mjs";
+import { estimateInfo } from "../generate-flow.mjs";
+import { normalizeDepth } from "../depth-settings.mjs";
+import { kindOfTypeKey } from "../tiers.mjs";
+import { getKey } from "../settings.mjs";
+import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
+import {
+  STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
+  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings
+} from "./pipeline-core.mjs";
+
+const L = (k) => game.i18n.localize(k);
+const F = (k, d) => game.i18n.format(k, d ?? {});
+const money = (v) => `$${Number(v || 0).toFixed(3)}`;
+
+/** The type's pipeline settings ("Potok"). */
+export function pipelineSettings(typeKey) {
+  try { return normalizePipelineSettings(getConfig(typeKey).pipeline); } catch { return normalizePipelineSettings(null); }
+}
+
+/** Does this run target get the pipeline at all? (GM, an actor portrait type) */
+export function pipelineApplies(doc, typeKey = resolveTypeKey(doc)) {
+  return !!game.user?.isGM && doc?.documentName === "Actor" && kindOfTypeKey(typeKey) === "portrait";
+}
+
+// ------------------------------------------------------------------ environment (prices, readiness)
+
+const cache = { toonout: null, toonoutAt: 0, depth: new Map() };
+
+/** ToonOut problem ("" = can run) from a cache refreshed in the background; `onChange` when a fresh answer differs. */
+function toonoutNow(onChange) {
+  if (Date.now() - cache.toonoutAt > 30_000) {
+    cache.toonoutAt = Date.now();
+    import("../cutout/toonout.mjs").then((m) => m.toonoutProblem()).then((p) => { if (p !== cache.toonout) { cache.toonout = p; onChange?.(); } }).catch(() => {});
+  }
+  return cache.toonout;
+}
+
+/** Is the type's browser depth model in this browser already? true / false / null (being checked). Never downloads. */
+export async function depthModelReady(depth) {
+  if (depth?.engine !== "browser") return true;
+  const [E, { planBrowserRun }] = await Promise.all([import("../depth/engine.mjs"), import("../depth/plan.mjs")]);
+  const plan = planBrowserRun(depth, await E.probeWebGPU());
+  if (plan.error || !plan.primary) return false;
+  const p = plan.primary;
+  return !!(E.isLoaded?.(p.repo, p.dtype, p.device, p.task ?? "depth-estimation") || (await E.isCached(p.repo, p.dtype, p.file)));
+}
+
+function depthReadyNow(depth, onChange) {
+  const k = JSON.stringify([depth?.engine, depth?.model, depth?.precision]);
+  const hit = cache.depth.get(k);
+  if (!hit || Date.now() - hit.at > 30_000) {
+    const entry = { at: Date.now(), value: hit?.value ?? null };
+    cache.depth.set(k, entry);
+    depthModelReady(depth).then((v) => { const was = entry.value; entry.value = v; if (v !== was) onChange?.(); }).catch(() => { entry.value = false; onChange?.(); });
+  }
+  return cache.depth.get(k).value;
+}
+
+/** USD of one generative depth map of the type's settings (the same table estimate the depth window confirms). */
+export function depthPriceOf(d) {
+  if (d?.engine !== "generative") return 0;
+  const g = d.gen ?? {};
+  try {
+    return estimateInfo({ provider: g.provider || "openai", model: g.model, quality: g.quality, imageSize: g.imageSize, width: 1024, height: 1024 }, g.styleRef ? 2 : 1, "sync").limit;
+  } catch { return null; }
+}
+
+/**
+ * The plan of one run right now (sync, from caches; `onChange` re-asks when a background check answers).
+ * `size` = the portrait size the price is estimated for. `overrides` = {cutoutMethod, depthEngine} of a retry.
+ */
+export async function planFor(typeKey, row = null, { onChange, size = null, overrides = {} } = {}) {
+  const cfg = getConfig(typeKey);
+  const [{ settingsFor, estimateOpenai }] = await Promise.all([import("../cutout/cutout-flow.mjs")]);
+  const cs = settingsFor(typeKey);
+  const method = overrides.cutoutMethod ?? cs.method;
+  const d = normalizeDepth(cfg.depth ?? {}, { webgpu: !!navigator.gpu });
+  const depthEngine = overrides.depthEngine ?? d.engine;
+  const w = size?.w ?? cfg.width ?? 1024, h = size?.h ?? cfg.height ?? 1024;
+  const env = {
+    isActor: true,
+    thActive: !!game.modules.get("moinens-talking-heads")?.active,
+    cutoutMethod: method,
+    cutoutProblem: method === "toonout" ? toonoutNow(onChange) ?? "" : "",
+    cutoutPrice: method === "openai" ? estimateOpenai({ ...cs, method }, w, h) : 0,
+    depthEngine,
+    depthReady: depthEngine === "browser" ? depthReadyNow(d, onChange) : true,
+    depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0
+  };
+  return planSteps(runSwitches(cfg.pipeline, row), env);
+}
+
+// ------------------------------------------------------------------ runs + queue
+
+const runs = new Map();     // id -> run
+let queue = Promise.resolve();
+let seq = 0;
+
+const emit = (run) => {
+  try { Hooks.callAll("moinensAiGen.pipelineUpdate", run); } catch (e) { console.warn(`${MODULE_ID} | pipelineUpdate`, e); }
+  jobsChanged();
+};
+
+/** Strictly one run at a time on this page. */
+function enqueue(fn) {
+  const p = queue.then(fn, fn);
+  queue = p.catch(() => {});
+  return p;
+}
+
+export const listRuns = () => [...runs.values()];
+export const getRun = (id) => runs.get(id) ?? null;
+/** The newest run of an actor, or null. */
+export const runOf = (uuid) => [...runs.values()].filter((r) => r.uuid === uuid).sort((a, b) => b.at - a.at)[0] ?? null;
+
+/**
+ * Start the pipeline for an actor whose portrait was just applied.
+ * @param {{doc, typeKey?, row?:{cutout?,depth?,token?,bust?}, approved?:{cutout?:number, depth?:number}, source?:string}} o
+ *   approved = the USD per paid step the GM approved with the main button (a batch pick approves nothing: its paid
+ *   steps wait for a click)
+ */
+export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use" } = {}) {
+  if (!pipelineApplies(doc, typeKey)) return null;
+  const plan = await planFor(typeKey, row);
+  if (!plan.some((s) => s.on || (s.want && s.reason))) return null;
+  const run = {
+    id: `p${++seq}`, uuid: doc.uuid, name: doc.name ?? "", img: doc.img ?? "", typeKey, source, at: Date.now(), approved: { ...approved },
+    abort: new AbortController(), finished: false, ctx: {},
+    steps: plan.map((s) => ({ id: s.id, state: s.on ? "wait" : "skip", reason: s.on ? "" : s.reason, want: s.want, paid: s.paid, price: s.price, note: "", ms: 0, cost: 0, attempts: 0, offer: null, detail: "" }))
+  };
+  runs.set(run.id, run);
+  // a run older than this one for the same actor and already finished is dropped from the list
+  for (const r of runs.values()) if (r !== run && r.uuid === run.uuid && r.finished) runs.delete(r.id);
+  emit(run);
+  enqueue(() => execute(run));
+  return run;
+}
+
+/** Cancel what has not run yet (a step already running finishes its model run; a sent paid call is never aborted). */
+export function cancelRun(id) {
+  const run = runs.get(id);
+  if (!run || run.finished) return false;
+  run.abort.abort();
+  for (const s of run.steps) if (s.state === "wait") { s.state = "skip"; s.reason = "cancelled"; }
+  emit(run);
+  return true;
+}
+
+const step = (run, id) => run.steps.find((s) => s.id === id);
+const set = (run, s, patch) => { Object.assign(s, patch); emit(run); };
+
+async function execute(run, only = null) {
+  for (const id of STEPS) {
+    const s = step(run, id);
+    if (!s || s.state !== "wait" || (only && !only.includes(id))) continue;
+    if (run.abort.signal.aborted) { set(run, s, { state: "skip", reason: "cancelled" }); continue; }
+    // a step that needs the cutout waits for it
+    if (id === "bust" && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
+    const t0 = Date.now();
+    set(run, s, { state: "run", note: "", detail: "", offer: null });
+    try {
+      await RUNNERS[id](run, s);
+      if (s.state === "run") set(run, s, { state: "done", ms: Date.now() - t0 });
+    } catch (e) {
+      handleFailure(run, s, e, t0);
+    }
+  }
+  run.finished = !run.steps.some((x) => x.state === "wait" || x.state === "run");
+  emit(run);
+}
+
+function handleFailure(run, s, e, t0) {
+  const kind = failureKind(e);
+  console.warn(`${MODULE_ID} | pipeline ${s.id}`, e);
+  const ms = Date.now() - t0;
+  if (kind === "cancelled") return set(run, s, { state: "skip", reason: "cancelled", ms });
+  if (kind === "approve") return set(run, s, { state: "approve", ms, price: e.price ?? s.price, note: F("AIIMG.Pipe.Note.approve", { price: money(e.price ?? s.price), approved: money(run.approved[s.id] ?? 0) }) });
+  if (kind === "download") return set(run, s, { state: "skip", reason: "needsDownload", ms });
+  const offer = {};
+  if (e.recover) offer.recover = e.recover;            // a paid picture that is already there: saved again for free
+  if (kind === "gpu") {
+    offer.free = !freeRetryNeedsReload(e);
+    offer.needsReload = freeRetryNeedsReload(e);
+    offer.paid = paidAlternative(run, s.id);
+  } else if (!s.paid) offer.free = true;
+  else offer.paidAgain = { price: s.price };           // never by itself (decision 23)
+  set(run, s, { state: "fail", ms, note: String(e?.message ?? e).slice(0, 300), offer });
+  // the bust needs the cutout: a failed cutout leaves it waiting for the retry
+  if (s.id === "cutout") { const b = step(run, "bust"); if (b?.state === "wait") set(run, b, { state: "skip", reason: "needsCutout", afterRetry: true }); }
+}
+
+/** The paid method that could stand in for a failed free GPU step: {method, price} or null. */
+function paidAlternative(run, id) {
+  try {
+    if (id === "cutout") {
+      if (!getKey("openai")) return null;
+      return { kind: "openai", price: run.ctx.altCutoutPrice ?? null };
+    }
+    if (id === "depth") {
+      const d = normalizeDepth(getConfig(run.typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
+      const price = depthPriceOf({ ...d, engine: "generative" });
+      return price ? { kind: "generative", price } : null;
+    }
+  } catch { /* no estimate */ }
+  return null;
+}
+
+// ------------------------------------------------------------------ actions on a stopped step (from the window)
+
+/** Run a stopped step again for free (and the steps waiting on it). */
+export function retryFree(id, stepId) {
+  const run = runs.get(id);
+  const s = run && step(run, stepId);
+  if (!s || !["fail", "skip"].includes(s.state)) return null;
+  s.state = "wait"; s.reason = ""; s.offer = null; s.attempts = 0;
+  const only = [stepId];
+  if (stepId === "cutout") { const b = step(run, "bust"); if (b && b.want && (b.afterRetry || b.reason === "needsCutout")) { b.state = "wait"; b.reason = ""; only.push("bust"); } }
+  run.finished = false;
+  if (run.abort.signal.aborted) run.abort = new AbortController();
+  emit(run);
+  return enqueue(() => execute(run, only));
+}
+
+/**
+ * The GM's click on a paid choice of a stopped step: "approve" (the new estimate of a step above the approved amount),
+ * "alt" (the paid method instead of a failed free GPU step) or "again" (a failed paid step). Asked once more with the
+ * price (the click is the yes; the confirmation names the amount). Never called by the runner itself.
+ */
+export async function approvePaid(id, stepId, kind) {
+  const run = runs.get(id);
+  const s = run && step(run, stepId);
+  if (!s) return null;
+  const price = kind === "alt" ? s.offer?.paid?.price : s.price;
+  const ok = await foundry.applications.api.DialogV2.confirm({
+    window: { title: L("AIIMG.Pipe.PaidTitle"), icon: "fa-solid fa-coins" },
+    content: `<p>${foundry.utils.escapeHTML(F("AIIMG.Pipe.PaidBody", { step: L(`AIIMG.Pipe.Step.${stepId}`), price: price != null ? money(price) : "?" }))}</p>`,
+    yes: { default: false }, no: { default: true }, rejectClose: false
+  });
+  if (ok !== true) return null;
+  if (kind === "alt") run.ctx.method = { ...(run.ctx.method ?? {}), [stepId]: s.offer.paid.kind };
+  run.approved[stepId] = Number(price) || 0;
+  s.paid = true; s.price = Number(price) || 0;
+  return retryFree(id, stepId);
+}
+
+/** A failed paid depth whose picture is kept: save it again (no new call). */
+export function recoverStep(id, stepId) {
+  const run = runs.get(id);
+  const s = run && step(run, stepId);
+  if (!s?.offer?.recover) return null;
+  run.ctx.recover = s.offer.recover;
+  return retryFree(id, stepId);
+}
+
+/** D13: the bust goes on stage only on the GM's click (the players see it). */
+export async function showBust(id) {
+  const run = runs.get(id);
+  const api = game.modules.get("moinens-talking-heads")?.api;
+  const actor = run && await fromUuid(run.uuid);
+  if (!api?.show || !actor) return false;
+  await api.show(actor);
+  return true;
+}
+
+// ------------------------------------------------------------------ the steps
+
+const RUNNERS = {
+  async cutout(run, s) {
+    const doc = await fromUuid(run.uuid);
+    if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    const C = await import("../cutout/cutout-flow.mjs");
+    const cs = C.settingsFor(run.typeKey);
+    const method = run.ctx.method?.cutout ?? cs.method;
+    const img = await C.loadPicture(doc.img);
+    run.ctx.altCutoutPrice = C.estimateOpenai({ ...cs, method: "openai" }, img.naturalWidth, img.naturalHeight);
+    if (method === "openai") {
+      const est = C.estimateOpenai({ ...cs, method }, img.naturalWidth, img.naturalHeight);
+      if (!withinApproval(est, run.approved.cutout)) throw Object.assign(new Error("approve"), { code: "approve", price: est });
+    }
+    const go = () => C.runCutout(doc, {
+      method, settings: { ...cs, method }, signal: run.abort.signal,
+      onStage: (st) => set(run, s, { detail: L(`AIIMG.Cutout.Stage.${st}`) })
+    });
+    let r;
+    try { r = await go(); }
+    catch (e) {
+      // GPU loss: one retry (free); toonout itself says when only a reload helps (then this second try fails at once)
+      if (failureKind(e) !== "gpu" || method !== "toonout" || s.attempts++ > 0) throw e;
+      set(run, s, { detail: L("AIIMG.Pipe.Retrying") });
+      r = await go();
+    }
+    const saved = await C.saveCutout(doc, r, { talkingHeads: false });   // the bust comes last, with the depth map
+    Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [] });
+    s.cost = r.cost ?? 0;
+    s.note = L(r.method === "openai" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
+    s.tech = `${r.model} · ${Math.round(r.ms / 100) / 10} s · ${saved.path}`;
+  },
+
+  async depth(run, s) {
+    const doc = await fromUuid(run.uuid);
+    if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    const { runDepth } = await import("../depth/run.mjs");
+    const d = normalizeDepth(getConfig(run.typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
+    const engine = run.ctx.method?.depth ?? d.engine;
+    const depth = { ...d, engine };
+    const recover = run.ctx.recover ?? null;
+    run.ctx.recover = null;
+    let pending = null;
+    const go = () => runDepth({
+      path: doc.img, depth, typeKey: run.typeKey, signal: run.abort.signal, recover, noDownload: true,
+      maskA: run.ctx.A && run.ctx.portrait === doc.img ? run.ctx.A : null,
+      ui: {
+        status: (code) => set(run, s, { detail: game.i18n.has(`AIIMG.Pipe.DepthStage.${code}`) ? L(`AIIMG.Pipe.DepthStage.${code}`) : "" }),
+        // never above what the GM approved; a dearer estimate stops the step at "Do akceptacji"
+        confirmPaid: async (est) => { if (withinApproval(est?.usd, run.approved.depth)) return true; pending = est; return false; },
+        confirmSwap: async () => false,
+        quietAlign: true,   // the step's note says it in plain words; the numbers sit in "Szczegóły"
+        confirmDownload: async () => false
+      }
+    });
+    let r;
+    try { r = await go(); }
+    catch (e) {
+      if (pending) throw Object.assign(new Error("approve"), { code: "approve", price: pending.usd });
+      if (failureKind(e) !== "gpu" || engine !== "browser" || s.attempts++ > 0) throw e;
+      set(run, s, { detail: L("AIIMG.Pipe.Retrying") });
+      try { (await import("../depth/engine.mjs")).releaseIdle?.(); } catch { /* nothing loaded */ }
+      r = await go();
+    }
+    Object.assign(run.ctx, { D: r.depth, Dw: r.w, Dh: r.h, depthPath: r.depthPath, depthOf: doc.img });
+    s.cost = r.cost ?? 0;
+    s.note = [L(engine === "generative" ? "AIIMG.Pipe.Note.depthPaid" : "AIIMG.Pipe.Note.depthFree"),
+      r.align ? L(r.notes?.includes("alignWarn") ? "AIIMG.Pipe.Note.alignWarn" : "AIIMG.Pipe.Note.aligned") : "",
+      run.ctx.A && r.notes?.includes("ownMask") ? L("AIIMG.Pipe.Note.ownMask") : ""].filter(Boolean).join(" · ");
+    s.tech = `${r.model ?? ""} · ${r.depthPath}`;
+    import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks?.()).catch(() => {});
+  },
+
+  async token(run, s) {
+    const doc = await fromUuid(run.uuid);
+    if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    const C = await import("../cutout/cutout-flow.mjs");
+    const src = doc.img;
+    const img = await C.loadPicture(src);
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const A = run.ctx.A && run.ctx.portrait === src && run.ctx.w === w && run.ctx.h === h ? run.ctx.A : null;
+    const rect = tokenCrop({ w, h, A });
+    const n = Math.min(TOKEN_CROP_EDGE, rect.s);
+    const c = new OffscreenCanvas(n, n);
+    const g = c.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, rect.x, rect.y, rect.s, rect.s, 0, 0, n, n);
+    const blob = await c.convertToBlob({ type: "image/png" });
+    const tokenKey = configKeyFor(run.typeKey, "token");
+    const { path } = await saveImageBlobEx(blob, {
+      system: game.system.id, docType: [doc.documentName, doc.type].filter(Boolean).join("-"), name: `${doc.name ?? "token"} token`,
+      optimize: outputOptsFromConfig(getConfig(tokenKey))
+    });
+    await applyTargets(resolveTargets("token", { uuid: doc.uuid, documentName: "Actor" }), path, { source: "pipeline" });
+    s.tech = `${rect.s}×${rect.s} @ ${rect.x},${rect.y} · ${path}`;
+    // D6: the token's depth map = the same crop of the portrait's map (free, no model run)
+    if (run.ctx.D && run.ctx.depthOf === src) {
+      const k = run.ctx.Dw / w;
+      const D = cropMap(run.ctx.D, run.ctx.Dw, run.ctx.Dh, { x: rect.x * k, y: rect.y * k, s: rect.s * k }, n);
+      const { saveDerivedDepth } = await import("../depth/run.mjs");
+      await saveDerivedDepth({ path, D, w: n, h: n, from: run.ctx.depthPath ?? "", crop: rect });
+      s.note = L("AIIMG.Pipe.Note.tokenDepth");
+    } else s.note = L("AIIMG.Pipe.Note.tokenNoDepth");
+  },
+
+  async bust(run, s) {
+    const doc = await fromUuid(run.uuid);
+    if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    const C = await import("../cutout/cutout-flow.mjs");
+    const path = run.ctx.cutoutPath;
+    const r = await C.applyToTalkingHeads(doc, path, run.ctx.portrait, [path, ...(run.ctx.cutoutHistory ?? [])]);
+    if (!r.applied) { set(run, s, { state: "skip", reason: r.reason === "expressions" ? "expressions" : r.reason || "off" }); return; }
+    s.note = L(r.depth ? "AIIMG.Pipe.Note.bustDepth" : "AIIMG.Pipe.Note.bustNoDepth");
+    run.ctx.bustReady = true;
+  }
+};
+
+// ------------------------------------------------------------------ Pracownia rows
+
+/** Register the job source once (GM). */
+export function registerPipelineJobs() {
+  registerJobSource({
+    id: "pipeline",
+    title: L("AIIMG.Pipe.Jobs"),
+    list: () => listRuns().map((run) => ({
+      id: run.id, uuid: run.uuid, name: run.name, img: run.img, kind: "pipeline",
+      what: `${run.steps.filter((x) => x.want).map((x) => `${L(`AIIMG.Pipe.Step.${x.id}`)}: ${L(`AIIMG.Pipe.State.${x.state}`).toLowerCase()}`).join(" · ")}`,
+      state: runState(run.steps),
+      detail: run.steps.find((x) => x.state === "fail" || x.state === "approve")?.note ?? "",
+      cost: run.steps.reduce((a, x) => a + (x.cost || 0), 0),
+      at: run.at, actionLabel: L("AIIMG.Pipe.Open"), costEstimated: false
+    })),
+    act: (rowId) => import("./pipeline-app.mjs").then((m) => m.PipelineApp.open(rowId))
+  });
+}
+
+/** For the generate dialog: the switches + approval of the run it starts. */
+export { approvalOf };
