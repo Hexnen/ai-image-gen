@@ -6,6 +6,7 @@
 // Model card / config.json of the repo (read 2026-11-29): input (1, 3, S, S) float16, ImageNet mean/std, S only one of
 // 1036 / 728 / 518 / 364 / 252 (any other size returns a 1×1 NaN tensor); output (1, 1, S, S) float16 DISPARITY
 // (near = high, sky = 0; the export already applies 1 / (depth + 0.2)), so no inversion is needed for this file.
+import { halfToFloat } from "../img/half.mjs";
 
 /** The only input sizes the export accepts (others return NaN). */
 export const DA3_SIZES = Object.freeze([252, 364, 518, 728, 1036]);
@@ -46,13 +47,8 @@ export function toHalf(v) {
   return sign | h;
 }
 
-/** IEEE half bits -> float32 value. */
-export function fromHalf(h) {
-  const s = h & 0x8000 ? -1 : 1, e = (h >>> 10) & 0x1f, m = h & 0x3ff;
-  if (e === 0) return s * m * 2 ** -24;
-  if (e === 0x1f) return m ? NaN : s * Infinity;
-  return s * (1 + m / 1024) * 2 ** (e - 15);
-}
+/** IEEE half bits -> float32 value (../img/half.mjs, cleanup AIG-12). */
+export const fromHalf = halfToFloat;
 
 /** Bilinear sample of channel c of an interleaved image (n channels) at (x, y) in pixel-centre coordinates. */
 function sample(src, w, h, n, c, x, y) {

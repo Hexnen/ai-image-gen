@@ -10,10 +10,9 @@ import {
 import { ParallaxRenderer } from "./parallax-gl.mjs";
 import { LIGHT } from "./parallax-fx.mjs";
 import { loadPortrait, loadDepth, imagePathKey } from "./parallax-load.mjs";
+import { fmt as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d);
 
 /** Page-session state of the sliders (kept across close / reopen until the page reloads). */
 const SESSION = { view: null, compare: false };

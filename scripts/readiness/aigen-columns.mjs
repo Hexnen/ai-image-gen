@@ -19,8 +19,8 @@ import { depthIndex } from "../depth/depth-index.mjs";
 import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage, withinApproved } from "./aigen-status.mjs";
 import { tierOf, optionsOf } from "./recipes.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
+import { locf as L } from "../ui-kit/util.mjs";
 
-const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
 const tokenSrc = (a) => String(a?.prototypeToken?.texture?.src ?? "");
 const typeKeyOf = (a) => { try { return resolveTypeKey(a) || ""; } catch { return ""; } };
 const depthOn = (key) => { try { return !!getConfig(key).depth?.enabled; } catch { return false; } };

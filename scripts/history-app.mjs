@@ -4,9 +4,9 @@ import { MODULE_ID } from "./constants.mjs";
 import { FIELD } from "./history-core.mjs";
 import { historyOf, fieldValue, restoreVersion } from "./history.mjs";
 import { safeMessage } from "./redact.mjs";
+import { fmtSafe as t } from "./ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const t = (k, d) => game.i18n.format(k, d ?? {});
 
 export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {

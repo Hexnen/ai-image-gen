@@ -223,17 +223,3 @@ export async function loadDepthConditioned(spec, { maxSide = 1024, condition = {
   });
   return { ...r, meta, path, bytes: n, fetchMs: Math.round(tFetch), totalMs: Math.round(performance.now() - t0) };
 }
-
-/** Does `path` exist on the server? Uses the file browser (socket) so no HTTP 404 noise; false on any error. */
-export async function fileExists(path) {
-  const clean = String(path ?? "").split(/[?#]/)[0].replace(/^\/+/, "");
-  const slash = clean.lastIndexOf("/");
-  if (slash < 0) return false;
-  const dir = clean.slice(0, slash);
-  try {
-    const FP = foundry.applications.apps.FilePicker.implementation;
-    const res = await FP.browse("data", dir);
-    const want = decodeURIComponent(clean);
-    return (res?.files ?? []).some((f) => decodeURIComponent(String(f).split(/[?#]/)[0]).replace(/^\/+/, "") === want);
-  } catch { return false; }
-}

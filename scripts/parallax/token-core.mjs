@@ -7,6 +7,7 @@
 // GLSL_FX, included verbatim), gated by their amounts (all 0 = the W6-O output) and applied before the input alpha.
 import { clampLook, MAX_SHIFT, conditionDepth, downscaleMap } from "./parallax-core.mjs";
 import { GLSL_FX } from "./parallax-fx.mjs";
+import { halfToFloat } from "../img/half.mjs";
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -370,13 +371,8 @@ function bitsToHalf(x) {
   return sign | h;
 }
 
-/** binary16 bits -> float (tests). */
-export function halfToFloat(h) {
-  const s = h & 0x8000 ? -1 : 1, e = (h >>> 10) & 0x1f, m = h & 0x3ff;
-  if (e === 0) return s * m * 2 ** -24;
-  if (e === 0x1f) return m ? NaN : s * Infinity;
-  return s * (1 + m / 1024) * 2 ** (e - 15);
-}
+/** binary16 bits -> float (tests; ../img/half.mjs, cleanup AIG-12). */
+export { halfToFloat };
 
 /** Float32Array -> Uint16Array of binary16 (the RGBA16F upload of the conditioned depth). */
 export function toHalfArray(src) {

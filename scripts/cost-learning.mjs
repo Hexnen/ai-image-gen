@@ -76,7 +76,6 @@ export const learnedLimit = (l) => Math.max(l.median * LIMIT_MARGIN, l.max3);
 let learned = new Map();
 
 export function setLearned(map) { learned = map instanceof Map ? map : new Map(); }
-export const getLearned = () => learned;
 
 /** Learned stats for one request (config-like params), or null when there are too few real runs. */
 export function lookupLearned(params, mode = "sync") {

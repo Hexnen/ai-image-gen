@@ -12,13 +12,13 @@
 import { MODULE_ID } from "../constants.mjs";
 import * as M from "./drawer-model.mjs";
 import { checkApiKey } from "../key-check.mjs";
+import { locf as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const TEMPLATE = `modules/${MODULE_ID}/templates/builder-drawer.hbs`;
 const ICON = "fa-solid fa-robot";
 const PU = "invincible-plus-ultra";
 
-const L = (key, data) => (data ? game.i18n.format(key, data) : game.i18n.localize(key));
 const api = () => game.modules.get(MODULE_ID)?.api ?? null;
 const build = () => api()?.build ?? null;
 const getPack = () => build()?.registry?.getPack?.() ?? null;

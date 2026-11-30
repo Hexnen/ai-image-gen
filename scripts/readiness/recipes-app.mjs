@@ -9,11 +9,10 @@ import { labelOf } from "./registry.mjs";
 import { normalizeRecipe, getRecipe, CUSTOM_ID, newRecipeId } from "./recipes.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { fitHeight } from "../fit-window.mjs";
+import { clone, locf as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
-const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
 const TIER_IDS = ["type", "draft", "good", "best"];
-const clone = (o) => JSON.parse(JSON.stringify(o));
 const api = () => game.modules.get(MODULE_ID)?.api;
 
 /** Actor types of the system ("base" left out), with their labels. */

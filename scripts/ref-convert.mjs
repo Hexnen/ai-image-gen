@@ -149,12 +149,6 @@ export async function measureRef(ref, opts) {
   return p;
 }
 
-/** Zapomnij pomiar ścieżki (np. po ponownym wgraniu pliku o tej samej nazwie). */
-export function forgetRef(path) {
-  srcCache.delete(path);
-  for (const k of [...cache.keys()]) if (k.startsWith(`${path}|`)) cache.delete(k);
-}
-
 // ---------- teksty dla UI ----------
 
 const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(0.1, n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);

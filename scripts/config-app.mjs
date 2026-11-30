@@ -35,6 +35,7 @@ import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOON
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
 import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
+import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_TEST_VERSIONS = 4;
@@ -43,7 +44,6 @@ const ALL_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"];
 const ALL_IMAGE_SIZES = ["0.5K", "1K", "2K", "4K"];
 const ALL_THINKING = ["minimal", "medium", "high"];
 const filePicker = () => foundry.applications.apps.FilePicker.implementation;
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 /** W6-G: editor tabs (Obraz / Głębia), in tab order. */
 const TABS = [
   { id: "image", icon: "fa-solid fa-image", label: "AIIMG.Tabs.Image" },
@@ -358,7 +358,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** One-line model description: its note plus the catalogue price (never invented; OpenRouter is a rough guess). */
   #modelInfo(cfg, caps) {
-    const L = (k) => game.i18n.localize(k);
     const m = providers.listModels(cfg.provider).find((x) => x.id === cfg.model);
     const parts = [];
     if (m?.note) parts.push(L(`AIIMG.ModelNote.${m.note}`));
@@ -383,7 +382,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** W6-D: rows of the reference list with original → sent size, tokens and cost (estimates), plus the total. */
   async #refsContext(cfg) {
-    const L = (k) => game.i18n.localize(k);
     const ro = refOptsFor(cfg);
     const { inPrice } = estimateSettings();
     // N7: chips and per-image options show the size really sent (purpose size, cut by the type's limit when lower)
@@ -433,8 +431,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** W6-G: context of the "Głębia" tab. Every model shows download size, licence and a speed class marked as estimate. */
   #depthContext(cfg) {
-    const L = (k) => game.i18n.localize(k);
-    const F = (k, d) => game.i18n.format(k, d);
     const env = depthEnv();
     const dp = cfg.depth;
     const model = modelByKey(dp.model);
@@ -500,8 +496,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * prompt, plus the price of one tile for the effective choice (the same estimate the Upscale window multiplies).
    */
   #upscaleContext(cfg) {
-    const L = (k) => game.i18n.localize(k);
-    const F = (k, d) => game.i18n.format(k, d);
     const up = normalizeUpscaleSettings(cfg.upscale);
     let eff = null, R = 0, perTile = 0, perBatch = 0;
     try {
@@ -543,7 +537,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * sheet with one character image (+ template + style references), the same estimate the Karta postaci window shows.
    */
   #charRefContext(cfg) {
-    const L = (k) => game.i18n.localize(k);
     const cr = normalizeCharRefSettings(cfg.charRef);
     const sheet = fitConfig({ ...cfg, ...sheetSize(cr.aspect), transparent: false });
     const n = 1 + (cr.template ? 1 : 0) + (cr.styleRefs ? cfg.refs?.length ?? 0 : 0);
@@ -566,7 +559,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * the price of one OpenAI cutout of a 2:3 portrait (the same estimate the cutout window shows).
    */
   #cutoutContext(cfg) {
-    const L = (k) => game.i18n.localize(k);
     const ids = transparentModels(providers.listModels("openai"));
     const c = normalizeCutoutSettings(cfg.cutout, ids);
     let est = null;
@@ -593,7 +585,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * tabs, read here) and why a step cannot run now (a model not downloaded yet, Talking Heads off).
    */
   async #pipelineContext(cfg) {
-    const L = (k) => game.i18n.localize(k);
     const F = (k, d) => game.i18n.format(k, d ?? {});
     const p = normalizePipelineSettings(cfg.pipeline);
     let plan = [];
@@ -633,8 +624,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
   #genContext(dp) {
-    const L = (k) => game.i18n.localize(k);
-    const F = (k, d) => game.i18n.format(k, d);
     const g = dp.gen;
     let cfg = null, est = null;
     try {
@@ -673,7 +662,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const providerList = Object.entries(providers.PROVIDERS).map(([id, p]) => ({
       id, label: p.label, selected: id === cfg.provider, noBatch: !p.supportsBatch && id !== cfg.provider
     }));
-    const L = (k) => game.i18n.localize(k);
     const models = providers.listModels(cfg.provider).map((m) => ({
       id: m.id,
       label: m.label,
@@ -1573,7 +1561,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** One value of a changed field, short and readable ("GPT Image 2.5 Flare", "3 obrazy", "„Portret …"”). */
   #fmtValue(field, v, cfg) {
-    const L = (k) => game.i18n.localize(k);
     if (v === undefined || v === null || v === "") return "—";
     switch (field) {
       case "provider": return providers.PROVIDERS[v]?.label ?? String(v);
@@ -1593,7 +1580,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** <ul> of what changes, grouped by part ("Model i jakość: model GPT Image 2.6 Flare → GPT Image 2.5 Flare; …"). */
   #changesHtml(changes, before, after) {
-    const L = (k) => game.i18n.localize(k);
     if (!changes.length) return `<p class="aiimg-copy-none">${esc(L("AIIMG.Copy.NoChanges"))}</p>`;
     const byPart = new Map();
     for (const c of changes) { if (!byPart.has(c.part)) byPart.set(c.part, []); byPart.get(c.part).push(c); }
@@ -1611,7 +1597,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** Part checkboxes (house style ticked by default). */
   #partsHtml() {
-    const L = (k) => game.i18n.localize(k);
     const boxes = PART_IDS.map((p) => `<label class="aiimg-copy-part"><input type="checkbox" name="part" value="${p}"${DEFAULT_PARTS.includes(p) ? " checked" : ""}> ${esc(L(`AIIMG.Copy.Part.${p}`))}</label>`);
     return `<fieldset class="aiimg-copy-parts"><legend>${esc(L("AIIMG.Copy.What"))}</legend>${boxes.join("")}</fieldset>`;
   }
@@ -1623,7 +1608,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** F26: "Kopiuj z typu…": take parts of another type into the editor (not saved until Save). Lists the changes live. */
   static async #onCopyFrom() {
     this.#readForm();
-    const L = (k) => game.i18n.localize(k);
     const types = detectImageTypes().filter((t) => t.key !== this.selectedKey);
     if (!types.length) return ui.notifications.warn(L("AIIMG.Copy.NoOther"));
     const groups = new Map();
@@ -1679,7 +1663,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
    */
   static async #onApplyGroup() {
     this.#readForm();
-    const L = (k) => game.i18n.localize(k);
     const types = detectImageTypes();
     const self = types.find((t) => t.key === this.selectedKey);
     const sibs = siblingTypes(types, this.selectedKey);

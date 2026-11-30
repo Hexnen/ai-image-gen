@@ -6,11 +6,9 @@ import { normalizeDepth, fmtMB } from "../depth-settings.mjs";
 import { runDepth, previewUrl, realignDepth, activeGenerativeMap } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
+import { escapeHTML as esc, fmt as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d);
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const ms = (v) => (v == null ? "" : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
 /**
  * W6-R: text of a run error. A known `code` with a localized text -> that text; anything else (DOMException codes are
@@ -318,7 +316,6 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       r.format ??= depth.output.format === "png-rg16" ? "png-rg16" : "png16";
       this.engine = engine;
       this.view = "after";
-      console.log(`${MODULE_ID} | depth`, { model: r.model, device: r.device, dtype: r.dtype, timings: r.timings, depth: r.depthPath });
     } catch (e) {
       // W6-R: a paid picture that did not become a map is kept for "Save again" (no new call)
       if (e?.recover) {

@@ -31,8 +31,6 @@ export const LEVEL_WORDS = ["basic", "major", "massive", "monstrous"];
 export const ATTRS = rules.ATTRS;
 /** actor text fields in sheet order; biography is HTML (plain-texted) */
 export const TEXT_FIELDS = ["civilianName", "role", "occupation", "personality", "drive", "flaw", "appearance", "relationships", "team", "teamBase", "biography"];
-/** order of item kinds in the block (after the source -> power -> boost/limit tree) */
-export const ITEM_ORDER = ["powerSource", "power", "boost", "limit", "talent", "drawback", "gear", "vehicleWeapon", "criticalInjury", "spell"];
 /** core packs -> item type they hold (gears holds gear; the index `type` decides per entry) */
 export const PACK_TYPES = Object.freeze({ "powers": "power", "power-sources": "powerSource", "boosts": "boost", "limits": "limit", "talents": "talent", "drawbacks": "drawback", "gears": null });
 /** core pack -> the catalogue's ref prefix (catalog.mjs KIND_INFO.short): refs on the sheet are the refs the tools take (P1-E) */
@@ -538,7 +536,6 @@ export function readItemDocument(item, { lookup = EMPTY_LOOKUP, live = null } = 
 let lookupProvider = null, lookupP = null;
 /** T4 (or a test) can supply the catalogue lookup: fn(game) -> Promise<lookup>. Resets the cache. */
 export function useCatalogLookup(fn) { lookupProvider = typeof fn === "function" ? fn : null; lookupP = null; }
-export function invalidateCatalogLookup() { lookupP = null; }
 /** memoised per page load; failures yield an empty lookup (every item then reads as `custom`), never a throw */
 export function getCatalogLookup(game = globalThis.game) {
   lookupP ??= (async () => {

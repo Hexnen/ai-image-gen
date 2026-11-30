@@ -274,7 +274,7 @@ Pliki: `scripts/build/harness.mjs`, `scripts/anthropic/transport.mjs`, `scripts/
 ### Niezweryfikowane
 - Bez prawdziwego API i bez toru: czy limit złożoności strict istnieje (B1), czy API przyjmuje wiadomość MG po wiadomości `user` z wynikami (scalanie; zachowanie udokumentowane, nie sprawdzone tutaj), czy `retry-after` jest czytelny w przeglądarce (B7), wygląd pozycji `unsent`/`pending` w szufladzie (render W5-F).
 
-## W5-F: poprawki z `dev/bughunt-2.md` (wszystkie M + tanie L)
+## W5-F: poprawki z `dev/archive/bughunt-2.md` (wszystkie M + tanie L)
 
 Kod: HEAD `0b737d5` + ta zmiana. Nie ruszane: `module.json` (URL-e repo = decyzja właściciela, #12), teksty prefiksu, harness
 (równolegle W5-G innego agenta, commit `5454be8`: nie moje pliki).

@@ -820,6 +820,3 @@ export function getCatalog(source = null) {
   }
   return promise;
 }
-
-/** Short pack name -> pack (for refs given as `sources:` etc.). */
-export const packOfShort = (short) => SHORT_TO_PACK[short] ?? null;

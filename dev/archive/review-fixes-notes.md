@@ -1,6 +1,6 @@
 # Poprawki po przeglądach 1 (adversary-1 + bughunt-1): co nie zostało poprawione i decyzje właściciela
 
-Źródła: `dev/review-adversary-1.md` (A1–A9), `dev/review-bughunt-1.md` (B1–B10). Poprawione punkty są w commicie
+Źródła: `dev/archive/review-adversary-1.md` (A1–A9), `dev/archive/review-bughunt-1.md` (B1–B10). Poprawione punkty są w commicie
 „Fix review findings…” i w testach `dev/test-enhance.mjs` / `dev/test-migrate-id.mjs`; tu tylko to, czego nie poprawiono
 (z powodem), oraz wybory, które należą do właściciela (z zachowaniem tymczasowym).
 

@@ -8,8 +8,8 @@ import {
   rectPoints, bboxOf, validShape, pointInPolygon, normalizeStrokes, strokeTouchesRect, translateStrokes,
   GUIDE_COLOR, GUIDE_BRUSHES, GUIDE_MAX_STROKES, GUIDE_MAX_POINTS
 } from "./tile-core.mjs";
+import { loc as L } from "../ui-kit/util.mjs";
 
-const L = (k) => game.i18n.localize(k);
 const COLOR = 0xff8a00;
 const SKETCH = Number.parseInt(GUIDE_COLOR.slice(1), 16);
 const HANDLE_PX = 7;      // promień uchwytu w px ekranu

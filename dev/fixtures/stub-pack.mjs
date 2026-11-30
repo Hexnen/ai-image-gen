@@ -1,4 +1,4 @@
-// STUB system pack: a complete, harmless implementation of the pack contract (scripts/build/registry.mjs header).
+// STUB system pack (dev fixture, moved from scripts/systems/_stub/pack.mjs in cleanup AIG-27): a complete, harmless implementation of the pack contract (scripts/build/registry.mjs header).
 // Not in BUNDLED_PACKS, so it is never loaded in a world. Uses: (1) the reference to copy when adding a pack for a new
 // system, (2) a mock for the drawer (T7) and harness tests (T2) before the Invincible pack is complete, (3) dev/test-packs.mjs.
 // makeStubPack({ systemId }) returns a fresh object, so a test can serve any system id.

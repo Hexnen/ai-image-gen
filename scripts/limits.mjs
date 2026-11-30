@@ -3,6 +3,7 @@ import { getLimit } from "./settings.mjs";
 import { listBatches } from "./batch/record.mjs";
 import { committedFromBatches } from "./ui-kit/wallet.mjs";
 import { LIMIT_ORDER, capOf, evaluateLimits, fmtMoney } from "./gen-rules.mjs";
+import { fmt as F } from "./ui-kit/util.mjs";
 
 // Doba i miesiąc liczone w czasie LOKALNYM (nie UTC), żeby "dzienny" limit resetował się o północy użytkownika.
 const p2 = (n) => String(n).padStart(2, "0");
@@ -86,7 +87,6 @@ export function budgetSnapshot() {
 
 /** Message of a limit refusal: which limit, spent, remaining and what this run may cost. */
 export function limitMessage(info) {
-  const F = (k, d) => game.i18n.format(k, d);
   const m = fmtMoney;
   if (info.which === "perRequest") return F("AIIMG.Limits.PerImage", { cap: m(info.cap), one: m(info.perImage) });
   if (info.which === "batchSize") return F("AIIMG.Limits.BatchSizeV2", { cap: info.cap, count: info.count });

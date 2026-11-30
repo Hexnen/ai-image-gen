@@ -6,8 +6,8 @@
 import { MODULE_ID } from "../constants.mjs";
 import { normalizeBackground, FITS, BG_RANGES, dragOffset, wheelScale } from "./background-core.mjs";
 import { drawBackground } from "./background-flow.mjs";
+import { loc as L } from "../ui-kit/util.mjs";
 
-const L = (k) => game.i18n.localize(k);
 const PARTIAL = `modules/${MODULE_ID}/templates/background-editor.hbs`;
 let partialReady = null;
 

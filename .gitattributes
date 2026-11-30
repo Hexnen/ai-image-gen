@@ -1,3 +1,5 @@
 dev/ export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore
+# node-only vendor sync tool, not needed in a release (cleanup AIG-27)
+scripts/systems/invincible/vendor/chargen/sync.mjs export-ignore

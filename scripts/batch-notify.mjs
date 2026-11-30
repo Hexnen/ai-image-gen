@@ -10,8 +10,8 @@ import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "
 import { canUndoBatch, undoBatch, bindActions } from "./history.mjs";
 import { clipText, fitSubject, toastSlice } from "./batch/toast-text.mjs";
 import { statusWithReason } from "./reason-text.mjs";
+import { escapeHTML as esc } from "./ui-kit/util.mjs";
 
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const AWAY_MS = 5 * 60_000;           // a tab hidden at least this long gets a digest on return
 const REEVALUATE_MS = 10 * 60_000;    // "expiring" depends on the clock, not only on record changes
 const LIVE_DEBOUNCE_MS = 1500;

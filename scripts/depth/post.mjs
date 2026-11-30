@@ -1,6 +1,7 @@
 // W6-I: post-processing of a depth map (research dev/depth-model-research.md §7.2). Pure: typed arrays in, typed
 // arrays out, no Foundry, no DOM (the PNG encoder takes an injectable zlib deflate). Tested in Node: dev/test-depth-post.mjs.
 import { DATA_ROOT } from "../constants.mjs";
+import { crc32, deflateZlib, PNG_CHANNELS, encodePng } from "../img/png.mjs";
 
 /** Folder for depth files of images we may not write next to (URLs, core/system/module folders). */
 export const DEPTH_FALLBACK_DIR = `${DATA_ROOT}/_depth`;
@@ -305,74 +306,8 @@ export function postProcess(D, { w, h, mask = null, guide = null, post = {}, mod
   return { depth: d, steps, flat };
 }
 
-// ---------- lossless PNG encoding ----------
-
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
-  return t;
-})();
-
-export function crc32(bytes, crc = 0xffffffff) {
-  for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  return crc;
-}
-
-/** zlib deflate (RFC 1950) through CompressionStream("deflate"); works in browsers and Node ≥ 18. */
-export async function deflateZlib(bytes) {
-  const cs = new CompressionStream("deflate");
-  const out = new Response(new Blob([bytes]).stream().pipeThrough(cs));
-  return new Uint8Array(await out.arrayBuffer());
-}
-
-const paeth = (a, b, c) => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c; };
-
-/**
- * Minimal PNG writer. `raw` = unfiltered pixel bytes (big-endian for 16 bit), rows top to bottom. Every row uses the Paeth
- * filter. colorType 0 = grey, 2 = RGB, 4 = grey + alpha, 6 = RGBA (straight, not premultiplied: a pixel with alpha 0
- * keeps its RGB, which canvas 2D cannot promise; used by Talking Heads for lossless cutouts). @returns {Promise<Uint8Array>}
- */
-export const PNG_CHANNELS = Object.freeze({ 0: 1, 2: 3, 4: 2, 6: 4 });
-export async function encodePng({ width, height, colorType, bitDepth, raw }, deflate = deflateZlib) {
-  const ch = PNG_CHANNELS[colorType];
-  if (!ch) throw new Error(`PNG: colour type ${colorType} is not supported`);
-  const bpp = ch * (bitDepth / 8);
-  const stride = width * bpp;
-  if (raw.length !== stride * height) throw new Error(`PNG: ${raw.length} bytes for ${width}×${height}×${bpp}`);
-  const filtered = new Uint8Array((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const o = y * (stride + 1), r = y * stride;
-    filtered[o] = 4;
-    for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? raw[r + x - bpp] : 0, b = y ? raw[r - stride + x] : 0, c = x >= bpp && y ? raw[r - stride + x - bpp] : 0;
-      filtered[o + 1 + x] = (raw[r + x] - paeth(a, b, c)) & 0xff;
-    }
-  }
-  const idat = await deflate(filtered);
-  const chunks = [];
-  const chunk = (type, data) => {
-    const b = new Uint8Array(12 + data.length);
-    const dv = new DataView(b.buffer);
-    dv.setUint32(0, data.length);
-    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
-    b.set(data, 8);
-    dv.setUint32(8 + data.length, (crc32(b.subarray(4, 8 + data.length)) ^ 0xffffffff) >>> 0);
-    chunks.push(b);
-  };
-  const ihdr = new Uint8Array(13);
-  const dv = new DataView(ihdr.buffer);
-  dv.setUint32(0, width); dv.setUint32(4, height);
-  ihdr.set([bitDepth, colorType, 0, 0, 0], 8);
-  chunk("IHDR", ihdr);
-  chunk("IDAT", idat);
-  chunk("IEND", new Uint8Array(0));
-  const sig = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const out = new Uint8Array(sig.length + chunks.reduce((s, c) => s + c.length, 0));
-  out.set(sig, 0);
-  let o = sig.length;
-  for (const c of chunks) { out.set(c, o); o += c.length; }
-  return out;
-}
+// ---------- lossless PNG encoding: ../img/png.mjs (cleanup AIG-12); re-exported here (Talking Heads imports encodePng from this file) ----------
+export { crc32, deflateZlib, PNG_CHANNELS, encodePng };
 
 /** 0..1 → 0..65535 integers. */
 export function toUint16(D) {

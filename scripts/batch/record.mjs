@@ -6,6 +6,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { redact } from "../redact.mjs";
 import { stripRecord, saveSecrets, migrateRecordSecrets } from "./secrets.mjs";
 import { holdsRetry } from "./outcome.mjs";
+import { sleep } from "../ui-kit/util.mjs";
 
 export const SLOTS = 32;
 export const slotKey = (i) => `batch.${i}`;
@@ -31,7 +32,6 @@ const serial = (fn) => {
 const CLIENT = Math.random().toString(36).slice(2, 10);
 export const leaseOwnerId = () => (game.user?.id ? `${game.user.id}:${CLIENT}` : null);
 const me = leaseOwnerId;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function readSlot(i) {
   const v = game.settings.get(MODULE_ID, slotKey(i));

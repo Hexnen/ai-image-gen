@@ -54,7 +54,7 @@ const LINGER_MS = 10000;    // W6-T: context + textures kept this long after the
 const DEPTH_SIDE = 1024;    // W6-T: longest side of the conditioned depth map (the depth is smooth)
 const counters = { contexts: 0, builds: 0 };
 let trace = null;           // W6-T: per-frame motion series for checks (api.parallax.portraits.trace)
-let debugDrawCostMs = 0;    // W6-T: simulated draw cost (api, guard checks only)
+let debugDrawCostMs = 0;    // W6-T: simulated draw cost (api.parallax.portraits.debug, guard checks only)
 let disabled = "";          // "", "slow", "nogl" (this page only)
 let notified = false;
 let refreshTimer = 0;
@@ -923,6 +923,9 @@ export const portraitApi = {
     trace = null;
     return rows;
   },
-  /** W6-T (checks only): add `ms` of busy CPU time to every draw, to prove the guard trips on an expensive effect. */
-  simulateDrawCost: (ms = 0) => { debugDrawCostMs = Math.max(0, Number(ms) || 0); return debugDrawCostMs; }
+  /** Checks only (cleanup AIG-24: grouped under `debug`). */
+  debug: {
+    /** W6-T: add `ms` of busy CPU time to every draw, to prove the guard trips on an expensive effect. */
+    simulateDrawCost: (ms = 0) => { debugDrawCostMs = Math.max(0, Number(ms) || 0); return debugDrawCostMs; }
+  }
 };

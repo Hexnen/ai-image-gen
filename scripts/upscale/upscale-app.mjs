@@ -11,10 +11,9 @@ import {
   restoreOriginal, discardJob, readState, batchFinished, releaseWorker
 } from "./upscale-flow.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 const fileName = (p) => { const s = String(p ?? "").split("/").pop() ?? ""; try { return decodeURIComponent(s); } catch { return s; } };
 

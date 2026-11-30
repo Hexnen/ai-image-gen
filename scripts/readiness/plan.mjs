@@ -164,9 +164,6 @@ export function orderPlan(specs = [], statusOf = () => undefined) {
   };
 }
 
-/** Column order of the stages for the one-line summary ("portrety -> wzorce -> miny + paski"). */
-export const stageColumns = (plan) => plan.stages.map((s) => s.columns);
-
 // ------------------------------------------------------------------------------------------------ selection
 
 /**

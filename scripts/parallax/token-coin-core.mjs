@@ -19,7 +19,6 @@
 export const COIN_TEXTURES = 4;
 /** Thickness (share of the token's shorter side on screen) per setting value. */
 export const THICKNESS = Object.freeze({ off: 0, thin: 0.045, medium: 0.07, thick: 0.1 });
-export const THICKNESS_KEYS = Object.freeze(Object.keys(THICKNESS));
 export const THICKNESS_DEFAULT = "medium";
 /** The side at rest (share of T, screen down) and how far the camera swings it (share of T at |V| = 1). */
 export const REST = Object.freeze({ x: 0, y: 0.55 });

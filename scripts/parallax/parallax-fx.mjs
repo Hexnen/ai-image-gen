@@ -33,7 +33,6 @@ export const FX_DEFAULTS = Object.freeze({
  */
 export const FX_DEVICE_OFF_KEY = "parallaxFxDeviceOff";
 
-export const FX_TARGETS = Object.freeze(["portrait", "token"]);
 export const FX_KEYS = Object.freeze(["breath", "breathStrength", "light", "lightStrength", "dust", "dustStrength"]);
 
 /** Foundry setting key of one option ("portraitFxBreath", "tokenFxDustStrength", ...). No dots: no clash with the

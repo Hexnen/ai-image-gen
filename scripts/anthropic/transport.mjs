@@ -6,7 +6,7 @@
 // header of fetch. Every text this module returns or emits (errors, details, events) is redacted for the key.
 
 import { SSEParser, MessageAccumulator, StreamProtocolError, kindForErrorType } from "./sse.mjs";
-import { costOfUsage, normalizeUsage, addUsage, emptyUsage } from "./pricing.mjs";
+import { costOfUsage, addUsage, emptyUsage } from "./pricing.mjs";
 import { assertHeadersSafe } from "../key-check.mjs";
 
 export const REQUEST_TIMEOUT_MS = 10 * 60_000; // whole request incl. streaming (the harness has its own 5 min turn clock)
@@ -348,9 +348,4 @@ function finish(out, { attempts, started, now, defaultWriteTtl, req }) {
 export function sendMessage(req, o = {}) {
   if (req?.body?.stream) throw new TransportError("request", "sendMessage needs a non-streaming request");
   return streamMessage(req, o);
-}
-
-/** Usage block of a turn result for logs: counters only (no text, no key). */
-export function usageForLog(result) {
-  return { ...normalizeUsage({}), ...(result?.usage ?? {}), usd: result?.cost?.usd ?? 0, estimated: !!result?.cost?.estimated };
 }

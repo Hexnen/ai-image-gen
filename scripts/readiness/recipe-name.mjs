@@ -1,5 +1,5 @@
 // UX phase 4 (I-4): the name a recipe shows: the GM's own, else the starter's (or Własny's) localized name.
-const L = (k) => game.i18n.localize(k);
+import { loc as L } from "../ui-kit/util.mjs";
 
 export function recipeName(r) {
   if (!r) return "";

@@ -72,7 +72,7 @@ i wymaga własnej licencjonowanej kopii `invincible-core`; ewentualnie `"license
 ## A3 (ŚREDNIA): tożsamość repo i manifest
 
 - `git remote`: `origin = https://github.com/Hexnen/ai-image-gen.git` (stara nazwa).
-- `module.json:34-38`: `url`, `bugs`, `readme`, `manifest`, `download` wskazują `Hexnen/ai-image-gen` (świadomie, `dev/rename-notes.md:8`).
+- `module.json:34-38`: `url`, `bugs`, `readme`, `manifest`, `download` wskazują `Hexnen/ai-image-gen` (świadomie, `dev/archive/rename-notes.md:8`).
   - `manifest` = `releases/latest/download/module.json`: najnowsze wydanie (o ile istnieje; tag `v0.1.0` = c756999) ma `"id": "ai-image-gen"`.
     Instalacja nowego modułu z tego manifestu da STARY moduł o innym id. Wydania na GitHubie nie sprawdzałem (bez sieci poza fetch).
   - `download` = `.../download/v0.1.0/module.zip`: stary moduł.
@@ -93,7 +93,7 @@ Kolejność: rename -> set-url -> zmiana module.json (osobny commit) -> push -> 
 ## A4 (NISKA): dane osobowe i ścieżki lokalne
 
 - `dev/dry-run/RUNBOOK.md:12`: pełna ścieżka `C:\Users\<konto>\AppData\Local\FoundryVTT\...` (nazwa konta Windows). Dodane w c817a88/1db729f/670a98a.
-- `dev/review-bughunt-1.md:11`: ścieżka scratchpadu z nazwą konta i UUID sesji. Dodane w 670a98a.
+- `dev/archive/review-bughunt-1.md:11`: ścieżka scratchpadu z nazwą konta i UUID sesji. Dodane w 670a98a.
 - Pozostałe ścieżki są generyczne (`%LOCALAPPDATA%`, `C:\Users\x\...` w `dev/test-dry-transport.mjs:106`, `<scratchpad>`).
 - E-mail autora w metadanych wszystkich 106 commitów: już publiczny przez 53 commity na origin; nic nowego.
 - Zrzuty: brak kluczy (pole klucza nie jest widoczne; 09-10 pokazują tylko komunikat „Brak klucza API Anthropic”), brak e-maili;

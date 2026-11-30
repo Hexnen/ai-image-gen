@@ -28,11 +28,10 @@ import { cleanSpec, jobLabel } from "./plan.mjs";
 import { readinessRegistry } from "./index.mjs";
 import { descriptionOf } from "./descriptions.mjs";
 import * as R from "./runner.mjs";
+import { locf as L, sleep } from "../ui-kit/util.mjs";
 
-const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
 const TICK_MS = 15_000;
 const LEASE_MS = 60_000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // this tab's id: kept across a reload of the same tab (sessionStorage is per tab), so an F5 does not wait for its own lease
 const CLIENT = (() => {
   try {

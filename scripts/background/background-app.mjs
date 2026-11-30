@@ -7,9 +7,9 @@ import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { ensureBgPartial, editorContext, readEditor, mountBgEditor } from "./background-editor.mjs";
 import { figureForDoc, recordsOf, backgroundSettings } from "./background-flow.mjs";
+import { loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
 
 export class BackgroundApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {

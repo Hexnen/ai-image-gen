@@ -325,7 +325,6 @@ export function talentOrderOf(conv) {
 
 /* ------------------------------------------------------------------ partial selection (spec 7.5 point 6) */
 /** ops each op depends on (links to other add ops in the same list) */
-export const kindOf = (op) => op?.kind ?? op?.op;
 /** ops as the writer reads them: `kind` filled from the validator's `op` key */
 export const normalizeOps = (ops) => (ops ?? []).map((op) => (op && typeof op === "object" && op.kind == null && op.op != null ? { ...op, kind: op.op } : op));
 export function opRequires(op) {

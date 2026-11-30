@@ -7,8 +7,8 @@ import {
 } from "./history-core.mjs";
 import { framedTokenImage } from "./parallax/token-frame.mjs";
 import { frameFlagKey } from "./parallax/token-frame-core.mjs";
+import { escapeHTML as esc } from "./ui-kit/util.mjs";
 
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 const tr = (key, data, fallback) => {
   try {
     const i = globalThis.game?.i18n;

@@ -1,6 +1,6 @@
 # Porządki przed pushem (2026-11-17)
 
-Wykonanie zaleceń z `dev/prepush-audit.md` (A1, A4, A5, A9). Nic nie zostało wypchnięte. `origin/main` = c756999 (tag `v0.1.0`)
+Wykonanie zaleceń z `dev/archive/prepush-audit.md` (A1, A4, A5, A9). Nic nie zostało wypchnięte. `origin/main` = c756999 (tag `v0.1.0`)
 nietknięty; `git merge-base origin/main HEAD` = c756999, więc push `main` to nadal fast-forward.
 
 ## Kopie zapasowe (lokalne, NIE do pushowania)
@@ -39,8 +39,8 @@ nietknięty; `git merge-base origin/main HEAD` = c756999, więc push `main` to n
 
 ## A4: ścieżki lokalne
 
-- Zastąpione placeholderami (`<DATA>`, `<SCRATCH>`, `C:\Users\<konto>\...`) w `dev/dry-run/RUNBOOK.md`, `dev/review-bughunt-1.md`,
-  `dev/owner-readiness.md`, `dev/dry-run/analysis-2.md`, `dev/prepush-audit.md` (także e-mail autora w treści) (commity 8ec0a08, 47ef950).
+- Zastąpione placeholderami (`<DATA>`, `<SCRATCH>`, `C:\Users\<konto>\...`) w `dev/dry-run/RUNBOOK.md`, `dev/archive/review-bughunt-1.md`,
+  `dev/owner-readiness.md`, `dev/dry-run/analysis-2.md`, `dev/archive/prepush-audit.md` (także e-mail autora w treści) (commity 8ec0a08, 47ef950).
 - `git grep` po nazwie konta, id sesji, e-mailach: 0 trafień w drzewie HEAD.
 - Starsze wersje tych plików w historii zakresu nadal mają ścieżki z nazwą konta Windows (nowy commit, bez przepisywania historii).
 - Zostają: ścieżki `C:/mmwt-ultra/...` (narzędzia torów, bez danych osobowych) i e-mail autora w metadanych commitów (już publiczny).

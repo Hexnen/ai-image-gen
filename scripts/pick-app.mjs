@@ -10,9 +10,9 @@ import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from
 import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, discardNoteKey, closePromptOf } from "./pick-logic.mjs";
 import { moneyDecimals } from "./gen-rules.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
+import { fmtSafe as t } from "./ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const t = (k, d) => game.i18n.format(k, d ?? {});
 /** p2fix R-11: "1 version" / "3 wersje" / "5 wersji": the key's .one/.few/.many/.other form for n in the client language. */
 const tn = (base, n, d = {}) => {
   let form = "other";

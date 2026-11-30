@@ -196,11 +196,6 @@ export async function saveImageBlobEx(blob, { system = "core", docType = "Docume
   return { path: res.path, stats: statsOut() };
 }
 
-/** Like saveImageBlobEx, path only (older call sites). */
-export async function saveImageBlob(blob, opts) {
-  return (await saveImageBlobEx(blob, opts)).path;
-}
-
 export const MAX_REF_BYTES = 20 * 1024 * 1024;
 // Stałe referencje trafiają później do dostawców, którzy przyjmują tylko png/jpeg/webp.
 const REF_EXT = { "image/png": "png", "image/webp": "webp", "image/jpeg": "jpg" };
@@ -220,11 +215,6 @@ export function testsDirFor(typeKey) {
 /** Save one test-drawer result (only on the user's explicit click). @returns {Promise<{path:string, stats:object}>} */
 export function saveTestExampleEx(blob, typeKey, name = "test", optimize) {
   return saveImageBlobEx(blob, { dir: testsDirFor(typeKey), name, optimize });
-}
-
-/** Save one test-drawer result, path only. */
-export async function saveTestExample(blob, typeKey, name = "test", optimize) {
-  return (await saveTestExampleEx(blob, typeKey, name, optimize)).path;
 }
 
 /**
@@ -254,12 +244,4 @@ export async function saveRefFile(file, typeKey) {
   const filename = `${slug(base, "ref")}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}.${REF_EXT[outType]}`;
   const res = await uploadOrThrow(dir, new File([data], filename, { type: outType }), flag ? { optimized: true } : {});
   return res.path;
-}
-
-/** Set `field` (dot-path, default "img") on the document with the given UUID. */
-export async function applyImage(uuid, path, field = "img") {
-  const doc = await fromUuid(uuid);
-  if (!doc) throw new Error(`Document not found: ${uuid}`);
-  await doc.update({ [field]: path });
-  return doc;
 }

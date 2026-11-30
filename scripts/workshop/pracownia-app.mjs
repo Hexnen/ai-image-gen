@@ -22,13 +22,10 @@ import { listNowJobs, jobSources, jobSource, ownedCallers, cancelNowJob } from "
 import { shortDuration } from "../batch/outcome.mjs";
 import { retryTarget } from "../history-core.mjs";
 import { fitHeight } from "../fit-window.mjs";
+import { clock, tx } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const P = "AIIMG.Pracownia";
-const tx = (key, fallback, data = {}) => {
-  if (game.i18n.has(key)) return game.i18n.format(key, data);
-  return fallback.replace(/\{(\w+)\}/g, (_, k) => String(data[k] ?? ""));
-};
 /** Polish-safe plural: `${key}.one|few|many|other` with {n}. */
 const plural = (key, n, en) => {
   let form = "other";
@@ -36,7 +33,6 @@ const plural = (key, n, en) => {
   for (const f of [form, "other"]) if (game.i18n.has(`${key}.${f}`)) return game.i18n.format(`${key}.${f}`, { n });
   return (n === 1 ? en.one : en.other).replace("{n}", n);
 };
-const clock = (t) => new Date(t).toLocaleTimeString(game.i18n?.lang || [], { hour: "2-digit", minute: "2-digit" });
 const when = (t) => {
   const d = new Date(t);
   const today = new Date();

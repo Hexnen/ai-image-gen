@@ -14,10 +14,9 @@ import { toonoutProblem } from "./toonout.mjs";
 import {
   settingsFor, cutoutModels, estimateOpenai, hasOpenaiKey, runCutout, previewUrl, saveCutout, cutoutOf, TH_ID
 } from "./cutout-flow.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 const fileName = (p) => { const s = String(p ?? "").split("/").pop() ?? ""; try { return decodeURIComponent(s); } catch { return s; } };
 

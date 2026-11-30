@@ -10,7 +10,7 @@ import {
 import { compareVersions, detectModule } from "../scripts/build/deps.mjs";
 import { t } from "../scripts/build/registry-lang.mjs";
 import invPack, { CORE_PACKS, PU_MODULE, CORE_MODULE } from "../scripts/systems/invincible/pack.mjs";
-import stubDefault, { makeStubPack } from "../scripts/systems/_stub/pack.mjs";
+import stubDefault, { makeStubPack } from "./fixtures/stub-pack.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let passed = 0;

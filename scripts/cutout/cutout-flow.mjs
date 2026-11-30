@@ -15,6 +15,7 @@ import {
   normalizeCutoutSettings, transparentModels, openaiSize, resizeMap, composeCutout, alphaOf, maskProblem, cutoutTarget,
   talkingHeadsArt, artUsesCutout
 } from "./cutout-core.mjs";
+import { loc as L } from "../ui-kit/util.mjs";
 
 export const CUTOUT_FLAG = "cutout";
 export const TH_ID = "moinens-talking-heads";
@@ -60,7 +61,6 @@ export async function loadPicture(path) {
   return img;
 }
 
-const L = (k) => game.i18n.localize(k);
 const problemError = (code) => Object.assign(new Error(L(`AIIMG.Cutout.Problem.${code}`)), { code });
 
 /**

@@ -50,3 +50,26 @@ export function dataAttrs(data = {}) {
 
 /** Clamp to [0, 100] with one decimal (bar widths). */
 export const pct = (v) => Math.round(Math.max(0, Math.min(100, Number(v) || 0)) * 10) / 10;
+
+// ---- cleanup AIG-9/AIG-10 (2026-11-30): one copy of the small helpers the windows used to define locally, same code as
+// before (Foundry-bound ones read `game` / `foundry` only when called, so this file still loads in node tests).
+/** `game.i18n.localize(k)`. */
+export const loc = (k) => game.i18n.localize(k);
+/** `game.i18n.format(k, d)`. */
+export const fmt = (k, d) => game.i18n.format(k, d);
+/** `game.i18n.format(k, d ?? {})`. */
+export const fmtSafe = (k, d) => game.i18n.format(k, d ?? {});
+/** format with data, localize without. */
+export const locf = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
+/** Foundry's HTML escape (nullish -> ""); `esc` above is the pure one used by the gen kit. */
+export const escapeHTML = (s) => foundry.utils.escapeHTML(String(s ?? ""));
+/** W6-K: text with an English fallback (the lang keys may not be loaded yet on a server started before they existed). */
+export const tx = (key, fallback, data = {}) => {
+  if (game.i18n.has(key)) return game.i18n.format(key, data);
+  return fallback.replace(/\{(\w+)\}/g, (_, k) => String(data[k] ?? ""));
+};
+/** Hour:minute in the client language. */
+export const clock = (t) => new Date(t).toLocaleTimeString(game.i18n?.lang || [], { hour: "2-digit", minute: "2-digit" });
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** JSON deep copy (plain data only). */
+export const clone = (o) => JSON.parse(JSON.stringify(o));

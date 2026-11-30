@@ -28,9 +28,8 @@ import { normalizeBackground } from "../background/background-core.mjs";
 import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
 import { currentSource, currentPlan, sourceNoteKey, tokenUpToDate, borderKey, portraitProblem } from "./current-core.mjs";
 import { hasNativeAlpha } from "../keycut/chroma.mjs";
+import { escapeHTML as esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 
 /** The type's pipeline settings ("Potok"). */
@@ -624,7 +623,6 @@ export async function runCurrent(doc, { approved = null, ask = true, open = true
   let ok = approved ?? {};
   const price = chainPrice(pv.plan);
   if (price.parts.length && ask) {
-    const esc = (t) => foundry.utils.escapeHTML(String(t ?? ""));
     const rows = pv.plan.filter((x) => x.on).map((x) => `<li><strong>${esc(L(`AIIMG.Pipe.Step.${x.id}`))}</strong>: ${esc(x.paid ? `~${money(x.price)}` : L("AIIMG.Pipe.Free"))}</li>`).join("");
     const nk = sourceNoteKey(pv.cur);
     const choice = await foundry.applications.api.DialogV2.wait({

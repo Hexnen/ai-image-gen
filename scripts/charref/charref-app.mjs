@@ -7,10 +7,9 @@ import { fmtMoney } from "../gen-rules.mjs";
 import { listModels, PROVIDERS } from "../providers/index.mjs";
 import { charRefState, saveCharRefState, describeRun, runCharRef, uploadInput } from "./charref-flow.mjs";
 import { addInputs, removeInput, toggleInput, useVersion, removeVersion, MAX_EXTERNAL, MAX_NOTES } from "./charref-core.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 const route = (p) => (p ? foundry.utils.getRoute?.(p) ?? p : "");
 const PREFS_KEY = `${MODULE_ID}.charRefPrefs`;
 const prefs = () => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } };

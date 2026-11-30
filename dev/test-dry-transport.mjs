@@ -11,7 +11,7 @@ import { dryConfig, dryWiring, createDryFetch, createUsageSim, normalizeAnswer, 
 import { createHarness } from "../scripts/build/harness.mjs";
 import { createSessionStore } from "../scripts/build/session-store.mjs";
 import { buildMessagesRequest, streamMessage, ANTHROPIC_URL } from "../scripts/anthropic/index.mjs";
-import { makeStubPack } from "../scripts/systems/_stub/pack.mjs";
+import { makeStubPack } from "./fixtures/stub-pack.mjs";
 import { checkDir, checkAnswer, schemaErrors, dirs, pendingIds, listIds, readJson, reqPath } from "./dry-run/queue.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

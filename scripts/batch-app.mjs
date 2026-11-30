@@ -8,15 +8,9 @@ import { markBatchesSeen } from "./batch-notify.mjs";
 import { safeMessage } from "./redact.mjs";
 import { reasonSentence, reasonWithNote } from "./reason-text.mjs";
 import { fitHeight } from "./fit-window.mjs";
+import { clock, escapeHTML as esc, tx } from "./ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
-// W6-K: text with an English fallback (the lang keys may not be loaded yet on a server started before they existed)
-const tx = (key, fallback, data = {}) => {
-  if (game.i18n.has(key)) return game.i18n.format(key, data);
-  return fallback.replace(/\{(\w+)\}/g, (_, k) => String(data[k] ?? ""));
-};
-const clock = (t) => new Date(t).toLocaleTimeString(game.i18n?.lang || [], { hour: "2-digit", minute: "2-digit" });
 const when = (t) => {
   const d = new Date(t);
   return d.toDateString() === new Date().toDateString() ? clock(t) : d.toLocaleString(game.i18n?.lang || [], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });

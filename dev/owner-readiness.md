@@ -28,7 +28,7 @@ Paczki się mimo to czytają (katalog kreatora na torach, też 14.363, działał
 - `module.json`: id `moinens-ai-gen` = nazwa folderu, wersja 0.1.0, compat min 14 / verified 14 (pasuje do 14.363).
 - Ścieżki istnieją: `scripts/module.mjs`, `styles/module.css`, `styles/builder-drawer.css`, `lang/en.json`, `lang/pl.json`.
 - Brak `relationships`: plus-ultra jest MIĘKKIM dodatkiem wykrywanym w kodzie (`scripts/systems/invincible/pack.mjs`, `pu-bridge.mjs`), pakiet systemu ładuje się tylko dla `game.system.id === "invincible"` (`scripts/build/registry.mjs`).
-- `url`/`manifest`/`download` nadal wskazują repo `Hexnen/ai-image-gen` (kosmetyka, decyzja 2 w `dev/rename-notes.md`; aktualizacja z poziomu Foundry pobrałaby STARY moduł: **nie klikaj „Aktualizuj” przy tym module**).
+- `url`/`manifest`/`download` nadal wskazują repo `Hexnen/ai-image-gen` (kosmetyka, decyzja 2 w `dev/archive/rename-notes.md`; aktualizacja z poziomu Foundry pobrałaby STARY moduł: **nie klikaj „Aktualizuj” przy tym module**).
 - Pozostałe wystąpienia `ai-image-gen` są celowe: `OLD_MODULE_ID` (kopia ustawień), `DATA_ROOT` (folder danych `Data/ai-image-gen/` zostaje), teksty i18n. `node dev/test-migrate-id.mjs`: 18/18 ok (statyczne kontrole repo, w tym „uruchomiony pod starym id” ≠ „stary moduł aktywny”).
 - Flagi dokumentów: stary moduł nie pisał flag; nowe flagi tylko `flags.moinens-ai-gen.undo` / `.lock` (writer kreatora). Makr starego id brak.
 - Gdy stary moduł jest aktywny jednocześnie: nowy zostaje bezczynny z ostrzeżeniem (`module.mjs` `oldModuleActive`). Na 30000 starego folderu nie ma, więc to nie zajdzie.

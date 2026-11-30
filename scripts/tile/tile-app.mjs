@@ -15,10 +15,9 @@ import { TILE_TYPE_KEY, CONTEXT_FACTORS, normalizeTileOptions, normalizeStrokes,
 import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 
 /**

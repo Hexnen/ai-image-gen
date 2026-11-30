@@ -13,6 +13,7 @@
 //
 // "custom" (Własny) is the recipe Talking Heads keeps in step with its own workshop settings (genPrefs): nothing the GM
 // set there is lost. The starters below are seeded once and are then ordinary, editable recipes.
+import { clone } from "../ui-kit/util.mjs";
 
 export const RECIPE_SETTING = "recipes";
 export const RECIPE_V = 1;
@@ -92,7 +93,6 @@ export function normalizeRecipe(raw) {
   return r;
 }
 
-const clone = (o) => JSON.parse(JSON.stringify(o));
 /** The starters as stored recipes. */
 export const starterRecipes = () => STARTERS.map((s) => normalizeRecipe(clone(s)));
 

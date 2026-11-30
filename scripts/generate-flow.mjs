@@ -264,11 +264,6 @@ export function estimateTotalInfo(document, { count = 1, extraRefs = 0, mode = "
   return { cost: i.limit * count, perImage: i.limit, source: i.source, n: i.n };
 }
 
-/** Same, as a plain number (kept for callers that only need the amount). */
-export function estimateTotal(document, opts = {}) {
-  return estimateTotalInfo(document, opts).cost;
-}
-
 /**
  * Walidacja liczby wersji i referencji (rzuca czytelny błąd). `subjectRef` (obecny obraz) liczy się do limitu modelu:
  * nic nie jest po cichu pomijane. @returns {number} łączna liczba referencji

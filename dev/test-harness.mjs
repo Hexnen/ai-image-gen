@@ -6,7 +6,7 @@ import { createHarness, transcriptOf, unansweredToolUses, errorSignature, toolRe
 import { createSessionStore, HistoryEditError, assertAppendOnly } from "../scripts/build/session-store.mjs";
 import { decideSheetBlock, pairsOf, diffPairs, foldPairs, encodeHeld, decodeHeld, SUPERSEDES, UNCHANGED_BLOCK } from "../scripts/build/sheet-sync.mjs";
 import { prefixBytes, buildMessagesRequest } from "../scripts/anthropic/index.mjs";
-import { makeStubPack } from "../scripts/systems/_stub/pack.mjs";
+import { makeStubPack } from "./fixtures/stub-pack.mjs";
 import { HARNESS_RULES } from "../scripts/build/harness-prompt.mjs";
 import { t, STRINGS } from "../scripts/build/harness-lang.mjs";
 
@@ -707,7 +707,7 @@ await test("settings drift: model fixed per conversation (notice), new conversat
   assert.ok(opts.some((o) => o?.profile === "creation" && !("liveForm" in o)), "tool ctx.options");
 });
 
-await test("the plain stub pack (scripts/systems/_stub) drives a full turn: tool call, empty-sheet rule, unchanged on the next message", async () => {
+await test("the plain stub pack (dev/fixtures/stub-pack.mjs) drives a full turn: tool call, empty-sheet rule, unchanged on the next message", async () => {
   const pack = makeStubPack({ systemId: "stub-system" });
   const fetchImpl = fakeModel([reply({ tools: [{ id: "st1", name: "search_catalog", input: { query: "x" } }] }), reply({ text: "nothing found" }), reply({ text: "again" })]);
   const { deps } = makeDeps({ pack, fetchImpl });

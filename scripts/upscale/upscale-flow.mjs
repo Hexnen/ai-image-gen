@@ -24,9 +24,8 @@ import {
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
   normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE
 } from "./upscale-core.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 /** Kafle Teraz naraz (limity zapytań dostawców; wynik i tak czeka na najwolniejszy). */
 export const TILE_CONCURRENCY = 2;
 export const FIELD_BACKGROUND = "background";

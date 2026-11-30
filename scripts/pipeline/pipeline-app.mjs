@@ -4,10 +4,9 @@
 // Closing never stops the run: it finishes in the background and Pracownia keeps its row.
 import { MODULE_ID } from "../constants.mjs";
 import { getRun, runOf, retryFree, approvePaid, recoverStep, cancelRun, showBust } from "./pipeline-run.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d ?? {});
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 const ICON = { wait: "fa-regular fa-circle", run: "fa-solid fa-spinner fa-spin", done: "fa-solid fa-circle-check", skip: "fa-solid fa-circle-minus", fail: "fa-solid fa-circle-exclamation", approve: "fa-solid fa-hand" };
 const secs = (ms) => (ms > 0 ? `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s` : "");

@@ -12,8 +12,8 @@ import { depthIndex } from "./depth/depth-index.mjs";
 import { upscaleEnabled } from "./upscale/upscale-entry.mjs";
 import { isVideoPath } from "./upscale/upscale-core.mjs";
 import { menuEntries, menuPosition, stepIndex } from "./portrait-menu-core.mjs";
+import { loc as L } from "./ui-kit/util.mjs";
 
-const L = (k) => game.i18n.localize(k);
 const realImage = (img) => !!img && !/^icons\/svg\//.test(img) && !/\.svg$/i.test(img);
 const isVideo = (img) => isVideoPath(img);
 

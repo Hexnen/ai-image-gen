@@ -35,6 +35,7 @@ import { chainPrice, approvalOf, STEPS as PIPE_STEPS } from "./pipeline/pipeline
 import { figureReference } from "./background/background-core.mjs";
 import { genPrep } from "./keycut/keycut-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
+import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -61,7 +62,6 @@ const saveDesc = (uuid, text) => {
   try { localStorage.setItem(DESC_KEY, JSON.stringify(rememberDescription(loadDescs(), uuid, text))); } catch { /* storage unavailable */ }
 };
 
-const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 /** The one price of a run (the same number the limits check), as "do ~$0.040". */
 const upTo = (v) => (v > 0 ? game.i18n.format("AIIMG.Gen.UpTo", { usd: fmtMoney(v) }) : "?");
 /** "3 wersje" / "5 wersji": the key's .one/.few/.many/.other form for n in the client language. */
@@ -81,7 +81,6 @@ const mmss = (ms) => {
  * the raw provider text (redacted) only behind "Szczegóły". Pre-flight errors from the flow are already localized.
  */
 export function describeError(e, { isGM = game.user?.isGM } = {}) {
-  const L = (k) => game.i18n.localize(k);
   const { kind, action: rawAction } = classifyError(e);
   const msg = String(e?.message ?? e ?? "");
   let hint = L(`AIIMG.Err.${kind}.Hint`);
@@ -361,7 +360,6 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const sheetPath = this.#sheet();
     const sheetM = sheetPath ? await measureRef(sheetPath, { ...ro, purpose: SUBJECT_PURPOSE, edge: sheetSendEdge(this.doc) }) : null;
     const { inPrice } = estimateSettings();
-    const L = (k) => game.i18n.localize(k);
     const typeM = await Promise.all((cfg.refs ?? []).map((p) => measureRef(p, { ...ro, purpose: purposeOverride(cfg, p) || ro.purpose })));
     const extra = await Promise.all(this.extraRefs.map(async (x) => {
       const m = await measureRef({ key: x.uid, blob: x.blob }, { ...ro, purpose: x.purpose || ro.purpose });
@@ -422,8 +420,6 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       // decision 7: the limits are checked for the whole chain before anything starts
       limit: limitStatus(runI.cost + chainUsd, { count: this.count, ...(mode === "batch" ? { batch: true } : {}), perRequest: runI.perImage })
     };
-    const L = (k) => game.i18n.localize(k);
-    const F = (k, d) => game.i18n.format(k, d);
     // UX phase 3 (I-6): the money meter in the footer: spent this month / committed / this order vs the main limit, the
     // same numbers the limit check uses (liveWallet: getUsage + committedCost; the order = this run's one price)
     const wallet = moneyMeterHTML(liveWallet({ cost: runI.cost, perImage: runI.perImage, count: this.count,
@@ -534,8 +530,6 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     try { plan = await planFor(typeKey, row, { onChange: () => { if (this.rendered && !this.busy) this.render(); }, size: { w: cfg.width, h: cfg.height }, overrides: { prep: prep.prep } }); }
     catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); return null; }
     this.#pipePlan = plan;
-    const L = (k) => game.i18n.localize(k);
-    const F = (k, d) => game.i18n.format(k, d);
     const chain = chainPrice(plan);
     // phase 2: a type without a background texture does not show the step here (the Potok tab says why, with a link)
     // phase 3: a keyed picture's "clear" background step (the figure alone becomes the portrait) is part of its cutout
@@ -560,7 +554,6 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** The "current image" row: the checkbox, a thumbnail of what would be sent, and where it comes from (or why not). */
   #currentContext(cur, measured) {
-    const L = (k) => game.i18n.localize(k);
     if (!cur.src) return { src: "", checked: false, disabled: true, note: L(`AIIMG.Gen.Current.Why.${cur.problem || "none"}`) };
     let from = L(`AIIMG.Gen.Current.From.${cur.slot}`);
     // phase 2 (D7): a composite / its original goes as the figure without the background, on a key colour
@@ -803,7 +796,6 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Text of one blocker. */
   #blockText(b) {
     const g = this.#gate;
-    const L = (k) => game.i18n.localize(k);
     if (b.id === "noKey") return game.i18n.format(game.user.isGM ? "AIIMG.Gen.Block.noKey" : "AIIMG.Gen.Block.noKeyPlayer", { provider: g.provider });
     if (b.id === "tooManyRefs") return game.i18n.format("AIIMG.Gen.Block.tooManyRefs", { total: g.refsTotal, max: g.maxRefs });
     if (b.id === "limit") return limitMessage(b.info) + (game.user.isGM ? "" : ` ${L("AIIMG.Gen.LimitsNoAccess")}`);

@@ -25,6 +25,7 @@ import {
 } from "./hub-model.mjs";
 import { stableStringify } from "./config-ui-model.mjs";
 import { fitHeight } from "./fit-window.mjs";
+import { fmt as F, loc as L } from "./ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const APP_ID = `${MODULE_ID}-hub`;
@@ -33,8 +34,6 @@ const TH_PREFS = "genPrefs";
 const TH_CAP_DEFAULT = 1; // TH workshop.mjs DEFAULT_PREFS.cap
 const TAB_ICONS = { start: "fa-solid fa-flag-checkered", budget: "fa-solid fa-coins", types: "fa-solid fa-images", advanced: "fa-solid fa-sliders" };
 
-const L = (k) => game.i18n.localize(k);
-const F = (k, d) => game.i18n.format(k, d);
 const settingId = (key) => `${MODULE_ID}.${key}`;
 const settingOf = (key) => game.settings.settings.get(settingId(key));
 const safeGet = (ns, key) => { try { return game.settings.get(ns, key); } catch { return undefined; } };

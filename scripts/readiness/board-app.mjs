@@ -20,9 +20,9 @@ import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { startPlan, planCell, openPlans, holdText, progressText, runner as PR } from "./plan-engine.mjs";
 import { fitHeight } from "../fit-window.mjs";
+import { locf as L } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
-const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
 const PREFS_KEY = `${MODULE_ID}.readiness`;
 const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } };
 const savePrefs = (p) => { try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...loadPrefs(), ...p })); } catch { /* storage unavailable */ } };

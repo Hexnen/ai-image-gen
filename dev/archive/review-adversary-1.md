@@ -8,7 +8,7 @@ Sygnatury Foundry v14 sprawdzone w `resources/app/public/scripts/foundry.mjs` (W
 ### 1. ŚREDNI, POTWIERDZONE: ponowna kopia przywraca usunięte rekordy batchy, więc batch jest zbierany drugi raz
 - `scripts/migrate-id.mjs:362-363`: wartość jest kopiowana, jeśli nowe ustawienie ma wartość domyślną. Dla slotów batchy domyślna wartość to `{}` (`settings.mjs`, `ObjectField({initial: {}})`).
 - `scripts/batch/record.mjs:97-103` (`removeBatch`) i `pruneBatches` (`:171-185`) zwalniają slot przez `writeSlot(i, null)`, czyli `{}`. Wolny slot wygląda więc dokładnie jak „jeszcze nie skopiowany”.
-- Ponowna kopia startuje w dwóch przypadkach: (a) procedura ręczna z `dev/rename-notes.md` #4 (`set(...migratedFromAiImageGenWorld, false)`), (b) samoczynnie przy następnym starcie, gdy pierwsza kopia była częściowa: wtedy `complete=false` i flaga świata zostaje nieustawiona (`:365`, `:385`).
+- Ponowna kopia startuje w dwóch przypadkach: (a) procedura ręczna z `dev/archive/rename-notes.md` #4 (`set(...migratedFromAiImageGenWorld, false)`), (b) samoczynnie przy następnym starcie, gdy pierwsza kopia była częściowa: wtedy `complete=false` i flaga świata zostaje nieustawiona (`:365`, `:385`).
 - Przebieg: stary rekord X był „pending” i został skopiowany. Nowy moduł go zebrał, a GM go usunął (albo usunął go prune). Ponowna kopia wpisuje stary rekord X z powrotem do slotu, wciąż z `status: "pending"` i starym markerem `ingest`. Poller (`ingest.mjs`) zbiera go jeszcze raz.
 - Skutek:
   - `applyBatchItem` ponownie podmienia obraz w dokumencie, więc nadpisuje obraz, który GM wybrał później;
