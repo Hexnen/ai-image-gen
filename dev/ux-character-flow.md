@@ -641,7 +641,7 @@ spóźniają; stąd mylne „nie otworzył” w fazie 2). Kod bez zmian (D48).
 - Pozycja „Złóż ponownie z tłem” klikana z menu portretu (ikona portretu na karcie) – dalej nie klikana na żywo.
 - Widok gracza, Gemini/OpenRouter przez prawdziwe API.
 
-### 12.4 D12 – płatny test porównawczy (gotowy, NIE uruchomiony)
+### 12.4 D12 – płatny test porównawczy (uruchomiony 2026-11-30, 5 portretów × 3 drogi; wyniki i poprawki w §12.7)
 
 `dev/keycut-compare.mjs`: 10 portretów (luźne włosy, cyjanowy kostium, poświata, peleryna, skrzydła…) × 4 drogi:
 B-gemini (Nano Banana 2.1 na kluczu → chroma), B-openai26 (GPT Image 2.6 Flare medium na kluczu → chroma),
@@ -675,3 +675,78 @@ Lane 8: serwer zatrzymany, `options.json.lock` usunięty, slot oddany. Aktor „
 (`klucz-test-*`, `klucz_test.Token.*`), folder atrapy `_p3mock`, dodane dowiązania (TH, `_models`) usunięte; dane
 świata `invincible` i log wywołań przywrócone z kopii; klucz atrapy wyczyszczony, `moduleConfiguration` przywrócone,
 język `en`, rozmiar widoku zresetowany, karta zamknięta. Port 30000 nietknięty, nic nie pobrano, nic nie zapłacono.
+
+### 12.7 D12 – wyniki i poprawki (2026-11-30, bez nowych płatnych wywołań)
+
+Test D12 (`FoundryVTT-20/Data/ai-image-gen/_keycut-test/2026-11-30-06-31/`, 0,23 $): 5 portretów × B-openai26 (GPT 2.6 na kluczu → chroma),
+C-openai25, C-openai26 (tło „transparent”). B-gemini nie poszedł: brak klucza Gemini (skrypt pominął drogę po cichu).
+Co wyszło: wszystkie 5 B przeszły stare progi, choć p5 (złota poświata) miał dwie kryjące jasnocyjanowe kieszenie
+między palcami i białe drobinki poświaty z cyjanową obwódką, p2 cyjanowy klin przy skroni/policzku, p1 jasnoniebieskie
+pasma w rudych włosach. Wszystkie 10 C: model namalował scenę (miasto) z alfą ~188–252 wszędzie, p1-C26 z łatą
+prawdziwej przezroczystości za namalowanym tłem – stary kod złapał je jako `noAlpha`, ale tylko dlatego, że nic nie
+było w pełni przezroczyste. Raport `report.html` nie zapisał się (upload Foundry nie przyjmuje .html).
+
+Poprawki (`scripts/keycut/keycut-core.mjs`, test offline `dev/keycut-d12-rerun.mjs` + `dev/png-node.mjs`):
+- **Nowa miara spill:** piksele widoczne (alfa ≥ 64) w odcieniu klucza (cos barwy z osią klucza ≥ 0,85, zabarwienie
+  ≥ 0,12) w łatach (8-spójnych) sięgających 24 px od przezroczystego tła albo głębiej, gdy szczyt zabarwienia ≥ 0,2
+  (kieszeń zamknięta przez postać); udział w powierzchni postaci. Test barwy trzyma granatowy/fioletowy kostium poza
+  miarą (cos ~0,6). Stara miara (pierścień 2–8 px, półprzezroczyste liczone jako spill) dawała 0,075 dla czystych
+  długich włosów p1 i 0,04 dla p2 – nie dało się postawić progu.
+- **Naprawa lokalna przed ToonOut:** każda łata ≤ 0,1 % postaci (razem ≤ 0,5 %) jest „odmieszana” od klucza:
+  zabarwienie kn = 1 − alfa, kolor F = (c − kn·K)/(1 − kn) – zero koloru klucza, jasna kieszeń w poświacie staje się
+  miękkim, półprzezroczystym światłem; blady brzeg łaty (zabarwienie ≥ 0,03, cos ≥ 0,7) do 4 px dookoła idzie z nią.
+  Większe = problem nie jest lokalny → ToonOut jak dotąd. Lista kroków: „…wycięty od razu, w tej przeglądarce;
+  resztki koloru przy brzegu wyczyszczone (N px).”, w Szczegółach `chroma-cyan+repair` i metryki `spill0`, `fixed`.
+- **Progi (D44 → D51):** SPILL_MAX 0,15 (pierścień) → **0,0003 udziału postaci PO naprawie** (przed naprawą: p1 0,00031,
+  p2 0,00038, p5 0,00153 = widoczny spill; p3 0,00004, p4 0,00007 = czyste); SOFT_MAX 0,25 → **0,05** (D12: 0,002–0,016;
+  syntetyczna obwódka pół-klucza 6 px = 0,13 → ToonOut jako „soft”). Kontrole tła i koloru na postaci czytają cięcie
+  sprzed naprawy (naprawa celowo robi kieszenie półprzezroczyste).
+- **alphaCut:** nowy powód `paintedBg` – więcej niż 10 % obrazu półprzezroczyste albo namalowane tło widoczne na > 10 %
+  pasa lewego/prawego/górnego brzegu (także z łatą prawdziwej przezroczystości); `noAlpha` tylko dla obrazu w pełni
+  kryjącego. D12: soft 0,52–0,998, brzeg 0,50–1 na wszystkich 10.
+- **Prompt drogi „transparent”:** `withAlphaPrompt` – blok `--- BACKGROUND ---`: w pełni przezroczyste tło, odizolowana
+  postać, bez sceny/miasta/nieba/podłogi/tła/cienia, „styl opisuje sposób malowania, NIE miejsce do pokazania” + światło
+  D9. Idzie tylko przy biegu, w którym potok poprosił o przezroczystość (`cfg.alphaBg`), nie przy zwykłym ustawieniu
+  typu. Tak samo w `keycut-compare.mjs` dla dróg C.
+- **UI:** „Przezroczyste tło z modelu (mniej pewne)”, podpowiedź z wynikiem D12 (0/10), opcja przeniesiona na koniec
+  listy; „Kolor kluczujący” z dopiskiem „Zalecane (domyślne)”.
+- **keycut-compare.mjs:** raport `report.md` (tabela z obrazkami; `.txt` gdy .md odrzucone) zamiast `report.html`;
+  droga bez klucza dostawcy: ostrzeżenie w `plan()`, `skipped` w `report.json`, wiersz „not run: no API key for …”.
+
+Wynik ponownego przeliczenia 15 obrazów D12 (`node dev/keycut-d12-rerun.mjs --png`):
+
+| obraz | D12 (stary kod) | sama chroma, nowe progi | po naprawie |
+|---|---|---|---|
+| p1 B | pass | spill (0,00031, pasma we włosach) | **naprawiony** |
+| p2 B | pass | spill (0,00038, klin przy policzku) | **naprawiony** |
+| p3 B | pass | pass | pass |
+| p4 B | pass | pass | pass |
+| p5 B | pass | spill (0,00153, kieszenie, poświata) | **naprawiony** |
+| 10 × C | noAlpha | – | ToonOut: `paintedBg` |
+
+Obejrzane (na czerni i szachownicy, `_rerun-p5-hand.png`, `_rerun-p5-pockets.png`, `_rerun-p2-temple.png`,
+`_rerun-p2-sliver.png`, `_rerun-p1-hair.png` w folderze D12): kieszenie p5 z jasnego cyjanu → neutralne, miękkie
+półprzezroczyste światło; klin p2 → beżowo-szary, bez cyjanu; pasma p1 → szare. Żaden piksel nie stracił więcej niż
+połowy alfy, twarz/dłonie/kostiumy nietknięte (podgląd całych postaci przed/po). Zostaje: białe drobinki poświaty p5
+są dalej kryjące (bez cyjanowej obwódki) – miękka alfa dla nich wymagałaby zgadywania, nie robione. Czas cięcia z
+naprawą w node ~0,4–0,55 s na 1024×1536.
+
+Niezweryfikowane: na żywo w Foundry (notatka kroku, upload `report.md`), droga „transparent” z nowym promptem (wymaga
+płatnego testu), B-gemini (brak klucza), progi na większej próbie niż 5 obrazów (p1 leży tuż nad progiem).
+
+### 12.8 Nowe decyzje [D?] (wybór tymczasowy, wdrożony)
+
+51. **D51** Progi kontroli (zastępują D44): spill = udział łat w kolorze klucza po naprawie ≤ 0,0003; soft ≤ 0,05;
+    reszta bez zmian. Kalibracja na 5 obrazach D12 – do ponownego sprawdzenia przy następnym teście.
+52. **D52** Najpierw naprawa lokalna (odmieszanie łat od klucza), ToonOut dopiero gdy łaty za duże; lista kroków
+    mówi, że naprawiono i ile pikseli.
+53. **D53** Model zwrócił alfę, ale z namalowanym tłem → `paintedBg` → ToonOut.
+54. **D54 (decyzja właściciela 2026-11-30)** Domyślnie dla każdego typu: generowanie na jednolitym kolorze
+    kluczującym + wycięcie chroma (nowe i zmigrowane ustawienia: brak `genBg` = `key`). Przezroczyste tło z modelu
+    jest wyraźnie gorsze (D12: 0/10) i zostaje tylko jako drugorzędna opcja oznaczona „mniej pewne”, na końcu listy.
+    Jawnie zapisany wybór typu („none”/„transparent”) nie jest nadpisywany.
+55. **D55** Droga „transparent” dostaje własny dopisek do promptu (odizolowana postać, nic za nią).
+
+## 13. Decyzje właściciela (2026-11-30)
+- Właściciel przyjął wszystkie tymczasowe decyzje D1–D55 tak, jak są wdrożone („zgadzam się”).
+- Domyślnie zawsze generowanie na jednolitym kolorze kluczującym i wycinanie (D54); przezroczystość od modelu tylko jako opcja „mniej pewna”.

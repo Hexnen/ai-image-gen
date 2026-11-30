@@ -10,10 +10,11 @@
 // Runner side: pipeline-run.mjs (step "cutout"); the prompt goes in through generate-flow buildPrompt (cfg.keyBg).
 import { chromaCutout, alphaCutout } from "./chroma.mjs";
 
-/** Generation modes of a type: "key" = paint on a flat key colour + chroma (D11 default), "transparent" = the model's
- * own transparent background (OpenAI models with `transparent: true` only), "none" = an ordinary picture (cut with the
- * Wycinanie tab's method). */
-export const GEN_BG = Object.freeze(["key", "transparent", "none"]);
+/** Generation modes of a type: "key" = paint on a flat key colour + chroma (D11 default; owner decision 2026-11-30: the
+ * default for every type, new and migrated), "none" = an ordinary picture (cut with the Wycinanie tab's method),
+ * "transparent" = the model's own transparent background (OpenAI models with `transparent: true` only; LESS RELIABLE:
+ * D12 2026-11-30 got 0 of 10 usable, the models painted a scene; listed last in the tab). */
+export const GEN_BG = Object.freeze(["key", "none", "transparent"]);
 export const DEFAULT_GEN_BG = "key";
 export const KEY_IDS = Object.freeze(["cyan", "magenta", "green"]);
 /** The type's key colour choice: "auto" (picked per run) or one fixed key. */
@@ -69,6 +70,32 @@ export function withKeyPrompt(prompt, id, opts = {}) {
   return p.replace(/\s+$/, "") + keyPrompt(id, opts);
 }
 
+/**
+ * The addition for the model-transparency road (D12 fix, 2026-11-30): the world style made GPT Image 2.5 / 2.6 paint a
+ * full scenic background (alpha ~190–250 everywhere) although `background: "transparent"` was sent. Like keyPrompt, it
+ * asks for an isolated figure with nothing behind it; the style still says how the figure is painted.
+ */
+export function alphaPrompt({ light = "" } = {}) {
+  const l = cleanLight(light);
+  return "\n--- BACKGROUND ---\n" +
+    "BACKGROUND: fully transparent (alpha channel). An isolated character cut-out with NOTHING behind it: no scenery, " +
+    "no city, no buildings, no sky, no landscape, no room, no floor, no horizon, no backdrop, no frame, no painted, " +
+    "textured or coloured background, no cast shadow, no haze or atmosphere behind the character. " +
+    "Every pixel that is not part of the character is completely transparent. " +
+    "Keep the head and hair inside the frame with empty transparent space around them. " +
+    "The art style above describes how the character is painted, NOT a setting to depict. " +
+    (l
+      ? `LIGHTING on the character: as if standing in this scene: ${l}. The character will be placed into that scene later: light the character for it, but do NOT paint the scene.`
+      : `LIGHTING on the character: ${DEFAULT_LIGHT}.`);
+}
+
+/** The prompt with the transparent-background addition (nothing added to an empty prompt). */
+export function withAlphaPrompt(prompt, opts = {}) {
+  const p = String(prompt ?? "");
+  if (!p.trim()) return p;
+  return p.replace(/\s+$/, "") + alphaPrompt(opts);
+}
+
 /** Colour words (English prompt words + Polish) that put a key colour on the figure. */
 const WORDS = Object.freeze({
   cyan: /(?<!\p{L})(cyan|teal|turquoise|aqua|aquamarine|cerulean|sky[- ]?blue|cyjan\p{L}*|turkus\p{L}*|morsk\p{L}*|błękit\p{L}*)(?!\p{L})/iu,
@@ -121,12 +148,25 @@ export function cutoutChain(prep, typeMethod = "toonout") {
 // ------------------------------------------------------------------ quality of a chroma cut
 
 /**
- * Thresholds of the cut's checks (shares of the figure's opaque area unless said otherwise):
+ * Thresholds of the cut's checks (shares of the figure's visible area, alpha >= 128, unless said otherwise). Recalibrated
+ * on the 15 D12 pictures (2026-11-30, dev/keycut-d12-rerun.mjs; dev/ux-character-flow.md §12.7):
  *  EDGE_R        px from a transparent pixel that are the outline's own soft edge (anti-aliasing, hair)
- *  SPILL_R       px of the ring along the outline checked for key spill: translucent pixels deeper than EDGE_R, or
- *                opaque ones still tinted with the key (spill deeper than chroma's 2 px despill band)
- *  SPILL_KN      key tint of a pixel (projection on the key axis, 0 = none, 1 = the key itself) that counts as spill
- *  SPILL_MAX     share of that ring spilled ("spill")
+ *  SPILL_R       px from the transparent area beyond which a translucent pixel is "inside" the figure (INNER_MAX)
+ *  TINT_KN       key tint of a pixel: its projection on the key axis (0 = none, 1 = the key itself) ...
+ *  TINT_COS      ... and its hue: cosine between its chroma and the key's (1 = exactly the key's hue). Both = "tinted";
+ *                the hue test keeps a navy / violet costume (cos ~0.6 on cyan) out
+ *  TINT_A        alpha from which a pixel is visible enough to count as tinted
+ *  SPILL_ZONE    px from the transparent area where tinted pixels are key spill (pockets between fingers, slivers
+ *                at the hairline, background seen through hair); deeper tint is left alone (the keyOnFigure checks)
+ *  SPILL_MAX     share of the figure in spill patches AFTER the local repair ("spill"). D12 bare cuts: visible
+ *                spill 0.00031 (p1, hair gaps) / 0.00038 (p2) / 0.00153 (p5), clean 0.00004 / 0.00007 (p3, p4); the
+ *                old ring measure (0.04–0.055 spilled vs 0.0015–0.075 clean) could not tell long hair from spill
+ *  TINT_LO, GROW, GROW_COS  the pale rim of a repaired patch (tint >= TINT_LO, hue cosine >= GROW_COS) is repaired
+ *                with it, at most GROW px out (D12 p2: the cheek sliver's mint-grey rim)
+ *  POCKET_KN     peak key tint from which a tinted patch deeper than SPILL_ZONE is a key-coloured pocket enclosed by
+ *                the figure (background between fingers, D12 p5) and counts / is repaired like spill
+ *  REPAIR_COMP   largest tinted patch (share of the figure) the repair takes on; bigger = not local -> ToonOut
+ *  REPAIR_MAX    all tinted patches near the edge together the repair takes on; more = not local -> ToonOut
  *  INNER_MAX     translucent pixels deeper inside the figure than SPILL_R (a key-coloured part of the figure was
  *                keyed out partly: "keyOnFigure")
  *  SHADE_Y       a source pixel of the key's hue but at most this share of the key's brightness is a SHADED key-coloured
@@ -134,13 +174,17 @@ export function cutoutChain(prep, typeMethod = "toonout") {
  *                figure ("keyOnFigure", share SHADE_MAX; catches a key-coloured garment cut out whole where it touches
  *                the picture's edge)
  *  EDGE_BAND     the left / right edges' upper share + the top row checked for junk left from an uneven background
- *  JUNK_MAX      share of those edge pixels still opaque ("unevenBg")
- *  SOFT_MAX      share of translucent pixels in the whole picture against the figure (a glow / haze: "soft")
+ *  JUNK_MAX      share of those edge pixels still opaque ("unevenBg"; also alphaCut's painted-background edge test)
+ *  SOFT_MAX      share of translucent pixels against the figure (a glow / haze: "soft"). D12 cuts: 0.002–0.016
  *  CLEAR_MIN/MAX share of transparent pixels of the picture (nothing removed / nothing left)
+ *  ALPHA_SOFT_MAX share of the whole picture that is translucent in a model-transparency picture: more = a painted,
+ *                half-transparent background, not a cut-out ("paintedBg"; D12: 0.52–0.998 on all 10)
  */
 export const KEYCUT_QA = Object.freeze({
-  EDGE_R: 2, SPILL_R: 8, SPILL_KN: 0.2, SPILL_MAX: 0.15, INNER_MAX: 0.004, SHADE_Y: 0.72, SHADE_MAX: 0.004, EDGE_BAND: 0.6, JUNK_MAX: 0.1, SOFT_MAX: 0.25,
-  CLEAR_MIN: 0.02, CLEAR_MAX: 0.97
+  EDGE_R: 2, SPILL_R: 8, TINT_KN: 0.12, TINT_COS: 0.85, TINT_A: 64, SPILL_ZONE: 24, SPILL_MAX: 0.0003,
+  TINT_LO: 0.03, GROW: 4, GROW_COS: 0.7, POCKET_KN: 0.2, REPAIR_COMP: 0.001, REPAIR_MAX: 0.005,
+  INNER_MAX: 0.004, SHADE_Y: 0.72, SHADE_MAX: 0.004, EDGE_BAND: 0.6, JUNK_MAX: 0.1, SOFT_MAX: 0.05,
+  CLEAR_MIN: 0.02, CLEAR_MAX: 0.97, ALPHA_SOFT_MAX: 0.1
 });
 /** Order in which a failed check is reported (the first that fails is the reason). */
 export const QA_REASONS = Object.freeze(["noTransparency", "empty", "unevenBg", "keyOnFigure", "spill", "soft"]);
@@ -169,64 +213,174 @@ function distanceTo(seed, w, h, cap) {
   return d;
 }
 
+/** The key's chroma axis (colour minus its mean), its squared length and length. */
+function keyAxisOf(key) {
+  const km = (key[0] + key[1] + key[2]) / 3;
+  const ax = [key[0] - km, key[1] - km, key[2] - km];
+  const kk = ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2] || 1;
+  return { ax, kk, mag: Math.sqrt(kk) };
+}
+
+/** Key tint of a colour (projection on the key axis, 1 = the key) when its hue is the key's (TINT_COS), else 0. */
+function tintOf(r, g, b, A, cosMin = KEYCUT_QA.TINT_COS) {
+  const M = (r + g + b) / 3, vr = r - M, vg = g - M, vb = b - M;
+  const dot = vr * A.ax[0] + vg * A.ax[1] + vb * A.ax[2];
+  if (dot <= 0) return 0;
+  const len = Math.sqrt(vr * vr + vg * vg + vb * vb);
+  return len && dot / (len * A.mag) >= cosMin ? dot / A.kk : 0;
+}
+
 /**
- * Is a chroma cut good enough to use without ToonOut? `out` = the cut's straight-alpha RGBA, `key` = the key it found
- * ([r, g, b]), `src` (optional) = the picture it was cut from (`channels` per pixel) for the shaded-key check.
+ * Tinted visible pixels of a cut as patches (8-connected): each patch's pixels, mean tint and whether it is spill (it
+ * reaches within SPILL_ZONE px of the transparent area, or it is a pocket deeper in whose peak tint is POCKET_KN).
+ */
+function tintPatches(rgba, w, h, key) {
+  const Q = KEYCUT_QA, N = w * h, A = keyAxisOf(key);
+  const clear = new Uint8Array(N), T = new Float32Array(N);
+  let fig = 0;
+  for (let i = 0; i < N; i++) {
+    const o = i * 4, a = rgba[o + 3];
+    if (a < 10) clear[i] = 1;
+    if (a >= 128) fig++;
+    if (a >= Q.TINT_A) { const t = tintOf(rgba[o], rgba[o + 1], rgba[o + 2], A); if (t >= Q.TINT_KN) T[i] = t; }
+  }
+  const d = distanceTo(clear, w, h, Q.SPILL_ZONE);
+  const lab = new Uint8Array(N), stack = [], patches = [];
+  for (let s = 0; s < N; s++) {
+    if (!T[s] || lab[s]) continue;
+    const px = [];
+    let near = false, sum = 0, peak = 0;
+    lab[s] = 1; stack.push(s);
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i - x) / w;
+      px.push(i); sum += T[i]; if (T[i] > peak) peak = T[i];
+      if (d[i] <= Q.SPILL_ZONE) near = true;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if ((!dx && !dy) || xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (T[j] && !lab[j]) { lab[j] = 1; stack.push(j); }
+      }
+    }
+    const tint = sum / px.length;
+    patches.push({ px, near, tint, peak, spill: near || peak >= Q.POCKET_KN });
+  }
+  return { patches, fig, A };
+}
+
+/** Share of the figure in key-tinted spill patches (the "spill" check; see tintPatches). */
+export function spillShare(rgba, w, h, key = [0, 255, 255]) {
+  const { patches, fig } = tintPatches(rgba, w, h, key);
+  return patches.reduce((a, p) => a + (p.spill ? p.px.length : 0), 0) / Math.max(1, fig);
+}
+
+/**
+ * Local repair of key spill (D12 fix, 2026-11-30) instead of throwing the whole picture to ToonOut: the tinted patches
+ * (8-connected) that reach within SPILL_ZONE px of the transparent area (a sliver at the hairline, background seen
+ * through hair, the key tint around a glow's specks) and the strongly tinted pockets enclosed by the figure (background
+ * between fingers: POCKET_KN) are unmixed from the key.
+ * A tinted pixel is read as a foreground colour F over the key with alpha a: its key tint kn = 1 - a, so a = 1 - kn and
+ * F = (c - kn·K) / a, which has no key tint left (a pale-key pocket in a glow becomes a soft, half-transparent light).
+ * Only when every patch is small (REPAIR_COMP) and all of them together are (REPAIR_MAX); a patch too big is left as it
+ * is (not local: the spill check fails and ToonOut cuts the picture).
+ * @returns {{rgba:Uint8ClampedArray, fixed:number, patches:number, tooBig:boolean}}  fixed = pixels repaired
+ */
+export function repairSpill(src, w, h, key = [0, 255, 255]) {
+  const Q = KEYCUT_QA;
+  const rgba = new Uint8ClampedArray(src);
+  const { patches, fig, A } = tintPatches(rgba, w, h, key);
+  const near = patches.filter((p) => p.spill);
+  const total = near.reduce((a, p) => a + p.px.length, 0);
+  if (total > Q.REPAIR_MAX * fig) return { rgba, fixed: 0, patches: 0, tooBig: true };
+  const capComp = Q.REPAIR_COMP * fig, N = w * h;
+  const mark = new Uint8Array(N), front = [];
+  let n = 0, tooBig = false;
+  for (const p of near) {
+    if (p.px.length > capComp) { tooBig = true; continue; }
+    n++;
+    for (const i of p.px) { mark[i] = 1; front.push(i); }
+  }
+  // the patches' pale rim (tint below TINT_KN but still the key's hue) goes with them, at most GROW px out
+  let cur = front;
+  for (let step = 0; step < Q.GROW && cur.length; step++) {
+    const next = [];
+    for (const i of cur) {
+      const x = i % w, y = (i - x) / w;
+      for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+        if (j < 0 || mark[j] || rgba[j * 4 + 3] < Q.TINT_A) continue;
+        if (tintOf(rgba[j * 4], rgba[j * 4 + 1], rgba[j * 4 + 2], A, Q.GROW_COS) < Q.TINT_LO) continue;
+        mark[j] = 1; next.push(j);
+      }
+    }
+    cur = next;
+  }
+  let fixed = 0;
+  for (let i = 0; i < N; i++) {
+    if (!mark[i]) continue;
+    const o = i * 4, r = rgba[o], g = rgba[o + 1], b = rgba[o + 2];
+    const kn = Math.min(1, tintOf(r, g, b, A, Q.GROW_COS));
+    const a = 1 - kn;
+    fixed++;
+    if (a <= 0.02) { rgba[o + 3] = 0; continue; }
+    rgba[o] = Math.round((r - kn * key[0]) / a);
+    rgba[o + 1] = Math.round((g - kn * key[1]) / a);
+    rgba[o + 2] = Math.round((b - kn * key[2]) / a);
+    rgba[o + 3] = Math.round(rgba[o + 3] * a);
+  }
+  return { rgba, fixed, patches: n, tooBig };
+}
+
+/**
+ * Is a chroma cut good enough to use without ToonOut? `out` = the cut's straight-alpha RGBA (after repairSpill),
+ * `before` (optional) = the same cut before the repair (the background and key-on-figure checks read it: the repair
+ * makes pockets half-transparent on purpose), `key` = the key it found ([r, g, b]), `src` (optional) = the picture it
+ * was cut from (`channels` per pixel) for the shaded-key check.
  * @returns {{ok:boolean, reason:string, m:{clear, inner, shaded, spill, junk, soft}}}  reason "" when ok
  */
-export function chromaQuality(out, w, h, { key = [0, 255, 255], src = null, channels = 4 } = {}) {
-  const Q = KEYCUT_QA, N = w * h;
+export function chromaQuality(out, w, h, { key = [0, 255, 255], src = null, channels = 4, before = null } = {}) {
+  const Q = KEYCUT_QA, N = w * h, base = before ?? out;
   const clearPx = new Uint8Array(N);
   let clear = 0, fig = 0, soft = 0;
   for (let i = 0; i < N; i++) {
-    const a = out[i * 4 + 3];
+    const a = base[i * 4 + 3];
     if (a < 10) { clearPx[i] = 1; clear++; }
     if (a >= 128) fig++;
-    if (a > 12 && a < 242) soft++;
+    const ao = out[i * 4 + 3];
+    if (ao > 12 && ao < 242) soft++;
   }
   const m = { clear: clear / N, inner: 0, shaded: 0, spill: 0, junk: 0, soft: soft / Math.max(1, fig) };
-  const round = (o) => { for (const k of Object.keys(o)) o[k] = Math.round(o[k] * 1e4) / 1e4; return o; };
+  const round = (o) => { for (const k of Object.keys(o)) o[k] = Math.round(o[k] * 1e5) / 1e5; return o; };
   const fail = (reason) => ({ ok: false, reason, m: round(m) });
   if (m.clear < Q.CLEAR_MIN) return fail("noTransparency");
   if (m.clear > Q.CLEAR_MAX || !fig) return fail("empty");
   // junk left by an uneven background on the left / right edges (upper part) and the top row
   let edgeN = 0, edgeOpaque = 0;
   const yMax = Math.max(1, Math.round(h * Q.EDGE_BAND));
-  for (let y = 0; y < yMax; y++) for (const x of [0, w - 1]) { edgeN++; if (out[(y * w + x) * 4 + 3] >= 128) edgeOpaque++; }
-  for (let x = 1; x < w - 1; x++) { edgeN++; if (out[x * 4 + 3] >= 128) edgeOpaque++; }
+  for (let y = 0; y < yMax; y++) for (const x of [0, w - 1]) { edgeN++; if (base[(y * w + x) * 4 + 3] >= 128) edgeOpaque++; }
+  for (let x = 1; x < w - 1; x++) { edgeN++; if (base[x * 4 + 3] >= 128) edgeOpaque++; }
   m.junk = edgeOpaque / Math.max(1, edgeN);
-  // translucency deep inside the figure and key spill in the opaque ring along the outline
+  // translucency deep inside the figure; a shaded key-coloured object cut away
   const d = distanceTo(clearPx, w, h, Q.SPILL_R);
   let dOp = null;
-  if (src) { const op = new Uint8Array(N); for (let i = 0; i < N; i++) op[i] = out[i * 4 + 3] >= 230 ? 1 : 0; dOp = distanceTo(op, w, h, Q.SPILL_R); }
-  const km = (key[0] + key[1] + key[2]) / 3;
-  const ax = [key[0] - km, key[1] - km, key[2] - km];
-  const kk = ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2] || 1;
-  let inner = 0, ring = 0, tinted = 0, shaded = 0;
+  if (src) { const op = new Uint8Array(N); for (let i = 0; i < N; i++) op[i] = base[i * 4 + 3] >= 230 ? 1 : 0; dOp = distanceTo(op, w, h, Q.SPILL_R); }
+  const A = keyAxisOf(key);
+  let inner = 0, shaded = 0;
   const ks = key[0] + key[1] + key[2] || 1, kcr = key[0] / ks, kcg = key[1] / ks;
   const keyY = 0.299 * key[0] + 0.587 * key[1] + 0.114 * key[2];
   for (let i = 0; i < N; i++) {
-    const a = out[i * 4 + 3];
+    const a = base[i * 4 + 3];
     if (dOp && a < 230 && dOp[i] > Q.SPILL_R) {
       const o = i * channels, r = src[o], g = src[o + 1], b = src[o + 2], S = r + g + b, Y = 0.299 * r + 0.587 * g + 0.114 * b;
       if (S > 0 && Y > 24 && Y < keyY * Q.SHADE_Y && Math.hypot(r / S - kcr, g / S - kcg) < 0.12) {
-        const M = S / 3, kn = ((r - M) * ax[0] + (g - M) * ax[1] + (b - M) * ax[2]) / kk;
+        const M = S / 3, kn = ((r - M) * A.ax[0] + (g - M) * A.ax[1] + (b - M) * A.ax[2]) / A.kk;
         if (kn > 0.25) shaded++;
       }
     }
-    if (a <= 12) continue;
-    const translucent = a < 230;
-    if (d[i] > Q.SPILL_R) { if (translucent) inner++; continue; }
-    if (d[i] <= Q.EDGE_R) continue;
-    ring++;
-    if (translucent) { tinted++; continue; }
-    const r = out[i * 4], g = out[i * 4 + 1], b = out[i * 4 + 2], M = (r + g + b) / 3;
-    const kn = ((r - M) * ax[0] + (g - M) * ax[1] + (b - M) * ax[2]) / kk;
-    if (kn > Q.SPILL_KN) tinted++;
+    if (a > 12 && a < 230 && d[i] > Q.SPILL_R) inner++;
   }
   m.inner = inner / fig;
   m.shaded = shaded / fig;
-  m.spill = tinted / Math.max(1, ring);
+  m.spill = spillShare(out, w, h, key);
   if (m.junk > Q.JUNK_MAX) return fail("unevenBg");
   if (m.inner > Q.INNER_MAX || m.shaded > Q.SHADE_MAX) return fail("keyOnFigure");
   if (m.spill > Q.SPILL_MAX) return fail("spill");
@@ -235,34 +389,62 @@ export function chromaQuality(out, w, h, { key = [0, 255, 255], src = null, chan
 }
 
 /**
- * The chroma cut of a picture painted on key `key` (id). The asked key is tried first; when its band is not that key,
- * the other two (the model may have used another one). A found key whose cut fails a check is the answer (the other
- * keys are not the background then).
- * @returns {{ok:boolean, reason:string, key:string|null, rgba?:Uint8ClampedArray, stats?:object, m?:object}}
- *   reason "noKey" (no key background at all) or a QA reason; rgba only when a key background was found
+ * The chroma cut of a picture painted on key `key` (id), with the local spill repair (repairSpill; `repair: false` =
+ * the bare chroma cut, for comparisons). The asked key is tried first; when its band is not that key, the other two
+ * (the model may have used another one). A found key whose cut fails a check is the answer (the other keys are not the
+ * background then).
+ * @returns {{ok:boolean, reason:string, key:string|null, rgba?:Uint8ClampedArray, stats?:object, m?:object,
+ *   repaired?:boolean, fixed?:number}}  reason "noKey" (no key background at all) or a QA reason; rgba only when a key
+ *   background was found; repaired = the bare cut would have failed the spill check and the repair made it pass;
+ *   fixed = pixels the repair changed; m.spill0 = spill before the repair, m.fixed = fixed as a share of the picture
  */
-export function keyCutout(src, w, h, { key = "cyan", channels = 4, tryOthers = true } = {}) {
+export function keyCutout(src, w, h, { key = "cyan", channels = 4, tryOthers = true, repair = true } = {}) {
   const first = cleanKeyId(key);
   const order = tryOthers ? [first, ...KEY_IDS.filter((k) => k !== first)] : [first];
   for (const id of order) {
     const r = chromaCutout(src, w, h, { key: [...KEY_COLORS[id].rgb], channels });
     if (!r) continue;
-    const q = chromaQuality(r.rgba, w, h, { key: r.stats.key, src, channels });
-    return { ok: q.ok, reason: q.reason, key: id, rgba: r.rgba, stats: r.stats, m: q.m };
+    const k = r.stats.key;
+    const spill0 = spillShare(r.rgba, w, h, k);
+    const rep = repair ? repairSpill(r.rgba, w, h, k) : { rgba: r.rgba, fixed: 0 };
+    const q = chromaQuality(rep.rgba, w, h, { key: k, src, channels, before: r.rgba });
+    const m = { ...q.m, spill0: Math.round(spill0 * 1e5) / 1e5, fixed: Math.round((rep.fixed / (w * h)) * 1e5) / 1e5 };
+    const repaired = q.ok && rep.fixed > 0 && spill0 > KEYCUT_QA.SPILL_MAX;
+    return { ok: q.ok, reason: q.reason, key: id, rgba: rep.rgba, stats: r.stats, m, repaired, fixed: rep.fixed };
   }
   return { ok: false, reason: "noKey", key: null };
 }
 
+/** Alpha shares of a picture: fully clear, translucent, opaque, and visible (alpha >= 128) on the left / right / top band. */
+function alphaShares(src, w, h) {
+  const N = w * h, B = 8;
+  let clear = 0, soft = 0, opaque = 0, bandN = 0, bandVis = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const a = src[(y * w + x) * 4 + 3];
+    if (a < 8) clear++; else if (a < 248) soft++; else opaque++;
+    if (x < B || x >= w - B || y < B) { bandN++; if (a >= 128) bandVis++; }
+  }
+  const r = (v) => Math.round(v * 1e4) / 1e4;
+  return { clear: r(clear / N), soft: r(soft / N), opaque: r(opaque / N), edge: r(bandVis / Math.max(1, bandN)) };
+}
+
 /**
  * The cut of a picture that came back with its own transparency (Talking Heads alphaCutout: alpha normalised, colour
- * bled into the transparent area). @returns {{ok, reason, rgba?, m?}}  reason "noAlpha" when the picture has none
+ * bled into the transparent area). Rejects (D12 fix) a picture with no alpha at all ("noAlpha") and one whose alpha is
+ * spread over a painted background ("paintedBg": more than ALPHA_SOFT_MAX of the picture translucent, or the painted
+ * background still visible on more than JUNK_MAX of the left / right / top band, also when a patch of it is really
+ * transparent). @returns {{ok, reason, rgba?, m?}}  m = {clear, soft, opaque, edge}
  */
 export function alphaCut(src, w, h) {
+  const Q = KEYCUT_QA;
+  if (!src || src.length < w * h * 4) return { ok: false, reason: "noAlpha" };
+  const m = alphaShares(src, w, h);
+  if (m.opaque >= 0.999) return { ok: false, reason: "noAlpha", m };
+  if (m.soft > Q.ALPHA_SOFT_MAX || m.edge > Q.JUNK_MAX) return { ok: false, reason: "paintedBg", m };
   const r = alphaCutout(src, w, h, { channels: 4 });
-  if (!r) return { ok: false, reason: "noAlpha" };
-  const clear = r.stats.transparent;
-  if (clear > KEYCUT_QA.CLEAR_MAX) return { ok: false, reason: "empty", m: { clear } };
-  return { ok: true, reason: "", rgba: r.rgba, m: { clear } };
+  if (!r) return { ok: false, reason: "noAlpha", m };
+  if (r.stats.transparent > Q.CLEAR_MAX) return { ok: false, reason: "empty", m };
+  return { ok: true, reason: "", rgba: r.rgba, m };
 }
 
 /**

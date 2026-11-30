@@ -322,7 +322,9 @@ const RUNNERS = {
         const r = first.result;
         const saved = await C.saveCutout(doc, r, { talkingHeads: false });
         Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [], cutMethod: r.method });
-        s.note = r.method === "alpha" ? L("AIIMG.Pipe.Note.cutAlpha") : F("AIIMG.Pipe.Note.cutChroma", { key: L(`AIIMG.Key.${r.key}`) });
+        // D12: say when the key tint was cleaned locally (pockets / slivers) instead of falling back to ToonOut
+        s.note = r.method === "alpha" ? L("AIIMG.Pipe.Note.cutAlpha")
+          : F(r.repaired ? "AIIMG.Pipe.Note.cutChromaFixed" : "AIIMG.Pipe.Note.cutChroma", { key: L(`AIIMG.Key.${r.key}`), n: r.fixed });
         s.tech = `${r.model} · ${Math.round(r.ms)} ms · ${m} · ${saved.path}`;
         return;
       }

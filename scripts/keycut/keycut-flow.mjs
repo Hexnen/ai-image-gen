@@ -21,7 +21,7 @@ export function firstCut(img, { kind, key = "cyan", src = "" } = {}) {
   const res = kind === "alpha" ? alphaCut(px, w, h) : keyCutout(px, w, h, { key });
   const ms = performance.now() - t0;
   const result = res.ok
-    ? { rgba: res.rgba, w, h, method: kind === "alpha" ? "alpha" : "chroma", cost: 0, src, model: kind === "alpha" ? "alpha" : `chroma-${res.key}`, ms, key: res.key ?? null }
+    ? { rgba: res.rgba, w, h, method: kind === "alpha" ? "alpha" : "chroma", cost: 0, src, model: kind === "alpha" ? "alpha" : `chroma-${res.key}${res.fixed ? "+repair" : ""}`, ms, key: res.key ?? null, repaired: !!res.repaired, fixed: res.fixed ?? 0 }
     : null;
   return { res, result, ms };
 }

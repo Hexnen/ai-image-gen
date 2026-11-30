@@ -328,7 +328,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     // cfg.keyBg) or, for a model that takes it and a type set so, asks for the model's own transparent background
     const prep = this.#genPrep(key, c);
     if (prep.prep === "key") ov.keyBg = prep.key;
-    else if (prep.prep === "alpha") ov.transparent = true;
+    else if (prep.prep === "alpha") { ov.transparent = true; ov.alphaBg = true; }   // D12: + the isolated-figure prompt
     return ov;
   }
 
