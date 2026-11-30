@@ -4,12 +4,13 @@
 // only (no Foundry globals): settings, which steps run and why not, the chain price, the token crop, failure kinds.
 // Tested in dev/test-pipeline.mjs. Runner: pipeline-run.mjs; window: pipeline-app.mjs; settings: the type tab "Potok".
 //
-// Seams for the later phases (not built here): step "background" (composite with the type's background, §4) goes
-// between depth and token, and the cutout method "key" (generation on a key colour + chroma, §5) is one more cutout
-// method; both have their switch in the settings already (always off and not shown until their phase lands).
+// Phase 2 (2026-11-30): step "background" (composite of the figure over the type's background texture, tab "Tło", §4)
+// runs between depth and token: the portrait and the token become the composite, the bust keeps the figure alone.
+// Seam for a later phase (not built): the cutout method "key" (generation on a key colour + chroma, §5); its switch is
+// in the settings already (always off and not shown until its phase lands).
 
-/** Steps in run order. The later phases add "background" between "depth" and "token". */
-export const STEPS = Object.freeze(["cutout", "depth", "token", "bust"]);
+/** Steps in run order. */
+export const STEPS = Object.freeze(["cutout", "depth", "background", "token", "bust"]);
 /** Token methods: a crop of the portrait (free) or leave the token as it is. ("generate" = the generate dialog's Token target.) */
 export const TOKEN_METHODS = Object.freeze(["crop", "keep"]);
 /** Price tolerance of a paid step against what the GM approved (decision 6 of ux-review: 2 %). */
@@ -29,16 +30,17 @@ export function normalizePipelineSettings(raw, base = null) {
     depth: bool("depth", true),
     token: pick("token", TOKEN_METHODS, "crop"),
     bust: bool("bust", true),
-    // seams (later phases): kept false and hidden until built
-    background: false,
+    // phase 2: composite with the type's background (runs only when the tab "Tło" has a texture)
+    background: bool("background", true),
+    // seam (later phase): kept false and hidden until built
     keyColour: false
   };
 }
 
-/** One run's switches: the type's settings with the generate dialog's one-off row on top ({cutout, depth, token, bust} booleans). */
+/** One run's switches: the type's settings with the generate dialog's one-off row on top ({cutout, depth, background, token, bust} booleans). */
 export function runSwitches(settings, row = null) {
   const s = normalizePipelineSettings(settings);
-  const on = { cutout: s.cutout, depth: s.depth, token: s.token === "crop", bust: s.bust };
+  const on = { cutout: s.cutout, depth: s.depth, background: s.background, token: s.token === "crop", bust: s.bust };
   if (row && typeof row === "object") for (const k of STEPS) if (typeof row[k] === "boolean") on[k] = row[k];
   return on;
 }
@@ -50,6 +52,7 @@ export function runSwitches(settings, row = null) {
  *   cutoutPrice   USD of an OpenAI cutout (null = cannot estimate)
  *   depthEngine   "browser"|"generative"|"comfyui"   depthReady: true | false (model not downloaded) | null (unknown yet)
  *   depthPrice    USD of a generative map (null = cannot estimate)
+ *   bgTexture     the type's tab "Tło" has a texture (phase 2)
  * @returns {{id:string, on:boolean, want:boolean, reason:string, paid:boolean, price:number}[]}  reason "" when it runs
  */
 export function planSteps(switches, env = {}) {
@@ -66,6 +69,10 @@ export function planSteps(switches, env = {}) {
   const depPaid = eng === "generative";
   const depWhy = eng === "comfyui" ? "comfy" : depPaid ? (env.depthPrice == null ? "noEstimate" : "") : env.depthReady === false ? "needsDownload" : "";
   add("depth", sw.depth, depWhy, depPaid, env.depthPrice);
+  // background (phase 2, free): the cut-out figure over the type's texture; needs the cutout (or, for a re-composite,
+  // the actor's figure: env.hasFigure) and a texture
+  const cutOn0 = out[0].on || !!env.hasFigure;
+  add("background", sw.background, !actor ? "notActor" : !env.bgTexture ? "noTexture" : !cutOn0 ? "needsCutout" : "");
   // token: a crop of the portrait (works without the cutout: then a centred top crop)
   add("token", sw.token, actor ? "" : "notActor");
   // bust: the cutout picture is the bust

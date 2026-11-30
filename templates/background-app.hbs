@@ -1,0 +1,11 @@
+{{!-- 2026-11-30 phase 2: "Złóż ponownie z tłem" for one actor (background-app.mjs): the shared background editor with
+     the actor's figure in the preview, then a free re-composite (no new call). --}}
+<div class="aiimg-form">
+  {{> aiimg-bg-editor bg=bg}}
+  <footer class="aiimg-bgapp-foot">
+    <p class="hint">{{note}}</p>
+    {{#if hasType}}<button type="button" data-action="fromType"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> {{localize "AIIMG.Bg.FromType"}}</button>{{/if}}
+    <button type="button" data-action="cancel">{{localize "AIIMG.Config.Cancel"}}</button>
+    <button type="submit" class="primary"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {{localize "AIIMG.Bg.Recompose"}}</button>
+  </footer>
+</div>

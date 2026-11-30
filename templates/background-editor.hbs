@@ -1,0 +1,60 @@
+{{!-- 2026-11-30 phase 2: the background editor (texture, framing, darkening, depth distance) with a live preview.
+     Shared by the type tab "Tło" (config.hbs, fields "background.*") and the actor's "Złóż ponownie z tłem" window
+     (background-app.mjs). Wired by background-editor.mjs (no re-render while dragging / sliding). --}}
+<div class="aiimg-bg" data-bg-editor data-prefix="{{bg.prefix}}" data-w="{{bg.w}}" data-h="{{bg.h}}" {{#if bg.figure}}data-figure="{{bg.figure}}"{{/if}}>
+  <div class="aiimg-cols">
+    <div class="aiimg-col">
+      <section class="aiimg-card" aria-labelledby="{{bg.idp}}-c-tex">
+        <h3 id="{{bg.idp}}-c-tex">{{localize "AIIMG.Bg.CardTexture"}}</h3>
+        <div class="aiimg-bg-stage {{#unless bg.src}}is-empty{{/unless}}" style="--bg-aspect: {{bg.w}} / {{bg.h}}; --bg-ar: {{bg.ar}}">
+          <canvas data-bg-preview tabindex="{{#if bg.canEdit}}0{{else}}-1{{/if}}" role="img" aria-label="{{localize 'AIIMG.Bg.PreviewLabel'}}" aria-describedby="{{bg.idp}}-drag"></canvas>
+          <p class="aiimg-bg-empty" data-bg-empty>{{localize "AIIMG.Bg.Empty"}}</p>
+        </div>
+        <p class="hint" id="{{bg.idp}}-drag">{{localize "AIIMG.Bg.DragHint"}}</p>
+        <div class="aiimg-field">
+          <label class="aiimg-lbl" for="{{bg.idp}}-src">{{localize "AIIMG.Bg.File"}}</label>
+          <div class="aiimg-bg-file">
+            <input id="{{bg.idp}}-src" type="text" name="{{bg.prefix}}.src" value="{{bg.src}}" placeholder="{{localize 'AIIMG.Bg.FilePlaceholder'}}" spellcheck="false" {{#unless bg.canEdit}}disabled{{/unless}}>
+            <button type="button" data-bg-pick {{#unless bg.canEdit}}disabled{{/unless}}><i class="fa-solid fa-folder-open" aria-hidden="true"></i> {{localize "AIIMG.Bg.Pick"}}</button>
+            <button type="button" data-bg-clear data-tooltip="AIIMG.Bg.Clear" aria-label="{{localize 'AIIMG.Bg.Clear'}}" {{#unless bg.src}}hidden{{/unless}} {{#unless bg.canEdit}}disabled{{/unless}}><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+          </div>
+          <p class="aiimg-warn" data-bg-error role="status" hidden></p>
+        </div>
+      </section>
+    </div>
+    <div class="aiimg-col">
+      <section class="aiimg-card" aria-labelledby="{{bg.idp}}-c-frame">
+        <h3 id="{{bg.idp}}-c-frame">{{localize "AIIMG.Bg.CardFrame"}}</h3>
+        <fieldset class="aiimg-field">
+          <legend class="aiimg-lbl">{{localize "AIIMG.Bg.Fit"}}</legend>
+          <div class="aiimg-seg">
+            {{#each bg.fits}}<label class="aiimg-seg-item" data-tooltip="{{hint}}"><input type="radio" name="{{../bg.prefix}}.fit" value="{{id}}" {{#if checked}}checked{{/if}} {{#unless ../bg.canEdit}}disabled{{/unless}}><span>{{label}}</span></label>{{/each}}
+          </div>
+        </fieldset>
+        {{#each bg.frame}}
+        <div class="aiimg-field aiimg-range">
+          <label class="aiimg-lbl" for="{{id}}">{{label}}</label>
+          <div class="aiimg-range-row">
+            <input id="{{id}}" type="range" name="{{name}}" value="{{value}}" min="{{min}}" max="{{max}}" step="{{step}}" data-bg-fmt="{{fmt}}" {{#unless ../bg.canEdit}}disabled{{/unless}}>
+            <output for="{{id}}" data-bg-val>{{text}}</output>
+          </div>
+        </div>
+        {{/each}}
+        <p class="aiimg-bg-actions"><button type="button" data-bg-center {{#unless bg.canEdit}}disabled{{/unless}}><i class="fa-solid fa-arrows-to-dot" aria-hidden="true"></i> {{localize "AIIMG.Bg.Center"}}</button></p>
+      </section>
+      <section class="aiimg-card" aria-labelledby="{{bg.idp}}-c-depth">
+        <h3 id="{{bg.idp}}-c-depth">{{localize "AIIMG.Bg.CardDepth"}}</h3>
+        {{#with bg.depth}}
+        <div class="aiimg-field aiimg-range">
+          <label class="aiimg-lbl" for="{{id}}">{{label}}</label>
+          <div class="aiimg-range-row">
+            <input id="{{id}}" type="range" name="{{name}}" value="{{value}}" min="{{min}}" max="{{max}}" step="{{step}}" data-bg-fmt="{{fmt}}" aria-describedby="{{id}}-hint" {{#unless ../bg.canEdit}}disabled{{/unless}}>
+            <output for="{{id}}" data-bg-val>{{text}}</output>
+          </div>
+          <p class="hint" id="{{id}}-hint">{{hint}}</p>
+        </div>
+        {{/with}}
+      </section>
+    </div>
+  </div>
+</div>

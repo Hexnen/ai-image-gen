@@ -66,7 +66,8 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext() {
     const run = this.run;
     if (!run) return { gone: true };
-    const steps = run.steps.filter((s) => s.want).map((s) => {
+    // phase 2: the background step of a type without a texture is not listed (nothing the GM did is skipped)
+    const steps = run.steps.filter((s) => s.want && !(s.id === "background" && s.reason === "noTexture")).map((s) => {
       const o = s.offer ?? {};
       const actions = [];
       if (s.state === "fail" && o.free) actions.push({ act: "retry", icon: "fa-solid fa-rotate", label: L("AIIMG.Pipe.RetryFree") });

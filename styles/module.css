@@ -877,3 +877,21 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-gen-pipe-note { flex-basis: 100%; margin: 0; opacity: .75; }
 .aiimg-pipe .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .aiimg-tech { margin: 6px 0; font-size: var(--font-size-12); } .aiimg-tech > summary { cursor: pointer; opacity: .8; } .aiimg-tech ul { margin: 4px 0 0; padding-left: 16px; overflow-wrap: anywhere; } .aiimg-depthrun-notes { margin: 6px 0 0; padding-left: 16px; }
+
+/* ---- 2026-11-30 phase 2: background editor ("Tło" tab, "Złóż ponownie z tłem") ---- */
+.aiimg-bg-stage { position: relative; width: min(100%, calc(340px * var(--bg-ar, .667))); aspect-ratio: var(--bg-aspect, 2 / 3); margin: 0 auto 6px; border-radius: 6px; overflow: hidden; background: #111; box-shadow: 0 1px 3px rgba(0, 0, 0, .45); }
+.aiimg-bg-stage canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.aiimg-bg-stage canvas.is-dragging { cursor: grabbing; }
+.aiimg-bg-stage canvas:focus-visible { outline: 2px solid var(--color-warm-1, #fff); outline-offset: -2px; }
+.aiimg-bg-stage.is-empty canvas { cursor: default; }
+.aiimg-bg-empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; margin: 0; padding: 16px; text-align: center; font-size: var(--font-size-12, 12px); line-height: 1.45; color: rgba(255, 255, 255, .72); pointer-events: none; }
+.aiimg-bg-stage.is-empty .aiimg-bg-empty { display: flex; }
+.aiimg-bg-file { display: flex; gap: 6px; align-items: center; }
+.aiimg-bg-file input[type=text] { flex: 1 1 auto; min-width: 0; }
+.aiimg-bg-file button { flex: 0 0 auto; width: auto; white-space: nowrap; }
+.aiimg-bg-actions { margin: 4px 0 0; }
+.aiimg-bg-actions button { width: auto; }
+.aiimg-bgapp .window-content { padding: 10px 12px; }
+.aiimg-bgapp .aiimg-bgapp-foot { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 10px; }
+.aiimg-bgapp .aiimg-bgapp-foot .hint { flex: 1 1 auto; margin: 0; font-size: var(--font-size-11, 11px); opacity: .75; }
+.aiimg-bgapp .aiimg-bgapp-foot button { flex: 0 0 auto; width: auto; }

@@ -29,6 +29,7 @@ import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
+import { ensureBgPartial, editorContext as bgEditorContext, readEditor as readBgEditor, mountBgEditor } from "./background/background-editor.mjs";
 import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOONOUT_SIZE_MB, TOONOUT_DIR, TOONOUT_FILE, openaiSize } from "./cutout/cutout-core.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
@@ -51,10 +52,12 @@ const TABS = [
   { id: "charref", icon: "fa-solid fa-id-card", label: "AIIMG.Tabs.CharRef" },
   // background removal of portraits (scripts/cutout/): only on actor portrait types, like Karta postaci
   { id: "cutout", icon: "fa-solid fa-scissors", label: "AIIMG.Tabs.Cutout" },
+  // 2026-11-30 phase 2: the background texture behind the cut-out figure (portrait + token; bust / edits get the figure)
+  { id: "background", icon: "fa-solid fa-mountain-sun", label: "AIIMG.Tabs.Background" },
   // 2026-11-30 character pipeline: what runs after "Użyj tej" on a portrait (actor portrait types only)
   { id: "pipeline", icon: "fa-solid fa-diagram-next", label: "AIIMG.Tabs.Pipeline" }
 ];
-const PORTRAIT_TABS = new Set(["charref", "cutout", "pipeline"]);
+const PORTRAIT_TABS = new Set(["charref", "cutout", "background", "pipeline"]);
 /** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
 const fmtSlider = (fmt, v) => {
   const n = Number(v);
@@ -156,6 +159,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #tabFocus = null;
   /** W6-G: name of a depth control to re-focus after a re-render (engine / model radio groups). */
   #focusDepth = null;
+  /** phase 2: the live background editor of the tab "Tło" ({redraw, destroy}) */
+  #bgEditor = null;
 
   /**
    * Test drawer state. Runs live in memory only (Blob + object URL), newest first, max MAX_RUNS; nothing
@@ -593,7 +598,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     let plan = [];
     try {
       const { planFor } = await import("./pipeline/pipeline-run.mjs");
-      plan = await planFor(this.selectedKey, { cutout: true, depth: true, token: true, bust: true }, { onChange: () => { if (this.rendered) this.render(); } });
+      plan = await planFor(this.selectedKey, { cutout: true, depth: true, background: true, token: true, bust: true }, { onChange: () => { if (this.rendered) this.render(); } });
     } catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); }
     const why = (id) => { const s = plan.find((x) => x.id === id); return s?.reason && s.reason !== "off" ? L(`AIIMG.Pipe.Why.${s.reason}`) : ""; };
     const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: `$${s.price.toFixed(3)}` }) : L("AIIMG.Pipe.Free"); };
@@ -604,6 +609,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       rows: [
         { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: `${L(`AIIMG.Cutout.Method.${cut.method}`)} · ${price("cutout")}`, why: why("cutout"), tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
+        { id: "background", label: L("AIIMG.Pipe.Step.background"), checked: p.background, method: `${L("AIIMG.Pipe.Cfg.BgHint")} · ${price("background")}`, why: why("background"), tab: "background", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "token", label: L("AIIMG.Pipe.Step.token"), radio: true, method: L("AIIMG.Pipe.Cfg.TokenHint"),
           options: ["crop", "keep"].map((id) => ({ id, label: L(`AIIMG.Pipe.Token.${id}`), checked: p.token === id })) },
         { id: "bust", label: L("AIIMG.Pipe.Step.bust"), checked: p.bust, method: L("AIIMG.Pipe.Cfg.BustHint"), why: why("bust") }
@@ -758,7 +764,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       // W6-G: tabs + depth settings (Karta postaci only on actor portrait types)
       tabs: TABS.filter((t) => !PORTRAIT_TABS.has(t.id) || crOn).map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
-        badge: t.id === "depth" && cfg.depth?.enabled ? L("AIIMG.Tabs.DepthOn") : ""
+        badge: (t.id === "depth" && cfg.depth?.enabled) || (t.id === "background" && cfg.background?.src) ? L("AIIMG.Tabs.DepthOn") : ""
       })),
       tabImage: this.activeTab === "image",
       tabDepth: this.activeTab === "depth",
@@ -769,6 +775,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       charRef: crOn ? this.#charRefContext(cfg) : null,
       tabCutout: this.activeTab === "cutout",
       cutout: crOn ? this.#cutoutContext(cfg) : null,
+      tabBackground: this.activeTab === "background",
+      background: crOn ? (await ensureBgPartial(), bgEditorContext(cfg.background, { prefix: "background", idp: "aiimg-bg", w: cfg.width, h: cfg.height, canEdit: game.user.isGM })) : null,
       tabPipeline: this.activeTab === "pipeline",
       pipeline: crOn ? await this.#pipelineContext(cfg) : null
     };
@@ -827,10 +835,12 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       d.cutout = normalizeCutoutSettings(c, transparentModels(providers.listModels("openai")), normalizeCutoutSettings(d.cutout, transparentModels(providers.listModels("openai"))));
     }
+    // Tło tab (phase 2): fields named background.<key>
+    if (form.querySelector("[name='background.src']")) d.background = readBgEditor(form.querySelector("#aiimg-panel-background")) ?? d.background;
     // Potok tab: fields named pipeline.<key> (checkboxes read from the form)
     if (form.querySelector("[name='pipeline.auto']")) {
       const c = { ...(d.pipeline ?? {}) };
-      for (const k of ["auto", "cutout", "depth", "bust"]) {
+      for (const k of ["auto", "cutout", "depth", "background", "bust"]) {
         const el = form.querySelector(`input[name='pipeline.${k}']`);
         if (el) c[k] = el.checked;
       }
@@ -931,6 +941,10 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     fitHeight(this, { scrollers: [".aiimg-form"], min: 420, growOnly: !options.isFirstRender, force: options.isFirstRender });
     this.#wireTabs(el);
     this.#wireDepth(el);
+    // Tło tab (phase 2): live preview, drag / wheel framing, FilePicker (no re-render while editing)
+    this.#bgEditor?.destroy();
+    this.#bgEditor = mountBgEditor(el.querySelector("#aiimg-panel-background"));
+    el.querySelector("#aiimg-tab-background")?.addEventListener("click", () => this.#bgEditor?.redraw());
     // Upscale tab: provider / model change the lists below them (re-render, focus back on the changed field)
     for (const name of ["upscale.provider", "upscale.model"]) {
       el.querySelector(`select[name="${name}"]`)?.addEventListener("change", () => {

@@ -32,6 +32,7 @@ import { targetChoices, defaultTarget, resolveTargets, configKeyFor, portraitKey
 import { hasHistory } from "./history.mjs";
 import { pipelineApplies, planFor, pipelineSettings } from "./pipeline/pipeline-run.mjs";
 import { chainPrice, approvalOf, STEPS as PIPE_STEPS } from "./pipeline/pipeline-core.mjs";
+import { figureReference } from "./background/background-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -227,7 +228,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.target !== "portrait" || !pipelineApplies(this.doc, typeKey)) { this.#pipeRow = null; this.#pipeKey = ""; return null; }
     if (this.#pipeKey !== typeKey || !this.#pipeRow) {
       const s = pipelineSettings(typeKey);
-      this.#pipeRow = { cutout: s.auto && s.cutout, depth: s.auto && s.depth, token: s.auto && s.token === "crop", bust: s.auto && s.bust };
+      this.#pipeRow = { cutout: s.auto && s.cutout, depth: s.auto && s.depth, background: s.auto && s.background, token: s.auto && s.token === "crop", bust: s.auto && s.bust };
       this.#pipeKey = typeKey;
     }
     return this.#pipeRow;
@@ -515,7 +516,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const L = (k) => game.i18n.localize(k);
     const F = (k, d) => game.i18n.format(k, d);
     const chain = chainPrice(plan);
-    const steps = plan.map((p) => ({
+    // phase 2: a type without a background texture does not show the step here (the Potok tab says why, with a link)
+    const steps = plan.filter((p) => !(p.id === "background" && p.reason === "noTexture")).map((p) => ({
       id: p.id, label: L(`AIIMG.Pipe.Step.${p.id}`), checked: p.on, on: p.on,
       // a step that cannot run is shown off with the reason; ticking it does nothing until the reason is gone
       disabled: !!this.busy || (!!p.reason && p.reason !== "off"),
@@ -536,8 +538,18 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   #currentContext(cur, measured) {
     const L = (k) => game.i18n.localize(k);
     if (!cur.src) return { src: "", checked: false, disabled: true, note: L(`AIIMG.Gen.Current.Why.${cur.problem || "none"}`) };
-    const from = L(`AIIMG.Gen.Current.From.${cur.slot}`);
-    return { src: cur.src, checked: this.useCurrent, disabled: !!this.busy, note: measured?.text ? `${from} · ${measured.text}` : from };
+    let from = L(`AIIMG.Gen.Current.From.${cur.slot}`);
+    // phase 2 (D7): a composite / its original goes as the figure without the background, on a key colour
+    const fig = this.#figureRef(cur.src);
+    if (fig) from = `${from} · ${L("AIIMG.Gen.Current.Figure")}`;
+    return { src: fig?.src ?? cur.src, checked: this.useCurrent, disabled: !!this.busy, note: measured?.text ? `${from} · ${measured.text}` : from };
+  }
+
+  /** D7: {src, flatten} of the figure that stands in for this current image (its composite or original), or null. */
+  #figureRef(src) {
+    if (this.doc?.documentName !== "Actor" || !src) return null;
+    const g = (k) => this.doc.getFlag(MODULE_ID, k);
+    return figureReference(g("figure"), g("composite"), src);
   }
 
   /** The "character sheet" row (actors with a sheet only): checkbox, thumbnail, size line. */
@@ -920,7 +932,12 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       // the current image is read once, at the click: "Again" in the picker sends the same picture even after "Use"
       let subjectRef = null;
-      if (subjectSrc) {
+      // D7: the figure without its background, flattened on a key colour, instead of the composite / original
+      if (subjectSrc && this.#figureRef(subjectSrc)) {
+        try { subjectRef = (await (await import("./background/background-flow.mjs")).figureReferenceBlob(this.doc, subjectSrc))?.blob ?? null; }
+        catch (e) { console.warn(`${MODULE_ID} | figure reference`, e); subjectRef = null; }
+      }
+      if (subjectSrc && !subjectRef) {
         try { [subjectRef] = await loadRefs([subjectSrc], signal); }
         catch (e) {
           if (e?.name === "AbortError") throw e;

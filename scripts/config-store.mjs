@@ -9,6 +9,7 @@ import { normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { normalizeCharRefSettings } from "./charref/charref-core.mjs";
 import { normalizeCutoutSettings, transparentModels } from "./cutout/cutout-core.mjs";
 import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
+import { normalizeBackground } from "./background/background-core.mjs";
 import { fillPromptTemplate } from "./config-ui-model.mjs";
 import { isTokenKey, portraitKeyOf, deriveTokenConfig } from "./history-core.mjs";
 
@@ -198,6 +199,8 @@ export function getConfig(key) {
   cfg.cutout = normalizeCutoutSettings(saved.cutout, cutoutModelIds(), vd?.cutout);
   // 2026-11-30 character pipeline (tab "Potok"): what runs after "Użyj tej" on a portrait
   cfg.pipeline = normalizePipelineSettings(saved.pipeline, vd?.pipeline);
+  // phase 2 (tab "Tło"): the background texture behind the cut-out figure and its framing
+  cfg.background = normalizeBackground(saved.background, vd?.background);
   // Zapis z nieznanym dostawcą (usunięty/przemianowany) psułby każde renderowanie okien: wróć do domyślnego.
   if (!PROVIDER_IDS.includes(cfg.provider)) { cfg.provider = DEFAULT_CONFIG.provider; cfg.model = DEFAULT_CONFIG.model; }
   if (!QUALITIES.includes(cfg.quality)) cfg.quality = DEFAULT_CONFIG.quality; // old saves lack it
@@ -252,7 +255,9 @@ export async function setConfig(key, data) {
     // Wycinanie: same rule
     cutout: normalizeCutoutSettings(data.cutout ?? all()[sk(key)]?.cutout, cutoutModelIds(), virtualDefaults(key)?.cutout),
     // Potok: same rule
-    pipeline: normalizePipelineSettings(data.pipeline ?? all()[sk(key)]?.pipeline, virtualDefaults(key)?.pipeline)
+    pipeline: normalizePipelineSettings(data.pipeline ?? all()[sk(key)]?.pipeline, virtualDefaults(key)?.pipeline),
+    // Tło: same rule
+    background: normalizeBackground(data.background ?? all()[sk(key)]?.background, virtualDefaults(key)?.background)
   };
   clean = fitConfig(clean);
   if (!providers.supportsBatchFor(clean.provider, clean.model)) clean.defaultMode = "fast";

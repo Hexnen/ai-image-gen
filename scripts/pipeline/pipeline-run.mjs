@@ -24,6 +24,7 @@ import {
   STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
   freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings
 } from "./pipeline-core.mjs";
+import { normalizeBackground } from "../background/background-core.mjs";
 
 const L = (k) => game.i18n.localize(k);
 const F = (k, d) => game.i18n.format(k, d ?? {});
@@ -84,7 +85,8 @@ export function depthPriceOf(d) {
 
 /**
  * The plan of one run right now (sync, from caches; `onChange` re-asks when a background check answers).
- * `size` = the portrait size the price is estimated for. `overrides` = {cutoutMethod, depthEngine} of a retry.
+ * `size` = the portrait size the price is estimated for. `overrides` = {cutoutMethod, depthEngine} of a retry,
+ * {background, hasFigure} of a re-composite (another background; the actor's figure stands in for the cutout step).
  */
 export async function planFor(typeKey, row = null, { onChange, size = null, overrides = {} } = {}) {
   const cfg = getConfig(typeKey);
@@ -102,7 +104,10 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
     cutoutPrice: method === "openai" ? estimateOpenai({ ...cs, method }, w, h) : 0,
     depthEngine,
     depthReady: depthEngine === "browser" ? depthReadyNow(d, onChange) : true,
-    depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0
+    depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0,
+    // phase 2: the background step needs a texture (the type's tab "Tło", or the one a re-composite was given)
+    bgTexture: !!normalizeBackground(overrides.background ?? cfg.background).src,
+    hasFigure: !!overrides.hasFigure
   };
   return planSteps(runSwitches(cfg.pipeline, row), env);
 }
@@ -132,17 +137,18 @@ export const runOf = (uuid) => [...runs.values()].filter((r) => r.uuid === uuid)
 
 /**
  * Start the pipeline for an actor whose portrait was just applied.
- * @param {{doc, typeKey?, row?:{cutout?,depth?,token?,bust?}, approved?:{cutout?:number, depth?:number}, source?:string}} o
+ * @param {{doc, typeKey?, row?:{cutout?,depth?,background?,token?,bust?}, approved?:{cutout?:number, depth?:number}, source?:string, background?:object}} o
  *   approved = the USD per paid step the GM approved with the main button (a batch pick approves nothing: its paid
- *   steps wait for a click)
+ *   steps wait for a click); background = another background than the type's (a re-composite)
  */
-export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use" } = {}) {
+export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use", background = null } = {}) {
   if (!pipelineApplies(doc, typeKey)) return null;
-  const plan = await planFor(typeKey, row);
+  const recompose = source === "recomposite";
+  const plan = await planFor(typeKey, row, { overrides: { ...(background ? { background } : {}), hasFigure: recompose } });
   if (!plan.some((s) => s.on || (s.want && s.reason))) return null;
   const run = {
     id: `p${++seq}`, uuid: doc.uuid, name: doc.name ?? "", img: doc.img ?? "", typeKey, source, at: Date.now(), approved: { ...approved },
-    abort: new AbortController(), finished: false, ctx: {},
+    abort: new AbortController(), finished: false, ctx: {}, bg: background ? normalizeBackground(background) : null, recompose,
     steps: plan.map((s) => ({ id: s.id, state: s.on ? "wait" : "skip", reason: s.on ? "" : s.reason, want: s.want, paid: s.paid, price: s.price, note: "", ms: 0, cost: 0, attempts: 0, offer: null, detail: "" }))
   };
   runs.set(run.id, run);
@@ -173,6 +179,7 @@ async function execute(run, only = null) {
     if (run.abort.signal.aborted) { set(run, s, { state: "skip", reason: "cancelled" }); continue; }
     // a step that needs the cutout waits for it
     if (id === "bust" && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
+    if (id === "background" && !run.recompose && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
     const t0 = Date.now();
     set(run, s, { state: "run", note: "", detail: "", offer: null });
     try {
@@ -203,7 +210,7 @@ function handleFailure(run, s, e, t0) {
   else offer.paidAgain = { price: s.price };           // never by itself (decision 23)
   set(run, s, { state: "fail", ms, note: String(e?.message ?? e).slice(0, 300), offer });
   // the bust needs the cutout: a failed cutout leaves it waiting for the retry
-  if (s.id === "cutout") { const b = step(run, "bust"); if (b?.state === "wait") set(run, b, { state: "skip", reason: "needsCutout", afterRetry: true }); }
+  if (s.id === "cutout") for (const id of ["background", "bust"]) { const b = step(run, id); if (b?.state === "wait") set(run, b, { state: "skip", reason: "needsCutout", afterRetry: true }); }
 }
 
 /** The paid method that could stand in for a failed free GPU step: {method, price} or null. */
@@ -231,7 +238,7 @@ export function retryFree(id, stepId) {
   if (!s || !["fail", "skip"].includes(s.state)) return null;
   s.state = "wait"; s.reason = ""; s.offer = null; s.attempts = 0;
   const only = [stepId];
-  if (stepId === "cutout") { const b = step(run, "bust"); if (b && b.want && (b.afterRetry || b.reason === "needsCutout")) { b.state = "wait"; b.reason = ""; only.push("bust"); } }
+  if (stepId === "cutout") for (const id of ["background", "bust"]) { const b = step(run, id); if (b && b.want && (b.afterRetry || b.reason === "needsCutout")) { b.state = "wait"; b.reason = ""; only.push(id); } }
   run.finished = false;
   if (run.abort.signal.aborted) run.abort = new AbortController();
   emit(run);
@@ -307,7 +314,7 @@ const RUNNERS = {
       r = await go();
     }
     const saved = await C.saveCutout(doc, r, { talkingHeads: false });   // the bust comes last, with the depth map
-    Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [] });
+    Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [] });
     s.cost = r.cost ?? 0;
     s.note = L(r.method === "openai" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
     s.tech = `${r.model} · ${Math.round(r.ms / 100) / 10} s · ${saved.path}`;
@@ -353,6 +360,36 @@ const RUNNERS = {
     import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks?.()).catch(() => {});
   },
 
+  // phase 2: the figure over the background texture -> the portrait (and, next, the token); the bust keeps the figure
+  async background(run, s) {
+    const doc = await fromUuid(run.uuid);
+    if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    const B = await import("../background/background-flow.mjs");
+    const bg = run.bg ?? B.backgroundSettings(run.typeKey);
+    let figure, figRGBA = null, w = 0, h = 0, depth = null;
+    if (run.ctx.cutoutPath && run.ctx.portrait) {
+      // this run's own cutout (and its depth map, when the depth step made one of the same picture)
+      const own = !!run.ctx.D && run.ctx.depthOf === run.ctx.portrait;
+      let dpath = own ? run.ctx.depthPath ?? "" : "";
+      if (!dpath) { try { dpath = (await (await import("../depth/depth-index.mjs")).depthIndex.lookup(run.ctx.portrait))?.depth ?? ""; } catch { dpath = ""; } }
+      figure = { original: run.ctx.portrait, cutout: run.ctx.cutoutPath, depth: dpath };
+      figRGBA = run.ctx.rgba ?? null; w = run.ctx.w ?? 0; h = run.ctx.h ?? 0;
+      depth = own ? { D: run.ctx.D, w: run.ctx.Dw, h: run.ctx.Dh } : null;
+    } else {
+      // a re-composite: the actor's figure of its current portrait (never a stale one)
+      figure = await B.figureForDoc(doc);
+      if (!figure) throw Object.assign(new Error(L("AIIMG.Bg.Err.noFigure")), { code: "noFigure" });
+    }
+    set(run, s, { detail: L("AIIMG.Pipe.BgStage") });
+    const out = await B.composeFigure({ doc, figure, background: bg, figRGBA, w, h, depth, typeKey: run.typeKey, signal: run.abort.signal });
+    Object.assign(run.ctx, { alphaFor: out.path, bgPath: out.path });
+    if (!run.ctx.A || run.ctx.w !== out.w || run.ctx.h !== out.h) Object.assign(run.ctx, { A: alphaFloat(out.fig, out.w * out.h), w: out.w, h: out.h });
+    if (out.D) Object.assign(run.ctx, { D: out.D, Dw: out.Dw, Dh: out.Dh, depthOf: out.path, depthPath: out.depthPath });
+    run.ctx.rgba = null;   // the figure's pixels are not needed any more (memory)
+    s.note = L(out.D ? "AIIMG.Pipe.Note.bgDepth" : "AIIMG.Pipe.Note.bgNoDepth");
+    s.tech = `${bg.src} · ${bg.fit} ×${bg.scale} · ${out.path}${out.depthPath ? ` · ${out.depthPath}` : ""}`;
+  },
+
   async token(run, s) {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
@@ -360,7 +397,8 @@ const RUNNERS = {
     const src = doc.img;
     const img = await C.loadPicture(src);
     const w = img.naturalWidth, h = img.naturalHeight;
-    const A = run.ctx.A && run.ctx.portrait === src && run.ctx.w === w && run.ctx.h === h ? run.ctx.A : null;
+    // the figure's alpha also fits the composite (same frame, same figure: phase 2)
+    const A = run.ctx.A && (run.ctx.portrait === src || run.ctx.alphaFor === src) && run.ctx.w === w && run.ctx.h === h ? run.ctx.A : null;
     const rect = tokenCrop({ w, h, A });
     const n = Math.min(TOKEN_CROP_EDGE, rect.s);
     const c = new OffscreenCanvas(n, n);
@@ -406,7 +444,7 @@ export function registerPipelineJobs() {
     title: L("AIIMG.Pipe.Jobs"),
     list: () => listRuns().map((run) => ({
       id: run.id, uuid: run.uuid, name: run.name, img: run.img, kind: "pipeline",
-      what: `${run.steps.filter((x) => x.want).map((x) => `${L(`AIIMG.Pipe.Step.${x.id}`)}: ${L(`AIIMG.Pipe.State.${x.state}`).toLowerCase()}`).join(" · ")}`,
+      what: `${run.steps.filter((x) => x.want && !(x.id === "background" && x.reason === "noTexture")).map((x) => `${L(`AIIMG.Pipe.Step.${x.id}`)}: ${L(`AIIMG.Pipe.State.${x.state}`).toLowerCase()}`).join(" · ")}`,
       state: runState(run.steps),
       detail: run.steps.find((x) => x.state === "fail" || x.state === "approve")?.note ?? "",
       cost: run.steps.reduce((a, x) => a + (x.cost || 0), 0),

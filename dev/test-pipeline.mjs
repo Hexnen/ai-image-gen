@@ -8,23 +8,24 @@ const { artUsesCutout } = await import("../scripts/cutout/cutout-core.mjs");
 let n = 0;
 const t = (name, fn) => { fn(); n++; };
 
-t("defaults + seams off", () => {
-  assert.deepEqual(P.normalizePipelineSettings(null), { auto: true, cutout: true, depth: true, token: "crop", bust: true, background: false, keyColour: false });
-  const s = P.normalizePipelineSettings({ auto: false, token: "bogus", background: true, keyColour: true }, { depth: false, token: "keep" });
+t("defaults + key-colour seam off (background built in phase 2)", () => {
+  assert.deepEqual(P.normalizePipelineSettings(null), { auto: true, cutout: true, depth: true, token: "crop", bust: true, background: true, keyColour: false });
+  const s = P.normalizePipelineSettings({ auto: false, token: "bogus", background: false, keyColour: true }, { depth: false, token: "keep" });
   assert.equal(s.auto, false); assert.equal(s.depth, false); assert.equal(s.token, "keep");
   assert.equal(s.background, false); assert.equal(s.keyColour, false);
+  assert.deepEqual(P.STEPS, ["cutout", "depth", "background", "token", "bust"]);
 });
 
 t("runSwitches: dialog row overrides the type", () => {
-  assert.deepEqual(P.runSwitches({ token: "keep" }), { cutout: true, depth: true, token: false, bust: true });
-  assert.deepEqual(P.runSwitches({}, { depth: false, bust: "x" }), { cutout: true, depth: false, token: true, bust: true });
+  assert.deepEqual(P.runSwitches({ token: "keep" }), { cutout: true, depth: true, background: true, token: false, bust: true });
+  assert.deepEqual(P.runSwitches({}, { depth: false, bust: "x", background: false }), { cutout: true, depth: false, background: false, token: true, bust: true });
 });
 
-const ALL = { cutout: true, depth: true, token: true, bust: true };
+const ALL = { cutout: true, depth: true, background: true, token: true, bust: true };
 const by = (steps) => Object.fromEntries(steps.map((s) => [s.id, s]));
 
 t("planSteps: free chain", () => {
-  const s = by(P.planSteps(ALL, { cutoutMethod: "toonout", depthEngine: "browser", depthReady: true, thActive: true }));
+  const s = by(P.planSteps(ALL, { cutoutMethod: "toonout", depthEngine: "browser", depthReady: true, thActive: true, bgTexture: true }));
   for (const id of P.STEPS) { assert.equal(s[id].on, true, id); assert.equal(s[id].paid, false); assert.equal(s[id].reason, ""); }
 });
 
@@ -50,6 +51,22 @@ t("planSteps: paid steps + chain price", () => {
   assert.deepEqual(P.approvalOf(steps), { cutout: 0.04, depth: 0.02 });
   const none = by(P.planSteps(ALL, { cutoutMethod: "openai", cutoutPrice: null, depthEngine: "generative", depthPrice: null }));
   assert.equal(none.cutout.reason, "noEstimate"); assert.equal(none.depth.reason, "noEstimate"); assert.equal(none.cutout.price, 0);
+});
+
+t("planSteps: background step (phase 2)", () => {
+  let s = by(P.planSteps(ALL, { thActive: true, depthReady: true }));
+  assert.equal(s.background.reason, "noTexture"); assert.equal(s.background.on, false); assert.equal(s.background.paid, false);
+  s = by(P.planSteps({ ...ALL, cutout: false }, { thActive: true, depthReady: true, bgTexture: true }));
+  assert.equal(s.background.reason, "needsCutout");
+  s = by(P.planSteps({ ...ALL, cutout: false }, { thActive: true, depthReady: true, bgTexture: true, hasFigure: true }));
+  assert.equal(s.background.on, true, "a re-composite uses the actor's figure");
+  s = by(P.planSteps({ ...ALL, background: false }, { bgTexture: true }));
+  assert.equal(s.background.reason, "off");
+  s = by(P.planSteps(ALL, { isActor: false, bgTexture: true }));
+  assert.equal(s.background.reason, "notActor");
+  // free: never in the chain price
+  const c = P.chainPrice(P.planSteps(ALL, { cutoutMethod: "openai", cutoutPrice: 0.04, bgTexture: true, depthReady: true }));
+  assert.deepEqual(c.parts.map((p) => p.id), ["cutout"]);
 });
 
 t("withinApproval: 2 % slack, nothing approved = no", () => {

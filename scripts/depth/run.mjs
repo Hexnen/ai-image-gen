@@ -602,11 +602,11 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
 
 // ---------------------------------------------------------------------------------------------------------------
 // 2026-11-30 pipeline (D6): a map made from another map without any model run, e.g. the token cut from the portrait:
-// the token's map is the same crop of the portrait's map (free, no download, no paid call). Saved like a run of the
-// engine "crop" (new names, sidecar with the source map) and remembered in the shared index.
+// the token's map is the same crop of the portrait's map (free, no download, no paid call); phase 2: the composite
+// with a background (engine "composite"). Saved like a run of the engine "crop" / "composite" (new names, sidecar with the source map) and remembered in the shared index.
 // ---------------------------------------------------------------------------------------------------------------
 /** @returns {Promise<{depthPath:string, metaPath:string|null}>} */
-export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, deps = {} }) {
+export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, engine = "crop", deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -616,10 +616,10 @@ export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, 
   const bytes = await encodeDepthPng16(D, w, h);
   const dir = depthPathsFor(key).dir;
   await io.ensureDir(dir);
-  const paths = freeRunPaths(key, "crop", runAt.toString(36), await io.list(dir));
+  const paths = freeRunPaths(key, engine, runAt.toString(36), await io.list(dir));
   const depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
   const meta = { v: 2, module: MODULE_ID, source: key, depth: depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
-    size: [w, h], near: "bright", encoding: { format: "png16", decode: "d = gray / 65535", mask: null }, engine: "crop", from, crop };
+    size: [w, h], near: "bright", encoding: { format: "png16", decode: "d = gray / 65535", mask: null }, engine, from, crop };
   let metaPath = null;
   try { metaPath = await uploadWithRetry(io, paths.meta, new TextEncoder().encode(JSON.stringify(meta, null, 2)), "application/json", { delays: [] }); }
   catch (e) { console.warn(`${MODULE_ID} | depth sidecar not written: ${paths.meta}`, e); }

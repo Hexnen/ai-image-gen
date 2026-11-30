@@ -488,3 +488,87 @@ usunięte, ustawienia świata (moduły, typ obrazu, klucz, język) przywrócone.
 (narzędzie nie pozwala usunąć folderu w katalogu głównym dysku). Port 30000 nietknięty, nic nie pobrano, nic nie
 zapłacono.
 28. **D28** Przycisk kreatora w plus-ultra brzmi „Dalej: portret, żeton i popiersie”: słownik plus-ultra (A12) zakazuje „token” po polsku; w ai-gen zostaje „Token”. Zrzut 27 pokazuje jeszcze starą wersję.
+
+---------------------------------------------------------------------------------------------------------------------
+
+## 11. Faza 2 – Tło (wdrożona 2026-11-30)
+
+Zakres: §4 (zakładka „Tło”, dane na dokumencie, kto czego używa, głębia kompozytu), D5 (kadr/skala + przyciemnienie),
+D8 (suwak „Odległość tła”, domyślnie najdalej), D7 (referencja = postać spłaszczona na kolor kluczujący). D10 (dopasowanie
+koloru) nie zrobione, zgodnie z wyborem „nie na start”.
+
+### 11.1 Co jest
+
+- **Zakładka „Tło”** (typy portretów aktorów, za „Wycinanie”): karta Tekstura (podgląd w proporcjach portretu,
+  przeciąganie = przesunięcie, kółko = skala, strzałki i +/- z klawiatury, „Wybierz” = FilePicker, „Usuń teksturę”),
+  karta Kadr (Wypełnij / Zmieść / Kafelki, skala, przesunięcia, przyciemnienie, „Wyzeruj”), karta Głębia (odległość
+  tła). Zapis: `cfg.background = { src, fit, scale, x, y, dim, depth }`. Pusta tekstura = krok pominięty i niewidoczny.
+- **Krok potoku „Tło”** między głębią a tokenem: postać (wycięcie tego uruchomienia) na teksturze → nowy plik
+  `<nazwa>_composite-<id>.webp` obok wycięcia; mapa głębi kompozytu (tło = płaszczyzna, postać = własna mapa z miękkim
+  brzegiem, nigdy za tłem) zapisana jak każda mapa (silnik `composite`, indeks głębi). Za darmo, ~1.3 s.
+- **Flagi** `figure` (oryginał, wycięcie, głębia postaci), `background` (kopia ustawień użytych), `composite` (plik,
+  mapa, czas, historia do 5 poprzednich kompozytów). Oryginał i wycięcie nigdy nie są nadpisywane (reguła w kodzie,
+  test).
+- **Kto czego używa:** portret = kompozyt, token = kadr kompozytu (głębia = kadr mapy kompozytu), popiersie TH =
+  wycięcie + głębia postaci, „Wyślij obecny obraz” (miny, edycje) = postać spłaszczona na kolorze kluczującym (cyjan,
+  magenta albo zieleń – ten, którego najmniej w postaci), miniatura w oknie generowania z dopiskiem.
+- **„Złóż ponownie z tłem”** (menu portretu, `api.background.open(actor)`): to samo okno edytora, start od tła użytego
+  przy ostatnim kompozycie, podgląd z prawdziwą postacią, „Tło typu” wczytuje ustawienia typu. „Złóż” = potok tylko z
+  krokami Tło (+ Token, gdy typ robi token z kadru); za darmo, bez wywołania API.
+- Pliki: `scripts/background/{background-core,background-flow,background-editor,background-app}.mjs`,
+  `templates/{background-editor,background-app}.hbs`, `dev/test-background.mjs`; zmiany w potoku (`pipeline-core`,
+  `pipeline-run`, `pipeline-app`, `entry`), `config-app`, `config-store`, `generate-dialog`, `depth/run`,
+  `templates/config.hbs`, `styles/module.css`, 44 klucze w każdym języku (dopisane).
+
+### 11.2 Pomiar na żywo (lane 8, `claude` = MG, PL, 1600×900, atrapy OpenAI, ToonOut lokalnie, głębia = model obrazu atrapa)
+
+| Ścieżka | Kliknięcia | Uwagi |
+|---|---|---|
+| Ustawienie tła typu (raz) | 9: zakładka Tło, Wybierz, 2 foldery, plik, Zatwierdź, Kafelki, przeciągnięcie, Zapisz (+ suwaki wg gustu) | zrzuty 38–40 |
+| Nowa postać z tłem | **10, jak w fazie 1** – krok Tło nie dodaje ani kliknięcia ani okna; cena w wierszu bez zmian (tło za darmo) | zrzuty 41–44 |
+| Złóż ponownie z innym tłem | menu portretu → pozycja (2) + Wybierz/plik (4–5) + Złóż (1) | zrzuty 47–50; okno otwarte przez API, nie z menu |
+
+Sprawdzone: `actor.img` = kompozyt (cegły za postacią, potem zmierzch), token = kadr kompozytu z ramką Tokenizera,
+mapa kompozytu: tło 0 (najdalej) i 76 przy odległości 0.3 (= 0.3·255), miękki brzeg postaci (zrzut 45), popiersie TH
+bez tła z głębią postaci (46), `art` TH nietknięte po ponownym złożeniu, historia kompozytu ma oba poprzednie pliki,
+referencja D7 = PNG 1024 z cyjanowym tłem. Wywołania sieci: tylko atrapy `api.openai.com` przy generowaniu; ponowne
+złożenie nie wysyła nic. Film: `dev/videos/pipeline/background-phase2-walk.webm` (pokaz 13 zrzutów, 29 s).
+
+Naprawione w trakcie testu: „Wypełnij” z przesunięciem pokazywało czarny pas (przesunięcie z kafelków przeszło do
+wypełnienia) – teraz przesunięcie w „Wypełnij” zatrzymuje się na brzegu tekstury, gdy tekstura pokrywa kadr (test);
+`figure.at` = 0 dla postaci bez daty – dostaje czas kompozytu.
+
+### 11.3 Niezweryfikowane na żywo
+
+- Pozycja „Złóż ponownie z tłem” klikana z menu portretu (jest w `entriesFor`, ale „Obraz AI” z menu ⋮ karty nie
+  otworzył mi menu portretu w tym arkuszu; okno otwierałem przez `api.background.open`).
+- Miniatura postaci w oknie generowania (D7) i realna edycja z tą referencją (tylko API: blob PNG na cyjanie).
+- „Zmieść” na żywo, ponowne złożenie z wycięcia ręcznego (bez potoku), krok Tło po błędzie wycięcia (powinien
+  pominąć z „needsCutout”), widok gracza, paralaksa portretu/tokenu z mapą kompozytu na płótnie.
+
+### 11.4 Nowe decyzje [D?] (wybór tymczasowy, wdrożony)
+
+29. **D29** Zakładka Tło tylko dla typów portretów aktorów (inne typy jej nie widzą).
+30. **D30** Kafelki w naturalnym rozmiarze tekstury w pikselach × skala (nie względem kadru).
+31. **D31** „Zmieść”: czarne pasy tam, gdzie tekstura nie sięga; „Wypełnij” nie pozwala odsłonić brzegu (przesunięcie
+    się zatrzymuje), chyba że skala < 1.
+32. **D32** Promień miękkiego brzegu postaci w mapie głębi stały (0.6 % krótszego boku, min 2 px), bez suwaka.
+33. **D33** Postać bez mapy głębi: kompozyt bez mapy (notatka kroku), nie płaska mapa z samym tłem.
+34. **D34** Krok Tło domyślnie włączony, ale bez tekstury pominięty i ukryty wszędzie (wiersz, lista kroków, Pracownia).
+35. **D35** „Złóż ponownie” robi też nowy token, gdy typ ma „Token: kadr z portretu”; popiersia nie rusza.
+36. **D36** „Złóż ponownie” działa też dla portretu wyciętego ręcznie (flaga wycięcia z tym samym obrazem), nie tylko
+    po potoku.
+37. **D37** D7: kolor kluczujący wybierany sam (cyjan → magenta → zieleń, najmniej obecny w postaci).
+38. **D38** D5 = tylko przyciemnienie (bez rozmycia).
+39. **D39** Miny TH zostają przy kotwicy `art.base` (oryginał) – bez zmian w TH; `api.background.figureOf` wystawione,
+    gdyby TH chciało postać.
+40. **D40** Mapa głębi tokenu zapisana dla pliku kadru bez ramki (zachowanie fazy 1); indeks nie zna pliku z ramką
+    Tokenizera (do sprawdzenia przy paralaksie tokenów).
+
+### 11.5 Sprzątanie po teście
+
+Lane 8: serwer zatrzymany, `options.json.lock` usunięty, slot oddany. Aktor testowy, pliki `tlo-test-*` /
+`tlo_test.Token.*`, kandydat głębi, folder `_bgtest` (dwie tekstury proceduralne) i dodane dowiązania (TH, `_models`)
+usunięte; log wywołań przywrócony z kopii; ustawienia świata ai-gen i TH (powstały w tym teście z migracji) usunięte,
+`moduleConfiguration` bez ai-gen i TH, język `en`, klucz i wpisy ai-gen w localStorage karty usunięte. Port 30000
+nietknięty, nic nie pobrano, nic nie zapłacono.
