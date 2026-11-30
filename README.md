@@ -125,6 +125,36 @@ switch (for 2.6 not yet checked against the live API) in the type's settings and
 with PNG output; the saved file is WebP or PNG (JPEG has no alpha, so it is switched to WebP). Gemini and OpenRouter models have
 no switch because no native alpha is documented.
 
+## Cutout model (ToonOut) on a server
+The "Wytnij tło" / cutout tab and the pipeline's ToonOut fallback run ToonOut in the browser (WebGPU). The model files are
+**not** in this repo and are **not** downloaded automatically: every Foundry server that should cut needs them once in
+its user data folder. Without them the key-colour cut still works; only the ToonOut fallback and the manual ToonOut cut
+are unavailable (the cutout window says the ToonOut model is not on this server).
+
+Files needed, about 455 MB in all, in `<Foundry user data>/Data/ai-image-gen/_models/toonout/`:
+- `toonout.segments.json`
+- `toonout.weights.bin`
+- `toonout.s00.onnx` … `toonout.s150.onnx` (151 small files)
+
+`toonout.onnx` (the uncut export, ~470 MB) is **not** used by the browser; do not copy it.
+
+**Copy from a machine that has them** (the usual way). Copy the whole folder above to the same path on the other server,
+for example over SFTP/scp, or with Foundry's own file browser (upload into `ai-image-gen/_models/toonout`; behind
+Cloudflare's free plan a single upload is limited to 100 MB, so `toonout.weights.bin` must go over SFTP/scp or the
+host's file manager). Then reload the clients. Check: open a portrait's cutout window; the ToonOut option no longer says
+the model is missing.
+
+**Build them from scratch** (only if no machine has them; Python with torch, onnx and onnxruntime; nothing is
+downloaded by the scripts themselves):
+1. Get the weights `birefnet_finetuned_toonout.pth` from Hugging Face `joelseytre/toonout` (MIT; trained on a CC-BY 4.0
+   dataset) and the model code `birefnet.py`, `BiRefNet_config.py` from `ZhengPeng7/BiRefNet` (MIT).
+2. Put them in `%USERPROFILE%/.cache/birefnet-test/` as `toonout/birefnet_finetuned_toonout.pth` and `code/birefnet.py`,
+   `code/BiRefNet_config.py` (or pass another folder with `--models`).
+3. `python -I tools/export-toonout-onnx.py toonout.onnx --fp16`
+4. `python -I tools/split-onnx.py toonout.onnx <Data>/ai-image-gen/_models/toonout --budget 512`
+   (512 MB per segment = 151 segments, about 2 GB GPU peak; do not use the uncut model in the browser, it needs ~6 GB of
+   GPU memory and makes Foundry reload).
+
 ## Models
 OpenAI is limited to `gpt-image-2.6-flare` (default), `gpt-image-2.6-sunburst`, `gpt-image-2.5-flare` and `-sunburst`; older
 GPT Image models (1, 1-mini, 1.5, 2) are no longer offered, also on OpenRouter (where `openai/gpt-image-2.6-*` are listed too).
