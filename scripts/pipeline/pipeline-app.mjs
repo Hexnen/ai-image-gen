@@ -5,6 +5,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { getRun, runOf, retryFree, approvePaid, recoverStep, cancelRun, showBust } from "./pipeline-run.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
@@ -45,7 +46,7 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
   constructor({ runId, ...options }) {
     super(options);
     this.runId = runId;
-    this.hook = null;
+    this.hooks = scope();   // C6: this window's hooks, dropped together on close
   }
 
   get run() { return getRun(this.runId); }
@@ -54,12 +55,12 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onFirstRender(ctx, opts) {
     super._onFirstRender?.(ctx, opts);
     const re = foundry.utils.debounce(() => { if (this.rendered) this.render(); }, 80);
-    this.hook = Hooks.on("moinensAiGen.pipelineUpdate", (run) => { if (run?.id === this.runId) re(); });
+    this.hooks.on("moinensAiGen.pipelineUpdate", (run) => { if (run?.id === this.runId) re(); });
   }
 
   _onClose(opts) {
     super._onClose?.(opts);
-    if (this.hook != null) Hooks.off("moinensAiGen.pipelineUpdate", this.hook);
+    this.hooks.dispose();
   }
 
   async _prepareContext() {

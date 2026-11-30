@@ -29,6 +29,7 @@ import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
 import { currentSource, currentPlan, sourceNoteKey, tokenUpToDate, borderKey, portraitProblem } from "./current-core.mjs";
 import { hasNativeAlpha } from "../keycut/chroma.mjs";
 import { escapeHTML as esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { serial } from "../sync/doc-write.mjs";
 
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 
@@ -123,7 +124,6 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
 // ------------------------------------------------------------------ runs + queue
 
 const runs = new Map();     // id -> run
-let queue = Promise.resolve();
 let seq = 0;
 
 const emit = (run) => {
@@ -132,11 +132,7 @@ const emit = (run) => {
 };
 
 /** Strictly one run at a time on this page. */
-function enqueue(fn) {
-  const p = queue.then(fn, fn);
-  queue = p.catch(() => {});
-  return p;
-}
+const enqueue = serial();   // C6: sync/doc-write.mjs
 
 export const listRuns = () => [...runs.values()];
 export const getRun = (id) => runs.get(id) ?? null;

@@ -4,6 +4,7 @@ import { listBatches } from "./batch/record.mjs";
 import { committedFromBatches } from "./ui-kit/wallet.mjs";
 import { LIMIT_ORDER, capOf, evaluateLimits, fmtMoney } from "./gen-rules.mjs";
 import { fmt as F } from "./ui-kit/util.mjs";
+import { dropKey, serial as makeSerial } from "./sync/doc-write.mjs";
 
 // Doba i miesiąc liczone w czasie LOKALNYM (nie UTC), żeby "dzienny" limit resetował się o północy użytkownika.
 const p2 = (n) => String(n).padStart(2, "0");
@@ -152,7 +153,7 @@ export function reserveBudget(estimatedCost = 0, opts = {}) {
 
 // ---- księgowanie ----
 
-let chain = Promise.resolve();
+const serial = makeSerial();   // C6: the module's one local write queue (sync/doc-write.mjs)
 
 /**
  * Dolicz koszt (USD) do liczników. Tylko GM. Zapisy idą kolejką.
@@ -164,7 +165,7 @@ let chain = Promise.resolve();
 export function recordCost(cost) {
   const c = Number(cost);
   if (!(c > 0) || !game.user.isGM) return Promise.resolve();
-  const run = chain.then(async () => {
+  return serial(async () => {
     const user = game.user;
     pageId ??= foundry.utils.randomID();
     const all = user.flags?.[MODULE_ID]?.[SPEND_FLAG] ?? {};
@@ -174,14 +175,11 @@ export function recordCost(cost) {
       day: d, dayCost: (mine.day === d ? Number(mine.dayCost) || 0 : 0) + c,
       month: m, monthCost: (mine.month === m ? Number(mine.monthCost) || 0 : 0) + c
     } };
-    const FD = globalThis.foundry?.data?.operators?.ForcedDeletion;   // v14; the legacy "-=key" otherwise
     for (const [k, s] of Object.entries(all)) {
       if (k === pageId || s?.month === m) continue;
-      if (FD?.create) upd[`flags.${MODULE_ID}.${SPEND_FLAG}.${k}`] = FD.create();
-      else upd[`flags.${MODULE_ID}.${SPEND_FLAG}.-=${k}`] = null;
+      const [path, del] = dropKey(`flags.${MODULE_ID}.${SPEND_FLAG}.${k}`);   // v14 ForcedDeletion; the legacy "-=key" otherwise
+      upd[path] = del;
     }
     await user.update(upd);
   });
-  chain = run.catch(() => {});
-  return run;
 }

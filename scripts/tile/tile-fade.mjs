@@ -5,6 +5,7 @@
 // półprzezroczystego kafelka (siatka i tak powstaje od nowa, a na końcu Foundry przelicza swój stan).
 // Czyste funkcje (krzywa, decyzje) na górze: testowane w dev/test-ai-tile-fade.mjs bez Foundry.
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 
 export const TILE_FLAG = "aiTile";
 export const FADE_DEFAULT_S = 5;
@@ -50,8 +51,7 @@ let ticking = false;
 let installed = false;
 
 function durMs() {
-  let s = FADE_DEFAULT_S;
-  try { s = fadeSeconds(game.settings.get(MODULE_ID, "tileFadeSeconds")); } catch { /* przed rejestracją */ }
+  const s = fadeSeconds(settingGet("tileFadeSeconds", FADE_DEFAULT_S));   // przed rejestracją: domyślne
   return s * 1000;
 }
 

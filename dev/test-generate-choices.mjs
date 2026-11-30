@@ -171,8 +171,12 @@ await test("dialog: one price source (estimateTotalInfo) for tiers, timings and 
   // bughunt r3: the booked spend lives in user flags too: open dialogs follow it
   assert.match(d, /Hooks\.on\("updateUser"/);
   // p2fix R-8: settings changes re-render open dialogs
-  assert.match(d, /Hooks\.on\("updateSetting"/);
-  assert.match(d, /Hooks\.on\("clientSettingChanged"/);
+  // C6: through the module's one settings watcher (world AND client: no scope option on this call)
+  assert.match(d, /watchSettings\(\(k\) => k\.startsWith\(`\$\{MODULE_ID\}\.`\), \(\) => refreshSoon\(\)\);/);
+  const ss = src("scripts/sync/settings.mjs");
+  assert.match(ss, /Hooks\.on\("updateSetting"/);
+  assert.match(ss, /Hooks\.on\("createSetting"/);
+  assert.match(ss, /Hooks\.on\("clientSettingChanged"/);
   const t = src("templates/generate.hbs");
   assert.equal((t.match(/data-action="run"/g) ?? []).length, 1);
   assert.doesNotMatch(t, /runFast|runBatch/);

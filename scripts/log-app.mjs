@@ -8,6 +8,7 @@ import { getBatch } from "./batch/record.mjs";
 import { isStalePending } from "./batch/settle.mjs";
 import { budgetChips, pluralForm, spentOf } from "./log-logic.mjs";
 import { fitHeight } from "./fit-window.mjs";
+import { scope } from "./sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -58,6 +59,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #f = { provider: "", model: "", status: "", kind: "", from: "", to: "", q: "" };
   #all = [];
   #timer = null;
+  #hooks = scope();   // C6: this window's hooks, dropped together on close
   /** Expanded row ids; kept here (not in the DOM) so a live update does not collapse what you are reading. */
   #open = new Set();
 
@@ -77,7 +79,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
-    Hooks.on("aiImageGen.logUpdate", this.#hook);
+    this.#hooks.on("aiImageGen.logUpdate", this.#hook);
     // The window element is rebuilt on every open, so the listeners belong to the first render of each open.
     const onChange = (ev) => {
       const el = ev.target.closest("[data-f]");
@@ -103,7 +105,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onClose(options) {
     super._onClose?.(options);
     this.#fitted = false;
-    Hooks.off("aiImageGen.logUpdate", this.#hook);
+    this.#hooks.dispose();
     clearTimeout(this.#timer);
   }
 

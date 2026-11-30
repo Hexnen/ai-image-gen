@@ -23,6 +23,7 @@
 // before the first call).
 import { MODULE_ID } from "../constants.mjs";
 import { depthPathsFor, parseRunFile } from "./post.mjs";
+import { serial } from "../sync/doc-write.mjs";
 
 export const INDEX_SETTING = "depthIndex";
 export const INDEX_VERSION = 1;
@@ -160,7 +161,7 @@ export function createDepthIndex(io) {
   const verified = new Map();  // key -> d: old-form entries already checked this session
   let pending = new Map();     // key -> {e, soft?, ifD?} (e null = delete) waiting to be written
   let timer = null;
-  let chain = Promise.resolve();   // W6-R: one index write in flight at a time
+  const writes = serial();       // W6-R: one index write in flight at a time (C6: sync/doc-write.mjs)
   let seen = null;             // key -> signature of the stored index last seen (diffed on change)
   // bughunt r4: this client's own remember / forget of the last RECENT_MS. Two GM clients writing the whole index at
   // nearly the same time can drop each other's change (last write wins); when the stored index arrives without it,
@@ -223,7 +224,7 @@ export function createDepthIndex(io) {
     if (!canWrite() || !io.write) { pending = new Map(); return; }
     const batch = pending;
     pending = new Map();
-    // read AFTER the previous write finished (chain): a concurrent remember / another GM's entry is merged, not dropped
+    // read AFTER the previous write finished (writes queue): a concurrent remember / another GM's entry is merged, not dropped
     const idx = stored();
     let changed = false;
     for (const [k, op] of batch) {
@@ -241,9 +242,7 @@ export function createDepthIndex(io) {
   function flush() {
     clearTimeout(timer);
     timer = null;
-    const p = chain.then(doFlush);
-    chain = p.catch(() => {});
-    return p;
+    return writes(doFlush);
   }
 
   function queue(key, op, immediate = false) {

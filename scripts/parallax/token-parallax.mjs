@@ -37,6 +37,7 @@
 // - GM: a token HUD button opens the "Generate depth" window on the token image (its own estimate + confirmation before
 //   every paid call; nothing runs in bulk).
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 import { gpuHeld } from "../gpu-hold.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
 import { stepsFor } from "./parallax-core.mjs";
@@ -55,6 +56,7 @@ import {
 import { frameFor, frameSig, FRAME_FLAG } from "./token-frame-core.mjs";
 import { registerFrameSetting } from "./token-frame.mjs";
 import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
+import { serial } from "../sync/doc-write.mjs";
 
 export const SETTING = "tokenParallax";
 export const DRIVE_SETTING = "tokenParallaxDrive";
@@ -119,7 +121,7 @@ let testCostMs = 0;             // checks: simulated GPU cost per filter pass (b
 let testLoadDelayMs = 0;        // checks: delay every depth map load (the torn-down-while-loading repro)
 
 const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
-const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
+const get = (k, d) => settingGet(k, d);
 const worldOn = () => get(SETTING, true) !== false;
 // PERF (yard-perf 2026-11-29): the frame loop asks for the drive every frame; game.settings.get builds a setting document each
 // time (~0.1 ms and ~2 MB/s of garbage at 165 fps). Kept here once the game is ready; the settings' onChange clears it.
@@ -171,23 +173,21 @@ function gmOn(doc) {
     Bughunt r3: Foundry fires createToken / updateToken once per document of a batch in the same tick, and setFlag replaces
     the whole list, so per-token writes overwrote each other. The modes are collected per scene and written in one update,
     through a per-scene chain that reads the list only after the previous write has landed. */
-const gmOnQueues = new Map();   // scene uuid -> { pending: Map(tokenId -> mode), recent: Map(tokenId -> {mode, at}), chain }
+const gmOnQueues = new Map();   // scene uuid -> { pending: Map(tokenId -> mode), recent: Map(tokenId -> {mode, at}), run (serial queue) }
 function mirrorGmOn(doc, mode) {
   const scene = doc?.parent;
   if (!game.user?.isGM || !scene || scene.documentName !== "Scene" || !doc.id) return Promise.resolve();
   let q = gmOnQueues.get(scene.uuid);
-  if (!q) gmOnQueues.set(scene.uuid, (q = { pending: new Map(), recent: new Map(), chain: Promise.resolve() }));
+  if (!q) gmOnQueues.set(scene.uuid, (q = { pending: new Map(), recent: new Map(), run: serial() }));
   q.pending.set(doc.id, mode);
   q.recent.set(doc.id, { mode, at: Date.now() });
-  const run = q.chain.then(async () => {
+  return q.run(async () => {
     if (!q.pending.size) return;   // an earlier call of the same batch wrote this one too
     const changes = [...q.pending];
     q.pending.clear();
     const next = gmOnListAfterAll(scene.getFlag(MODULE_ID, FLAG_GM_ON), changes);
     if (next) await scene.setFlag(MODULE_ID, FLAG_GM_ON, next);
   });
-  q.chain = run.catch(() => {});
-  return run;
 }
 
 /** Bughunt r4: the scene's GM list changed (any client, also this one): another GM client's write may have dropped a mode

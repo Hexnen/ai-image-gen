@@ -3,6 +3,7 @@
 // drawer task (T7). Foundry globals are touched only inside the functions, so node can import this file.
 
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 import { EFFORTS } from "../enhance/anthropic.mjs";
 import { DEFAULT_MODEL, DEFAULT_EFFORT, DEFAULT_PREFIX_TTL } from "../anthropic/request.mjs";
 import { DEFAULT_CAPS, DEFAULT_END_TURN_ON_SUBMIT } from "./harness-defaults.mjs";
@@ -70,7 +71,7 @@ export function registerBuildSettings(game = globalThis.game) {
 
 /** Current values for the harness (createHarness deps.settings). Missing / unregistered settings fall back to defaults. */
 export function readBuildSettings(game = globalThis.game) {
-  const get = (k, d) => { try { const v = game.settings.get(MODULE_ID, k); return v ?? d; } catch { return d; } };
+  const get = (k, d) => settingGet(k, d, MODULE_ID, game) ?? d;
   return {
     model: get(BUILD_SETTINGS.model, DEFAULT_MODEL),
     effort: get(BUILD_SETTINGS.effort, DEFAULT_EFFORT),

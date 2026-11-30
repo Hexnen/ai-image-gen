@@ -2,6 +2,7 @@
 // UI w tile-app.mjs, rysowanie w tile-draw.mjs, czysta geometria w tile-core.mjs.
 // W7-B: do modelu idzie JEDEN obraz (otoczenie zaznaczenia z czerwonym obrysem), bez maski i bez drugiego obrazu.
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 import { getKey } from "../settings.mjs";
 import { getConfig, fitConfig } from "../config-store.mjs";
 import * as providers from "../providers/index.mjs";
@@ -32,8 +33,7 @@ export const tileDir = (scene) => `${DATA_ROOT}/tiles/${slug(scene?.name ?? "sce
 
 /** Opcje okna (zapamiętane w ustawieniu świata `tileOptions`), uzupełnione domyślnymi; dawny klucz `mask` pomijany. */
 export function tileOptions() {
-  let saved = {};
-  try { saved = game.settings.get(MODULE_ID, "tileOptions") ?? {}; } catch { /* przed rejestracją */ }
+  const saved = settingGet("tileOptions", {}) ?? {};   // przed rejestracją: {}
   return normalizeTileOptions(saved);
 }
 

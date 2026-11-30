@@ -16,6 +16,7 @@ import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
@@ -453,7 +454,8 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#add(candidates);
     if (this.cands.length) this.#select(this.cands[0]);
     // the preview lives on canvas.controls, which outlasts a scene change: drop it off its scene, rebuild it on return
-    this.sceneHook = Hooks.on("canvasReady", () => this.#syncPreview());
+    this.hooks = scope();   // C6: this window's hooks, dropped together on close
+    this.hooks.on("canvasReady", () => this.#syncPreview());
   }
 
   #syncPreview() {
@@ -507,7 +509,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
-    Hooks.off("canvasReady", this.sceneHook);
+    this.hooks.dispose();
     this.preview?.destroy();
     this.preview = null;
   }

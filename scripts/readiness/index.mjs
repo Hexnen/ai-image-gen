@@ -7,6 +7,7 @@
 //                   remove(planId)}  (part 2, I-5: the board's chained plans; plan-engine.mjs)
 // GM only (module.mjs attaches it for the GM); the recipes world setting is registered on every client.
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 import { createRegistry, cellStatus, STATES, READINESS_VERSION } from "./registry.mjs";
 import {
   RECIPE_SETTING, normalizeStore, getRecipe, recipeFor, upsertRecipe, removeRecipe, setDefault, mergeCustom, wants, tierOf, optionsOf, CUSTOM_ID
@@ -14,6 +15,7 @@ import {
 import { registerAigenColumns } from "./aigen-columns.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { registerPlanSetting, listPlans, getPlan, approveJob, retryJob, skipJob, cancelPlan, removePlan } from "./plan-engine.mjs";
+import { serial as makeSerial } from "../sync/doc-write.mjs";
 
 export const readinessRegistry = createRegistry({ emit: () => Hooks.callAll("moinensAiGen.readinessUpdate") });
 
@@ -25,15 +27,15 @@ export function registerRecipeSetting() {
   });
 }
 
-export const recipeStore = () => { try { return normalizeStore(game.settings.get(MODULE_ID, RECIPE_SETTING)); } catch { return normalizeStore(null); } };
+export const recipeStore = () => normalizeStore(settingGet(RECIPE_SETTING, null));
 
 // one write at a time (TH's Własny sync and the editor may both write)
-let chain = Promise.resolve();
+const serial = makeSerial();   // C6: sync/doc-write.mjs
 /** Bughunt r5: wait for another GM client's write before checking ours stuck (tests set 0). */
 export const recipeTuning = { verifyMs: 800 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function write(fn) {
-  const next = chain.then(async () => {
+  return serial(async () => {
     if (!game.user?.isGM) throw new Error("Only a GM can change recipes.");
     let s = fn(recipeStore());
     await game.settings.set(MODULE_ID, RECIPE_SETTING, s);
@@ -50,8 +52,6 @@ function write(fn) {
     }
     return s;
   });
-  chain = next.catch(() => {});
-  return next;
 }
 
 export function buildReadinessApi() {

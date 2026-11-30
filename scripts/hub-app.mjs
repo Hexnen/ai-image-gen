@@ -26,6 +26,7 @@ import {
 import { stableStringify } from "./config-ui-model.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { fmt as F, loc as L } from "./ui-kit/util.mjs";
+import { settingGet, watchSettings } from "./sync/settings.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const APP_ID = `${MODULE_ID}-hub`;
@@ -36,7 +37,7 @@ const TAB_ICONS = { start: "fa-solid fa-flag-checkered", budget: "fa-solid fa-co
 
 const settingId = (key) => `${MODULE_ID}.${key}`;
 const settingOf = (key) => game.settings.settings.get(settingId(key));
-const safeGet = (ns, key) => { try { return game.settings.get(ns, key); } catch { return undefined; } };
+const safeGet = (ns, key) => settingGet(key, undefined, ns);
 
 /** Talking Heads keeps its per-run cap in its own client setting (per browser); null when TH is not here. */
 function thPrefs() {
@@ -646,24 +647,22 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
 export const openHub = (o) => HubApp.open(o);
 
-// R-3: Talking Heads' prefs changed (its workshop saved them): an open hub follows the cap
-Hooks.on("clientSettingChanged", (key, value) => {
-  if (key !== `${TH_ID}.${TH_PREFS}`) return;
+// R-3: Talking Heads' prefs changed (its workshop saved them): an open hub follows the cap (this browser's change only)
+watchSettings((k) => k === `${TH_ID}.${TH_PREFS}`, (k, { value }) => {
   const app = foundry.applications.instances.get(APP_ID);
   if (app?.rendered) app.syncThCap(value);
-});
+}, { world: false });
 
 // bugfix L-2: a limit or the spend changed (this browser or another): an open hub follows it without a re-render
-const onLimitSetting = (setting) => {
-  const k = String(setting?.key ?? "");
-  if (!k.startsWith(`${MODULE_ID}.`)) return;
+const isLimitKey = (k) => {
+  if (!k.startsWith(`${MODULE_ID}.`)) return false;
   const key = k.slice(MODULE_ID.length + 1);
-  if (!key.startsWith("limit.") && key !== "usage") return;
-  const app = foundry.applications.instances.get(APP_ID);
-  if (app?.rendered) app.syncLimit(key);
+  return key.startsWith("limit.") || key === "usage";
 };
-Hooks.on("updateSetting", onLimitSetting);
-Hooks.on("createSetting", onLimitSetting);
+watchSettings(isLimitKey, (k) => {
+  const app = foundry.applications.instances.get(APP_ID);
+  if (app?.rendered) app.syncLimit(k.slice(MODULE_ID.length + 1));
+}, { client: false });
 // bughunt r3: the spend is booked in per-page shares on the GM users (limits.mjs recordCost), not only in the setting
 Hooks.on("updateUser", (user, changes) => {
   if (!user?.isGM || !foundry.utils.hasProperty(changes ?? {}, `flags.${MODULE_ID}`)) return;

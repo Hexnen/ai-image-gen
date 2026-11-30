@@ -9,6 +9,7 @@ import { safeMessage } from "./redact.mjs";
 import { reasonSentence, reasonWithNote } from "./reason-text.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { clock, escapeHTML as esc, tx } from "./ui-kit/util.mjs";
+import { scope } from "./sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const when = (t) => {
@@ -55,12 +56,13 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   // also during a render in flight (queued): a record change that lands mid-render must not leave the list stale
   #hook = (rec) => { if (this.state >= ApplicationV2.RENDER_STATES.RENDERING) this.render(); };
+  #hooks = scope();   // C6: this window's hooks, dropped together on close
   #tick = null;
   #fitted = false;
 
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
-    Hooks.on("aiImageGen.batchUpdate", this.#hook);
+    this.#hooks.on("aiImageGen.batchUpdate", this.#hook);
     // "wysłano 3 h temu" / "sprawdzono 14:02" stay current while the window is open
     this.#tick = setInterval(() => { if (this.rendered) this.render(); }, 60_000);
   }
@@ -82,7 +84,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onClose(options) {
     super._onClose?.(options);
     this.#fitted = false;
-    Hooks.off("aiImageGen.batchUpdate", this.#hook);
+    this.#hooks.dispose();
     clearInterval(this.#tick);
   }
 

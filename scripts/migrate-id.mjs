@@ -19,6 +19,7 @@
    The caller (module.mjs) runs this BEFORE runMigrations(), so an old world on schema 1 is upgraded in the new namespace,
    and does not run it at all while the old module is still active (its values would keep changing after the copy). */
 import { MODULE_ID, OLD_MODULE_ID, PROVIDER_IDS, MIGRATED_CLIENT, MIGRATED_WORLD } from "./constants.mjs";
+import { settingGet } from "./sync/settings.mjs";
 import { SLOTS, slotKey } from "./batch/record.mjs";
 
 const LOG = `${MODULE_ID} |`;
@@ -95,7 +96,8 @@ const isSlot = (key) => /^batch\.\d+$/.test(key);
 function newBatchIds() {
   const ids = new Set();
   for (let i = 0; i < SLOTS; i++) {
-    try { const r = game.settings.get(MODULE_ID, slotKey(i)); if (r?.id) ids.add(r.id); } catch { /* not registered */ }
+    const r = settingGet(slotKey(i), null);   // not registered: null
+    if (r?.id) ids.add(r.id);
   }
   return ids;
 }
@@ -153,7 +155,7 @@ async function run() {
         .catch((e) => { complete = false; console.warn(`${LOG} migrate ${key} failed`, e); }));
     } catch (e) { complete = false; console.warn(`${LOG} migrate ${key} failed`, e); }
   };
-  const done = (flag) => { try { return game.settings.get(MODULE_ID, flag) === true; } catch { return true; } };
+  const done = (flag) => settingGet(flag, true) === true;
 
   try {
     if (game.settings.settings.has(`${MODULE_ID}.${MIGRATED_CLIENT}`) && !done(MIGRATED_CLIENT)) {

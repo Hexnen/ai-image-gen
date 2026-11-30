@@ -6,6 +6,7 @@ import {
   axisWeights, bandHeight, BandStitcher, cellMeans, lockColours, toGray, estimateShift, ALIGN_FRAC, CONTEXT_EDGE, clamp,
   FLATTEN_COLOR
 } from "./upscale-core.mjs";
+import { serial } from "../sync/doc-write.mjs";
 
 let src = null;        // ImageBitmap obrazu (spłaszczony na FLATTEN_COLOR, gdy miał przezroczystość)
 let alphaSrc = null;   // oryginał z alfą (tokeny, kafelki): maska wyniku
@@ -165,8 +166,8 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
 }
 
 // bughunt r5: one op at a time: a load for another window must not swap the image under a tile / stitch in progress
-let queue = Promise.resolve();
-self.onmessage = (ev) => { queue = queue.then(() => handle(ev)); };
+const queue = serial();   // C6: sync/doc-write.mjs (handle never rejects: it answers errors as messages)
+self.onmessage = (ev) => { queue(() => handle(ev)); };
 
 async function handle(ev) {
   const { id, op, ...arg } = ev.data ?? {};

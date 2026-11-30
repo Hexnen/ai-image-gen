@@ -7,6 +7,7 @@ import { redact } from "../redact.mjs";
 import { stripRecord, saveSecrets, migrateRecordSecrets } from "./secrets.mjs";
 import { holdsRetry } from "./outcome.mjs";
 import { sleep } from "../ui-kit/util.mjs";
+import { serial as makeSerial } from "../sync/doc-write.mjs";
 
 export const SLOTS = 32;
 export const slotKey = (i) => `batch.${i}`;
@@ -20,12 +21,7 @@ export const LEASE_MS = 3 * 60 * 1000;
 /** Strojenie (testy ustawiają verifyMs = 0). */
 export const tuning = { verifyMs: 1200 };
 
-let chain = Promise.resolve();
-const serial = (fn) => {
-  const run = chain.then(fn, fn);
-  chain = run.catch(() => {});
-  return run;
-};
+const serial = makeSerial();   // C6: the module's one local write queue (sync/doc-write.mjs)
 
 // W6-K: dzierżawa należy do KLIENTA (karty przeglądarki), nie do użytkownika: ten sam MG w dwóch kartach
 // (albo agent zalogowany jako ten sam użytkownik) nie może ingestować tego samego batcha równolegle.

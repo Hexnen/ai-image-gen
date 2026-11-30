@@ -8,6 +8,7 @@ import { listModels, PROVIDERS } from "../providers/index.mjs";
 import { charRefState, saveCharRefState, describeRun, runCharRef, uploadInput } from "./charref-flow.mjs";
 import { addInputs, removeInput, toggleInput, useVersion, removeVersion, MAX_EXTERNAL, MAX_NOTES } from "./charref-core.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const route = (p) => (p ? foundry.utils.getRoute?.(p) ?? p : "");
@@ -51,7 +52,7 @@ export class CharRefApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #busy = false;
   #error = "";
   #ctl = null;
-  #hook = null;
+  #hooks = scope();   // C6: this window's hooks, dropped together on close
 
   constructor({ actor, ...options }) {
     super(options);
@@ -111,7 +112,7 @@ export class CharRefApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
-    this.#hook = Hooks.on("updateActor", (a) => { if (a === this.actor && !this.#busy) this.render(); });
+    this.#hooks.on("updateActor", (a) => { if (a === this.actor && !this.#busy) this.render(); });
     // paste anywhere in the window adds the pasted images (not while typing in the notes)
     this.element.addEventListener("paste", (ev) => {
       if (ev.target?.closest?.("textarea, input[type=text]")) return;
@@ -122,7 +123,7 @@ export class CharRefApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
-    if (this.#hook) Hooks.off("updateActor", this.#hook);
+    this.#hooks.dispose();
     this.#ctl?.abort();
   }
 

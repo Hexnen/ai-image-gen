@@ -7,6 +7,7 @@
 // Wgrywamy z `{ optimized: true }`, żeby jego hook uploadu nie kodował pliku drugi raz. Bez niego działa
 // wbudowany fallback (canvas -> WebP/JPEG/PNG). Nigdy nie powiększa; gdy wynik nie jest mniejszy, zostaje oryginał.
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
+import { settingGet } from "./sync/settings.mjs";
 
 export const OPTIMIZER_ID = "local-media-optimizer";
 export const PROFILE_ID = DATA_ROOT; // profile id in local-media-optimizer: unchanged by the rename
@@ -47,7 +48,7 @@ export function optimizerApi() {
 
 /** Ustawienie świata „Optimize AI images” (domyślnie włączone). */
 export function optimizeEnabled() {
-  try { return !!game.settings.get(MODULE_ID, "optimizeImages"); } catch { return true; }
+  return !!settingGet("optimizeImages", true);
 }
 
 /** Opcje optymalizacji z konfiguracji typu (stare zapisy bez pól dostają domyślne). */

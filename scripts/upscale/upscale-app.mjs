@@ -12,6 +12,7 @@ import {
 } from "./upscale-flow.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
@@ -78,8 +79,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.lastStitch = null;
     this.abort = null;
     this.#prepare();
-    this.#hookName = `update${target.doc.documentName}`;
-    this.#hook = Hooks.on(this.#hookName, (doc, change) => {
+    this.#hooks.on(`update${target.doc.documentName}`, (doc, change) => {
       if (doc.uuid === this.target.doc.uuid && foundry.utils.hasProperty(change, `flags.${MODULE_ID}`) && this.rendered && this.busy !== "stitch") this.#softRefresh();
     });
   }
@@ -88,8 +88,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return `${L("AIIMG.Upscale.Title")}: ${this.target?.name ?? ""}`;
   }
 
-  #hook = null;
-  #hookName = "";
+  #hooks = scope();   // C6: this window's hooks (the target's update hook), dropped together on close
   #prepSeq = 0;
   #limit = null;
 
@@ -222,7 +221,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _onClose(options) {
     super._onClose?.(options);
-    if (this.#hook) Hooks.off(this.#hookName, this.#hook);
+    this.#hooks.dispose();
     this.abort?.abort();
     releaseWorker();   // obraz w pamięci workera nie jest już potrzebny
   }

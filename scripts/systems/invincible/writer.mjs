@@ -48,6 +48,7 @@ import { clone, fingerprint, readJournal, pruneJournal, findRun, selectEntries, 
 import { baseName, noteOf, withNote, cleanNote } from "./names.mjs";
 import { attributeFromNote, fillAttributeKey, onlyAttributePlaceholders } from "./proposal.mjs";
 import { sameBio, bioFlat } from "./bio.mjs";
+import { dropKey } from "../../sync/doc-write.mjs";
 
 export const MODULE_ID = "moinens-ai-gen";
 export const JOURNAL_PATH = `flags.${MODULE_ID}.undo`;
@@ -169,13 +170,8 @@ function delPath(o, path) {
   for (const k of parts.slice(0, -1)) { cur = cur?.[k]; if (!cur) return; }
   delete cur[parts[parts.length - 1]];
 }
-/** Foundry 14 ForcedDeletion where it exists, the legacy "-=key" otherwise (same as plus-ultra P11-6) */
-export function dropKey(path) {
-  const i = path.lastIndexOf(".");
-  const parent = path.slice(0, i), key = path.slice(i + 1);
-  const FD = globalThis.foundry?.data?.operators?.ForcedDeletion;
-  return FD?.create ? [path, FD.create()] : [`${parent}.-=${key}`, null];
-}
+/** Foundry 14 ForcedDeletion where it exists, the legacy "-=key" otherwise (same as plus-ultra P11-6); C6: sync/doc-write.mjs */
+export { dropKey };
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 /** W5-B 6d: an updateItem op is named as the item will be called (a note or gear rename in `changes`), like the actor op (W3-2) */
 const newNameOf = (changes, name) => changes.find((c) => c.path === "name")?.to ?? name;

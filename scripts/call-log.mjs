@@ -12,6 +12,7 @@ import { ensureDir, uploadOrThrow } from "./save-image.mjs";
 import { settlePlan, isPreflightRefusal } from "./batch/settle.mjs";
 import { itemDescription } from "./batch/secrets.mjs";
 import { stripEntries, carriesSecret, saveLogSecrets, restoreEntry, forgetLogSecrets, LOCAL_FLAG } from "./log-secrets.mjs";
+import { serial as makeSerial } from "./sync/doc-write.mjs";
 
 export { redact };
 
@@ -39,7 +40,7 @@ let lastBak = 0;
 /** Strojenie (testy ustawiają bakEveryMs = 0): kopia .bak poprzedniej zawartości najwyżej raz na tyle ms. */
 export const logTuning = { bakEveryMs: 60_000 };
 let retryTimer = null;
-let chain = Promise.resolve();
+const serial = makeSerial();   // C6: one write queue for the log files (sync/doc-write.mjs)
 
 const isGM = () => !!game.user?.isGM;
 
@@ -186,11 +187,10 @@ let sideFilesDue = true; // kopie .bak / .corrupt sprawdzane raz na stronę (i p
 async function migrateNow() {
   if (dirty.size) await flushLog();
   if (!sideFilesDue) return;
-  chain = chain.then(async () => {
+  return serial(async () => {
     try { sideFilesDue = !(await stripSideFiles()); }
     catch (e) { console.warn(`${MODULE_ID} | log: stripping prompts from .bak/.corrupt copies failed (will retry)`, e); }
   });
-  return chain;
 }
 
 /** JSON-ish text with every "prompt" / "description" string value blanked (for files that do not parse). */
@@ -268,7 +268,7 @@ async function writeMonth(key) {
 /** Zapisz brudne miesiące; kolejka seryjna (bez wyścigów). Błąd zapisu nigdy nie psuje generacji (ponowienie za 30 s). */
 export function flushLog() {
   if (!isGM()) return Promise.resolve();
-  chain = chain.then(async () => {
+  return serial(async () => {
     while (dirty.size) {
       const key = dirty.values().next().value;
       dirty.delete(key);
@@ -286,7 +286,6 @@ export function flushLog() {
       }
     }
   });
-  return chain;
 }
 
 // ---------- API ----------

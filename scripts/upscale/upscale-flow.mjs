@@ -25,6 +25,7 @@ import {
   normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE
 } from "./upscale-core.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { serial as makeSerial } from "../sync/doc-write.mjs";
 
 /** Kafle Teraz naraz (limity zapytań dostawców; wynik i tak czeka na najwolniejszy). */
 export const TILE_CONCURRENCY = 2;
@@ -207,11 +208,11 @@ export function estimateRun(prep, mode = "fast") {
 // ---------- stan zadania (flaga dokumentu) ----------
 
 export const readState = (t) => t?.doc?.getFlag?.(MODULE_ID, t.flag) ?? null;
-let chain = Promise.resolve();
+const serial = makeSerial();   // C6: sync/doc-write.mjs
 
 /** Zmiana stanu po kolei (kafle kończą się równolegle): fn(stan) -> nowy stan (undefined = bez zmiany, null = usuń). */
 export function updateState(t, fn) {
-  const run = chain.then(async () => {
+  return serial(async () => {
     const cur = readState(t);
     const next = fn(cur);
     if (next === undefined || next === cur) return cur;
@@ -219,8 +220,6 @@ export function updateState(t, fn) {
     else await t.doc.update({ [`flags.${MODULE_ID}.${t.flag}`]: next });
     return readState(t);
   });
-  chain = run.catch(() => {});
-  return run;
 }
 
 /** Nowe zadanie (stary stan usunięty; jego pliki zostają na dysku). */

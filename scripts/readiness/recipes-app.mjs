@@ -10,6 +10,7 @@ import { normalizeRecipe, getRecipe, CUSTOM_ID, newRecipeId } from "./recipes.mj
 import { recipeName } from "./recipe-name.mjs";
 import { fitHeight } from "../fit-window.mjs";
 import { clone, locf as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const TIER_IDS = ["type", "draft", "good", "best"];
@@ -50,7 +51,7 @@ export class RecipesApp extends ApplicationV2 {
   pickId = null;
   draft = null;     // the recipe being edited (a copy)
   dirty = false;
-  hooks = [];
+  hooks = scope();   // C6: this window's hooks, dropped together on close
 
   get title() { return L("AIIMG.Recipes.Title"); }
   #store() { return api()?.recipes?.store?.() ?? { list: [], defaults: {} }; }
@@ -160,12 +161,11 @@ export class RecipesApp extends ApplicationV2 {
     if (!options.isFirstRender) return;
     this.element.addEventListener("change", (ev) => this.#onChange(ev));
     this.element.addEventListener("input", (ev) => { if (ev.target.name === "name" && this.draft) { this.draft.name = ev.target.value; this.#markDirty(); } });
-    this.hooks.push(["moinensAiGen.recipesUpdate", Hooks.on("moinensAiGen.recipesUpdate", () => { if (!this.dirty) { this.draft = null; this.render(); } })]);
+    this.hooks.on("moinensAiGen.recipesUpdate", () => { if (!this.dirty) { this.draft = null; this.render(); } });
   }
 
   _onClose(o) {
-    for (const [n, id] of this.hooks) Hooks.off(n, id);
-    this.hooks = [];
+    this.hooks.dispose();
     super._onClose?.(o);
   }
 

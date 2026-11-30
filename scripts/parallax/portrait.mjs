@@ -31,6 +31,7 @@
 // - GM: "Generate depth" in the portrait menu (portrait-menu.mjs) opens the depth window on the portrait (its own estimate +
 //   confirmation before every paid call). The finished map lands in the index and every client's open sheet picks it up.
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet, UNSET } from "../sync/settings.mjs";
 import { gpuHeld } from "../gpu-hold.mjs";
 import { FX_DEFAULTS, FX_KEYS, FX_RANGES, FX_DEVICE_OFF_KEY, fxSettingKey, normalizeFx, effectiveFx, breathLook, LIGHT } from "./parallax-fx.mjs";
 import { depthIndex, normalizeImagePath } from "../depth/depth-index.mjs";
@@ -64,14 +65,14 @@ let fxNow = null;           // W6-P: effective extras (breathing / light / dust)
 
 /** W6-Q: this device opted out of breathing / light / dust (the one client setting). */
 export function fxDeviceOff() {
-  try { return game.settings.get(MODULE_ID, FX_DEVICE_OFF_KEY) === true; } catch { return false; }
+  return settingGet(FX_DEVICE_OFF_KEY, false) === true;
 }
 
 /** W6-P: the extras for portraits (W6-Q: world settings set by the GM), after the reduced-motion and device rules. */
 export function portraitFx() {
   if (!fxNow) {
     const raw = {};
-    for (const k of FX_KEYS) { try { raw[k] = game.settings.get(MODULE_ID, fxSettingKey("portrait", k)); } catch { /* not registered */ } }
+    for (const k of FX_KEYS) { const v = settingGet(fxSettingKey("portrait", k), UNSET); if (v !== UNSET) raw[k] = v; }   // not registered: skipped
     fxNow = effectiveFx(normalizeFx(raw, "portrait"), { reducedMotion: globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false, deviceOff: fxDeviceOff() });
   }
   return fxNow;
@@ -81,7 +82,7 @@ const reducedMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: re
 const norm = (s) => normalizeImagePath(s, { origin: globalThis.location?.origin ?? "", routePrefix: foundry.utils.getRoute("/").replace(/^\/+|\/+$/g, "") });
 
 function settingOn() {
-  try { return game.settings.get(MODULE_ID, SETTING) !== false; } catch { return false; }
+  return settingGet(SETTING, false) !== false;
 }
 
 /** Is the feature live on this client right now? */

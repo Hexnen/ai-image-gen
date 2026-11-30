@@ -11,6 +11,7 @@ import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, di
 import { moneyDecimals } from "./gen-rules.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
 import { fmtSafe as t } from "./ui-kit/util.mjs";
+import { scope } from "./sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 /** p2fix R-11: "1 version" / "3 wersje" / "5 wersji": the key's .one/.few/.many/.other form for n in the client language. */
@@ -76,7 +77,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #nextIndex = 0;
   #error = "";
   #closed = false;
-  #hooks = [];
+  #hooks = scope();   // C6: this window's hooks, dropped together on close
   #focused = false;
 
   constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline, ...options }) {
@@ -211,7 +212,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.targets.length) {
       const uuids = new Set(this.targets.map((x) => x.uuid));
       const re = (doc) => { if (uuids.has(doc?.uuid) && !this.#busy) this.render(); };
-      for (const h of ["updateActor", "updateItem", "updateMacro", "updateToken"]) this.#hooks.push([h, Hooks.on(h, re)]);
+      for (const h of ["updateActor", "updateItem", "updateMacro", "updateToken"]) this.#hooks.on(h, re);
     }
   }
 
@@ -229,8 +230,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
-    for (const [h, id] of this.#hooks) Hooks.off(h, id);
-    this.#hooks = [];
+    this.#hooks.dispose();
     this.#closed = true;
     for (const c of this.cands) if (c.blob) URL.revokeObjectURL(c.src);
   }

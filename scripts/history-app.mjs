@@ -5,6 +5,7 @@ import { FIELD } from "./history-core.mjs";
 import { historyOf, fieldValue, restoreVersion } from "./history.mjs";
 import { safeMessage } from "./redact.mjs";
 import { fmtSafe as t } from "./ui-kit/util.mjs";
+import { scope } from "./sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -40,7 +41,7 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   #busy = false;
   #error = "";
-  #hooks = [];
+  #hooks = scope();   // C6: this window's hooks, dropped together on close
 
   constructor({ document, token, ...options }) {
     super(options);
@@ -86,13 +87,12 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
     super._onFirstRender?.(context, options);
     // follow changes made elsewhere (another apply, an undo from a toast, the GM's own edit)
     const re = (doc) => { if (doc === this.doc || doc === this.token) this.render(); };
-    for (const h of ["updateActor", "updateItem", "updateMacro", "updateToken"]) this.#hooks.push([h, Hooks.on(h, re)]);
+    for (const h of ["updateActor", "updateItem", "updateMacro", "updateToken"]) this.#hooks.on(h, re);
   }
 
   _onClose(options) {
     super._onClose?.(options);
-    for (const [h, id] of this.#hooks) Hooks.off(h, id);
-    this.#hooks = [];
+    this.#hooks.dispose();
   }
 
   static async #onRestore(event, target) {

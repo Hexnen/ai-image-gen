@@ -7,6 +7,7 @@
 // Gemini / Google przez OpenRouter: bez drabinki i bez przekodowania, tylko ostrożny górny limit 1536 px (zachowanie
 // bez zmian dla zwykłych referencji). Błąd konwersji nigdy nie blokuje generacji: wysyłamy oryginał i ostrzegamy w konsoli.
 import { MODULE_ID } from "./constants.mjs";
+import { settingGet } from "./sync/settings.mjs";
 import {
   planRef, openaiInputTokens, rulesFor, fitPurpose, clampMaxEdge, usd, outputFamily, outputTokens, estimateRequest,
   cheaperSize, mergeTables, DEFAULTS, REF_PURPOSES
@@ -17,7 +18,7 @@ const SEND_MIME = "image/webp";
 
 /** Ceny i tabele szacunków z ustawień świata (fallback: wartości domyślne z image-cost.mjs). */
 export function estimateSettings() {
-  const get = (k, d) => { try { const v = game.settings.get(MODULE_ID, k); return v ?? d; } catch { return d; } };
+  const get = (k, d) => settingGet(k, d) ?? d;
   const pos = (v, d) => (Number(v) > 0 ? Number(v) : d);
   return {
     inPrice: pos(get("est.imageInPrice", DEFAULTS.inPrice), DEFAULTS.inPrice),

@@ -23,6 +23,7 @@ import { shortDuration } from "../batch/outcome.mjs";
 import { retryTarget } from "../history-core.mjs";
 import { fitHeight } from "../fit-window.mjs";
 import { clock, tx } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const P = "AIIMG.Pracownia";
@@ -151,7 +152,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #checking = false;
   #timer = null;
   #tick = null;
-  #hooks = [];
+  #hooks = scope();   // C6: this window's hooks, dropped together on close
 
   /**
    * R-10: the title carries the SAME number as the toolbar badge (batch outcomes that wait for the GM or that they have
@@ -202,7 +203,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
     for (const h of ["aiImageGen.batchUpdate", "aiImageGen.logUpdate", "moinensAiGen.jobsUpdate", "moinens-talking-heads.genProgress"]) {
-      this.#hooks.push([h, Hooks.on(h, this.#later)]);
+      this.#hooks.on(h, this.#later);
     }
     // elapsed times of running work tick in place (no re-render); the whole list refreshes once a minute
     let n = 0;
@@ -256,8 +257,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onClose(options) {
     super._onClose?.(options);
-    for (const [h, id] of this.#hooks) Hooks.off(h, id);
-    this.#hooks = [];
+    this.#hooks.dispose();
     clearInterval(this.#tick);
     clearTimeout(this.#timer);
     clearTimeout(this.#lookTimer);

@@ -8,6 +8,7 @@
 // and other modules' types never use them, so they are not offered.
 // Pure module: no Foundry globals at import time. The world override is read lazily, or passed in explicitly.
 import { MODELS, getModel, fitOpenAIQuality } from "./providers/models.mjs";
+import { settingGet } from "./sync/settings.mjs";
 
 export const TIERS = Object.freeze(["draft", "good", "best"]);
 /** Job kinds of the module: actor portrait, actor token, item icon, macro icon, AI Tile, generative depth map,
@@ -109,8 +110,7 @@ export function normalizeTierOverrides(raw) {
 }
 
 function readOverrides() {
-  try { return globalThis.game?.settings?.get?.(MODULE_ID, TIER_SETTING) ?? {}; }
-  catch { return {}; }
+  return settingGet(TIER_SETTING, undefined) ?? {};
 }
 
 /** Gemini models: imageSize / thinking must be ones the model has. */

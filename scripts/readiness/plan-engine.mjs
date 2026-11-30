@@ -17,6 +17,7 @@
 //    A job is marked sent and SAVED before its owner is called: a reload in between can lose a job (it then fails as
 //    "noEffect" and can be retried) but never pays for it twice.
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet, UNSET } from "../sync/settings.mjs";
 import { fmtMoney } from "../gen-rules.mjs";
 import { joinReason } from "../reason-text.mjs";
 import { limitStatus, limitMessage } from "../limits.mjs";
@@ -29,6 +30,7 @@ import { readinessRegistry } from "./index.mjs";
 import { descriptionOf } from "./descriptions.mjs";
 import * as R from "./runner.mjs";
 import { locf as L, sleep } from "../ui-kit/util.mjs";
+import { serial as makeSerial } from "../sync/doc-write.mjs";
 
 const TICK_MS = 15_000;
 const LEASE_MS = 60_000;
@@ -95,13 +97,13 @@ function announce() {
   finally { emitting = false; }
 }
 
-let chain = Promise.resolve();
+const serial = makeSerial();   // C6: sync/doc-write.mjs
 /**
  * Serialised read-change-write under the store lock. `fn(store)` changes the store and returns false (nothing to
  * save), true (save) or {save, value}. Resolves {store, value, saved}. Nothing is written when the data is the same.
  */
 function mutate(fn) {
-  const run = chain.then(() => withLock(async () => {
+  const run = serial(() => withLock(async () => {
     if (!game.user?.isGM) throw new Error("Only a GM can change plans.");
     // the stored text before: the store's objects are changed in place, so only the text tells what really changed
     let textBefore = null;
@@ -121,7 +123,6 @@ function mutate(fn) {
     storage()?.setItem(storeKey(), json);
     return { store: next, value, saved: true, listChanged: listJSON(out) !== listBefore };
   }));
-  chain = run.catch(() => {});
   return run.then((r) => { if (r.listChanged) announce(); return r; });
 }
 /** Change one plan (fn(plan, store) returns false / true / {save, value}). */
@@ -145,15 +146,15 @@ function onStorage(ev) {
 const CLAIM_SETTLE_MS = 2_500;
 export async function migrateWorldPlans({ settle = CLAIM_SETTLE_MS } = {}) {
   if (!game.user?.isGM) return false;
-  let raw;
-  try { raw = game.settings.get(MODULE_ID, R.PLAN_SETTING); } catch { return false; }
+  const raw = settingGet(R.PLAN_SETTING, UNSET);
+  if (raw === UNSET) return false;
   if (!Array.isArray(raw?.list) || !raw.list.length) return false;
   if (raw.claim && raw.claim.owner !== me() && Date.now() - (Number(raw.claim.at) || 0) < settle * 4) return false;
   const claim = { owner: me(), at: Date.now() };
   await game.settings.set(MODULE_ID, R.PLAN_SETTING, { ...raw, claim });
   await sleep(settle);
-  let cur;
-  try { cur = game.settings.get(MODULE_ID, R.PLAN_SETTING); } catch { return false; }
+  const cur = settingGet(R.PLAN_SETTING, UNSET);
+  if (cur === UNSET) return false;
   if (cur?.claim?.owner !== me() || !Array.isArray(cur?.list)) return false;
   const moved = R.normalizePlans(cur).list;
   await mutate((s) => {

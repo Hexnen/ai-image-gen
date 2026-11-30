@@ -21,6 +21,7 @@ import { recipeName } from "./recipe-name.mjs";
 import { startPlan, planCell, openPlans, holdText, progressText, runner as PR } from "./plan-engine.mjs";
 import { fitHeight } from "../fit-window.mjs";
 import { locf as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const PREFS_KEY = `${MODULE_ID}.readiness`;
@@ -83,7 +84,7 @@ export class ReadinessApp extends ApplicationV2 {
     this.descDraft = new Map();  // actorUuid -> typed description (saved on change)
     this.busy = false;
     this.result = null;          // the last fill: {sent, failed: [{label, error}], waiting}
-    this.hooks = [];
+    this.hooks = scope();        // C6: this window's hooks, dropped together on close
     this.dirty = true;
     this.#planSeq = 0;
   }
@@ -441,16 +442,15 @@ export class ReadinessApp extends ApplicationV2 {
     const refresh = () => this.#scheduleRefresh();
     for (const h of ["updateActor", "createToken", "deleteToken", "updateToken", "createCombatant", "deleteCombatant", "updateCombat", "deleteCombat",
       "aiImageGen.batchUpdate", "moinensAiGen.jobsUpdate", "moinensAiGen.readinessUpdate", "moinensAiGen.recipesUpdate", "moinensAiGen.plansUpdate", "moinens-talking-heads.genProgress"]) {
-      this.hooks.push([h, Hooks.on(h, refresh)]);
+      this.hooks.on(h, refresh);
     }
-    this.hooks.push(["controlToken", Hooks.on("controlToken", () => { if (this.source === "selected") this.#scheduleRefresh(); })]);
+    this.hooks.on("controlToken", () => { if (this.source === "selected") this.#scheduleRefresh(); });
     const off = game.modules.get(MODULE_ID)?.api?.depthMaps?.onChange?.(refresh);
     if (off) this.offDepth = off;
   }
 
   _onClose(options) {
-    for (const [name, id] of this.hooks) Hooks.off(name, id);
-    this.hooks = [];
+    this.hooks.dispose();
     try { this.offDepth?.(); } catch { /* gone */ }
     clearTimeout(this.#refreshTimer);
     super._onClose?.(options);

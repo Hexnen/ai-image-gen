@@ -13,6 +13,7 @@ import { MODULE_ID } from "../constants.mjs";
 import * as M from "./drawer-model.mjs";
 import { checkApiKey } from "../key-check.mjs";
 import { locf as L } from "../ui-kit/util.mjs";
+import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const TEMPLATE = `modules/${MODULE_ID}/templates/builder-drawer.hbs`;
@@ -139,7 +140,7 @@ export class BuilderDrawer extends HandlebarsApplicationMixin(ApplicationV2) {
   #unsub = null;
   #readyP = null;
   #observers = [];
-  #hooks = [];
+  #hooks = scope();   // C6: this drawer's hooks, dropped together on close
   #onWinResize = () => this.dock();
   #draft = "";
   #sent = null;            // text of a send in flight until the harness stored it ("user-message")
@@ -403,7 +404,7 @@ export class BuilderDrawer extends HandlebarsApplicationMixin(ApplicationV2) {
       this.#observers.push(mo);
     }
     // the sheet's own renders (live check: does it follow writes by itself?) and changes of the actor (card, undo row)
-    const on = (name, fn) => this.#hooks.push([name, Hooks.on(name, fn)]);
+    const on = (name, fn) => this.#hooks.on(name, fn);
     on("renderApplicationV2", (app) => { if (app === this.sheet) { this.#sheetRenders++; this.dock(); } });
     const mine = (doc) => doc === this.actor || doc?.parent === this.actor;
     for (const h of ["updateActor", "createItem", "updateItem", "deleteItem"]) {
@@ -590,8 +591,7 @@ export class BuilderDrawer extends HandlebarsApplicationMixin(ApplicationV2) {
     window.removeEventListener("resize", this.#onWinResize);
     for (const o of this.#observers) o.disconnect();
     this.#observers = [];
-    for (const [name, id] of this.#hooks) Hooks.off(name, id);
-    this.#hooks = [];
+    this.#hooks.dispose();
     this.#unsub?.();
     this.#unsub = null;
     this.#tick(false);

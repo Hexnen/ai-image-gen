@@ -12,6 +12,9 @@
 // Nothing here logs a key value.
 import { STORE_PROVIDERS, createKeyStore, foundryAdapter } from "./key-store.mjs";
 import { checkApiKey } from "./key-check.mjs";
+import { MODULE_ID } from "./constants.mjs";
+import { busEmit, busOn } from "./sync/bus.mjs";
+import { settingGet } from "./sync/settings.mjs";
 
 export const MIGRATED_FLAG = "keyStore.migrated";     // client scope: this browser's copies are in the world store
 export const FOLLOW_STORE = "keyStore.followStore";   // client scope: { <provider>: true } this browser saved -> store wins
@@ -27,25 +30,22 @@ const state = {
   gen: 0                // bumped on every local save (an older in-flight reload must not overwrite it)
 };
 
-const MODULE = "moinens-ai-gen";
 const defaultDeps = () => ({
   isGM: () => !!globalThis.game?.user?.isGM,
-  getClient: (p) => { try { return String(game.settings.get(MODULE, `apiKey.${p}`) ?? ""); } catch { return ""; } },
-  getSetting: (k, fallback) => { try { return game.settings.get(MODULE, k); } catch { return fallback; } },
-  setSetting: (k, v) => game.settings.set(MODULE, k, v),
+  getClient: (p) => String(settingGet(`apiKey.${p}`, "") ?? ""),
+  getSetting: (k, fallback) => settingGet(k, fallback),
+  setSetting: (k, v) => game.settings.set(MODULE_ID, k, v),
   notify: (level, i18nKey) => { try { ui.notifications?.[level]?.(game.i18n.localize(i18nKey), { permanent: level === "error" }); } catch { /* no ui */ } },
   // W6-S: sent only to the active GM users (server option `recipients`); the message carries no values. Bughunt r3: the
   // sender's own user id is included: the server sends to every socket of a recipient user, so the same GM's other tabs
   // and browsers reload too (this tab gets the ping as well; its reload is a harmless extra read).
+  // C6: through the module's one socket router (sync/bus.mjs); the message is still { type: SOCKET_TYPE }.
   emit: () => {
-    try {
-      const gms = (game.users?.filter?.((u) => u.isGM && u.active) ?? []).map((u) => u.id);
-      if (gms.length) game.socket?.emit?.(`module.${MODULE}`, { type: SOCKET_TYPE }, { recipients: gms });
-    } catch { /* no socket */ }
+    try { busEmit(SOCKET_TYPE, {}, { to: "gms" }); } catch { /* no socket */ }
   },
   store: () => createKeyStore(foundryAdapter()),
   isUserGM: (id) => { try { return !!(id && globalThis.game?.users?.get(id)?.isGM); } catch { return false; } },
-  onSocket: (handler) => game.socket?.on?.(`module.${MODULE}`, handler),
+  onSocket: (handler) => busOn(SOCKET_TYPE, handler),
   now: () => Date.now(),
   setTimer: (fn, ms) => setTimeout(fn, ms)
 });

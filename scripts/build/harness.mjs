@@ -33,6 +33,7 @@ import { decideSheetBlock, encodeHeld, decodeHeld } from "./sheet-sync.mjs";
 import { docKey } from "./session-store.mjs";
 import { t as tDefault } from "./harness-lang.mjs";
 import { DEFAULT_CAPS, DEFAULT_END_TURN_ON_SUBMIT } from "./harness-defaults.mjs";
+import { serial } from "../sync/doc-write.mjs";
 
 export const RECORD_VERSION = 1;
 
@@ -238,7 +239,7 @@ const hasPrompt = (p) => !!p && ["staticPrompt", "tools", "runTool"].every((f) =
 const hasSheet = (p) => !!p && typeof p.snapshot === "function";
 
 export class Session {
-  #h; #handlers = new Map(); #ctl = null; #abortReason = null; #saveChain = Promise.resolve();
+  #h; #handlers = new Map(); #ctl = null; #abortReason = null; #saveQueue = serial();
   #inflight = null; // B4: { text, at, tlAt } GM message of the running turn not appended yet
   constructor(h, doc, record) {
     this.#h = h;
@@ -384,15 +385,13 @@ export class Session {
     const h = this.#h;
     this.record.updatedAt = h.now();
     const snap = plain(this.record);
-    const p = this.#saveChain.then(async () => {
+    return this.#saveQueue(async () => {
       try { await h.deps.store?.save?.(snap); }
       catch (e) {
         if (e?.code === "history-edit") throw e;
         this.#storageWarn(e);
       }
     });
-    this.#saveChain = p.catch(() => {});
-    return p;
   }
 
   #storageWarn(e) {

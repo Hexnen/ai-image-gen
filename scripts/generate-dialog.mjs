@@ -36,6 +36,7 @@ import { figureReference } from "./background/background-core.mjs";
 import { genPrep } from "./keycut/keycut-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
 import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
+import { watchSettings } from "./sync/settings.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -1114,9 +1115,7 @@ GenerateDialog.prototype.refresh = async function refresh() {
 };
 
 const refreshSoon = foundry.utils.debounce(refreshGenerateDialogs, 60);
-const ownSetting = (key) => typeof key === "string" && key.startsWith(`${MODULE_ID}.`);
-Hooks.on("updateSetting", (setting) => { if (ownSetting(setting?.key)) refreshSoon(); });
-Hooks.on("createSetting", (setting) => { if (ownSetting(setting?.key)) refreshSoon(); });
-Hooks.on("clientSettingChanged", (key) => { if (ownSetting(key)) refreshSoon(); });
+// any of the module's settings, world (any client) or client (this browser)
+watchSettings((k) => k.startsWith(`${MODULE_ID}.`), () => refreshSoon());
 // bughunt r3: the booked spend lives in per-page shares on the GM users (limits.mjs recordCost)
 Hooks.on("updateUser", (user, changes) => { if (user?.isGM && foundry.utils.hasProperty(changes ?? {}, `flags.${MODULE_ID}`)) refreshSoon(); });

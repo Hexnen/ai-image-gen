@@ -12,13 +12,14 @@ import { checkApiKey } from "./key-check.mjs";
 import { vaultKey, vaultStatus, saveVault } from "./key-vault.mjs";
 import { probeKey, canProbe } from "./key-probe.mjs";
 import { HubApp } from "./hub-app.mjs";
+import { settingGet } from "./sync/settings.mjs";
 
 /** client settings edited here (order = order in the window) */
 export const KEY_SETTINGS = Object.freeze([...PROVIDER_IDS.map((p) => `apiKey.${p}`), "apiKey.anthropic"]);
 const PREWARM = "build.prewarm";
 
 const has = (key) => game.settings.settings.has(`${MODULE_ID}.${key}`);
-const get = (key) => { try { return game.settings.get(MODULE_ID, key); } catch { return undefined; } };
+const get = (key) => settingGet(key, undefined);
 const providerOf = (key) => key.replace(/^apiKey\./, "");
 /** the value this browser uses (world store or its client copy) */
 const keyValue = (key) => vaultKey(providerOf(key));

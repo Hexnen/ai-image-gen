@@ -5,6 +5,7 @@
 // plus a flag (FRAME_FLAG) that lets the token parallax move the picture UNDER an unmoved frame. Without Tokenizer, with
 // the setting off, or when anything fails, the token gets the plain image exactly as before (one warning).
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 import {
   TOKENIZER_ID, TOKENIZER_DEFAULTS, tokenizerLayout, frameLayout, imageRect, tokenizerKind, tokenizerFrame,
   targetFolderOf, makeFrameFlag, layoutError, layoutOk
@@ -19,7 +20,7 @@ export function tokenizerApi() {
   return m?.active && typeof m.api?.autoToken === "function" ? m.api : null;
 }
 
-const settingOn = () => { try { return game.settings.get(MODULE_ID, FRAME_SETTING) !== false; } catch { return false; } };
+const settingOn = () => settingGet(FRAME_SETTING, false) !== false;
 
 /** Will a token apply on this client go through Tokenizer? */
 export const canFrame = () => settingOn() && !!tokenizerApi() && !!globalThis.game?.user?.can?.("FILES_UPLOAD");
@@ -34,7 +35,7 @@ export function registerFrameSetting() {
   });
 }
 
-const tget = (k) => { try { return game.settings.get(TOKENIZER_ID, k); } catch { return undefined; } };
+const tget = (k) => settingGet(k, undefined, TOKENIZER_ID);
 
 function routed(path, bust = false) {
   let p = String(path ?? "");

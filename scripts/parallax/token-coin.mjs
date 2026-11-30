@@ -15,6 +15,7 @@
 // - Skipped: dynamic token ring (the silhouette is not the texture's), invisible tokens (Foundry's invisibility filter),
 //   hidden / not rendered meshes, tokens smaller than MIN_T_PX of thickness on screen, quads off screen.
 import { MODULE_ID } from "../constants.mjs";
+import { settingGet } from "../sync/settings.mjs";
 import {
   COIN_TEXTURES, THICKNESS, THICKNESS_DEFAULT, EXTRA_FLOATS, VERTEX_FLOATS, COIN_VS, coinFragment, coinGeometry, quadOnScreen,
   thicknessOf, fadeIn, cameraVector
@@ -40,7 +41,7 @@ const elements = new WeakMap(); // token -> batch element (reused)
 const counters = { frames: 0, coins: 0, skipped: 0, layersMade: 0, linkMs: 0, linked: false, parallelLink: false };
 let lastCoins = 0, cpuSum = 0, cpuN = 0, lastCpu = 0;
 
-const get = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
+const get = (k, d) => settingGet(k, d);
 const readShare = () => (get(COIN_OFF_SETTING, false) === true ? 0 : thicknessOf(get(COIN_SETTING, THICKNESS_DEFAULT)));
 
 /** Map-parallax's api when it is active and new enough to give the lean, else null (checked per frame: cheap). */
