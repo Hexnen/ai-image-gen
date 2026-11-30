@@ -750,3 +750,101 @@ płatnego testu), B-gemini (brak klucza), progi na większej próbie niż 5 obra
 ## 13. Decyzje właściciela (2026-11-30)
 - Właściciel przyjął wszystkie tymczasowe decyzje D1–D55 tak, jak są wdrożone („zgadzam się”).
 - Domyślnie zawsze generowanie na jednolitym kolorze kluczującym i wycinanie (D54); przezroczystość od modelu tylko jako opcja „mniej pewna”.
+
+## 14. „Uruchom potok na obecnym portrecie” (wdrożone 2026-11-30)
+
+Prośba właściciela: potok portretu dla postaci, która już ma obraz, bez kreatora i bez nowej generacji.
+
+### 14.1 Co jest
+- **Menu portretu** (ikona na portrecie karty): pozycja „Uruchom potok na obecnym portrecie” / „Run the pipeline on
+  the current portrait” (kolejność 17, między „Karta postaci” a „Wytnij tło”). Widoczna tylko dla MG na aktorze, którego
+  typ obrazu jest typem portretu (ta sama reguła co sam potok). Brak portretu / domyślna ikona / svg → pozycja
+  wyszarzona z podpowiedzią „Ten aktor nie ma jeszcze portretu…”; portret wideo → wyszarzona z powodem. Menu portretu
+  dostało ogólną obsługę `disabled: (doc) => klucz i18n` dla rejestrowanych pozycji (`aria-disabled`, podpowiedź,
+  klik nic nie robi, menu zostaje otwarte).
+- **Rozpoznanie źródła** (`scripts/pipeline/current-core.mjs`, czyste, `dev/test-pipeline-current.mjs`), w tej kolejności:
+  1. figura tego portretu (`figureState` = `composite` lub `original`): **figura z flag jest użyta bez cięcia**;
+     głębia i wycięcie należą do `figure.original`, nigdy do kompozytu (tło nie trafia do postaci);
+  2. wycięcie dokładnie tego obrazu (flaga `cutout.src` = portret, np. ręczne „Wytnij tło”) → użyte;
+  3. portret JEST plikiem wycięcia (`cutout.path` lub jego historia) → sam jest swoją figurą;
+  4. znany sposób namalowania: nowa flaga `prep {src, kind, key}` (zapisywana teraz przy starcie potoku z „Użyj tej”
+     dla obrazu na kluczu / z alfą) albo rekord wycięcia `chroma-<klucz>` / `alpha` tego obrazu → chroma / alfa;
+  5. piksele (tylko gdy nic z powyższych): własna przezroczystość (`hasNativeAlpha`) → alfa; płaski kolor klucza na
+     górnym brzegu i górnej połowie boków (≥ 80 %, tolerancja 48 na kanał; postać zwykle dotyka dołu) → chroma z tym
+     kluczem; inaczej **zwykły obraz → ToonOut** (za darmo; lista kroków mówi „Zwykły obraz bez koloru kluczującego:
+     wycięty ToonOut…”), albo metoda OpenAI z zakładki Wycinanie (płatna, z ceną).
+- **Plan** = zwykły plan typu (przełączniki zakładki Potok; „Ruszaj po Użyj tej” nie dotyczy – to klik MG) z poprawkami
+  `currentPlan`: wycięcie „reuse” (za darmo, bez modelu – działa nawet gdy ToonOut nie może), głębia „reuse”, gdy mapa
+  dla obrazu źródłowego już jest (za darmo, nigdy ponowna płatna), Tło „keep”, gdy portret to bieżący kompozyt, a tło
+  typu jest takie samo jak zapisane (bez `light`).
+- **Cena z góry**: jeśli jakiś krok jest płatny, okno „Potok na obecnym portrecie” z listą kroków i cenami, przyciski
+  „Uruchom · do ~$X” (zatwierdza cenę łańcucha jak główny przycisk generowania), „Tylko darmowe (płatne poczekają)”
+  (domyślny; płatne stają na „Do akceptacji”), „Anuluj”. Same darmowe kroki → start od razu, lista kroków (okno potoku)
+  otwiera się sama. Ponowienia płatnych nigdy same (bez zmian w regułach).
+- **API**: `api.pipeline.current(actor, {approved = {}, ask = false, open = true})` (bez `ask` płatne czekają na klik,
+  chyba że `approved` je pokrywa), `api.pipeline.currentPlan(actor)` (co by zrobił; nic nie uruchamia).
+- Pliki: nowe `scripts/pipeline/current-core.mjs`, `dev/test-pipeline-current.mjs` (23 testy); zmienione
+  `pipeline/pipeline-run.mjs` (`currentPreview`, `runCurrent`, tryby reuse/keep, rekord `prep`, rekord `pipelineLast`),
+  `pipeline/entry.mjs` (pozycja menu + API), `portrait-menu.mjs`, `portrait-menu-core.mjs` (`disabled`),
+  `styles/module.css` (wyszarzenie), `lang/{en,pl}.json` (+28 kluczy), `README.md`. Wszystkie `dev/test-*.mjs` (81)
+  przechodzą.
+
+### 14.2 Pomiar na żywo (lane 20, świat `invincible`, `claude` = MG, EN, 800×600, bez płatnych wywołań)
+
+| Przypadek | Wynik |
+|---|---|
+| Outcome (kompozyt z prawdziwego biegu, obraz na cyjanie) – klik w menu portretu | źródło „composite”, plan cały za darmo, bez okna ceny; Wycięcie „Użyta istniejąca wycięta postać” 0,1 s (kompozytu nie cięto), Głębia „Użyta istniejąca mapa głębi” 0,1 s, Tło „bez zmian: obecny kompozyt zostaje” (`actor.img` i rekord `composite` bez zmian), Token nowy kadr 0,7 s z głębią (kadr mapy kompozytu), Popiersie z głębią |
+| Outcome drugi raz | Token „Pominięte: token jest już kadrem tego portretu”, żadnych nowych plików ani wpisów historii |
+| Cofnięcie tokenu (Historia: przywróć wersję 0) | wrócił poprzedni token `outcome.Token.mx34y7xf.webp` |
+| Aktor testowy z portretem = oryginał Outcome na cyjanie, bez flag | piksele → „key” (cyjan); chroma 254 ms (z naprawą), głębia „reuse”, nowy kompozyt z teksturą, token, popiersie; drugi bieg: źródło „composite” + „keep”, token „upToDate”, historia portretu 1 wpis |
+| Aktor testowy z portretem = kompozyt Outcome (zwykły obraz z tłem), wywołany kliknięciem w menu | „plain” → **ToonOut zadziałał** (model jest w `FoundryVTT-20/Data/ai-image-gen/_models/toonout`), ok. 50 s, potem głębia reuse, Tło, Token, Popiersie; Historia → przywróć: portret wrócił, następny plan widzi go jako „original” (wycięcie reuse, bez drugiego ToonOut) |
+| Aktor bez portretu (ikona systemu) | pozycja wyszarzona, podpowiedź widoczna, klik nic nie robi |
+| Allen the Alien (portret z głównego Data, na lane 20 pliku nie ma) | wycięcie i token „nie da się zdekodować obrazu” (zatrzymane, nic nie zapisane); głębia wtedy bez zapasu – poprawione po teście (D63b) |
+
+Pierwsza wersja wykrywania klucza z pikseli (cały obwód) nie poznała oryginału Outcome na cyjanie (postać dotyka dołu i
+boków) – poprawione na górny brzeg + górną połowę boków, sprawdzone na żywo i testem.
+
+Sprzątanie: aktorzy testowi `ZZ Pipe *` i ich pliki usunięte, flaga `pipelineLast` z Outcome zdjęta; Outcome ma nowy plik
+tokenu `outcome.Token.mx39po12.webp` (+ kadr głębi) w historii tokenu (wpis „restore”), token = poprzedni. Wpisy indeksu
+głębi wskazujące na usunięte pliki testowe zostały (świat testowy). Serwer zatrzymany, `options.json.lock` usunięty,
+slot oddany. Port 30000 nietknięty, nic nie pobrano, nic nie zapłacono.
+
+### 14.3 Niezweryfikowane
+- Okno ceny (płatny krok: OpenAI w Wycinaniu albo głębia „model obrazu” bez istniejącej mapy) – tylko kod; na lane
+  wszystkie plany były darmowe, płatnego nic nie uruchamiałem.
+- Zapas głębi po nieczytelnej mapie z indeksu (D63b) i notatka „wycięty ToonOut” na żywo (dopisane po teście; testy +
+  `node --check`, strona przeładowana po notatce tylko do testu menu).
+- Ścieżka „alpha” (portret z własną przezroczystością, np. grafiki systemu w lane 20 rozpoznane jako „alpha”) i „figure”
+  na żywo; widok PL; widok gracza (pozycja i tak tylko dla MG).
+- Wycięcie „reuse”, gdy plik postaci zniknął – kończy się błędem z prośbą o nowe „Wytnij tło” (bez zapasu).
+
+### 14.4 Nowe decyzje [D?] (wybór tymczasowy, wdrożony)
+
+56. **D56** Pozycja w menu portretu tylko dla MG (jak cały potok i „Złóż ponownie z tłem”); właściciel-gracz jej nie widzi.
+57. **D57** Nowa flaga aktora `prep {src, kind, key}` zapisywana przy starcie potoku z obrazu na kluczu / z alfą, żeby
+    późniejsze „obecny portret” wiedziało, jak go ciąć (np. gdy wcześniejsze cięcie się nie udało).
+58. **D58** Lista kroków mówi od razu, czym jest portret i czym będzie cięty (notatka kroku Wycięcie w stanie „Czeka”;
+    po ToonOut na zwykłym obrazie notatka „wycięty ToonOut”).
+59. **D59** Istniejąca figura (kompozyt, oryginał, wycięcie tego obrazu, sam plik wycięcia) jest używana bez cięcia, także
+    gdy metoda typu jest płatna albo ToonOut niedostępny. Nowe cięcie = ręczne „Wytnij tło”, potem ten potok.
+60. **D60** Istniejąca mapa głębi obrazu źródłowego jest używana (za darmo); nowa = okno głębi, potem ten potok. Mapa
+    starsza, liczona bez maski wycięcia, też jest używana.
+61. **D61** Portret = bieżący kompozyt i tło typu takie samo → kompozyt zostaje (bez identycznej kopii i wpisu
+    historii); inne tło albo starszy kompozyt z historii → nowy kompozyt jak „Złóż ponownie”.
+62. **D62** Token: gdy token aktora jest nadal kadrem z ostatniego biegu tego samego portretu (flaga `pipelineLast`,
+    zapisywana teraz przez każdy krok tokenu), krok jest pomijany „bez zmian”; inaczej nowy kadr z wpisem w historii
+    tokenu, jak w zwykłym potoku (cofanie przez Historię).
+63. **D63** Głębia tokenu w biegu „obecny portret” bierze też istniejącą mapę dokładnie tego portretu (np. mapę
+    zachowanego kompozytu), nie tylko mapę zrobioną w tym biegu (rozszerza D24 tylko dla tej akcji).
+    **D63b** Mapa z indeksu, której nie da się wczytać → krok głębi idzie jak dla obrazu bez mapy (płatny silnik staje
+    na „Do akceptacji”, brak modelu = pominięte, nic nie pobierane).
+64. **D64** Jeden bieg na aktora naraz: drugi klik, gdy potok tej postaci trwa, otwiera trwający bieg.
+65. **D65** Okno ceny tylko, gdy któryś krok jest płatny; domyślny przycisk to „Tylko darmowe” (bezpieczniejszy), cena
+    całego łańcucha na przycisku „Uruchom”.
+66. **D66** Rozpoznanie koloru klucza z pikseli tylko dla obrazów bez żadnych rekordów; próg 80 % górnego brzegu i
+    górnej połowy boków. Obrazy z alfą (np. grafiki systemu) idą drogą „alpha” i dostają kompozyt / „bez tła”.
+
+Otwarte pytania (do właściciela, bez blokowania):
+- Czy „obecny portret” ma mieć opcję „licz głębię od nowa” / „wytnij od nowa” w oknie (dziś: osobne okna Głębia / Wytnij tło)?
+- Czy pozycja powinna być też dla właściciela-gracza (wymagałoby przekazania biegu MG przez relay)?
+- Grafiki systemu z alfą (D66) dostają tło z zakładki Tło – czy to pożądane dla gotowych grafik z podręcznika?

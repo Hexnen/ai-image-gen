@@ -125,6 +125,15 @@ switch (for 2.6 not yet checked against the live API) in the type's settings and
 with PNG output; the saved file is WebP or PNG (JPEG has no alpha, so it is switched to WebP). Gemini and OpenRouter models have
 no switch because no native alpha is documented.
 
+## Pipeline on an existing portrait
+The portrait menu of an actor (GM, a portrait image type) has **"Run the pipeline on the current portrait"**: the
+character pipeline (cut, depth, background, token, Talking Heads bust; the type's Potok switches) on the picture the
+actor already has, without generating a new one. A composite is never cut again (its stored figure is used), an existing
+cutout or depth map of the picture is reused, a picture on a key colour is cut by chroma, a plain one by ToonOut (free).
+Paid steps (e.g. an OpenAI cut or a generative depth map) are shown with their price first and run only when approved.
+Greyed out when the actor has no portrait. API: `api.pipeline.current(actor, {approved, ask})` and
+`api.pipeline.currentPlan(actor)` (what it would do, nothing runs). Details: `dev/ux-character-flow.md` §14.
+
 ## Cutout model (ToonOut) on a server
 The "Wytnij tło" / cutout tab and the pipeline's ToonOut fallback run ToonOut in the browser (WebGPU). The model files are
 **not** in this repo and are **not** downloaded automatically: every Foundry server that should cut needs them once in

@@ -22,10 +22,12 @@ import { getKey } from "../settings.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
 import {
   STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
-  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings
+  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice
 } from "./pipeline-core.mjs";
 import { normalizeBackground } from "../background/background-core.mjs";
 import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
+import { currentSource, currentPlan, sourceNoteKey, tokenUpToDate, borderKey, portraitProblem } from "./current-core.mjs";
+import { hasNativeAlpha } from "../keycut/chroma.mjs";
 
 const L = (k) => game.i18n.localize(k);
 const F = (k, d) => game.i18n.format(k, d ?? {});
@@ -96,6 +98,7 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
   const [{ settingsFor, estimateOpenai }] = await Promise.all([import("../cutout/cutout-flow.mjs")]);
   const cs = settingsFor(typeKey);
   const prep = overrides.prep === "key" || overrides.prep === "alpha" ? overrides.prep : "";
+  const cur = overrides.current?.cur ?? null;   // "Uruchom potok na obecnym portrecie": the source (current-core.mjs)
   const method = overrides.cutoutMethod ?? cs.method;
   const d = normalizeDepth(cfg.depth ?? {}, { webgpu: !!navigator.gpu });
   const depthEngine = overrides.depthEngine ?? d.engine;
@@ -111,10 +114,11 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
     depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0,
     // phase 2: the background step needs a texture (the type's tab "Tło", or the one a re-composite was given)
     bgTexture: !!normalizeBackground(overrides.background ?? cfg.background).src,
-    hasFigure: !!overrides.hasFigure,
-    keyed: !!prep
+    hasFigure: !!overrides.hasFigure || !!cur?.figure,
+    keyed: !!prep || !!cur?.keyed
   };
-  return planSteps(runSwitches(cfg.pipeline, row), env);
+  const plan = planSteps(runSwitches(cfg.pipeline, row), env);
+  return cur ? currentPlan(plan, cur, { depth: !!overrides.current?.haveDepth }) : plan;
 }
 
 // ------------------------------------------------------------------ runs + queue
@@ -147,17 +151,26 @@ export const runOf = (uuid) => [...runs.values()].filter((r) => r.uuid === uuid)
  *   steps wait for a click); background = another background than the type's (a re-composite); prep = how the
  *   picture was generated (phase 3: on key colour `key` / with the model's own transparency)
  */
-export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use", background = null, prep = null } = {}) {
+export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = null, approved = {}, source = "use", background = null, prep = null, current = null, plan: given = null } = {}) {
   if (!pipelineApplies(doc, typeKey)) return null;
   const recompose = source === "recomposite";
-  const pr = !recompose && (prep?.kind === "key" || prep?.kind === "alpha") ? { kind: prep.kind, key: prep.key ?? "" } : null;
-  const plan = await planFor(typeKey, row, { overrides: { ...(background ? { background } : {}), hasFigure: recompose, ...(pr ? { prep: pr.kind } : {}) } });
+  const cur = source === "current" ? current?.cur ?? null : null;
+  const pr0 = cur ? cur.prep : prep;
+  const pr = !recompose && (pr0?.kind === "key" || pr0?.kind === "alpha") ? { kind: pr0.kind, key: pr0.key ?? "" } : null;
+  const plan = given ?? await planFor(typeKey, row, { overrides: { ...(background ? { background } : {}), hasFigure: recompose, ...(pr ? { prep: pr.kind } : {}), ...(cur ? { current } : {}) } });
   if (!plan.some((s) => s.on || (s.want && s.reason))) return null;
+  // D57: remember how a generated picture was painted, so a later "Uruchom potok na obecnym portrecie" cuts it the same way
+  if (pr && !cur && doc.img) doc.setFlag(MODULE_ID, "prep", { src: doc.img, kind: pr.kind, key: pr.key ?? "" }).catch((e) => console.warn(`${MODULE_ID} | pipeline prep record`, e));
   const run = {
     id: `p${++seq}`, uuid: doc.uuid, name: doc.name ?? "", img: doc.img ?? "", typeKey, source, at: Date.now(), approved: { ...approved },
     abort: new AbortController(), finished: false, ctx: {}, bg: background ? normalizeBackground(background) : null, recompose, prep: pr,
+    cur, srcImg: cur?.src || null, haveDepth: cur ? current?.haveDepth ?? null : null,
     steps: plan.map((s) => ({ id: s.id, state: s.on ? "wait" : "skip", reason: s.on ? "" : s.reason, want: s.want, paid: s.paid, price: s.price, note: "", ms: 0, cost: 0, attempts: 0, offer: null, detail: "", ...(s.mode ? { mode: s.mode } : {}) }))
   };
+  // the step list says up front what the current portrait is and how it will be cut (D58)
+  const nk = cur ? sourceNoteKey(cur) : "";
+  const cs0 = step(run, "cutout");
+  if (nk && cs0?.state === "wait") cs0.note = F(cur.kind === "plain" && cs0.paid ? "AIIMG.Pipe.Cur.plainPaid" : nk, { key: L(`AIIMG.Key.${cur.prep?.key || "cyan"}`) });
   runs.set(run.id, run);
   // a run older than this one for the same actor and already finished is dropped from the list
   for (const r of runs.values()) if (r !== run && r.uuid === run.uuid && r.finished) runs.delete(r.id);
@@ -186,7 +199,7 @@ async function execute(run, only = null) {
     if (run.abort.signal.aborted) { set(run, s, { state: "skip", reason: "cancelled" }); continue; }
     // a step that needs the cutout waits for it
     if (id === "bust" && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
-    if (id === "background" && !run.recompose && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
+    if (id === "background" && !run.recompose && !run.cur?.figure && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
     const t0 = Date.now();
     set(run, s, { state: "run", note: "", detail: "", offer: null });
     try {
@@ -303,6 +316,29 @@ const RUNNERS = {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
     const C = await import("../cutout/cutout-flow.mjs");
+    // D59 ("obecny portret"): a figure that exists is used as it is, never cut again (a composite is never cut: its
+    // background would end up in the figure); free, no model
+    if (s.mode === "reuse" && run.cur?.figure && !run.ctx.method?.cutout) {
+      const f = run.cur.figure;
+      set(run, s, { detail: L("AIIMG.Pipe.ReuseStage") });
+      const { loadBitmap } = await import("../background/background-flow.mjs");
+      let cut;
+      try { cut = await loadBitmap(f.cutout); }
+      catch (e) { throw Object.assign(new Error(F("AIIMG.Pipe.Err.noFigureFile", { path: f.cutout })), { cause: e }); }
+      const orig = f.original === f.cutout ? null : await loadBitmap(f.original).catch(() => null);
+      const w = orig?.width ?? cut.width, h = orig?.height ?? cut.height;
+      const cv = new OffscreenCanvas(w, h);
+      const g = cv.getContext("2d", { willReadFrequently: true });
+      g.imageSmoothingQuality = "high";
+      g.drawImage(cut, 0, 0, w, h);
+      const rgba = g.getImageData(0, 0, w, h).data;
+      orig?.close?.(); cut.close?.();
+      const rec = C.cutoutOf(doc);
+      Object.assign(run.ctx, { A: alphaFloat(rgba, w * h), rgba, w, h, cutoutPath: f.cutout, portrait: f.original, cutoutHistory: [rec?.path, ...(rec?.history ?? [])].filter((p) => p && p !== f.cutout), cutMethod: "reuse" });
+      s.note = L("AIIMG.Pipe.Note.reuseCut");
+      s.tech = `reuse · ${f.cutout} · ${w}×${h}`;
+      return;
+    }
     const cs = C.settingsFor(run.typeKey);
     const img = await C.loadPicture(doc.img);
     run.ctx.altCutoutPrice = C.estimateOpenai({ ...cs, method: "openai" }, img.naturalWidth, img.naturalHeight);
@@ -356,13 +392,33 @@ const RUNNERS = {
     s.cost = r.cost ?? 0;
     const base = L(r.method === "openai" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
     // phase 3: say why ToonOut cut a picture painted on a key colour (the fallback)
-    s.note = run.ctx.keyFail ? `${F("AIIMG.Pipe.Note.keyFell", { why: L(`AIIMG.Pipe.KeyWhy.${run.ctx.keyFail}`) })} ${base}` : base;
+    // "obecny portret": say that a plain picture was cut by ToonOut (no key colour found / known)
+    const plainNote = run.cur?.kind === "plain" && r.method === "toonout" ? L("AIIMG.Pipe.Note.cutToonoutPlain") : base;
+    s.note = run.ctx.keyFail ? `${F("AIIMG.Pipe.Note.keyFell", { why: L(`AIIMG.Pipe.KeyWhy.${run.ctx.keyFail}`) })} ${base}` : plainNote;
     s.tech = `${run.ctx.keyTech ? `${run.ctx.keyTech} → ` : ""}${r.model} · ${Math.round(r.ms / 100) / 10} s · ${saved.path}`;
   },
 
   async depth(run, s) {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    // "obecny portret": the depth belongs to the figure's original (a composite's own map is made by the background step)
+    const src = run.srcImg || doc.img;
+    // D60: a map that exists for the source picture is used (free, no model, never a paid repeat)
+    if (s.mode === "reuse" && run.haveDepth?.path && !run.ctx.method?.depth) {
+      set(run, s, { detail: L("AIIMG.Pipe.ReuseDepthStage") });
+      const { loadDepthMap } = await import("../background/background-flow.mjs");
+      const m = await loadDepthMap(run.haveDepth.path, run.haveDepth.format ?? null).catch(() => null);
+      if (m) {
+        Object.assign(run.ctx, { D: m.D, Dw: m.w, Dh: m.h, depthPath: run.haveDepth.path, depthOf: src });
+        s.note = L("AIIMG.Pipe.Note.reuseDepth");
+        s.tech = `reuse · ${run.haveDepth.path} · ${m.w}×${m.h}`;
+        return;
+      }
+      // the indexed map is gone (deleted / another server's file): the step runs as planned for a picture without one;
+      // a paid engine then stops at "Do akceptacji" (nothing was approved for it), a missing model is never downloaded
+      run.ctx.staleDepth = run.haveDepth.path;
+      run.haveDepth = null;
+    }
     const { runDepth } = await import("../depth/run.mjs");
     const d = normalizeDepth(getConfig(run.typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
     const engine = run.ctx.method?.depth ?? d.engine;
@@ -371,8 +427,8 @@ const RUNNERS = {
     run.ctx.recover = null;
     let pending = null;
     const go = () => runDepth({
-      path: doc.img, depth, typeKey: run.typeKey, signal: run.abort.signal, recover, noDownload: true,
-      maskA: run.ctx.A && run.ctx.portrait === doc.img ? run.ctx.A : null,
+      path: src, depth, typeKey: run.typeKey, signal: run.abort.signal, recover, noDownload: true,
+      maskA: run.ctx.A && run.ctx.portrait === src ? run.ctx.A : null,
       ui: {
         status: (code) => set(run, s, { detail: game.i18n.has(`AIIMG.Pipe.DepthStage.${code}`) ? L(`AIIMG.Pipe.DepthStage.${code}`) : "" }),
         // never above what the GM approved; a dearer estimate stops the step at "Do akceptacji"
@@ -385,13 +441,14 @@ const RUNNERS = {
     let r;
     try { r = await go(); }
     catch (e) {
+      if (run.ctx.staleDepth && failureKind(e) !== "approve" && !pending) e.message = `${F("AIIMG.Pipe.Err.noDepthFile", { path: run.ctx.staleDepth })} ${e.message ?? ""}`.trim();
       if (pending) throw Object.assign(new Error("approve"), { code: "approve", price: pending.usd });
       if (failureKind(e) !== "gpu" || engine !== "browser" || s.attempts++ > 0) throw e;
       set(run, s, { detail: L("AIIMG.Pipe.Retrying") });
       try { (await import("../depth/engine.mjs")).releaseIdle?.(); } catch { /* nothing loaded */ }
       r = await go();
     }
-    Object.assign(run.ctx, { D: r.depth, Dw: r.w, Dh: r.h, depthPath: r.depthPath, depthOf: doc.img });
+    Object.assign(run.ctx, { D: r.depth, Dw: r.w, Dh: r.h, depthPath: r.depthPath, depthOf: src });
     s.cost = r.cost ?? 0;
     s.note = [L(engine === "generative" ? "AIIMG.Pipe.Note.depthPaid" : "AIIMG.Pipe.Note.depthFree"),
       r.align ? L(r.notes?.includes("alignWarn") ? "AIIMG.Pipe.Note.alignWarn" : "AIIMG.Pipe.Note.aligned") : "",
@@ -404,6 +461,13 @@ const RUNNERS = {
   async background(run, s) {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    // D61: the portrait is already the composite with the type's current background: it stays (no identical copy)
+    if (s.mode === "keep") {
+      run.ctx.alphaFor = doc.img;
+      s.note = L("AIIMG.Pipe.Note.bgKeep");
+      s.tech = `keep · ${doc.img}`;
+      return;
+    }
     const B = await import("../background/background-flow.mjs");
     // phase 3: "clear" = a keyed picture without a texture (or with the row's switch off): the figure alone is the portrait
     const clear = s.mode === "clear" && !run.bg;
@@ -437,6 +501,11 @@ const RUNNERS = {
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
     const C = await import("../cutout/cutout-flow.mjs");
     const src = doc.img;
+    // D62: a re-run on the same portrait whose token is still the last crop of it makes no new token file / history entry
+    if (run.cur && tokenUpToDate(doc.getFlag(MODULE_ID, "pipelineLast"), { portrait: src, token: doc.prototypeToken?.texture?.src })) {
+      set(run, s, { state: "skip", reason: "upToDate" });
+      return;
+    }
     const img = await C.loadPicture(src);
     const w = img.naturalWidth, h = img.naturalHeight;
     // the figure's alpha also fits the composite (same frame, same figure: phase 2)
@@ -454,14 +523,25 @@ const RUNNERS = {
       // phase 3: a token cut from the figure without a background keeps its transparency (never a JPEG)
       optimize: { ...outputOptsFromConfig(getConfig(tokenKey)), ...(run.ctx.clear ? { alpha: true } : {}) }
     });
-    await applyTargets(resolveTargets("token", { uuid: doc.uuid, documentName: "Actor" }), path, { source: "pipeline" });
+    const applied = await applyTargets(resolveTargets("token", { uuid: doc.uuid, documentName: "Actor" }), path, { source: "pipeline" });
+    try { await doc.setFlag(MODULE_ID, "pipelineLast", { portrait: src, token: applied.find((a) => a.slot === "token")?.path ?? path, at: Date.now() }); }
+    catch (e) { console.warn(`${MODULE_ID} | pipeline: last token record`, e); }
     s.tech = `${rect.s}×${rect.s} @ ${rect.x},${rect.y} · ${path}`;
-    // D6: the token's depth map = the same crop of the portrait's map (free, no model run)
-    if (run.ctx.D && run.ctx.depthOf === src) {
-      const k = run.ctx.Dw / w;
-      const D = cropMap(run.ctx.D, run.ctx.Dw, run.ctx.Dh, { x: rect.x * k, y: rect.y * k, s: rect.s * k }, n);
+    // D6: the token's depth map = the same crop of the portrait's map (free, no model run); D63: a current-portrait run
+    // also uses a map that already exists for exactly this portrait (e.g. the kept composite's own map)
+    let M = run.ctx.D && run.ctx.depthOf === src ? { D: run.ctx.D, w: run.ctx.Dw, h: run.ctx.Dh, from: run.ctx.depthPath ?? "" } : null;
+    if (!M && run.cur) {
+      try {
+        const info = await (await import("../depth/depth-index.mjs")).depthIndex.lookup(src);
+        const m = info?.depth ? await (await import("../background/background-flow.mjs")).loadDepthMap(info.depth, info.format ?? null) : null;
+        if (m) M = { D: m.D, w: m.w, h: m.h, from: info.depth };
+      } catch (e) { console.warn(`${MODULE_ID} | pipeline: token depth of the current portrait`, e); }
+    }
+    if (M) {
+      const k = M.w / w;
+      const D = cropMap(M.D, M.w, M.h, { x: rect.x * k, y: rect.y * k, s: rect.s * k }, n);
       const { saveDerivedDepth } = await import("../depth/run.mjs");
-      await saveDerivedDepth({ path, D, w: n, h: n, from: run.ctx.depthPath ?? "", crop: rect });
+      await saveDerivedDepth({ path, D, w: n, h: n, from: M.from, crop: rect });
       s.note = L("AIIMG.Pipe.Note.tokenDepth");
     } else s.note = L("AIIMG.Pipe.Note.tokenNoDepth");
   },
@@ -477,6 +557,97 @@ const RUNNERS = {
     run.ctx.bustReady = true;
   }
 };
+
+// ------------------------------------------------------------------ "Uruchom potok na obecnym portrecie" (§14)
+
+/** The portrait's own pixels (at most 512 px on the long edge) for currentSource: {sniff: {alpha, key}, size: {w, h}}. */
+async function sniffPortrait(path) {
+  const C = await import("../cutout/cutout-flow.mjs");
+  const img = await C.loadPicture(path);
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const k = Math.min(1, 512 / Math.max(W, H, 1));
+  const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  const c = new OffscreenCanvas(w, h);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h);
+  const px = g.getImageData(0, 0, w, h).data;
+  return { sniff: { alpha: hasNativeAlpha(px, w, h), key: borderKey(px, w, h) }, size: { w: W, h: H } };
+}
+
+/**
+ * What a run on the actor's CURRENT portrait would do (nothing runs, nothing is written): the source (current-core
+ * currentSource), the plan with its prices, and the `current` object startPipeline takes.
+ * @returns {Promise<{cur, plan, typeKey, current}>}
+ */
+export async function currentPreview(doc, { typeKey = resolveTypeKey(doc) } = {}) {
+  const g = (k) => doc?.getFlag?.(MODULE_ID, k) ?? null;
+  const { backgroundSettings } = await import("../background/background-flow.mjs");
+  const base = { img: doc?.img, figure: g("figure"), composite: g("composite"), cutout: g("cutout"), prep: g("prep"), recordBg: g("background"), typeBg: backgroundSettings(typeKey) };
+  let cur = currentSource(base);
+  let size = null;
+  if (cur.needsSniff) {
+    try { const r = await sniffPortrait(doc.img); size = r.size; cur = currentSource({ ...base, sniff: r.sniff }); }
+    catch (e) { console.warn(`${MODULE_ID} | pipeline: reading the current portrait`, e); cur = currentSource({ ...base, sniff: { alpha: false, key: "" } }); }
+  }
+  if (!cur.ok) return { cur, plan: [], typeKey, current: null };
+  let haveDepth = null;
+  try {
+    const info = await (await import("../depth/depth-index.mjs")).depthIndex.lookup(cur.src);
+    if (info?.depth) haveDepth = { path: info.depth, format: info.format ?? null };
+  } catch { haveDepth = null; }
+  if (!haveDepth && cur.figure?.depth) haveDepth = { path: cur.figure.depth, format: null };
+  const current = { cur, haveDepth };
+  // a reused figure needs no cut method; a picture to cut gets its prep (chroma / alpha first, ToonOut as the fallback)
+  const plan = await planFor(typeKey, null, { size, overrides: { current, ...(cur.prep && !cur.figure ? { prep: cur.prep.kind } : {}) } });
+  return { cur, plan, typeKey, current };
+}
+
+/**
+ * Run the pipeline on the actor's current portrait (no new picture). The type's Potok switches apply ("auto" does not:
+ * this is the GM's own click). Free steps run; with paid steps the GM is asked first (`ask`, the price up front):
+ * approve the chain's price, run only the free steps (paid ones wait at "Do akceptacji"), or cancel. Without `ask`
+ * (API) `approved` is used as given ({} = paid steps wait for a click).
+ * @returns {Promise<object|null>} the run
+ */
+export async function runCurrent(doc, { approved = null, ask = true, open = true } = {}) {
+  if (!game.user?.isGM || !doc) return null;
+  const typeKey = resolveTypeKey(doc);
+  if (!pipelineApplies(doc, typeKey)) { ui.notifications?.warn(L("AIIMG.Pipe.Cur.NotHere")); return null; }
+  const why = portraitProblem(doc.img);
+  if (why) { ui.notifications?.warn(L(`AIIMG.Pipe.Cur.Why.${why}`)); return null; }
+  const openApp = async (id) => { if (open) (await import("./pipeline-app.mjs")).PipelineApp.open(id); };
+  // D64: one run per actor at a time; a second click shows the running one
+  const busy = runOf(doc.uuid);
+  if (busy && !busy.finished) { ui.notifications?.info(L("AIIMG.Pipe.Cur.Running")); await openApp(busy.id); return busy; }
+  let pv = await currentPreview(doc, { typeKey });
+  if (!pv.cur.ok) { ui.notifications?.warn(L(`AIIMG.Pipe.Cur.Why.${pv.cur.reason || "noPortrait"}`)); return null; }
+  let ok = approved ?? {};
+  const price = chainPrice(pv.plan);
+  if (price.parts.length && ask) {
+    const esc = (t) => foundry.utils.escapeHTML(String(t ?? ""));
+    const rows = pv.plan.filter((x) => x.on).map((x) => `<li><strong>${esc(L(`AIIMG.Pipe.Step.${x.id}`))}</strong>: ${esc(x.paid ? `~${money(x.price)}` : L("AIIMG.Pipe.Free"))}</li>`).join("");
+    const nk = sourceNoteKey(pv.cur);
+    const choice = await foundry.applications.api.DialogV2.wait({
+      window: { title: L("AIIMG.Pipe.Cur.Title"), icon: "fa-solid fa-diagram-next" },
+      content: `<p>${esc(F("AIIMG.Pipe.Cur.Body", { name: doc.name ?? "" }))}</p>${nk ? `<p class="hint">${esc(F(nk, { key: L(`AIIMG.Key.${pv.cur.prep?.key || "cyan"}`) }))}</p>` : ""}<ul>${rows}</ul>`,
+      buttons: [
+        { action: "approve", label: F("AIIMG.Pipe.Cur.RunPaid", { price: money(price.total) }), icon: "fa-solid fa-coins" },
+        { action: "free", label: L("AIIMG.Pipe.Cur.FreeOnly"), icon: "fa-solid fa-play", default: true },
+        { action: "cancel", label: L("AIIMG.Pipe.Cur.Cancel"), icon: "fa-solid fa-xmark" }
+      ],
+      rejectClose: false
+    });
+    if (choice === "approve") ok = approvalOf(pv.plan);
+    else if (choice === "free") ok = {};
+    else return null;
+    pv = await currentPreview(doc, { typeKey });   // fresh after the wait (a dearer estimate stops at "Do akceptacji")
+    if (!pv.cur.ok) return null;
+  }
+  const run = await startPipeline({ doc, typeKey, source: "current", approved: ok, current: pv.current, plan: pv.plan });
+  if (!run) { ui.notifications?.info(L("AIIMG.Pipe.Cur.Nothing")); return null; }
+  await openApp(run.id);
+  return run;
+}
 
 // ------------------------------------------------------------------ Pracownia rows
 

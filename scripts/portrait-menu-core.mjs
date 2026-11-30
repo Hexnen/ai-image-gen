@@ -22,7 +22,8 @@ export const BUILTIN = Object.freeze([
  *   history   GM + the document has image history
  *   charref   GM + `charRef` (an actor with an image type: its character reference sheet, dev/charref-notes.md)
  *   cutout    GM + `cutout` (a real picture, not a video, and the type's tab Wycinanie switch on: cutout/cutout-flow.mjs)
- * `extra` = registered entries already filtered by their own visible(doc): [{id, order, icon, label}].
+ * `extra` = registered entries already filtered by their own visible(doc): [{id, order, icon, label, disabled?}];
+ * `disabled` = an i18n key of why the entry cannot run now (shown greyed out with that tooltip), "" / absent = it can.
  * @returns {{id, order, icon, label}[]} sorted by order (stable)
  */
 export function menuEntries({ isGM = false, canGenerate = false, upscale = false, realImage = false, isActor = false, depthOn = false, hasDepthMap, hasHistory = false, charRef = false, cutout = false, extra = [] } = {}) {
@@ -38,7 +39,7 @@ export function menuEntries({ isGM = false, canGenerate = false, upscale = false
   const list = BUILTIN.filter((e) => on[e.id]).map((e) => ({ ...e }));
   for (const x of extra ?? []) {
     if (!x?.id || list.some((e) => e.id === x.id)) continue;
-    list.push({ id: String(x.id), order: Number.isFinite(x.order) ? x.order : 100, icon: x.icon ?? "fa-solid fa-image", label: x.label ?? x.id });
+    list.push({ id: String(x.id), order: Number.isFinite(x.order) ? x.order : 100, icon: x.icon ?? "fa-solid fa-image", label: x.label ?? x.id, ...(typeof x.disabled === "string" && x.disabled ? { disabled: x.disabled } : {}) });
   }
   return list.map((e, i) => ({ e, i })).sort((a, b) => (a.e.order - b.e.order) || (a.i - b.i)).map((x) => x.e);
 }

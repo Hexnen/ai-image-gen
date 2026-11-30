@@ -17,11 +17,12 @@ const L = (k) => game.i18n.localize(k);
 const realImage = (img) => !!img && !/^icons\/svg\//.test(img) && !/\.svg$/i.test(img);
 const isVideo = (img) => isVideoPath(img);
 
-/** Registered entries: id -> {id, order, icon, label, visible(doc), run(doc)}. */
+/** Registered entries: id -> {id, order, icon, label, visible(doc), disabled?(doc), run(doc)}. */
 const extras = new Map();
 
 /**
- * Add an entry to the portrait menu (`{ id, order, icon, label, visible: (doc) => …, run: (doc) => … }`).
+ * Add an entry to the portrait menu (`{ id, order, icon, label, visible: (doc) => …, run: (doc) => … }`). Optional
+ * `disabled: (doc) => i18nKey|""` greys the entry out with that reason as its tooltip (cheap, synchronous).
  * order: generate 10, upscale 20, depth 30, parallax 40, history 50. `visible` must be cheap and synchronous; GM rules are the entry's own.
  * @returns {() => void} unregister
  */
@@ -50,6 +51,7 @@ function facts(doc, canGenerate) {
     charRef: isGM && doc?.documentName === "Actor" && !!doc?.uuid && !!resolveTypeKey(doc),
     cutout: isGM && realImage(img) && !isVideo(img) && safe(() => { const k = resolveTypeKey(doc); return !!k && getConfig(k).cutout?.enabled !== false; }),
     extra: [...extras.values()].filter((x) => { try { return !!x.visible?.(doc) || (x.visible === undefined && isGM); } catch { return false; } })
+      .map((x) => { let d = ""; try { d = typeof x.disabled === "function" ? String(x.disabled(doc) ?? "") : ""; } catch { d = ""; } return { ...x, disabled: d }; })
   };
 }
 
@@ -150,6 +152,13 @@ export async function openMenu(doc, trigger, canGenerate, { focus = "first" } = 
     it.setAttribute("role", "menuitem");
     it.tabIndex = -1;
     it.dataset.id = e.id;
+    if (e.disabled) {
+      // greyed out but still focusable (keyboard users hear why); the reason is its tooltip
+      it.setAttribute("aria-disabled", "true");
+      it.classList.add("is-disabled");
+      it.dataset.tooltip = L(e.disabled);
+      it.setAttribute("aria-description", L(e.disabled));
+    }
     const i = d.createElement("i");
     i.className = `${e.icon} fa-fw`;
     i.setAttribute("aria-hidden", "true");
@@ -182,6 +191,7 @@ export async function openMenu(doc, trigger, canGenerate, { focus = "first" } = 
     if (!it) return;
     ev.preventDefault();
     ev.stopPropagation();
+    if (it.getAttribute("aria-disabled") === "true") return;
     closeMenu();
     Promise.resolve(run(it.dataset.id, doc)).catch((e) => { console.error(`${MODULE_ID} | portrait menu ${it.dataset.id}`, e); ui.notifications?.error?.(String(e?.message ?? e)); });
   }, sig);
