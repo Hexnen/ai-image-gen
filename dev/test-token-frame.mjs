@@ -172,7 +172,7 @@ test("GLSL: a separate FRAMED program; the plain one is the pre-frame shader; al
   const plain = pre(TOKEN_FS, false), framedSrc = pre(TOKEN_FS, true);
   assert.doesNotMatch(plain, /uInner|uFrame|uImgMap|underFrame|frameA|uHasFrame/);
   assert.match(framedSrc, /c = underFrame\(s, c\);/);
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /super\(TOKEN_VS, framed \? TOKEN_FS_FRAMED : TOKEN_FS, \{/, "program per kind");
   assert.match(src, /new \(filterClass\(\)\)\(d\.tex, d\.w, d\.h, !!fr\)/);
   assert.match(src, /const info = await depthIndex\.lookup\(fr \? fr\.image : src\);/, "the map of the unframed picture");

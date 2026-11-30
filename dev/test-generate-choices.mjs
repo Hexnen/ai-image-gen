@@ -160,7 +160,7 @@ await test("dialog: one price source (estimateTotalInfo) for tiers, timings and 
   // p2fix R-2: the blocking limit goes to "Open limits"
   assert.match(d, /openLimitSettings\(which \|\| undefined\)/);
   assert.match(d, /act\.dataset\.which = b\.info\.which/);
-  assert.match(d, /limitWhich: e\?\.info\?\.which/);
+  assert.match(src("scripts/describe-error.mjs"), /limitWhich: e\?\.info\?\.which/);   // C7: describeError moved out of the dialog
   // p2fix R-15: Ctrl+Enter runs the main button; the enhance shortcut is off in this window
   assert.match(d, /shortcut: false/);
   // p2fix R-12: no `document` property (other modules decorate any window that has one)

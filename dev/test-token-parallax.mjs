@@ -54,7 +54,7 @@ await test("W6-U F6: an owner's plain 'on' cannot beat an off scene; 'off' from 
   assert.deepEqual(gmOnListAfterAll(["a"], [["b", "on"], ["c", "on"], ["d", "on"], ["a", "off"]]), ["b", "c", "d"]);
   assert.equal(gmOnListAfterAll(["a", "b"], [["a", "on"], ["b", "on"]]), null, "nothing to change: no write");
   assert.equal(gmOnListAfterAll(["a"], []), null);
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /gmOn: gmOn\(token\.document\)/, "whyNot passes the GM confirmation");
   assert.match(src, /if \(!game\.user\?\.isGM \|\| !scene/, "only a GM writes the scene list");
   assert.match(src, /flagChanged\(changes\) && userId === game\.user\?\.id\) mirrorGmOn/, "only the user's OWN change is mirrored");
@@ -73,7 +73,7 @@ await test("bughunt r4: GM-list writes of two GM clients reconcile; framed 404 r
   assert.deepEqual(gmOnToReapply([], [["t3", rec("on")], ["gone", rec("on")]], opts), []);
   assert.deepEqual(gmOnToReapply([], [["t1", rec("on", -20000)]], opts), []);
   assert.deepEqual(gmOnToReapply("junk", null, opts), []);
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /flagChanged\(changes, FLAG_GM_ON\)\) reconcileGmOn\(scene\)/, "a list change reconciles");
   assert.match(src, /reportMissing\(this\.frame \? this\.frame\.image : this\.src\)/, "framed: report the unframed key");
   assert.match(src, /depthIndex\.lookup\(fr \? fr\.image : src\)/, "lookup key matches the reported key");
@@ -239,7 +239,7 @@ await test("ray search on a token-sized profile: zero offset returns the pixel i
 });
 
 await test("wiring: settings, hooks, cleanup, HUD -> depth window, api", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(read("scripts/settings.mjs"), /registerTokenSettings\(\)/);
   assert.match(read("scripts/sheet-button.mjs"), /registerTokenParallax\(\)/);
   assert.match(read("scripts/parallax/entry.mjs"), /tokens: tokenApi/);
@@ -261,7 +261,7 @@ await test("wiring: settings, hooks, cleanup, HUD -> depth window, api", () => {
 });
 
 await test("bugfix: refreshToken never rebuilds a failed map (only a new image or a switch-off acts)", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   const hook = src.slice(src.indexOf('Hooks.on("refreshToken"'), src.indexOf('Hooks.on("updateToken"'));
   const iErr = hook.indexOf('if (v.status === "error") {');
   const iMesh = hook.indexOf("token.mesh !== v.mesh");
@@ -270,7 +270,7 @@ await test("bugfix: refreshToken never rebuilds a failed map (only a new image o
 });
 
 await test("lang: every AIIMG.TokenParallax.* key used exists in en and pl", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   const used = new Set(src.match(/AIIMG\.TokenParallax\.[A-Za-z.]+[A-Za-z]/g));
   used.delete("AIIMG.TokenParallax.Token"); // the template `AIIMG.TokenParallax.Token.${k}`
   for (const k of ["Inherit", "On", "Off"]) used.add(`AIIMG.TokenParallax.Token.${k}`);
@@ -306,13 +306,14 @@ await test("scene config: place, live preview value, now line", () => {
 });
 
 await test("scene config wiring: own tab only without map-parallax, preview cleared on close, field out of Basics", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /if \(game\.modules\?\.get\?\.\(HOST_MODULE\)\?\.active\) return;/, "no own tab when map-parallax hosts the field");
   assert.match(src, /const HOST_MODULE = "moinens-map-parallax";\s+const HOST_TAB = "mmpx";/);
   assert.match(src, /SC\.PARTS\[SCENE_TAB\] = \{ template: `modules\/\$\{MODULE_ID\}\/templates\/scene-tab\.hbs`/);
   assert.match(src, /if \(footer\) SC\.PARTS\.footer = footer;/, "footer stays the last part");
-  assert.match(src, /Hooks\.on\("closeSceneConfig", \(app\) => setScenePreview\(app\?\.document, null\)\)/);
-  assert.match(src, /return sceneOnShown\(scene\?\.getFlag\?\.\(MODULE_ID, FLAG\), scenePreview, scene\?\.id\);/);
+  assert.match(src, /Hooks\.on\("closeSceneConfig", \(app\) => forms\.setScenePreview\(app\?\.document, null\)\)/);   // C7: forms = token-parallax-config.mjs
+  assert.match(src, /return sceneOnShown\(scene\?\.getFlag\?\.\(MODULE_ID, FLAG\), forms\.preview\(\), scene\?\.id\);/);
+  assert.match(src, /return \{ preview: \(\) => scenePreview,/);
   assert.match(src, /input\.name = `flags\.\$\{MODULE_ID\}\.\$\{FLAG\}`;/, "saved by the window's own Save");
   const tpl = read("templates/scene-tab.hbs");
   assert.match(tpl, /class="tab scrollable[^"]*\{\{#if tab\.active\}\} active\{\{\/if\}\}" data-group="\{\{tab\.group\}\}" data-tab="\{\{tab\.id\}\}"/);

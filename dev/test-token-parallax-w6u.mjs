@@ -170,7 +170,7 @@ await test("finding 2: depth textures are released by ENTRY: a view torn down wh
   assert.notEqual(depthKey({ depth: "x.png", rev: 5 }), depthKey({ depth: "x.png", rev: 6 }));
   assert.equal(depthKey({ depth: "x.png", rev: 0 }), "x.png", "rev 0 = an older entry without revision");
   // view code: no release by path left
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.doesNotMatch(src, /releaseDepth\(this\.info/, "views release their entry object");
   assert.match(src, /const e = this\.entry = acquireDepth\(this\.info\);/);
   assert.match(src, /if \(this\.destroyed\) return;\s+\/\/ destroy\(\) already released `e`/);
@@ -246,7 +246,7 @@ await test("perf a: prepareDepthTexture (worker / inline) = the old inline pipel
   assert.match(wsrc, /import \{ prepareDepthTexture \} from "\.\/token-core\.mjs";/);
   assert.match(wsrc, /self\.postMessage\(\{ id, half: r\.half, w: r\.w, h: r\.h \}, \[r\.half\.buffer\]\)/, "transfers the result");
   assert.doesNotMatch(wsrc, /\bgame\.|\bPIXI\.|\bcanvas\.|\bfoundry\./, "worker is pure");
-  const tp = read("scripts/parallax/token-parallax.mjs");
+  const tp = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(tp, /new Worker\(new URL\("\.\/token-depth-worker\.mjs", import\.meta\.url\), \{ type: "module" \}\)/);
   assert.match(tp, /loadDepthConditioned/, "uses the loader's own worker when it has one");
 });
@@ -265,14 +265,14 @@ await test("perf e: the guard decides from the module's own cost (A/B probe), un
   assert.equal(fr.slice(0, 64).filter((f) => f.use && f.double).length, 24);
   assert.equal(fr.slice(0, 64).filter((f) => f.use && !f.double).length, 24);
   assert.deepEqual(fr.slice(0, 10).map((f) => +f.double), [0, 0, 0, 0, 0, 0, 0, 0, 1, 1]);
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /if \(probeDouble\) \{\s+filterManager\.applyFilter\(this, input, output, clearMode\);/, "probe = the same pass again (invisible)");
   assert.match(src, /if \(v === "slow"\) \{ tooSlow\(\); return true; \}/);
   assert.match(src, /guard\?\.reset\(\);\s+probeUntil = now \+ 15_000;/, "not us: reset and wait");
 });
 
 await test("wiring: void pass without our filter, transition padding, pan re-reads the pointer, continuous clock, camera on-screen", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /f\.enabled = false;\s+counters\.voidSkips\+\+;\s+try \{ return base\.call\(this, renderer\); \} finally \{ f\.enabled = true; \}/, "void pass skips our filter");
   assert.match(src, /if \(this\._voidOwn\) mesh\._renderVoid = this\._voidBase;\s+else delete mesh\._renderVoid;/, "unwrapped on unbind");
   assert.match(src, /const padded = !!\(mesh\?\._paddingX \|\| mesh\?\._paddingY\);/, "Foundry's transition padding: pass-through");

@@ -19,7 +19,7 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const mag = (l) => Math.hypot(l.x, l.y);
 
 await test("finding 1: status counts come from the live views (no counter that survives detachAll)", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.doesNotMatch(src, /let animatedCount|animatedCount =/, "no separate animated counter");
   assert.match(src, /const animatedNow = \(\) => countViews\(\(v\) => v\.animated\);/);
   assert.match(src, /animated: animatedNow\(\), maxAnimated: MAX_ANIMATED_TOKENS,/, "status reads the views");
@@ -153,7 +153,7 @@ await test("finding 3: pointer drive: the filter switches on one frame early (lo
 });
 
 await test("wiring: arm in step(), camera set in repick, fresh stage transform, off-screen drop", () => {
-  const src = read("scripts/parallax/token-parallax.mjs");
+  const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /const before = wasOn \? null : this\.motionState\(\);/);
   assert.match(src, /if \(before && shouldArm\(wasOn, this\.filter\?\.enabled\)\) \{\s+this\.setMotionState\(before\);\s+this\.settled = false;\s+this\.arming = true;/);
   assert.match(src, /this\.arming = false;\s+const ampsSettled/, "the arm lasts until the next step (a pan's sync must not undo it)");

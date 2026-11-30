@@ -48,24 +48,23 @@ import {
   MAX_ANIMATED_TOKENS, LIGHT
 } from "./parallax-fx.mjs";
 import {
-  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnList, gmOnListAfter, gmOnListAfterAll, gmOnToReapply,
-  stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame, createDepthCache,
-  prepareDepthTexture, TOKEN_CONDITION, TOKEN_MODES, DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
-  pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneFieldPlace, sceneOnShown, sceneNowKey
+  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnListAfter,
+  stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame,
+  DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
+  pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown
 } from "./token-core.mjs";
 import { frameFor, frameSig, FRAME_FLAG } from "./token-frame-core.mjs";
 import { registerFrameSetting } from "./token-frame.mjs";
 import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
-import { serial } from "../sync/doc-write.mjs";
+import { FLAG, FLAG_GM_ON, tokenMode, gmOn, mirrorGmOn, reconcileGmOn } from "./token-flags.mjs";
+import { createTokenDepth } from "./token-depth.mjs";
+import { createConfigForms } from "./token-parallax-config.mjs";
 
 export const SETTING = "tokenParallax";
 export const DRIVE_SETTING = "tokenParallaxDrive";
 export const STRENGTH_SETTING = "tokenParallaxStrength";
-export const FLAG = "tokenParallax";
-/** W6-U: scene flag, ids of tokens whose "on" a GM confirmed (scenes are GM-only: an owner cannot forge it). */
-export const FLAG_GM_ON = "tokenParallaxGmOn";
-const DEPTH_MAX_SIDE = 512;
-const RELEASE_MS = 10_000;
+// C7 (2026-11-30): FLAG / FLAG_GM_ON, the token mode, the GM list and its mirror live in token-flags.mjs (re-exported here)
+export { FLAG, FLAG_GM_ON };
 const FOCUS = 0.45;
 /** W6-P: base light / rim of the token filter (times the viewer's light strength; they fade in with the tilt).
  *  W6-V: base 1 (the strength setting is the light's own amount, default 0.8), rim gain LIGHT.rimGain, relief per short side. */
@@ -149,62 +148,14 @@ export function tokenParallaxActive() {
   return worldOn() && !disabled && !reducedMotion();
 }
 
-/** The unsaved scene switch of an open scene configuration, shown on this client only (live preview): {id, on} or null. */
-let scenePreview = null;
+// C7 (2026-11-30): the scene / token config forms (and the scene box's live preview) live in token-parallax-config.mjs
+const forms = createConfigForms({
+  sceneOn: (scene) => sceneOn(scene), worldOn: () => worldOn(), slow: () => disabled === "slow",
+  reducedMotion: () => reducedMotion(), refreshTokens: () => refreshTokens()
+});
 
 function sceneOn(scene = canvas?.scene) {
-  return sceneOnShown(scene?.getFlag?.(MODULE_ID, FLAG), scenePreview, scene?.id);
-}
-
-/** Token override, tolerant: "" / "on" / "off" (also an object {v} written by other tools). */
-function tokenMode(doc) {
-  let m = doc?.getFlag?.(MODULE_ID, FLAG) ?? "";
-  if (m && typeof m === "object") m = m.v ?? "";
-  return TOKEN_MODES.includes(m) ? m : "";
-}
-
-/** W6-U: did a GM confirm this token's "on"? (its id in the scene's GM-only list) */
-function gmOn(doc) {
-  const id = doc?.id;
-  return !!id && gmOnList(doc?.parent?.getFlag?.(MODULE_ID, FLAG_GM_ON)).includes(id);
-}
-
-/** W6-U (GM, own action): keep the scene's GM list in step with the mode the GM gave a token.
-    Bughunt r3: Foundry fires createToken / updateToken once per document of a batch in the same tick, and setFlag replaces
-    the whole list, so per-token writes overwrote each other. The modes are collected per scene and written in one update,
-    through a per-scene chain that reads the list only after the previous write has landed. */
-const gmOnQueues = new Map();   // scene uuid -> { pending: Map(tokenId -> mode), recent: Map(tokenId -> {mode, at}), run (serial queue) }
-function mirrorGmOn(doc, mode) {
-  const scene = doc?.parent;
-  if (!game.user?.isGM || !scene || scene.documentName !== "Scene" || !doc.id) return Promise.resolve();
-  let q = gmOnQueues.get(scene.uuid);
-  if (!q) gmOnQueues.set(scene.uuid, (q = { pending: new Map(), recent: new Map(), run: serial() }));
-  q.pending.set(doc.id, mode);
-  q.recent.set(doc.id, { mode, at: Date.now() });
-  return q.run(async () => {
-    if (!q.pending.size) return;   // an earlier call of the same batch wrote this one too
-    const changes = [...q.pending];
-    q.pending.clear();
-    const next = gmOnListAfterAll(scene.getFlag(MODULE_ID, FLAG_GM_ON), changes);
-    if (next) await scene.setFlag(MODULE_ID, FLAG_GM_ON, next);
-  });
-}
-
-/** Bughunt r4: the scene's GM list changed (any client, also this one): another GM client's write may have dropped a mode
-    this client wrote moments ago (each writes its whole array). Re-apply those, if their token still has that mode. */
-const GM_ON_RECENT_MS = 10000;
-function reconcileGmOn(scene) {
-  const q = game.user?.isGM ? gmOnQueues.get(scene?.uuid) : null;
-  if (!q?.recent.size) return;
-  const now = Date.now();
-  for (const [id, r] of q.recent) if (now - r.at > GM_ON_RECENT_MS) q.recent.delete(id);
-  const redo = gmOnToReapply(scene.getFlag(MODULE_ID, FLAG_GM_ON), q.recent, {
-    now, ttl: GM_ON_RECENT_MS, modeOf: (id) => { const d = scene.tokens?.get(id); return d ? tokenMode(d) : undefined; }
-  });
-  for (const [id, mode] of redo) {
-    const d = scene.tokens.get(id);
-    if (d) mirrorGmOn(d, mode).catch((e) => console.warn(`${MODULE_ID} | token parallax`, e));
-  }
+  return sceneOnShown(scene?.getFlag?.(MODULE_ID, FLAG), forms.preview(), scene?.id);
 }
 
 /** The token's Tokenizer frame record while it still shows the framed file (else null). */
@@ -247,91 +198,11 @@ function whyNot(token) {
 
 // ------------------------------------------------------------------ depth textures (shared per map file)
 
-// W6-U (perf a): the CPU work (downscale, conditioning, binary16) runs in a Worker; inline after a yield as a fallback
-let worker = null, workerBroken = false, workerSeq = 0;
-const workerJobs = new Map();
-function getWorker() {
-  if (worker || workerBroken || typeof Worker !== "function") return worker;
-  try {
-    worker = new Worker(new URL("./token-depth-worker.mjs", import.meta.url), { type: "module" });
-    worker.onmessage = (ev) => {
-      const j = workerJobs.get(ev.data?.id);
-      if (!j) return;
-      workerJobs.delete(ev.data.id);
-      if (ev.data.error) j.reject(new Error(ev.data.error));
-      else j.resolve(ev.data);
-    };
-    worker.onerror = (ev) => {
-      console.warn(`${MODULE_ID} | token parallax: depth worker failed, conditioning on the page`, ev?.message ?? ev);
-      workerBroken = true;
-      try { worker.terminate(); } catch { /* gone */ }
-      worker = null;
-      for (const j of workerJobs.values()) j.reject(Object.assign(new Error("worker"), { retryInline: true }));
-      workerJobs.clear();
-    };
-  } catch { workerBroken = true; worker = null; }
-  return worker;
-}
-
-async function prepareOffThread(src) {
-  const w = getWorker();
-  if (w) {
-    // copies: the source arrays stay usable for the inline fallback if the worker dies mid-job
-    const D = Float32Array.from(src.D);
-    const mask = src.mask ? Float32Array.from(src.mask) : null;
-    try {
-      const id = ++workerSeq;
-      const msg = { id, maxSide: DEPTH_MAX_SIDE, src: { D, mask, w: src.w, h: src.h, bits: src.bits, format: src.format } };
-      const r = await new Promise((resolve, reject) => {
-        workerJobs.set(id, { resolve, reject });
-        w.postMessage(msg, [D.buffer, ...(mask ? [mask.buffer] : [])]);
-      });
-      counters.workerMaps++;
-      return r;
-    } catch (e) {
-      if (!e?.retryInline) throw e;
-    }
-  }
-  await new Promise((r) => setTimeout(r, 0));
-  counters.inlineMaps++;
-  return prepareDepthTexture(src, DEPTH_MAX_SIDE);
-}
-
-async function buildDepthTexture(info) {
-  const L = await import("./parallax-load.mjs");
-  // the loader encodes the path segments and adds `?v=<rev>` (W6-R/T; an older loader ignores `rev`: plain path)
-  const spec = { path: info.depth, rev: info.rev || null, format: info.format, sidecar: info.sidecar };
-  let c;
-  if (typeof L.loadDepthConditioned === "function") {
-    // W6-T loader: fetch + decode + downscale + condition + binary16 all in its worker
-    const r = await L.loadDepthConditioned(spec, { maxSide: DEPTH_MAX_SIDE, condition: TOKEN_CONDITION, half: true });
-    c = r?.cond?.half ? { half: r.cond.half, w: r.cond.w, h: r.cond.h } : await prepareOffThread(await L.loadDepth(spec));
-    if (r?.cond?.half) counters.workerMaps++;
-  } else {
-    c = await prepareOffThread(await L.loadDepth(spec));
-  }
-  if (testLoadDelayMs > 0) await new Promise((r) => setTimeout(r, testLoadDelayMs));
-  const base = PIXI.BaseTexture.fromBuffer(c.half, c.w, c.h, {
-    format: PIXI.FORMATS.RGBA, type: PIXI.TYPES.HALF_FLOAT, scaleMode: PIXI.SCALE_MODES.LINEAR,
-    mipmap: PIXI.MIPMAP_MODES.OFF, wrapMode: PIXI.WRAP_MODES.CLAMP, alphaMode: PIXI.ALPHA_MODES.NO_PREMULTIPLIED_ALPHA
-  });
-  counters.depthLoads++;
-  return { tex: new PIXI.Texture(base), w: c.w, h: c.h };
-}
-
-/**
- * W6-U: one entry per depth map revision (token-core createDepthCache); a view keeps the ENTRY OBJECT it acquired and
- * releases exactly that one (a view torn down while loading used to release by path, i.e. the NEXT entry of the same
- * file after a redraw, whose texture was then destroyed under a live view).
- */
-const depthCache = createDepthCache({
-  build: (info) => buildDepthTexture(info),
-  dispose: (r) => { r.tex.destroy(true); counters.depthDestroyed++; },
-  releaseMs: RELEASE_MS
-});
-const acquireDepth = (info) => depthCache.acquire(info);
-const releaseDepth = (e, now = false) => depthCache.release(e, now);
-const destroyAllDepth = () => depthCache.destroyAll();
+// C7 (2026-11-30): worker + per-file depth texture cache in token-depth.mjs
+const depth = createTokenDepth({ counters, loadDelayMs: () => testLoadDelayMs });
+const acquireDepth = (info) => depth.acquire(info);
+const releaseDepth = (e, now = false) => depth.release(e, now);
+const destroyAllDepth = () => depth.destroyAll();
 
 // ------------------------------------------------------------------ the filter
 
@@ -959,148 +830,6 @@ function hudButton(hud, html) {
   col.append(b);
 }
 
-// ------------------------------------------------------------------ config forms (scene switch, token override)
-
-function rootOf(html, app) {
-  const el = html instanceof HTMLElement ? html : html?.[0] ?? app?.element;
-  return el instanceof HTMLElement ? el : el?.[0] ?? null;
-}
-
-function formGroup(labelText, hintText, input) {
-  const g = document.createElement("div");
-  g.className = "form-group aiimg-token-parallax";
-  const l = document.createElement("label");
-  l.textContent = labelText;
-  const f = document.createElement("div");
-  f.className = "form-fields";
-  f.append(input);
-  g.append(l, f);
-  if (hintText) { const p = document.createElement("p"); p.className = "hint"; p.textContent = hintText; g.append(p); }
-  return g;
-}
-
-// The scene switch lives with the other depth / parallax switches of a scene (dev/scene-config-notes.md): in
-// moinens-map-parallax's own "Parallax" tab when that module is active, else in this module's own scene tab (a real v14
-// tab: SceneConfig.TABS + PARTS, an empty part this hook fills), else at the end of the first tab. The box is named
-// flags.<module>.tokenParallax inside the window's form, so the window's own Save writes it. Ticking it shows the result at
-// once on this client only (live preview: scenePreview + refreshTokens); closing without saving puts the saved value back.
-const SCENE_TAB = "aigen-tokens";
-const HOST_MODULE = "moinens-map-parallax";
-const HOST_TAB = "mmpx";
-let ownSceneTab = false;
-
-/** init: our own scene tab, only when the host module (with its Parallax tab) is not active. */
-function addSceneTab() {
-  if (game.modules?.get?.(HOST_MODULE)?.active) return;
-  const SC = foundry.applications?.sheets?.SceneConfig;
-  if (!SC?.TABS?.sheet?.tabs || !SC.PARTS) return;
-  const tabs = SC.TABS.sheet.tabs;
-  if (!tabs.some((t) => t.id === SCENE_TAB)) tabs.push({ id: SCENE_TAB, icon: "fa-solid fa-layer-group", label: "AIIMG.TokenParallax.Scene.Tab" });
-  if (!(SCENE_TAB in SC.PARTS)) {
-    // the part list is ordered: the footer stays last (delete + re-add moves it behind our part, same object)
-    const footer = SC.PARTS.footer;
-    if (footer) delete SC.PARTS.footer;
-    SC.PARTS[SCENE_TAB] = { template: `modules/${MODULE_ID}/templates/scene-tab.hbs`, scrollable: [""] };
-    if (footer) SC.PARTS.footer = footer;
-  }
-  ownSceneTab = true;
-}
-
-/** Live preview of the scene box (this client only, nothing written); null = the saved value again. */
-function setScenePreview(scene, on) {
-  const before = sceneOn(scene);
-  scenePreview = on === null || on === undefined ? (scenePreview?.id === scene?.id ? null : scenePreview) : { id: scene.id, on: !!on };
-  if (scene && scene === canvas?.scene && sceneOn(scene) !== before) refreshTokens();
-}
-
-function sceneConfigField(app, html) {
-  const root = rootOf(html, app);
-  const doc = app?.document;
-  if (!root || doc?.documentName !== "Scene") return;
-  if (!game.user.isGM) {
-    // players who own a scene see no empty tab of ours
-    root.querySelector(`nav [data-tab="${SCENE_TAB}"]`)?.remove();
-    root.querySelector(`.tab[data-tab="${SCENE_TAB}"]`)?.remove();
-    return;
-  }
-  const own = root.querySelector(`.tab[data-tab="${SCENE_TAB}"]`);
-  const host = root.querySelector(`.tab[data-tab="${HOST_TAB}"]`);
-  // the host fills its tab in its own render hook: ours goes after it (after all render hooks of this render)
-  queueMicrotask(() => {
-    try { fillSceneField(root, doc, { host, own }); } catch (e) { console.warn(`${MODULE_ID} | token parallax: scene config`, e); }
-  });
-}
-
-function fillSceneField(root, doc, { host, own }) {
-  if (root.querySelector(".aiimg-token-parallax")) return;   // a partial re-render that left our field in place
-  const place = sceneFieldPlace({ hostTab: !!host?.isConnected, ownTab: !!own?.isConnected });
-  const tab = place === "host" ? host : place === "own" ? own
-    : root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]') ?? root.querySelector("form .tab") ?? root.querySelector("form");
-  if (!tab) return;
-  const L = (k) => game.i18n.localize(`AIIMG.TokenParallax.Scene.${k}`);
-  const saved = !!doc.getFlag(MODULE_ID, FLAG);
-  const input = document.createElement("input");
-  input.type = "checkbox";
-  input.name = `flags.${MODULE_ID}.${FLAG}`;
-  input.checked = saved;
-  const box = document.createElement("fieldset");
-  box.className = "aiimg-token-parallax aiimg-scene-tokens";
-  const legend = document.createElement("legend");
-  legend.textContent = L("Legend");
-  const intro = document.createElement("p");
-  intro.className = "hint";
-  intro.textContent = L("Intro");
-  const now = document.createElement("p");
-  now.className = "hint aiimg-scene-now";
-  const group = formGroup(L("Label"), L("Hint"), input);
-  group.classList.remove("aiimg-token-parallax");
-  box.append(legend, ...(place === "host" ? [] : [intro]), group, now);
-  // the "now" line: why nothing shows on this computer, else what the (unsaved) box gives here
-  const showNow = () => {
-    const key = sceneNowKey({ world: worldOn(), slow: disabled === "slow", reducedMotion: reducedMotion(), on: input.checked, onCanvas: doc === canvas?.scene });
-    now.textContent = L(`Now.${key}`) + (input.checked !== saved ? ` ${L("Now.Unsaved")}` : "");
-    now.classList.toggle("aiimg-scene-now-warn", ["World", "Slow", "Reduced"].includes(key));
-  };
-  input.addEventListener("change", () => {
-    showNow();
-    setScenePreview(doc, input.checked === saved ? null : input.checked);
-  });
-  setScenePreview(doc, null);   // drawn from the saved scene: drop a preview of an earlier drawing
-  showNow();
-  tab.append(box);
-}
-
-function tokenConfigField(app, html) {
-  if (!game.user.isGM) return;
-  const root = rootOf(html, app);
-  const doc = app?.document ?? app?.token;
-  if (!root || !doc || root.querySelector(".aiimg-token-parallax")) return;
-  const tab = root.querySelector('.tab[data-tab="appearance"]');
-  if (!tab) return;
-  const sel = document.createElement("select");
-  sel.name = `flags.${MODULE_ID}.${FLAG}`;
-  const cur = tokenMode(doc);
-  for (const [v, k] of [["", "Inherit"], ["on", "On"], ["off", "Off"]]) {
-    const o = document.createElement("option");
-    o.value = v;
-    o.textContent = game.i18n.localize(`AIIMG.TokenParallax.Token.${k}`);
-    if (v === cur) o.selected = true;
-    sel.append(o);
-  }
-  tab.append(formGroup(game.i18n.localize("AIIMG.TokenParallax.Token.Label"), game.i18n.localize("AIIMG.TokenParallax.Token.Hint"), sel));
-  // W6-U: saving the form as a GM confirms "on" in the scene's GM-only list (also for an unchanged, older plain "on")
-  const form = root.tagName === "FORM" ? root : root.querySelector("form");
-  // The AppV2 <form> survives re-renders: one listener per form, reading the select that is in the form at submit time
-  // (a listener per render would also fire with the detached, stale selects of earlier renders).
-  if (form && doc.parent?.documentName === "Scene" && !form.dataset.aiimgPlxSubmit) {
-    form.dataset.aiimgPlxSubmit = "1";
-    form.addEventListener("submit", () => {
-      const cur = form.querySelector(`select[name="flags.${MODULE_ID}.${FLAG}"]`);
-      if (cur) mirrorGmOn(doc, cur.value).catch((e) => console.warn(`${MODULE_ID} | token parallax`, e));
-    });
-  }
-}
-
 // ------------------------------------------------------------------ registration
 
 const flagChanged = (changes, flag = FLAG) => foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.${flag}`)
@@ -1147,10 +876,10 @@ export function registerTokenParallax() {
   });
   Hooks.on("canvasPan", () => onPan());
   Hooks.on("renderTokenHUD", hudButton);
-  try { addSceneTab(); } catch (e) { console.warn(`${MODULE_ID} | token parallax: scene tab`, e); }
-  Hooks.on("renderSceneConfig", sceneConfigField);
-  Hooks.on("closeSceneConfig", (app) => setScenePreview(app?.document, null));
-  Hooks.on("renderTokenConfig", tokenConfigField);
+  try { forms.addSceneTab(); } catch (e) { console.warn(`${MODULE_ID} | token parallax: scene tab`, e); }
+  Hooks.on("renderSceneConfig", forms.sceneConfigField);
+  Hooks.on("closeSceneConfig", (app) => forms.setScenePreview(app?.document, null));
+  Hooks.on("renderTokenConfig", forms.tokenConfigField);
   depthIndex.onChange(() => refreshTokens());
   try { globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", () => { fxCache = null; refreshTokens(); }); } catch { /* old engine */ }
   globalThis.addEventListener?.("pointermove", onPointerMove, { passive: true });
@@ -1218,9 +947,9 @@ export const tokenApi = {
     reducedMotion: reducedMotion(), loop: loopOn, pointer: pointer ? { ...pointer } : null, guard: guard?.state() ?? null,
     fx: { ...tokenFx() }, animated: animatedNow(), maxAnimated: MAX_ANIMATED_TOKENS,
     cameraSelected: cameraNow(), maxCamera: MAX_CAMERA_TOKENS, enabled: countViews((v) => !!v.filter?.enabled),
-    depthTextures: depthCache.entries().map((e) => ({ key: e.key, refs: e.refs, ready: !!e.value, alive: !!e.value?.tex?.baseTexture, releasing: !!e.timer })),
+    depthTextures: depth.entries().map((e) => ({ key: e.key, refs: e.refs, ready: !!e.value, alive: !!e.value?.tex?.baseTexture, releasing: !!e.timer })),
     guardProbe: probe ? { i: probe.i, a: probe.a.length, b: probe.b.length } : null, lastVerdict, probeUntil, ownCpuMs: meanCpu(),
-    worker: workerBroken ? "broken" : worker ? "on" : "idle",
+    worker: depth.workerState(),
     counters: { ...counters },
     views: [...views.values()].map((v) => v.report())
   }),

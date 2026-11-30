@@ -2,6 +2,7 @@ import { MODULE_ID } from "./constants.mjs";
 import { optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { redact } from "./redact.mjs";
 import { reasonSentence } from "./reason-text.mjs";
+import { describeError } from "./describe-error.mjs";
 import {
   readiness, runBatch, generateCandidates, estimateTotalInfo, buildPrompt, effectiveConfig, MAX_VERSIONS, MAX_EXTRA_REF_BYTES,
   loadRefs, subjectOf, sheetSendEdge
@@ -27,7 +28,7 @@ import { PURPOSE_IDS, REF_PURPOSES, usd } from "./image-cost.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
 import { moneyMeterHTML } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
-import { runBlockers, runOutcome, classifyError, fmtMoney } from "./gen-rules.mjs";
+import { runBlockers, runOutcome, fmtMoney } from "./gen-rules.mjs";
 import { targetChoices, defaultTarget, resolveTargets, configKeyFor, portraitKeyOf } from "./history-core.mjs";
 import { hasHistory } from "./history.mjs";
 import { pipelineApplies, planFor, pipelineSettings } from "./pipeline/pipeline-run.mjs";
@@ -37,6 +38,9 @@ import { genPrep } from "./keycut/keycut-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
 import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
 import { watchSettings } from "./sync/settings.mjs";
+
+// C7 (2026-11-30): describeError lives in describe-error.mjs; re-exported here (old import path)
+export { describeError };
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -76,27 +80,6 @@ const mmss = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
-
-/**
- * UX F11/I-12: an error as {kind, title, hint, action, actionLabel, detail}: a localized title, one next step,
- * the raw provider text (redacted) only behind "Szczegóły". Pre-flight errors from the flow are already localized.
- */
-export function describeError(e, { isGM = game.user?.isGM } = {}) {
-  const { kind, action: rawAction } = classifyError(e);
-  const msg = String(e?.message ?? e ?? "");
-  let hint = L(`AIIMG.Err.${kind}.Hint`);
-  let detail = redact(msg, 1500);
-  // the keys and the limits are GM-only windows: a player gets the hint without the button
-  const action = (rawAction === "openKeys" || rawAction === "openLimits") && !isGM ? "" : rawAction;
-  if (kind === "limit") { hint = msg + (isGM ? "" : ` ${L("AIIMG.Gen.LimitsNoAccess")}`); detail = ""; }
-  else if (kind === "key" && !isGM) hint = L("AIIMG.Err.key.HintPlayer");
-  else if (kind === "other" && e?.code) { hint = msg; detail = ""; } // our own localized pre-flight message
-  else if (kind === "cancelled") detail = "";
-  return {
-    kind, action, hint, detail, title: L(`AIIMG.Err.${kind}.Title`), actionLabel: action ? L(`AIIMG.Err.${kind}.Action`) : "",
-    limitWhich: e?.info?.which ?? "" // R-2: which limit refused, for "Otwórz limity"
-  };
-}
 
 /** Jak zapiszemy wynik (Output z konfiguracji typu): format, limit boku, jakość. */
 function outputSummary(cfg) {

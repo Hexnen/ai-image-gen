@@ -239,7 +239,7 @@ await test("W6-V light: relative to a flat surface, slope-limited, 41° from the
   assert.match(TOKEN_FS, /float nk = fxNormalK\(uDTexel\);\s*vec2 e2 = uDTexel \* nk;/);
   assert.match(TOKEN_FS, /uRelief \/ \(2\.0 \* nk \* max\(uDTexel\.x, uDTexel\.y\)\)\);/);
   // portraits / tokens: strength = the light amount (no 0.6 / 0.5 base), rim gain 1, relief per short side, guided normals
-  const portrait = read("scripts/parallax/portrait.mjs"), token = read("scripts/parallax/token-parallax.mjs"), tc = read("scripts/parallax/token-core.mjs");
+  const portrait = read("scripts/parallax/portrait.mjs"), token = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */, tc = read("scripts/parallax/token-core.mjs");
   assert.match(portrait, /light: v\.on\.light \? effectAmount\(M\.light, look\) : 0,/);
   assert.match(portrait, /rim: v\.on\.rim \? effectAmount\(LIGHT\.rimGain \* M\.light, look\) : 0,/);
   assert.match(portrait, /relief: LIGHT\.relief, view: 0/);
@@ -279,7 +279,7 @@ await test("GLSL token: extras only recolour inside the token, alpha out = alpha
 });
 
 await test("wiring: W6-Q world settings (GM) + one device opt-out next to the parallax ones, reduced motion, cap, idle frame rate", () => {
-  const portrait = read("scripts/parallax/portrait.mjs"), token = read("scripts/parallax/token-parallax.mjs");
+  const portrait = read("scripts/parallax/portrait.mjs"), token = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(portrait, /registerFxSettings\("portrait"/);
   assert.match(portrait, /scope: "world", config: true, restricted: true, type, onChange/);
   assert.doesNotMatch(portrait, /fxSettingKey\(target, k\), \{[^}]*scope: "client"/);

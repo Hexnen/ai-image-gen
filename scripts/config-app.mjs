@@ -3,16 +3,12 @@ import { MAX_EDGES, FORMATS, OPTIMIZER_ID, optimizeEnabled, optimizerApi, output
 import { safeMessage } from "./redact.mjs";
 import { detectImageTypes, virtualGroups } from "./image-types.mjs";
 import { getConfig, setConfig, resetConfig, isConfigured, sizePresetsFor, fitConfig, clampCount, depthEnv } from "./config-store.mjs";
-import {
-  ENGINES, PRECISIONS, OUTPUT_FORMATS, MASK_MODELS, RANGES, modelByKey, maskByKey, modelsFor, defaultModelKey,
-  depthFromForm, fmtMB, sizeLine, GEN_PROMPT_DEFAULT
-} from "./depth-settings.mjs";
+import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getUsage } from "./limits.mjs";
 import { saveRefFile, saveTestExampleEx } from "./save-image.mjs";
 import { getKey } from "./settings.mjs";
 import { buildTestPrompt, fitTestConfig, estimateTest, estimateTestInfo, generateTest, estimateInfo } from "./generate-flow.mjs";
-import { genDepthConfig, genEstimate, genModelsFor } from "./depth/generative.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { TestDrawerApp } from "./test-drawer-app.mjs";
 import { aspectInfo } from "./aspect.mjs";
@@ -21,9 +17,8 @@ import { generatedSize, outputPreview, edgeIsNoop } from "./output-preview.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { PURPOSE_IDS, REF_PURPOSES, REF_TIERS, usd, outputFamily, outputTokens } from "./image-cost.mjs";
 import {
-  draftSignature, rebaseDraft, refSendEdge, diffSnippets, PART_IDS, DEFAULT_PARTS, applyParts, diffParts, siblingTypes, startersFor, applyStarter
+  draftSignature, rebaseDraft, refSendEdge, siblingTypes, startersFor
 } from "./config-ui-model.mjs";
-import { pluralForm } from "./log-logic.mjs";
 import { kindOfTypeKey } from "./tiers.mjs";
 import { isTokenKey } from "./history-core.mjs";
 import { openKeys } from "./keys-app.mjs";
@@ -36,12 +31,13 @@ import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from
 import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
 import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
 import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
+// C7 (2026-11-30): the depth tab context, the paid test drawer's read-only parts and the F26 copy dialogs live in their own files
+import { depthContext, fmtSlider, ALL_QUALITIES, ALL_IMAGE_SIZES } from "./config-depth.mjs";
+import { MAX_TEST_VERSIONS, testContext, updateTestPreview } from "./config-test-panel.mjs";
+import { copyFrom, applyGroup, starter } from "./config-copy.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const MAX_TEST_VERSIONS = 4;
 const MAX_RUNS = 10;
-const ALL_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"];
-const ALL_IMAGE_SIZES = ["0.5K", "1K", "2K", "4K"];
 const ALL_THINKING = ["minimal", "medium", "high"];
 const filePicker = () => foundry.applications.apps.FilePicker.implementation;
 /** W6-G: editor tabs (Obraz / Głębia), in tab order. */
@@ -59,13 +55,6 @@ const TABS = [
   { id: "pipeline", icon: "fa-solid fa-diagram-next", label: "AIIMG.Tabs.Pipeline" }
 ];
 const PORTRAIT_TABS = new Set(["charref", "cutout", "background", "pipeline"]);
-/** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
-const fmtSlider = (fmt, v) => {
-  const n = Number(v);
-  if (fmt === "px") return `${n} px`;
-  if (fmt === "pct") return `${Math.round(n * 100)}%`;
-  return n.toFixed(2);
-};
 
 export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
@@ -241,6 +230,19 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return `${MODULE_ID}.test.${this.selectedKey}`;
   }
 
+  /** Refresh prompt / counters / estimate in place (no re-render, so focus and caret survive): config-test-panel.mjs. */
+  #updateTestPreview() {
+    const el = this.#drawer?.element;
+    if (!el || !this.draft) return;
+    updateTestPreview(el, this.#testConfig(), this.test);
+  }
+
+  /** The drawer's test context (config-test-panel.mjs testContext), after switching it to the selected type. */
+  #testContext(cfg, selected) {
+    this.#syncTestKey(selected);
+    return testContext(this.test, cfg);
+  }
+
   /** Switch the drawer to the selected type: restore the remembered inputs and that type's results (F23: kept). */
   #syncTestKey(selected) {
     if (this.test.key === this.selectedKey) return;
@@ -277,76 +279,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** The draft completed with model-fitted values, exactly as a run would use it. */
   #testConfig() {
     return fitTestConfig(this.draft ?? getConfig(this.selectedKey));
-  }
-
-  /** Refresh prompt / counters / estimate in place (no re-render, so focus and caret survive). */
-  /** "Estimated cost: ~0.056 USD · from 4 runs" for the drawer (same estimator as the form). */
-  #testEstimate(cfg) {
-    const i = estimateTestInfo(cfg, this.test.count);
-    return game.i18n.format("AIIMG.Test.Estimate", { cost: i.cost.toFixed(3), source: sourceTag(i.source, i.n) });
-  }
-
-  #updateTestPreview() {
-    const el = this.#drawer?.element;
-    if (!el || !this.draft) return;
-    const cfg = this.#testConfig();
-    const prompt = buildTestPrompt(cfg, this.test);
-    const set = (role, text) => { const n = el.querySelector(`[data-role=${role}]`); if (n) n.textContent = text; };
-    set("testPrompt", prompt);
-    set("testChars", game.i18n.format("AIIMG.Test.Chars", { n: prompt.length }));
-    set("testRefs", game.i18n.format("AIIMG.Test.Refs", { n: cfg.refs.length }));
-    set("testEstimate", this.#testEstimate(cfg));
-    el.querySelector("[data-role=testEmpty]")?.toggleAttribute("hidden", !!prompt.trim());
-    // N10: the run button says why it cannot run (no key / empty prompt / busy), live while typing
-    const why = this.#testBlocked(cfg, prompt);
-    const btn = el.querySelector("button[data-action=runTest]");
-    if (btn) {
-      btn.disabled = !!why || this.test.confirming;
-      if (why) btn.dataset.tooltipText = why; else delete btn.dataset.tooltipText;
-    }
-  }
-
-  /** N10: why the test cannot run now ("" = it can): busy, no API key for the provider, or an empty prompt. */
-  #testBlocked(cfg, prompt) {
-    const L = (k, d) => (d ? game.i18n.format(k, d) : game.i18n.localize(k));
-    if (this.test.running) return L("AIIMG.Test.Running");
-    if (!getKey(cfg.provider)) return L("AIIMG.Test.WhyNoKey", { provider: providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider });
-    if (!String(prompt ?? "").trim()) return L("AIIMG.Test.Empty");
-    return "";
-  }
-
-  #testContext(cfg, selected) {
-    this.#syncTestKey(selected);
-    const t = this.test;
-    const fitted = fitTestConfig(cfg);
-    const prompt = buildTestPrompt(fitted, t);
-    const run = t.runs.find((r) => r.id === t.shown) ?? t.runs[0];
-    const fmt = (n) => Number(n || 0).toFixed(3);
-    return {
-      open: t.open,
-      description: t.description,
-      name: t.name,
-      type: t.type,
-      counts: Array.from({ length: MAX_TEST_VERSIONS }, (_, i) => ({ value: i + 1, selected: i + 1 === t.count })),
-      prompt,
-      chars: game.i18n.format("AIIMG.Test.Chars", { n: prompt.length }),
-      refs: game.i18n.format("AIIMG.Test.Refs", { n: fitted.refs.length }),
-      empty: !prompt.trim(),
-      estimate: this.#testEstimate(fitted),
-      hasKey: !!getKey(fitted.provider),
-      running: t.running,
-      busy: t.running || t.confirming,
-      why: this.#testBlocked(fitted, prompt),
-      results: (run?.items ?? []).map((it, index) => ({ index, url: it.url, cost: game.i18n.format("AIIMG.Test.Cost", { cost: fmt(it.cost) }) })),
-      history: t.runs.map((r) => ({
-        id: r.id,
-        thumb: r.items[0]?.url,
-        text: r.description.length > 70 ? `${r.description.slice(0, 70)}…` : r.description || "—",
-        cost: game.i18n.format("AIIMG.Test.Cost", { cost: fmt(r.cost) }),
-        seconds: game.i18n.format("AIIMG.Test.Seconds", { s: (r.durationMs / 1000).toFixed(1) }),
-        active: r.id === run?.id
-      }))
-    };
   }
 
   /** Context for the docked test drawer (rendered by TestDrawerApp). */
@@ -427,68 +359,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #breakdown(cfg) {
     // bugfix L-6: a token type keeps its square frame (no "3:2 would be cheaper" tip)
     try { return costBreakdown(fitTestConfig(cfg), { refTokens: this.#refTokens, keepAspect: isTokenKey(this.selectedKey) }); } catch { return null; }
-  }
-
-  /** W6-G: context of the "Głębia" tab. Every model shows download size, licence and a speed class marked as estimate. */
-  #depthContext(cfg) {
-    const env = depthEnv();
-    const dp = cfg.depth;
-    const model = modelByKey(dp.model);
-    const mask = maskByKey(dp.mask.model);
-    const slider = (name, key, value, fmt, hint) => {
-      const [min, max, step] = RANGES[name];
-      const id = `aiimg-d-${name}`;
-      return { id, name: key, label: L(`AIIMG.Depth.${hint?.label ?? name[0].toUpperCase() + name.slice(1)}`), value, min, max, step, fmt, text: fmtSlider(fmt, value), hint: hint?.text ? L(hint.text) : "" };
-    };
-    return {
-      ...dp,
-      ranges: RANGES,
-      isBrowser: dp.engine === "browser",
-      isComfy: dp.engine === "comfyui",
-      isGenerative: dp.engine === "generative",
-      gen: this.#genContext(dp),
-      webgpu: env.webgpu,
-      webgpuText: L(env.webgpu ? "AIIMG.Depth.WebGPUYes" : "AIIMG.Depth.WebGPUNo"),
-      engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: id === dp.engine, soon: id === "comfyui", experimental: id === "generative" })),
-      models: modelsFor(dp.engine === "generative" ? "browser" : dp.engine).map((m) => ({
-        key: m.key, id: m.id, file: m.file ?? "", label: m.label, selected: m.key === dp.model,
-        isDefault: m.key === defaultModelKey(dp.engine === "generative" ? "browser" : dp.engine, env), experimental: !!m.experimental,
-        download: F("AIIMG.Depth.Download", { sizes: sizeLine(m) }),
-        licence: F("AIIMG.Depth.Licence", { lic: m.licence }),
-        speed: F("AIIMG.Depth.SpeedLine", { speed: L(`AIIMG.Depth.Speed.${m.speed}`) }),
-        note: L(`AIIMG.Depth.ModelNote.${m.note}`)
-      })),
-      source: model?.source ?? "",
-      sourceLabel: model?.id ?? "",
-      precisions: PRECISIONS.map((p) => {
-        const mb = model?.sizes?.[p];
-        return { id: p, selected: p === dp.precision, disabled: mb == null, label: mb == null ? p : `${p} · ${model.sizesEstimated ? "~" : ""}${fmtMB(mb)}` };
-      }),
-      resolutions: (model?.resolutions ?? []).map((r) => ({
-        px: r.px, selected: r.px === dp.resolution, experimental: !!r.experimental, label: `${r.px} px · ${L(`AIIMG.Depth.Tier.${r.tier}`)}`
-      })),
-      masks: MASK_MODELS.map((m) => ({
-        key: m.key, selected: m.key === dp.mask.model,
-        label: [m.label, sizeLine(m) || L("AIIMG.Depth.SizeUnknown"), m.licence, m.experimental ? L("AIIMG.Depth.Experimental") : ""].filter(Boolean).join(" · ")
-      })),
-      maskNote: mask ? L(`AIIMG.Depth.MaskNote.${mask.note}`) : "",
-      outputs: OUTPUT_FORMATS.map((id) => ({ id, selected: id === dp.output.format, label: L(`AIIMG.Depth.Format.${id}`) })),
-      postToggles: [
-        { name: "depth.post.flyingPixels", label: L("AIIMG.Depth.FlyingPixels"), checked: dp.post.flyingPixels },
-        { name: "depth.post.guided", label: L("AIIMG.Depth.Guided"), checked: dp.post.guided }
-      ],
-      postSliders: [
-        slider("edgeSnap", "depth.post.edgeSnap", dp.post.edgeSnap, "pct"),
-        slider("dilatePx", "depth.post.dilatePx", dp.post.dilatePx, "px", { label: "Dilate", text: "AIIMG.Depth.DilateHint" }),
-        slider("smoothPx", "depth.post.smoothPx", dp.post.smoothPx, "px", { label: "Smooth" }),
-        slider("gamma", "depth.post.gamma", dp.post.gamma, "dec", { label: "Gamma", text: "AIIMG.Depth.GammaHint" })
-      ],
-      parallaxSliders: [
-        slider("strength", "depth.parallax.strength", dp.parallax.strength, "pct"),
-        slider("sway", "depth.parallax.sway", dp.parallax.sway, "pct")
-      ],
-      parallaxToggles: ["light", "rim", "dust"].map((k) => ({ name: `depth.parallax.${k}`, label: L(`AIIMG.Depth.${k[0].toUpperCase()}${k.slice(1)}`), checked: dp.parallax[k] }))
-    };
   }
 
   /**
@@ -622,33 +492,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     };
   }
 
-  /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
-  #genContext(dp) {
-    const g = dp.gen;
-    let cfg = null, est = null;
-    try {
-      cfg = genDepthConfig(dp, { width: 1024, height: 1536 });
-      // W6-M: a style example is a second input image (its real size is only known at run time: costed like a square 1024)
-      const style = g.styleRef ? { width: 1024, height: 1024 } : null;
-      const info = estimateInfo(cfg, style ? 2 : 1, "sync");
-      est = genEstimate(cfg, { width: 1024, height: 1536 }, info.display, estimateSettings(), style);
-    } catch (e) { console.warn(`${MODULE_ID} | depth estimate`, e); }
-    const provider = cfg?.provider ?? g.provider;
-    const model = providers.getModel(provider, cfg?.model ?? g.model);
-    return {
-      providers: Object.entries(providers.PROVIDERS).map(([id, p]) => ({ id, label: p.label ?? id, selected: id === provider })),
-      models: genModelsFor(provider).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === cfg?.model })),
-      qualities: provider === "openai" ? (model?.qualities ?? ALL_QUALITIES).map((q) => ({ id: q, selected: q === cfg?.quality, label: game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q })) : null,
-      sizes: provider === "gemini" ? (model?.sizes ?? ALL_IMAGE_SIZES).map((s) => ({ id: s, selected: s === cfg?.imageSize, label: s })) : null,
-      prompt: g.prompt,
-      isDefaultPrompt: g.prompt === GEN_PROMPT_DEFAULT,
-      maxLong: g.maxLong, maxLongRange: RANGES.genMaxLong,
-      styleRef: g.styleRef,
-      hasKey: !!getKey(provider),
-      estimate: est ? F("AIIMG.Depth.GenEstimate", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height }) : ""
-    };
-  }
-
   async _prepareContext() {
     const types = detectImageTypes();
     if (!this.selectedKey || !types.some((t) => t.key === this.selectedKey)) {
@@ -770,7 +613,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       })),
       tabImage: this.activeTab === "image",
       tabDepth: this.activeTab === "depth",
-      depth: this.#depthContext(cfg),
+      depth: depthContext(cfg),
       tabUpscale: this.activeTab === "upscale",
       upscale: this.#upscaleContext(cfg),
       tabCharRef: this.activeTab === "charref",
@@ -1552,191 +1395,21 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   // ---- UX phase 2 (F26): copy from a type, apply to the group, starter templates ------------------------------------
+  // C7 (2026-11-30): the dialogs live in config-copy.mjs; the actions hand over the app and its form reader
 
-  /** Localized name of a part / field / count (Polish plurals through Intl.PluralRules). */
-  #plural(base, n) {
-    const form = pluralForm(n, game.i18n.lang, (f) => game.i18n.has(`${base}.${f}`));
-    return game.i18n.format(`${base}.${form}`, { n });
-  }
-
-  /** One value of a changed field, short and readable ("GPT Image 2.5 Flare", "3 obrazy", "„Portret …"”). */
-  #fmtValue(field, v, cfg) {
-    if (v === undefined || v === null || v === "") return "—";
-    switch (field) {
-      case "provider": return providers.PROVIDERS[v]?.label ?? String(v);
-      case "model": return providers.listModels(cfg?.provider).find((m) => m.id === v)?.label ?? String(v);
-      case "quality": return game.i18n.has(`AIIMG.Quality.${v}`) ? L(`AIIMG.Quality.${v}`) : String(v);
-      case "transparent": return L(v ? "AIIMG.Copy.Yes" : "AIIMG.Copy.No");
-      case "refs": return this.#plural("AIIMG.Copy.RefsN", v.length);
-      case "refPurposes": return String(v.length);
-      case "depth": return L(v?.enabled ? "AIIMG.Copy.DepthOn" : "AIIMG.Copy.DepthOff");
-      case "outMaxEdge": return v ? `${v} px` : L("AIIMG.Config.OutNoResize");
-      case "outQuality": return `${Math.round(Number(v) * 100)}%`;
-      case "defaultMode": return L(v === "batch" ? "AIIMG.Copy.ModeBatch" : "AIIMG.Copy.ModeFast");
-      case "promptTemplate": { const s = String(v).replace(/\s+/g, " ").trim(); return game.i18n.format("AIIMG.Copy.Quoted", { v: s.length > 48 ? `${s.slice(0, 48)}…` : s }); }
-      default: return String(v);
-    }
-  }
-
-  /** <ul> of what changes, grouped by part ("Model i jakość: model GPT Image 2.6 Flare → GPT Image 2.5 Flare; …"). */
-  #changesHtml(changes, before, after) {
-    if (!changes.length) return `<p class="aiimg-copy-none">${esc(L("AIIMG.Copy.NoChanges"))}</p>`;
-    const byPart = new Map();
-    for (const c of changes) { if (!byPart.has(c.part)) byPart.set(c.part, []); byPart.get(c.part).push(c); }
-    const items = [...byPart].map(([part, list]) => {
-      const fields = list.filter((c) => c.field !== "refPurposes" || list.length === 1).map((c) => {
-        let [b, a] = [this.#fmtValue(c.field, c.before, before), this.#fmtValue(c.field, c.after, after)];
-        // a long text shows the place where it differs, not just its (equal) start
-        if (c.field === "promptTemplate") [b, a] = diffSnippets(c.before, c.after).map((v) => game.i18n.format("AIIMG.Copy.Quoted", { v }));
-        return `${esc(L(`AIIMG.Copy.Field.${c.field}`))}: ${esc(b)} → ${esc(a)}`;
-      });
-      return `<li><strong>${esc(L(`AIIMG.Copy.Part.${part}`))}</strong>: ${fields.join("; ")}</li>`;
-    });
-    return `<ul class="aiimg-copy-changes">${items.join("")}</ul>`;
-  }
-
-  /** Part checkboxes (house style ticked by default). */
-  #partsHtml() {
-    const boxes = PART_IDS.map((p) => `<label class="aiimg-copy-part"><input type="checkbox" name="part" value="${p}"${DEFAULT_PARTS.includes(p) ? " checked" : ""}> ${esc(L(`AIIMG.Copy.Part.${p}`))}</label>`);
-    return `<fieldset class="aiimg-copy-parts"><legend>${esc(L("AIIMG.Copy.What"))}</legend>${boxes.join("")}</fieldset>`;
-  }
-
-  static #checkedParts(root) {
-    return [...root.querySelectorAll("input[name=part]:checked")].map((i) => i.value);
-  }
-
-  /** F26: "Kopiuj z typu…": take parts of another type into the editor (not saved until Save). Lists the changes live. */
+  /** F26: "Kopiuj z typu…" (config-copy.mjs copyFrom). */
   static async #onCopyFrom() {
-    this.#readForm();
-    const types = detectImageTypes().filter((t) => t.key !== this.selectedKey);
-    if (!types.length) return ui.notifications.warn(L("AIIMG.Copy.NoOther"));
-    const groups = new Map();
-    for (const t of types) { const g = game.i18n.has(`DOCUMENT.${t.group}`) ? L(`DOCUMENT.${t.group}`) : t.group; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(t); }
-    // the first saved type of the same group is the likely source
-    const self = detectImageTypes().find((t) => t.key === this.selectedKey);
-    const pick = types.find((t) => t.group === self?.group && !!t.token === !!self?.token && isConfigured(t.key)) ?? types.find((t) => isConfigured(t.key)) ?? types[0];
-    const options = [...groups].map(([g, list]) => `<optgroup label="${esc(g)}">${list.map((t) =>
-      `<option value="${esc(t.key)}"${t.key === pick.key ? " selected" : ""}>${esc(t.label)}${isConfigured(t.key) ? ` · ${esc(L("AIIMG.Copy.SavedTag"))}` : ""}</option>`).join("")}</optgroup>`).join("");
-    const draft = this.draft;
-    const preview = (root) => {
-      const key = root.querySelector("select[name=source]")?.value;
-      const parts = ImageConfigApp.#checkedParts(root);
-      const after = fitConfig(applyParts(draft, getConfig(key), parts));
-      const out = root.querySelector("[data-role=changes]");
-      if (out) out.innerHTML = this.#changesHtml(diffParts(draft, after, parts), draft, after);
-      const btn = root.querySelector("button[data-action=apply]");
-      if (btn) btn.disabled = !parts.length;
-    };
-    const content = `<div class="aiimg-copy">
-      <div class="form-group"><label for="aiimg-copy-src">${esc(L("AIIMG.Copy.From"))}</label><div class="form-fields"><select id="aiimg-copy-src" name="source">${options}</select></div></div>
-      ${this.#partsHtml()}
-      <p class="aiimg-copy-h">${esc(L("AIIMG.Copy.WillChange"))}</p>
-      <div data-role="changes" aria-live="polite"></div>
-      <p class="hint">${esc(L("AIIMG.Copy.NotSaved"))}</p></div>`;
-    const res = await DialogV2.wait({
-      window: { title: game.i18n.format("AIIMG.Copy.Title", { type: self?.label ?? "" }), icon: "fa-solid fa-copy" },
-      position: { width: 520 },
-      content,
-      render: (event, dialog) => {
-        const root = dialog.element;
-        preview(root);
-        root.querySelectorAll("select[name=source], input[name=part]").forEach((i) => i.addEventListener("change", () => preview(root)));
-      },
-      buttons: [
-        { action: "apply", label: L("AIIMG.Copy.Apply"), icon: "fa-solid fa-copy", default: true,
-          callback: (event, button) => ({ key: button.form.elements.source.value, parts: ImageConfigApp.#checkedParts(button.form) }) },
-        { action: "cancel", label: L("AIIMG.Config.Cancel"), icon: "fa-solid fa-xmark" }
-      ],
-      rejectClose: false
-    });
-    if (!res?.key || !res.parts?.length) return;
-    const after = fitConfig(applyParts(this.draft, getConfig(res.key), res.parts));
-    if (!diffParts(this.draft, after, res.parts).length) return ui.notifications.info(L("AIIMG.Copy.NoChanges"));
-    this.draft = Object.assign(this.draft, after);
-    this.render();
-    ui.notifications.info(L("AIIMG.Copy.Done"));
+    return copyFrom(this, () => this.#readForm());
   }
 
-  /**
-   * F26: "Zastosuj do grupy…": write parts of this type (as it is in the editor) to its sibling types (same group, same
-   * kind). Saves them at once; the dialog lists every type and what changes in it before anything is written.
-   */
+  /** F26: "Zastosuj do grupy…" (config-copy.mjs applyGroup). */
   static async #onApplyGroup() {
-    this.#readForm();
-    const types = detectImageTypes();
-    const self = types.find((t) => t.key === this.selectedKey);
-    const sibs = siblingTypes(types, this.selectedKey);
-    if (!sibs.length) return ui.notifications.warn(L("AIIMG.Copy.NoSiblings"));
-    const source = fitConfig({ ...this.draft });
-    const dirty = this.isDirty();
-    const plan = (root) => {
-      const parts = ImageConfigApp.#checkedParts(root);
-      const chosen = new Set([...root.querySelectorAll("input[name=target]:checked")].map((i) => i.value));
-      return sibs.filter((t) => chosen.has(t.key)).map((t) => {
-        const before = getConfig(t.key);
-        const after = fitConfig(applyParts(before, source, parts));
-        return { t, before, after, changes: diffParts(before, after, parts), saved: isConfigured(t.key) };
-      });
-    };
-    const preview = (root) => {
-      const rows = plan(root);
-      const changing = rows.filter((r) => r.changes.length);
-      const out = root.querySelector("[data-role=changes]");
-      if (out) out.innerHTML = changing.length
-        ? changing.map((r) => `<details class="aiimg-copy-type"><summary><strong>${esc(r.t.label)}</strong> · ${esc(this.#plural("AIIMG.Copy.ChangesN", r.changes.length))}${r.saved ? ` · <em>${esc(L("AIIMG.Copy.Overwrites"))}</em>` : ""}</summary>${this.#changesHtml(r.changes, r.before, r.after)}</details>`).join("")
-        : `<p class="aiimg-copy-none">${esc(L("AIIMG.Copy.NoChanges"))}</p>`;
-      const warn = root.querySelector("[data-role=overwrite]");
-      if (warn) warn.hidden = !changing.some((r) => r.saved);
-      const btn = root.querySelector("button[data-action=apply]");
-      if (btn) {
-        btn.disabled = !changing.length;
-        const span = btn.querySelector("span") ?? btn;
-        span.textContent = changing.length ? this.#plural("AIIMG.Copy.ApplyN", changing.length) : L("AIIMG.Copy.Apply");
-      }
-    };
-    const targets = sibs.map((t) => `<label class="aiimg-copy-part"><input type="checkbox" name="target" value="${esc(t.key)}" checked> ${esc(t.label)}</label>`).join("");
-    const content = `<div class="aiimg-copy">
-      <p>${esc(game.i18n.format("AIIMG.Copy.GroupLead", { type: self?.label ?? "" }))}</p>
-      ${dirty ? `<p class="aiimg-warn" role="status"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> ${esc(L("AIIMG.Copy.GroupDirty"))}</p>` : ""}
-      ${this.#partsHtml()}
-      <fieldset class="aiimg-copy-parts"><legend>${esc(L("AIIMG.Copy.Targets"))}</legend>${targets}</fieldset>
-      <p class="aiimg-copy-h">${esc(L("AIIMG.Copy.WillChange"))}</p>
-      <div data-role="changes" aria-live="polite"></div>
-      <p class="aiimg-warn" data-role="overwrite" role="status" hidden><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> ${esc(L("AIIMG.Copy.OverwriteWarn"))}</p></div>`;
-    let rows = null;
-    const ok = await DialogV2.wait({
-      window: { title: game.i18n.format("AIIMG.Copy.GroupTitle", { type: self?.label ?? "" }), icon: "fa-solid fa-people-group" },
-      position: { width: 560 },
-      content,
-      render: (event, dialog) => {
-        const root = dialog.element;
-        preview(root);
-        root.querySelectorAll("input[name=part], input[name=target]").forEach((i) => i.addEventListener("change", () => preview(root)));
-      },
-      buttons: [
-        { action: "apply", label: L("AIIMG.Copy.Apply"), icon: "fa-solid fa-check", default: false,
-          callback: (event, button) => { rows = plan(button.form).filter((r) => r.changes.length); return true; } },
-        { action: "cancel", label: L("AIIMG.Config.Cancel"), icon: "fa-solid fa-xmark", default: true }
-      ],
-      rejectClose: false
-    });
-    if (ok !== true || !rows?.length) return;
-    let done = 0;
-    const failed = [];
-    for (const r of rows) {
-      try { await setConfig(r.t.key, r.after); done++; }
-      catch (e) { failed.push(`${r.t.label}: ${safeMessage(e.message)}`); }
-    }
-    if (done) ui.notifications.info(this.#plural("AIIMG.Copy.AppliedN", done));
-    if (failed.length) ui.notifications.error(failed.join(" · "));
-    this.render();
+    return applyGroup(this, () => this.#readForm());
   }
 
-  /** F26: a starter template into the editor of a fresh type (prompt, size, saved file); Save keeps it. */
+  /** F26: a starter template into the editor (config-copy.mjs starter). */
   static #onStarter(event, target) {
-    this.#readForm();
-    this.draft = Object.assign(this.draft, fitConfig(applyStarter(this.draft, target.dataset.id)));
-    this.render();
+    return starter(this, () => this.#readForm(), target);
   }
 
   static async #onSave() {

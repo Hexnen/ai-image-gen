@@ -136,7 +136,7 @@ test("runtime wiring: attributes packed in the VS order; settings keys in en + p
   const keys = ["AIIMG.TokenCoin.Setting.Name", "AIIMG.TokenCoin.Setting.Hint", "AIIMG.TokenCoin.ClientOff.Name", "AIIMG.TokenCoin.ClientOff.Hint",
     ...Object.keys(THICKNESS).map((k) => `AIIMG.TokenCoin.Thickness.${k[0].toUpperCase()}${k.slice(1)}`)];
   for (const k of keys) { assert.ok(en[k], `en ${k}`); assert.ok(pl[k], `pl ${k}`); }
-  const tp = read("scripts/parallax/token-parallax.mjs");
+  const tp = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.ok(tp.includes("registerCoinSettings();") && tp.includes("registerTokenCoins({"), "wired into token-parallax");
 });
 
