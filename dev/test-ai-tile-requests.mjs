@@ -150,7 +150,7 @@ await test("sketch guide (2026-11-27): the same sent picture and prompt for ever
 
 await test("batch apply routes tile items to the tile branch; picker routes tile batches to the tile window", () => {
   const a = fs.readFileSync(new URL("../scripts/batch/apply.mjs", import.meta.url), "utf8");
-  assert.match(a, /if \(item\.meta\?\.tile\)[\s\S]*applyTileBatchItem\(item, blob, rec, savedPath, \{ candidateDir \}\)/);
+  assert.match(a, /if \(item\.meta\?\.tile\)[\s\S]*applyTileBatchItem\(item, blob, rec, savedPath, \{ candidateDir, gate: info\.gate \}\)/);   // D160: the apply-intent gate reaches the tile branch too
   const p = fs.readFileSync(new URL("../scripts/pick-app.mjs", import.meta.url), "utf8");
   assert.match(p, /first\?\.meta\?\.tile[\s\S]*openTileBatchPick\(rec\)/);
 });

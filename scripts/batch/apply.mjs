@@ -50,8 +50,11 @@ export const isPermanentApplyError = (e) => /Document not found/i.test(String(e?
  * @param {object} [rec] rekord batcha; gdy `rec.pick`, wynik trafia do katalogu kandydatów
  *   (bez podpinania pod dokument — wybór robi użytkownik w oknie wyboru)
  * @param {string} [savedPath] ścieżka zapisana we wcześniejszej próbie (nie wgrywamy drugi raz)
- * @param {{cost?:number}} [info] koszt tej pozycji (z usage), przekazywany handlerowi innego modułu
- * @returns {Promise<{ok:boolean, error?:string, path?:string, candidate?:boolean, permanent?:boolean}>}
+ * @param {{cost?:number, gate?:(path:string)=>Promise<boolean>}} [info] koszt tej pozycji (z usage), przekazywany handlerowi innego
+ *   modułu. `gate` (D160, ingest.mjs): called with the saved path right BEFORE the side effect (the handler, applyTargets, the tile),
+ *   after the file is saved; false = this page may not apply it (lost the batch): returns {ok:false, lost:true} and applies nothing.
+ *   Nothing awaits between a true gate and the start of the side effect. Not called for a candidate (pick / parked: no side effect).
+ * @returns {Promise<{ok:boolean, error?:string, path?:string, candidate?:boolean, permanent?:boolean, lost?:boolean}>}
  */
 export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
   // Wynik dla innego modułu (api.submitImageBatch): zapis bajtów dostawcy pod nazwą wołającego, potem jego handler.
@@ -59,7 +62,7 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
   // W7-A AI Tile: the result is cut to the drawn shape and pasted as a Tile on the scene saved in the record
   if (item.meta?.tile) {
     const { applyTileBatchItem } = await import("../tile/tile-flow.mjs");
-    return applyTileBatchItem(item, blob, rec, savedPath, { candidateDir });
+    return applyTileBatchItem(item, blob, rec, savedPath, { candidateDir, gate: info.gate });
   }
   let path = savedPath, stats = null;
   try {
@@ -83,6 +86,7 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };
     if (parked) return { ok: true, path, candidate: true, parked: true, stats };
+    if (info.gate && !(await info.gate(path))) return { ok: false, lost: true, path, stats };
     // the old image goes to the document's history; the digest / notification offers "Cofnij" (ref = batch id)
     await applyTargets(targets, path, { source: "batch", ref: rec?.id });
   } catch (e) {
@@ -109,6 +113,7 @@ async function applyExternal(item, blob, rec, savedPath, info) {
     }
     const handler = batchApplyHandler(item.meta.apply);
     if (!handler) throw new Error(`No handler "${item.meta.apply}" is registered (is its module active?); the image is saved at ${path}.`);
+    if (info?.gate && !(await info.gate(path))) return { ok: false, lost: true, path, stats };
     called = true;
     await handler({
       path, item: { id: item.id, meta: item.meta }, payload: item.meta.payload ?? null, cost: Number(info?.cost) || 0,

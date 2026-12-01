@@ -2,10 +2,10 @@
 // naliczania kosztu i bez gubienia opłaconych obrazów przy błędzie przejściowym.
 import { b64ToBlob } from "../providers/util.mjs";
 import { redact } from "../redact.mjs";
-import { recordCost } from "../limits.mjs";
+import { bookItemCosts } from "../limits.mjs";
 import { logBatchResult } from "../call-log.mjs";
 import { statsPatch } from "../optimize.mjs";
-import { claimLease, releaseLease, markIngested, patchBatch, holdsLease, checkLease } from "./record.mjs";
+import { claimLease, releaseLease, markIngested, patchBatch, holdsLease, checkLease, leasePageId } from "./record.mjs";
 import { applyBatchItem, finishPatch } from "./apply.mjs";
 import { role, confirmRole } from "../sync/lib.mjs";
 
@@ -48,6 +48,8 @@ export function stateOf(rec) {
     attempts: { ...(ing.attempts ?? {}) },
     saved: { ...(ing.saved ?? {}) },
     nextTry: { ...(ing.nextTry ?? {}) },
+    costs: { ...(ing.costs ?? {}) },         // D161: item id -> cost of every settled item (the end of the batch books the missing ones)
+    applying: ing.applying ?? null,         // D160: {id, page, path}: the apply intent written right before the side effect
     incomplete: false,   // są pozycje z błędem przejściowym: zostaw rekord pending, ponów w następnym ticku
     lost: false,         // straciliśmy dzierżawę albo rekord przestał być aktywny
   };
@@ -64,7 +66,40 @@ export function resultOf(st) {
 }
 
 const persist = (rec, st) =>
-  markIngested(rec.id, st.done, st.cost, st.failed, st.candidates, { attempts: st.attempts, saved: st.saved, nextTry: st.nextTry });
+  markIngested(rec.id, st.done, st.cost, st.failed, st.candidates, {
+    attempts: st.attempts, saved: st.saved, nextTry: st.nextTry, costs: st.costs, ...(st.applying ? { applying: st.applying } : {})
+  });
+
+/*
+ * D160 (sync-primitives.md §22, P20 [W7] b): the apply of an item and its "done" marker are two writes in two places (the target
+ * document / another module's handler, then the batch record), so a tab that froze or crashed between them left an item that the
+ * sibling taking over applied a second time. Rule: right before the side effect (after the file is saved) this page writes an APPLY
+ * INTENT {id, page, path} into the record's marker, a lease-checked write on a copy re-read from the server (markIngested); only when
+ * that write is confirmed does it call the side effect, with nothing awaited between the confirmation and the call. Whoever resumes
+ * the batch and finds an intent of ANOTHER page for an item that is not done treats the item as APPLIED by that page (settles it ok
+ * with the intent's path; never applies it again): the intent's page either applied it before it froze / crashed, or applies it when
+ * it thaws (the confirmation it is waiting for came before the take-over). An intent of THIS page counts as applied only when this
+ * page really called the side effect (appliedHere): a confirmation that never came (writeTimeout) means it did not.
+ * Residue [W]: a page that crashes after the server stored its intent but before it handled the confirmation (one write round trip)
+ * leaves an item counted as applied that was not; the result stays at its saved path (the log row names it).
+ */
+const appliedHere = new Set();   // "<batch>|<item>": this page called the side effect after its intent was confirmed
+const applyKey = (rec, id) => `${rec.id}|${id}`;
+/** The apply gate (apply.mjs info.gate): write the intent, then let the side effect run. -> Promise<boolean> */
+function intentGate(rec, st, id) {
+  return async (path) => {
+    st.applying = { id, page: leasePageId(), path: path ?? null };
+    const ok = await persist(rec, st);
+    if (ok) appliedHere.add(applyKey(rec, id));   // synchronous with the confirmation: the side effect starts right after this
+    return ok;
+  };
+}
+/** The record holds an intent for `id` that says the item was applied (D160). */
+function intentApplied(rec, st, id) {
+  const a = st.applying;
+  if (!a || a.id !== id || st.done.has(id)) return false;
+  return a.page !== leasePageId() || appliedHere.has(applyKey(rec, id));
+}
 
 /** Pozycje, których obraz został wygenerowany (i opłacony), ale nie dał się zapisać: do ponowienia (retryBatchSave). */
 export const retryableOf = (failed) => (failed ?? []).filter((f) => f?.retry);
@@ -77,6 +112,8 @@ export const retryableOf = (failed) => (failed ?? []).filter((f) => f?.retry);
  */
 async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidate, parked = false, stats, saveFailed = false, reason }) {
   st.done.add(id);
+  if (st.applying?.id === id) st.applying = null;
+  if (Number(cost) > 0) st.costs[id] = Number(cost);
   if (!ok) {
     st.failed.push({
       id, error: redact(error ?? "error"),
@@ -90,26 +127,36 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   delete st.nextTry[id];
   const marked = await persist(rec, st);
   if (!marked) return false;
-  // aigen B3 (2026-12-01): the cost right after the marker, the log row after it. The log write can take a file upload; a tab
-  // that crashed in that gap had its result marked but never booked (zz-aigen-b2-2026-12-01T15-02-12 rep 2: cost 0.04 of 0.05).
-  // The window marker -> cost is now one user-flag write.
-  await recordCost(cost);
+  // aigen B3 / D161: the cost is booked as the item's own keyed share (idempotent). A tab that crashes between the marker and this
+  // write loses nothing: the marker keeps the item's cost (ingest.costs) and the page that finishes the batch books every missing
+  // key (finishBatch); a page that books it again writes the same key. Before D161 the cost was added to this page's share here
+  // and was lost in that gap (P20: 0.04 of 0.05 in 4 of 4 runs).
+  await bookItemCosts(rec.id, { [id]: cost }).catch((e) => console.warn(`moinens-ai-gen | batch ${rec.id}: cost of ${id} not booked yet (booked at the end)`, e));
   await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats) });
   return marked;
 }
 
 async function handleRow(rec, st, item, row) {
   const id = row.id;
+  // D160: an item whose apply intent another page wrote (or this page acted on) was applied: settle it, never apply it again
+  if (intentApplied(rec, st, id)) {
+    const a = st.applying;
+    console.warn(`moinens-ai-gen | batch ${rec.id}: item ${id} was applied by page ${a.page} before it stopped; settled without applying it again`);
+    return settle(rec, st, id, { ok: true, path: a.path ?? undefined, cost: row.cost ?? 0, tokens: row.tokens });
+  }
   if (row.error || !row.b64) {
     return settle(rec, st, id, { ok: false, error: row.error || "No image in the batch response", cost: row.cost ?? 0, tokens: row.tokens });
   }
   // W6-K: odstęp między próbami (nie trzy próby w 30 s); obraz czeka u dostawcy
   if ((st.nextTry[id] ?? 0) > Date.now()) { st.incomplete = true; return true; }
   if (!(await ingestFence(rec.id))) return false;   // stage 5: lost the lease or the jobs page while waiting (frozen tab)
-  const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id], { cost: row.cost ?? 0 });
+  const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id], { cost: row.cost ?? 0, gate: intentGate(rec, st, id) });
+  if (r.lost) return false;   // D160: the intent was not written (lost the lease meanwhile): nothing applied here
+  if (st.applying?.id === id) st.applying = null;   // the side effect failed: no intent stays behind (the item is retried)
   if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) st.saved[id] = r.path;
-  const n = (st.attempts[id] ?? 0) + 1;
+  appliedHere.delete(applyKey(rec, id));   // D160: the side effect failed: this page's intent no longer says "applied"
+  const n =(st.attempts[id] ?? 0) + 1;
   st.attempts[id] = n;
   console.warn(`moinens-ai-gen | batch ${rec.id}: saving item ${id} failed (attempt ${n}/${MAX_ATTEMPTS})`, r.error);
   // Session lost / no upload permission: retrying on this client cannot help -> stop at once, keep it recoverable.
@@ -155,7 +202,9 @@ export async function failMissing(rec, st, why = "") {
  * Zamyka rekord. terminalStatus "done": normalne zakończenie (lub awaiting-pick). Inne ("error",
  * "cancelled"): zachowuje to, co już zaksięgowano (applied/failed/cost), a batch z kandydatami czeka na wybór.
  */
-export function finishBatch(cur, st, { terminalStatus = "done", error, extra } = {}) {
+export async function finishBatch(cur, st, { terminalStatus = "done", error, extra } = {}) {
+  // D161: before the marker (with the items' costs) leaves the record, book every item cost not booked yet (keyed: never twice)
+  await bookItemCosts(cur.id, st.costs).catch((e) => console.warn(`moinens-ai-gen | batch ${cur.id}: item costs not booked`, e));
   const r = resultOf(st);
   let patch;
   if (terminalStatus === "done") patch = finishPatch(cur, r);

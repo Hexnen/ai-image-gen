@@ -288,7 +288,7 @@ export function geomFromMeta(tile) {
  * Gałąź tile w batch/apply.mjs: przetworzenie wyniku, zapis (do kandydatów przy `rec.pick`) i Tile.
  * Kontrakt jak applyBatchItem: {ok, path, candidate?, stats?, error?, permanent?}.
  */
-export async function applyTileBatchItem(item, blob, rec, savedPath, { candidateDir }) {
+export async function applyTileBatchItem(item, blob, rec, savedPath, { candidateDir, gate } = {}) {
   const geom = geomFromMeta(item.meta.tile);
   const scene = game.scenes.get(geom.sceneId);
   let path = savedPath, stats = null;
@@ -302,6 +302,7 @@ export async function applyTileBatchItem(item, blob, rec, savedPath, { candidate
       path = r.path; stats = r.stats;
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };
+    if (gate && !(await gate(path))) return { ok: false, lost: true, path, stats };   // D160: batch apply intent (ingest.mjs)
     await createTile(scene, geom.tileRect, path, { key: `${rec?.id}-${item.id}`, batchId: rec?.id, prompt: itemDescription(rec?.id, item).slice(0, 500), provider: rec?.provider, model: rec?.model });
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e), path, ...(e?.reason ? { reason: e.reason } : {}) };
