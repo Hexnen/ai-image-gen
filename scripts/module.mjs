@@ -203,6 +203,8 @@ Hooks.once("ready", async () => {
     startBatchNotify();
     // UX phase 4 part 2 (I-5): the Gotowość plans go on after a reload (their children are sent when parents land)
     import("./readiness/plan-engine.mjs").then((m) => m.startPlanEngine()).catch((e) => console.error(`${MODULE_ID} | plan engine`, e));
+    // D8: the adapter's limits, so the Depth tab offers only the mask models this card can run (no download, no model)
+    Promise.all([import("./depth/gpu-caps.mjs"), import("./depth/engine.mjs")]).then(([c, e]) => c.refreshGpuCaps(e.probeWebGPU)).catch((e) => console.warn(`${MODULE_ID} | gpu caps`, e));
   }
   console.log(`${MODULE_ID} | ready`);
 });

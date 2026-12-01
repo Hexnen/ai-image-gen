@@ -3,8 +3,10 @@
 // slider readout are shared with the editor (Image / Upscale tabs, live slider labels).
 import { MODULE_ID } from "./constants.mjs";
 import { depthEnv } from "./config-store.mjs";
+import { maskChoices } from "./depth/plan.mjs";
+import { gpuCaps } from "./depth/gpu-caps.mjs";
 import {
-  ENGINES, PRECISIONS, OUTPUT_FORMATS, MASK_MODELS, RANGES, modelByKey, maskByKey, modelsFor, defaultModelKey,
+  ENGINES, PRECISIONS, OUTPUT_FORMATS, RANGES, modelByKey, maskByKey, modelsFor, defaultModelKey,
   fmtMB, sizeLine, GEN_PROMPT_DEFAULT
 } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
@@ -30,6 +32,8 @@ export function depthContext(cfg) {
   const dp = cfg.depth;
   const model = modelByKey(dp.model);
   const mask = maskByKey(dp.mask.model);
+  // D8: mask models this browser's adapter cannot run are not offered (BiRefNet lite on a 16-storage-buffer card)
+  const choice = maskChoices(gpuCaps());
   const slider = (name, key, value, fmt, hint) => {
     const [min, max, step] = RANGES[name];
     const id = `aiimg-d-${name}`;
@@ -62,7 +66,8 @@ export function depthContext(cfg) {
     resolutions: (model?.resolutions ?? []).map((r) => ({
       px: r.px, selected: r.px === dp.resolution, experimental: !!r.experimental, label: `${r.px} px · ${L(`AIIMG.Depth.Tier.${r.tier}`)}`
     })),
-    masks: MASK_MODELS.map((m) => ({
+    maskUi: choice.ui,
+    masks: choice.masks.map((m) => ({
       key: m.key, selected: m.key === dp.mask.model,
       label: [m.label, sizeLine(m) || L("AIIMG.Depth.SizeUnknown"), m.licence, m.experimental ? L("AIIMG.Depth.Experimental") : ""].filter(Boolean).join(" · ")
     })),

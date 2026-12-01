@@ -1,23 +1,23 @@
 {
  "note": "moinen-assets: byte-identical copy of dev-shared/moinen-assets/src (canonical). Never edit here; run dev-shared/moinen-assets/sync.mjs.",
  "source": "dev-shared/moinen-assets/src",
- "version": "0.1.0",
- "stamp": "fdf393d274be04ce",
- "commit": null,
- "dirty": null,
+ "version": "0.2.0",
+ "stamp": "2072cc7ac1e2f610",
+ "commit": "b207cf96238d593a70371e8489e953782563b330",
+ "dirty": true,
  "algo": "sha256",
  "files": {
   "assets-app.mjs": "96e1832272e7e30948aaf8c72d6ee6f180f5417b40ce025dd0e4407cd2a19609",
-  "bytes.mjs": "ce393d9619967f2cd97c6b42c248bebb8044c697f22e3dcf6351e144b6d5fa3f",
+  "bytes.mjs": "4b442cbee548b0cd774c05992be85450256ef8ee495620bd6cddb9be44adcad9",
   "foundry-io.mjs": "596275192928dff03c37c88dda0e8def7563b64b0753e727b87982f2459a8835",
-  "index.mjs": "0aef055602ec5db7fb51ebdd3f0a3066a975a4444ce876f540431316b8596f4c",
-  "loader.mjs": "1c981dcdcda80e5c3e5496af22fb4074a7922882666b85760438b5bfe0a9980a",
+  "index.mjs": "bb5c4b33f8152ca03c43d475057a0fc4d691ffbbdbbb7ccafcd78f08d6baa306",
+  "loader.mjs": "39bb650b02ca7b47d1c92ff2d7a7b760c748022013e99f5a40c937f543b97b96",
   "locks.mjs": "910d96760212c7d5409afc111d5d284d07be9ad9f61be52a94a0b269f05f578d",
-  "manifest.mjs": "f9f59d26f89391ba020ddf478ee7d7704eea07b1dcdc615f5a69f4b1c95a1989",
+  "manifest.mjs": "03de2a4060cb0d911b9f8794d9f42492c9c79a1fd3e2c3732f87e9413e57f59d",
   "page.mjs": "b20a446d3afea241b1522ede73eb0b0f17170049d4993ab4ad47cae776f011ab",
-  "stamp.mjs": "569c4e3e782f3164cca056fd7d4c29628f2d1fee7d60e1dde74a30c779edbfd9",
-  "store.mjs": "c1fadafa489756bf6c44907da9406c69e36db851db6f8c47d4e03cd989a4d5d6",
+  "stamp.mjs": "3d1b6d37ffe032409c594628ce6c08d215d27442c1b28486293bd20ed9a47282",
+  "store.mjs": "30fddb5560cb0504ccf08388cb336509c3538db500ff8ad7bbe17653b05a6503",
   "text.mjs": "feabb042f8f440c4d9e2ca3704c0549b62723fda034a686a3d85eea53609e103",
-  "version.mjs": "1999fcd0d2f922671dad1ead242de175f7ea3ee9a97a0c79c63e73c6f4959805"
+  "version.mjs": "bcf573cb1a4e978a0b09b9142d6863141bee377c30159dfb71c3bfc63efc39b2"
  }
 }

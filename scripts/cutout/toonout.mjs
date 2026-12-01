@@ -30,6 +30,11 @@
 // before it is cached or used; a bad cache entry is dropped and fetched again; two tabs never download it together (Web
 // Lock per asset) and never run it together (cross-tab GPU lock "moinen-gpu"). Before, ~455 MB came over the network on
 // EVERY cutout without any check.
+// 2026-12-01 (downloads audit step 3, owner D2/D6): the source is the public HF repo moinen/toonout-onnx at a pinned commit
+// (assets.json; same files and hashes as the local export, which stays on the Foundry server but is no longer read). So the
+// first cutout in a browser asks the GM (moinen-assets confirm with the size), later ones read the browser cache. An
+// automatic run (the pipeline, owner D14) never downloads: toonoutProblem({noDownload}) says "toonoutDownload" first, and
+// toonoutMask({noDownload}) stops with code "needsDownload" if the cache lost it meanwhile.
 import { MODULE_ID } from "../constants.mjs";
 import { holdGpu } from "../gpu-hold.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
@@ -60,22 +65,26 @@ export async function toonoutAvailable() {
   }
 }
 
-/** Can ToonOut run here? -> "" or a reason code: reload | noWebGPU | noModel. (B12: a HEAD at most every 30 s, no body.) */
-export async function toonoutProblem() {
+/**
+ * Can ToonOut run here? -> "" or a reason code: reload | noWebGPU | noModel | toonoutDownload (noDownload: the model is
+ * not in this browser yet and would have to come from its remote source). No network for this check.
+ */
+export async function toonoutProblem({ noDownload = false } = {}) {
   if (deviceDead) return "reload";
   const gpu = await probeWebGPU();
   if (!gpu.ok) return "noWebGPU";
   const m = await toonoutAvailable();
-  return m.ok ? "" : "noModel";
+  if (!m.ok) return "noModel";
+  return noDownload && m.confirm ? "toonoutDownload" : "";
 }
 
 /**
  * The model's files: Map(name -> Uint8Array) with the parsed segment manifest checked against them.
  * @returns {Promise<{man: object, files: Map<string, Uint8Array>}>}
  */
-export async function loadToonoutModel({ onProgress, onStage, signal } = {}) {
+export async function loadToonoutModel({ onProgress, onStage, signal, noDownload = false } = {}) {
   const files = await A().load(TOONOUT_ASSET, {
-    onProgress, signal, keepMs: TOONOUT_KEEP_MS, allowSource: true, confirmSource: confirmDownload,
+    onProgress, signal, keepMs: TOONOUT_KEEP_MS, allowSource: !noDownload && !!globalThis.game?.user?.isGM, confirmSource: confirmDownload,   // players / the tablet never download
     onStage: (st) => onStage?.(st === "wait" ? "wait" : st === "cache" ? "cache" : "download")
   });
   let man;
@@ -172,7 +181,7 @@ let busy = null;
  * segment that needs it.
  * @returns {Promise<{A:Float32Array, size:number, loadMs:number, inferMs:number, segments:number}>}
  */
-export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
+export async function toonoutMask(img, { onProgress, onStage, signal, noDownload = false } = {}) {
   if (deviceDead) throw gpuLostError();
   while (busy) await busy.catch(() => {});
   let done;
@@ -183,7 +192,7 @@ export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
     const T = await loadLib();
     const t0 = performance.now();
     onProgress?.({ loaded: 0, total: 0, unit: "bytes" });
-    const { man, files } = await loadToonoutModel({ onProgress, onStage, signal });
+    const { man, files } = await loadToonoutModel({ onProgress, onStage, signal, noDownload });
     const loadMs = performance.now() - t0;
     const weights = files.get(man.weights.file);
     return await withGpu(async () => {

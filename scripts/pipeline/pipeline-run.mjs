@@ -53,7 +53,7 @@ const cache = { toonout: null, toonoutAt: 0, depth: new Map() };
 function toonoutNow(onChange) {
   if (Date.now() - cache.toonoutAt > 30_000) {
     cache.toonoutAt = Date.now();
-    import("../cutout/toonout.mjs").then((m) => m.toonoutProblem()).then((p) => { if (p !== cache.toonout) { cache.toonout = p; onChange?.(); } }).catch(() => {});
+    import("../cutout/toonout.mjs").then((m) => m.toonoutProblem({ noDownload: true })).then((p) => { if (p !== cache.toonout) { cache.toonout = p; onChange?.(); } }).catch(() => {});
   }
   return cache.toonout;
 }
@@ -426,7 +426,7 @@ const RUNNERS = {
       if (!withinApproval(est, run.approved.cutout)) throw Object.assign(new Error("approve"), { code: "approve", price: est });
     }
     const go = () => C.runCutout(doc, {
-      method, settings: { ...cs, method }, signal: run.abort.signal,
+      method, settings: { ...cs, method }, signal: run.abort.signal, noDownload: true,
       onStage: (st) => set(run, s, { detail: L(`AIIMG.Cutout.Stage.${st}`) })
     });
     let r;

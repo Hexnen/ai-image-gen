@@ -6,6 +6,7 @@
 //   const A = assets("my-module");                        // reads modules/my-module/assets.json when first needed
 //   const files = await A.load("toonout", { onProgress, onStage, signal });   // Map(name -> Uint8Array)
 //   await A.available("toonout");  await A.state("toonout");                  // {ok, from, missing, confirm} / {source, browser}
+//   await A.load(id, { adopt: (name) => oldCacheResponse(name), onAdopted })   // take over an older cache, hash-checked
 //   await withGpu(() => run(), { onWait });              // cross-tab GPU lock "moinen-gpu" (re-entrant in the page)
 //   openAssetsWindow();                                  // the "Zasoby" window (GM)
 // Load order, checks, locks: loader.mjs. Manifest and sources: manifest.mjs. Node CLI (verify / install / manifest on
@@ -19,16 +20,16 @@ import { STAMP } from "./stamp.mjs";
 import { createPage } from "./page.mjs";
 import { foundryEnv } from "./foundry-io.mjs";
 import { openAssetsApp, confirmDownload } from "./assets-app.mjs";
-import { cmpVer, manifestProblems, assetProblems, sourceProblems, sourceUrl, isRemote, blobsOf, assetBytes, cacheKey, chunkPlan, CHUNK_MAX, CHUNK_SIZE, KINDS, LOADABLE } from "./manifest.mjs";
-import { sha256hex, streamParts } from "./bytes.mjs";
+import { cmpVer, manifestProblems, assetProblems, sourceProblems, sourceUrl, isRemote, isDerived, blobsOf, assetBytes, cacheKey, indexKey, chunkPlan, CHUNK_MAX, CHUNK_SIZE, KINDS, LOADABLE } from "./manifest.mjs";
+import { sha256hex, streamParts, createSha256 } from "./bytes.mjs";
 import { GPU_LOCK, assetLock, createGpuLock, pageLocks, locksOf, withLock } from "./locks.mjs";
 import { createStore, CACHE_NAME } from "./store.mjs";
 import { createLoader, RETRY_MS, KEEP_MS } from "./loader.mjs";
 import { t } from "./text.mjs";
 
 export {
-  VERSION, STAMP, createPage, cmpVer, manifestProblems, assetProblems, sourceProblems, sourceUrl, isRemote, blobsOf, assetBytes, cacheKey,
-  chunkPlan, CHUNK_MAX, CHUNK_SIZE, KINDS, LOADABLE, sha256hex, streamParts, GPU_LOCK, assetLock, createGpuLock, pageLocks, locksOf, withLock,
+  VERSION, STAMP, createPage, cmpVer, manifestProblems, assetProblems, sourceProblems, sourceUrl, isRemote, isDerived, blobsOf, assetBytes, cacheKey,
+  indexKey, chunkPlan, CHUNK_MAX, CHUNK_SIZE, KINDS, LOADABLE, sha256hex, streamParts, createSha256, GPU_LOCK, assetLock, createGpuLock, pageLocks, locksOf, withLock,
   createStore, CACHE_NAME, createLoader, RETRY_MS, KEEP_MS, t, confirmDownload
 };
 

@@ -67,7 +67,7 @@ const problemError = (code) => Object.assign(new Error(L(`AIIMG.Cutout.Problem.$
  * Cut out the document's portrait. method: "toonout" | "openai" (default: the type's setting).
  * @returns {Promise<{rgba:Uint8ClampedArray, w:number, h:number, method:string, cost:number, src:string, model?:string, ms:number}>}
  */
-export async function runCutout(doc, { method, settings, signal, onStage, onProgress } = {}) {
+export async function runCutout(doc, { method, settings, signal, onStage, onProgress, noDownload = false } = {}) {
   if (!game.user?.isGM) throw new Error("Only a GM can cut out pictures.");
   const typeKey = resolveTypeKey(doc);
   const s = settings ?? settingsFor(typeKey);
@@ -81,7 +81,7 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
   let A, cost = 0, own = null;
   if (m === "toonout") {
     let r;
-    try { r = await toonoutMask(img, { onStage, onProgress, signal }); }
+    try { r = await toonoutMask(img, { onStage, onProgress, signal, noDownload }); }
     catch (e) {
       // a lost GPU device / a broken runtime: say what happened in plain words (the raw ONNX Runtime text goes to the console)
       if (["gpuLost", "runtimeBroken", "noModel", "badModel", "needsDownload"].includes(e?.code)) {

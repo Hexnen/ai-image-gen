@@ -3,16 +3,19 @@
 //                        the 455 MB once), then only the cache holds them
 //   (2) browser cache    Cache Storage by sha256 (store.mjs), persistent storage requested (navigator.storage.persist);
 //                        size + sha256 checked on every read, a bad entry is deleted and fetched again
-//   (3) the source       the asset's source (manifest.mjs): an export already on the Foundry server (same origin, no
+//   (3) an older copy    optional per load (`adopt`): a copy the caller still keeps elsewhere (transformers.js's own
+//                        "transformers-cache"); checked exactly like a download, used only when it matches, no network
+//   (4) the source       the asset's source (manifest.mjs): an export already on the Foundry server (same origin, no
 //                        internet), or a remote URL (Hugging Face, pinned revision) that is used only when the caller
 //                        passes allowSource AND confirmSource() says yes (the GM, after a dialog with the size)
 // Whole files stream in and are cut into their blobs on the way; before a blob goes to the cache its byte count and sha256
-// are checked. A failed fetch (network, HTTP 5xx, short body, wrong hash) is retried with a growing pause (retryMs); a 404
-// is not. The network part runs under the asset's Web Lock, so two tabs never download the same asset together: the
-// second waits, then reads what the first one cached. (Owner D2, 2026-12-01: no server storage tier; a later one would be
-// one more layer between (2) and (3).)
-import { blobsOf, assetBytes, sourceUrl } from "./manifest.mjs";
-import { sha256hex, streamParts } from "./bytes.mjs";
+// are checked. A file with derived chunks (manifest.mjs: only its whole sha256 is known) is hashed whole while it streams,
+// and only after it matched is it cut, cached and indexed. A failed fetch (network, HTTP 5xx, short body, wrong hash) is
+// retried with a growing pause (retryMs); a 404 is not. The network part runs under the asset's Web Lock, so two tabs never
+// download the same asset together: the second waits, then reads what the first one cached. (Owner D2, 2026-12-01: no
+// server storage tier; a later one would be one more layer between (3) and (4).)
+import { blobsOf, assetBytes, sourceUrl, isDerived, indexFits } from "./manifest.mjs";
+import { sha256hex, streamParts, createSha256 } from "./bytes.mjs";
 import { assetLock, withLock } from "./locks.mjs";
 
 export const RETRY_MS = Object.freeze([1000, 3000, 9000]);
@@ -36,8 +39,8 @@ export function createLoader(env) {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)), setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t?.unref?.(); return t; }, clearTimer: (t) => clearTimeout(t),
     now: () => Date.now(), log: () => {}, persist: null, ...env
   };
-  /** bytes per origin (memory / cache / server / remote), rejected cache entries, retries, requests */
-  const stats = { memory: 0, cache: 0, server: 0, remote: 0, streamed: 0, rejected: 0, retries: 0, requests: 0, loads: 0, persisted: null };
+  /** bytes per origin (memory / cache / server / remote / adopted), rejected cache entries, retries, requests */
+  const stats = { memory: 0, cache: 0, server: 0, remote: 0, adopted: 0, streamed: 0, rejected: 0, retries: 0, requests: 0, loads: 0, persisted: null };
   const memory = new Map();   // "id@version" -> {files: Map(name -> Uint8Array), timer}
   const inflight = new Map(); // "id@version" -> Promise (one load per asset per page at a time)
   const states = new Map();   // "id@version" -> {at, value}
@@ -53,6 +56,24 @@ export function createLoader(env) {
     if ( keepMs > 0 ) m.timer = E.setTimer(() => { memory.delete(keyOf(a)); E.log(`${keyOf(a)}: dropped from page memory (idle)`); }, keepMs);
     else memory.delete(keyOf(a));
   };
+
+  /** Index entries of the derived files of an asset (Map file sha256 -> {bytes, chunks}); a malformed entry is deleted. */
+  async function indexesOf(a, names = null) {
+    const out = new Map();
+    for ( const f of a.files ) {
+      if ( (names && !names.includes(f.name)) || !isDerived(f) ) continue;
+      const idx = await E.store.getIndex(f.sha256);
+      if ( idx && indexFits(f, idx) ) out.set(f.sha256, idx);
+      else if ( idx ) {
+        stats.rejected++;
+        E.log(`${keyOf(a)}/${f.name}: chunk index rejected (malformed); deleted`);
+        await E.store.deleteIndex(f.sha256);
+      }
+    }
+    return out;
+  }
+  /** blobsOf with derived files resolved through their index entries (placeholders with sha256 null where there is none). */
+  const resolvedBlobs = async (a, names = null) => blobsOf(a, names, await indexesOf(a, names));
 
   /** Is the source reachable? {source: "server"|"remote", reachable: bool|null}; a server source is asked with a HEAD
       (memo stateMs; B12: no 1.46 MB body every 30 s), a remote one is never contacted for this. */
@@ -74,9 +95,9 @@ export function createLoader(env) {
 
   /** What this browser holds: {blobs, cached, bytes, total, inMemory}. */
   async function browserState(a) {
-    const blobs = blobsOf(a);
+    const blobs = await resolvedBlobs(a);
     let cached = 0, bytes = 0;
-    for ( const b of blobs ) if ( await E.store.has(b.sha256) ) { cached++; bytes += b.bytes; }
+    for ( const b of blobs ) if ( b.sha256 && await E.store.has(b.sha256) ) { cached++; bytes += b.bytes; }
     return { blobs: blobs.length, cached, bytes, total: assetBytes(a), inMemory: memory.has(keyOf(a)) };
   }
 
@@ -99,7 +120,9 @@ export function createLoader(env) {
    * Load the files of an asset (all, or `files`: [name]) -> Map(name -> Uint8Array, byteOffset 0, exact length).
    * opts: onProgress({loaded, total, unit: "bytes"}), onStage("cache" | "wait" | "download"), signal, keepMs (page memory
    * after the last use; 0 = do not keep), allowSource (a remote source may be used at all), confirmSource({bytes, asset})
-   * -> Promise<bool> (asked before a remote download; no answer = no download).
+   * -> Promise<bool> (asked before a remote download; no answer = no download), adopt(fileName, asset) -> Promise<Response
+   * | Uint8Array | null> (an older copy offered before the source; checked like a download, ignored when it differs),
+   * onAdopted(fileName, ok, error?) (after each offered copy: the caller may drop its old entry).
    */
   async function load(a, opts = {}) {
     const k = keyOf(a);
@@ -109,7 +132,7 @@ export function createLoader(env) {
     try { return await p; } finally { if ( inflight.get(k) === p ) inflight.delete(k); }
   }
 
-  async function loadNow(a, { files = null, onProgress, onStage, signal, keepMs = E.keepMs, allowSource = false, confirmSource = null } = {}) {
+  async function loadNow(a, { files = null, onProgress, onStage, signal, keepMs = E.keepMs, allowSource = false, confirmSource = null, adopt = null, onAdopted = null } = {}) {
     stats.loads++;
     const names = files ?? a.files.map((f) => f.name);
     const want = a.files.filter((f) => names.includes(f.name));
@@ -125,10 +148,16 @@ export function createLoader(env) {
     const todo = want.filter((f) => !out.has(f.name));
     if ( todo.length ) {
       const target = new Map(todo.map((f) => [f.name, new Uint8Array(f.bytes)]));
-      const blobs = blobsOf(a, todo.map((f) => f.name)).map((b) => ({ ...b, dst: target.get(b.file).subarray(b.offset, b.offset + b.bytes) }));
+      const withDst = (list) => list.map((b) => ({ ...b, dst: target.get(b.file).subarray(b.offset, b.offset + b.bytes) }));
+      /** file -> its blobs in order (cached or pending): the stream of a file is cut at these offsets */
+      const byFile = new Map();
+      const setBlobs = (list) => { for ( const b of list ) { if ( !byFile.has(b.file) ) byFile.set(b.file, []); byFile.get(b.file).push(b); } };
+      const blobs = withDst(await resolvedBlobs(a, todo.map((f) => f.name)));
+      setBlobs(blobs);
       const pending = new Set(blobs);
       const tagOf = (b) => `${keyOf(a)}/${b.file}${b.index >= 0 ? `#${b.index}` : ""}`;
       const fromCache = async (b) => {
+        if ( !b.sha256 ) return false;   // a derived chunk not known yet (no index)
         const bytes = await E.store.get(b.sha256);
         if ( !bytes ) return false;
         let bad = bytes.byteLength !== b.bytes ? `${bytes.byteLength} bytes, expected ${b.bytes}` : "";
@@ -147,8 +176,20 @@ export function createLoader(env) {
       for ( const b of blobs ) { if ( signal?.aborted ) throw abortError(); if ( await fromCache(b) ) pending.delete(b); }
       if ( pending.size ) {
         await withLock(E.locks, assetLock(a), async () => {
-          for ( const b of [...pending] ) if ( await fromCache(b) ) pending.delete(b);   // another tab may have cached it while we waited
-          if ( pending.size ) await fetchMissing(a, pending, { done, report, signal, onStage, allowSource, confirmSource });
+          // another tab may have cached it while we waited (and written the index of a derived file)
+          const unknown = [...new Set([...pending].filter((b) => !b.sha256).map((b) => b.file))];
+          if ( unknown.length ) {
+            const idx = await indexesOf(a, unknown);
+            for ( const f of a.files.filter((x) => unknown.includes(x.name) && idx.has(x.sha256)) ) {
+              for ( const b of [...pending] ) if ( b.file === f.name ) { pending.delete(b); done.delete(b); }
+              byFile.delete(f.name);
+              const fresh = withDst(blobsOf(a, [f.name], idx));
+              setBlobs(fresh);
+              for ( const b of fresh ) pending.add(b);
+            }
+          }
+          for ( const b of [...pending] ) if ( await fromCache(b) ) pending.delete(b);
+          if ( pending.size ) await fetchMissing(a, pending, { byFile, target, done, report, signal, onStage, allowSource, confirmSource, adopt, onAdopted });
         }, { onWait: () => onStage?.("wait"), signal });
       }
       for ( const [name, bytes] of target ) out.set(name, bytes);
@@ -173,7 +214,77 @@ export function createLoader(env) {
     }
   }
 
-  async function fetchMissing(a, pending, { done, report, signal, onStage, allowSource, confirmSource }) {
+  async function fetchMissing(a, pending, { byFile, target, done, report, signal, onStage, allowSource, confirmSource, adopt, onAdopted }) {
+    const tag = (file, b = null) => `${keyOf(a)}/${file}${b && b.index >= 0 ? `#${b.index}` : ""}`;
+    const left = () => a.files.filter((f) => byFile.get(f.name)?.some((b) => pending.has(b)));
+    const restart = (f) => { for ( const b of byFile.get(f.name) ) if ( pending.has(b) ) done.set(b, 0); report(); };
+
+    /** Stream one whole file from `body` into its target; only checked bytes reach the cache. */
+    async function consume(f, body, origin) {
+      const parts = byFile.get(f.name);
+      restart(f);
+      if ( parts.some((b) => !b.sha256) ) {
+        // derived chunks, no index yet: hash the whole file as it streams in; cut, cache and index it only when it matches
+        const h = createSha256();
+        let got = 0;
+        await streamParts(body, [{ bytes: f.bytes, dst: target.get(f.name) }], {
+          signal,
+          onData: (v) => h.update(v),
+          onBytes: (n) => { got += n; stats.streamed += n; for ( const b of parts ) done.set(b, Math.max(0, Math.min(b.bytes, got - b.offset))); report(); }
+        });
+        const sha = h.hex();
+        if ( sha !== f.sha256 ) throw err(`${tag(f.name)}: sha256 differs from the manifest (got ${sha.slice(0, 12)}, want ${f.sha256.slice(0, 12)})`, { code: "hash" });
+        const chunks = [];
+        for ( const b of parts ) {
+          const cs = await E.digest(b.dst);
+          await E.store.put(cs, b.dst);
+          chunks.push({ bytes: b.bytes, sha256: cs });
+          b.sha256 = cs; delete b.derived;
+        }
+        await E.store.putIndex(f.sha256, { bytes: f.bytes, chunks });
+        for ( const b of parts ) pending.delete(b);
+        stats[origin] += f.bytes;
+        return;
+      }
+      await streamParts(body, parts.map((b) => ({ bytes: b.bytes, dst: pending.has(b) ? b.dst : undefined })), {
+        signal,
+        skip: (i) => !pending.has(parts[i]),
+        onBytes: (n, i) => { stats.streamed += n; if ( pending.has(parts[i]) ) { done.set(parts[i], (done.get(parts[i]) ?? 0) + n); report(); } },
+        onPart: async (i, view) => {
+          const b = parts[i];
+          const sha = await E.digest(view);
+          if ( sha !== b.sha256 ) throw err(`${tag(f.name, b)}: sha256 differs from the manifest (got ${sha.slice(0, 12)}, want ${b.sha256.slice(0, 12)})`, { code: "hash" });
+          stats[origin] += b.bytes;
+          await E.store.put(b.sha256, view);
+          pending.delete(b);
+        }
+      });
+    }
+
+    // (3) an older copy the caller still keeps (no network, no question); ignored when it differs from the manifest
+    if ( adopt ) {
+      for ( const f of left() ) {
+        if ( signal?.aborted ) throw abortError();
+        let src = null;
+        try { src = await adopt(f.name, a); } catch (e) { E.log(`${tag(f.name)}: adopt: ${e?.message ?? e}`); }
+        if ( !src ) continue;
+        try {
+          const body = src instanceof Uint8Array ? new Response(src).body : (src.ok === false ? null : src.body);
+          if ( !body ) throw err("no body", { code: "size" });
+          await consume(f, body, "adopted");
+          E.log(`${tag(f.name)}: taken over from an older cache (${f.bytes} bytes, sha256 checked)`);
+          await onAdopted?.(f.name, true);
+        } catch (e) {
+          if ( isAbort(e) ) throw e;
+          restart(f);
+          E.log(`${tag(f.name)}: older copy not used (${e?.message ?? e})`);
+          await onAdopted?.(f.name, false, e);
+        }
+      }
+      if ( !pending.size ) return;
+    }
+
+    // (4) the source
     const first = sourceUrl(a, a.files[0].name, E.route);
     if ( !first ) throw err(`${keyOf(a)}: no usable source in the manifest`, { code: "noModel" });
     const origin = first.remote ? "remote" : "server";
@@ -184,31 +295,14 @@ export function createLoader(env) {
     }
     onStage?.("download");
     askPersist();
-    const byFile = new Map();
-    for ( const b of pending ) byFile.set(b.file, true);
-    for ( const file of byFile.keys() ) {
-      const parts = blobsOf(a, [file]).map((x) => [...pending].find((b) => b.file === file && b.index === x.index) ?? { ...x, dst: null });
-      const { url } = sourceUrl(a, file, E.route);
-      await retrying(`${keyOf(a)}/${file} (${origin})`, async () => {
-        for ( const b of parts ) if ( pending.has(b) ) done.set(b, 0);
-        report();
+    for ( const f of left() ) {
+      const { url } = sourceUrl(a, f.name, E.route);
+      await retrying(`${tag(f.name)} (${origin})`, async () => {
         stats.requests++;
         const r = await E.fetch(url, { cache: "no-store", signal });
         if ( r.status === 404 ) throw err(`${url}: not found`, { code: "noModel", final: true });
         if ( !r.ok ) throw err(`${url}: HTTP ${r.status}`, { code: "http", status: r.status, final: r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429 });
-        await streamParts(r.body, parts.map((b) => ({ bytes: b.bytes, dst: b.dst ?? undefined })), {
-          signal,
-          skip: (i) => !pending.has(parts[i]),
-          onBytes: (n, i) => { stats.streamed += n; if ( pending.has(parts[i]) ) { done.set(parts[i], done.get(parts[i]) + n); report(); } },
-          onPart: async (i, view) => {
-            const b = parts[i];
-            const sha = await E.digest(view);
-            if ( sha !== b.sha256 ) throw err(`${keyOf(a)}/${file}${b.index >= 0 ? `#${b.index}` : ""}: sha256 differs from the manifest (got ${sha.slice(0, 12)}, want ${b.sha256.slice(0, 12)})`, { code: "hash" });
-            stats[origin] += b.bytes;
-            await E.store.put(b.sha256, view);
-            pending.delete(b);
-          }
-        });
+        await consume(f, r.body, origin);
       }, signal);
     }
   }
@@ -219,9 +313,14 @@ export function createLoader(env) {
     if ( a ) states.delete(keyOf(a)); else states.clear();
   }
 
-  /** Delete cached blobs that no listed asset uses ("remove old versions") -> number deleted. */
+  /** Delete cached blobs (and derived-file indexes) that no listed asset uses ("remove old versions") -> blobs deleted. */
   async function prune(assets) {
-    const keep = new Set(assets.flatMap((a) => blobsOf(a).map((b) => b.sha256)));
+    const keep = new Set(assets.flatMap((a) => blobsOf(a).map((b) => b.sha256)).filter(Boolean));
+    const keepIdx = new Set(assets.flatMap((a) => a.files.filter(isDerived).map((f) => f.sha256)));
+    for ( const s of await E.store.indexKeys() ) {
+      if ( !keepIdx.has(s) ) { await E.store.deleteIndex(s); continue; }
+      for ( const c of (await E.store.getIndex(s))?.chunks ?? [] ) keep.add(c.sha256);
+    }
     let n = 0;
     for ( const sha of await E.store.keys() ) if ( !keep.has(sha) && await E.store.delete(sha) ) n++;
     return n;

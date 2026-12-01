@@ -348,15 +348,18 @@ await test("depth code: the only absolute URL is huggingface.co; fetch only for 
   assert.ok(/F\.executeGeneration\(/.test(run) && /confirmPaid/.test(run), "run.mjs: generative path = executeGeneration after confirmPaid");
 });
 
-await test("engine: vendored library, local ONNX runtime files, remote host pinned to huggingface.co, browser cache", () => {
+await test("engine: runtime from the hash-checked asset, remote host huggingface.co, library caches off, our fetch", () => {
   const eng = strip(read("scripts/depth/engine.mjs"));
-  assert.match(eng, /vendor\/transformers\//);
-  assert.match(eng, /wasmPaths = \{ mjs: vendorUrl\("ort-wasm-simd-threaded\.asyncify\.mjs"\), wasm: vendorUrl\("ort-wasm-simd-threaded\.asyncify\.wasm"\) \}/);
+  assert.match(eng, /load\(RUNTIME_ASSET/);
+  assert.match(eng, /wasm\.wasmBinary = /);
+  assert.match(eng, /wasm\.wasmPaths = \{ mjs \}/);
   assert.match(eng, /env\.remoteHost = HF_HOST/);
   assert.match(eng, /env\.allowLocalModels = false/);
-  assert.match(eng, /env\.useBrowserCache = true/);
+  assert.match(eng, /env\.useBrowserCache = false/);
+  assert.match(eng, /env\.useWasmCache = false/);
+  assert.match(eng, /env\.fetch = servingFetch\(/);
   assert.ok(!/import\s*\(\s*["'`]https?:/.test(eng), "no CDN import");
-  // wasmPaths are set inside the import().then, before any pipeline() can run
+  // everything is set inside loadLib, before any pipeline() can run
   const i = eng.indexOf("wasmPaths"), j = eng.indexOf("T.pipeline(");
   assert.ok(i > 0 && j > i);
 });
@@ -376,10 +379,16 @@ await test("vendored transformers.js 4.3.2 + onnxruntime-web: files, versions, l
   assert.equal(sha("transformers.min.js"), "8b5a3171f8876bab2b1820a7d65eb87628e3d30bb5ea85b9dd398e76eb34decb");
   assert.equal(sha("ort-wasm-simd-threaded.asyncify.mjs"), "0966b6105cd936744498aa60df7a22cbd47af3374dbc64a9ab561c08a71e3611");
   assert.equal(sha("ort-wasm-simd-threaded.asyncify.wasm"), "49871f5a4409519797e127440868a6d1923339d9185907f301a5b2a1d90af082");
-  // B2: the ?v= of every runtime URL is the first 8 hex of the file's sha256 (a vendor upgrade must bump them)
-  const eng = read("scripts/depth/engine.mjs");
-  const rev = Object.fromEntries([...eng.matchAll(/"([\w.-]+)": "([0-9a-f]{8})"/g)].map((m) => [m[1], m[2]]));
-  for (const f of ["transformers.min.js", "ort-wasm-simd-threaded.asyncify.mjs", "ort-wasm-simd-threaded.asyncify.wasm"]) assert.equal(rev[f], sha(f).slice(0, 8), `VENDOR_REV ${f}`);
+  // B2 for good (downloads audit step 4): the runtime asset in assets.json names these exact files (a vendor upgrade must
+  // re-run tools/pin-assets.mjs, or the browser refuses the new bytes)
+  const rt = JSON.parse(read("assets.json")).assets.find((a) => a.id === "transformers-runtime");
+  assert.equal(rt.kind, "runtime");
+  assert.equal(rt.source.path, "modules/moinens-ai-gen/vendor/transformers");
+  for (const f of ["transformers.min.js", "ort-wasm-simd-threaded.asyncify.mjs", "ort-wasm-simd-threaded.asyncify.wasm"]) {
+    const e = rt.files.find((x) => x.name === f);
+    assert.equal(e.sha256, sha(f), `runtime asset ${f}`);
+    assert.equal(e.bytes, statSync(new URL(f, v)).size, `runtime asset ${f} bytes`);
+  }
   assert.match(readFileSync(new URL("LICENSE", v), "utf8"), /Apache License\s+Version 2\.0/);
   assert.match(readFileSync(new URL("LICENSE-onnxruntime.txt", v), "utf8"), /MIT License[\s\S]*Microsoft Corporation/);
   const att = read("ATTRIBUTION.md");

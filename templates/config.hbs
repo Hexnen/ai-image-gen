@@ -434,6 +434,7 @@
         </div>
 
         <div class="aiimg-col">
+          {{#if depth.maskUi}}
           <section class="aiimg-card" aria-labelledby="aiimg-c-dmask">
             <h3 id="aiimg-c-dmask">{{localize "AIIMG.Depth.CardMask"}}</h3>
             <div class="aiimg-field">
@@ -444,6 +445,7 @@
               <p class="hint">{{localize "AIIMG.Depth.MaskHint"}}</p>
             </div>
           </section>
+          {{/if}}
 
           <section class="aiimg-card" aria-labelledby="aiimg-c-dpar">
             <h3 id="aiimg-c-dpar">{{localize "AIIMG.Depth.CardParallax"}}</h3>
@@ -537,6 +539,7 @@
           </div>
 
           <div class="aiimg-col">
+            {{#if depth.maskUi}}
             <section class="aiimg-card" aria-labelledby="aiimg-c-dmaskadv">
               <h3 id="aiimg-c-dmaskadv">{{localize "AIIMG.Depth.CardMask"}}</h3>
               <div class="aiimg-field">
@@ -547,6 +550,7 @@
                 <p class="hint" id="aiimg-dmaskm-hint" data-role="maskNote">{{depth.maskNote}}</p>
               </div>
             </section>
+            {{/if}}
 
             <section class="aiimg-card" aria-labelledby="aiimg-c-dpost">
               <h3 id="aiimg-c-dpost">{{localize "AIIMG.Depth.CardPost"}}</h3>

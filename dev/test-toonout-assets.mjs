@@ -20,11 +20,12 @@ const src = (f) => fs.readFileSync(path.join(MOD, f), "utf8");
 const L = await import("../scripts/shared/assets/index.mjs");
 const realManifest = JSON.parse(src("assets.json"));
 
-await test("assets.json: valid, one browser-model 'toonout' from the server export, weights chunked <= 95 MB", () => {
+await test("assets.json: valid, one browser-model 'toonout' from its HF repo at the pinned commit (D6), weights chunked <= 95 MB", () => {
   assert.deepEqual(L.manifestProblems(realManifest), []);
   const a = realManifest.assets.find((x) => x.id === "toonout");
   assert.equal(a.kind, "browser-model");
-  assert.deepEqual({ type: a.source.type, path: a.source.path }, { type: "server", path: "ai-image-gen/_models/toonout" });
+  assert.deepEqual({ type: a.source.type, url: a.source.url, revision: a.source.revision },
+    { type: "url", url: "https://huggingface.co/moinen/toonout-onnx/resolve/{revision}/{name}", revision: "1de63fb1c345937e373d7f40d4f6812032356bc5" });
   const w = a.files.find((f) => f.name === "toonout.weights.bin");
   assert.ok(w.chunks.length >= 5 && w.chunks.every((c) => c.bytes <= L.CHUNK_MAX));
   assert.ok(!a.files.some((f) => f.name === "toonout.onnx"), "the unused whole-graph export is not part of the asset");
@@ -63,7 +64,7 @@ function server(files) {
   const log = [];
   const fetch = async (url, init = {}) => {
     log.push({ url: String(url), method: init.method ?? "GET" });
-    const b = files.get(String(url));
+    const b = files.get(String(url).split("?")[0]);   // a server source carries ?v=<sha prefix>
     if ( !b ) return new Response(null, { status: 404 });
     if ( init.method === "HEAD" ) return new Response(null, { status: 200 });
     return new Response(b.slice(), { status: 200 });
@@ -156,8 +157,8 @@ await test("ToonOut: availability (B12 no body), a missing export, a segment man
 });
 
 await test("ToonOut on an HF source: a manifest change only; a player never downloads, the GM is asked", async () => {
-  const hf = { ...fakeAsset, source: { type: "url", url: "https://huggingface.co/owner/toonout/resolve/{revision}/{name}", revision: "0123abcd" } };
-  const files = new Map([...FILES].map(([n, b]) => [`https://huggingface.co/owner/toonout/resolve/0123abcd/${n}`, b]));
+  const hf = { ...fakeAsset, source: { type: "url", url: "https://huggingface.co/owner/toonout/resolve/{revision}/{name}", revision: "0123abcd0123abcd0123abcd0123abcd0123abcd" } };
+  const files = new Map([...FILES].map(([n, b]) => [`https://huggingface.co/owner/toonout/resolve/0123abcd0123abcd0123abcd0123abcd0123abcd/${n}`, b]));
   for ( const gm of [false, true] ) {
     const srv = server(files);
     const P = L.createPage({ fetch: srv.fetch, caches: cachesDouble(), locks: null, route: (p) => `/${p}`, isGM: () => gm, log: () => {} });

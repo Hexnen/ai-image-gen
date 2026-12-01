@@ -21,6 +21,13 @@ export const DEPTH_CANDIDATE_DIR = `${DATA_ROOT}/_candidates/depth`;
 /** Upload retry delays for errors that may pass (network / unknown); session and permission errors are not retried. */
 export const UPLOAD_RETRY_MS = [1000, 3000];
 
+/** D8: a note the GM sees once per browser (a saved mask this adapter cannot run is skipped quietly after that). */
+function tellOnce(id) {
+  const k = `${MODULE_ID}.told.${id}`;
+  try { if (globalThis.localStorage?.getItem(k)) return false; globalThis.localStorage?.setItem(k, "1"); } catch { /* no storage: tell every time */ }
+  return true;
+}
+
 /** The one fetch of the depth run: a Data-relative key or URL (images, and the sidecar / 16-bit map of a realign). */
 async function fetchPath(path, init = undefined) {
   const url = /^(https?:|data:|blob:)/.test(path) ? path : foundry.utils.getRoute(encodeDataPath(path));
@@ -212,7 +219,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
 
   // mask plan (both engines can use the local BiRefNet)
   const plan = planBrowserRun(depth, gpu);
-  res.notes.push(...plan.notes);
+  res.notes.push(...plan.notes.filter((n) => n !== "maskUnsupported" || tellOnce("maskUnsupported")));
   // 2026-11-30 pipeline: the caller's own figure mask (the portrait's cutout, same frame) replaces the BiRefNet mask
   // ("one ToonOut mask for the cutout and the depth"); a mask of another size is ignored
   const ownMask = maskA && maskA.length === img.w * img.h ? maskA : null;
@@ -235,6 +242,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     else throw Object.assign(new Error("The depth model is not downloaded yet."), { code: "needsDownload", items: missing });
   }
   if (missing.length && !(await ui.confirmDownload?.(missing))) throw cancelled();
+  // downloads audit step 3: only the models the GM just agreed to may come from Hugging Face (moinen-assets, pinned commit)
+  const agreed = new Set(missing);
   if (aborted()) throw cancelled();
 
   let D, modelSize = 518, paid = null;
@@ -289,7 +298,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     if (r.keepError) res.notes.push("candidateNotKept");
   } else {
     status("depth");
-    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false) });
+    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal });
     D = r.D;
     modelSize = r.step.resolution ?? 518;
     t.loadMs = r.loadMs; t.inferMs = r.inferMs;
@@ -309,7 +318,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     let A = ownMask;
     if (plan.mask) {
       status("mask");
-      const m = await E.figureMask(plan.mask, img, { onProgress: ui.progress });
+      const m = await E.figureMask(plan.mask, img, { onProgress: ui.progress, allowDownload: agreed.has(plan.mask), signal });
       A = m.A;
       t.maskLoadMs = m.loadMs; t.maskInferMs = m.inferMs;
       res.mask = { model: plan.mask.label, repo: plan.mask.repo, device: plan.mask.device, dtype: plan.mask.dtype, ok: !!A, error: m.error };

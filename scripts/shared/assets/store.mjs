@@ -2,7 +2,9 @@
 // cacheKey). Every entry is one blob <= CHUNK_MAX, so it also fits where one 669 MB entry was refused (the app's browser
 // pane, depth/engine.mjs). Only verified bytes are put; a read is checked again by the loader (size + sha256) and a bad
 // entry is deleted. The Cache API object is passed in (`caches` in a browser, a fake in node).
-import { cacheKey, shaOfKey } from "./manifest.mjs";
+// Derived files (manifest.mjs) also keep a small JSON index entry per file (indexKey(file sha256) -> {bytes, chunks}),
+// written only after the whole file matched its sha256.
+import { cacheKey, shaOfKey, indexKey, shaOfIndexKey } from "./manifest.mjs";
 
 export const CACHE_NAME = "moinen-assets";
 
@@ -38,6 +40,33 @@ export function createStore(cacheStorage, { name = CACHE_NAME, log = null } = {}
     },
     async delete(sha) {
       try { const c = await box(); return !!(c && await c.delete(cacheKey(sha))); } catch { return false; }
+    },
+    /** a derived file's index {bytes, chunks} or null (unreadable JSON = null; the loader checks the shape) */
+    async getIndex(sha) {
+      try {
+        const c = await box();
+        const r = c && await c.match(indexKey(sha));
+        return r ? JSON.parse(await r.text()) : null;
+      } catch (e) { log?.(`index read ${sha.slice(0, 12)} failed: ${e?.message ?? e}`); return null; }
+    },
+    async putIndex(sha, idx) {
+      try {
+        const c = await box();
+        if ( !c ) return false;
+        await c.put(indexKey(sha), new Response(JSON.stringify(idx), { headers: { "content-type": "application/json" } }));
+        return true;
+      } catch (e) { log?.(`index write ${sha.slice(0, 12)} refused: ${e?.message ?? e}`); return false; }
+    },
+    async deleteIndex(sha) {
+      try { const c = await box(); return !!(c && await c.delete(indexKey(sha))); } catch { return false; }
+    },
+    /** file sha256 of every index entry */
+    async indexKeys() {
+      try {
+        const c = await box();
+        if ( !c ) return [];
+        return (await c.keys()).map((r) => shaOfIndexKey(r.url ?? r)).filter(Boolean);
+      } catch { return []; }
     },
     /** sha256 of every cached blob */
     async keys() {

@@ -9,9 +9,10 @@
    "title": "ToonOut (cutout, BiRefNet Swin-L anime fine-tune)",
    "licence": "MIT (weights joelseytre/toonout, BiRefNet code); fine-tune data set CC BY 4.0",
    "source": {
-    "type": "server",
-    "path": "ai-image-gen/_models/toonout",
-    "note": "local export: tools/export-toonout-onnx.py + tools/split-onnx.py; later an HF repo (switch source to {type: url, url, revision})"
+    "type": "url",
+    "url": "https://huggingface.co/moinen/toonout-onnx/resolve/{revision}/{name}",
+    "revision": "1de63fb1c345937e373d7f40d4f6812032356bc5",
+    "note": "our own export (tools/export-toonout-onnx.py + tools/split-onnx.py), public HF repo; hashes from the local export, checked against the HF tree by tools/pin-assets.mjs"
    },
    "files": [
     {
@@ -800,6 +801,304 @@
        "sha256": "5892411416c3150166d6fa97cd16b1630450d2e9e9c926aa0ab59f8965d6d85d"
       }
      ]
+    }
+   ]
+  },
+  {
+   "id": "da2-large-fp16",
+   "version": "2026.04.14-1fa1591c",
+   "kind": "browser-model",
+   "title": "Depth Anything V2 Large (fp16)",
+   "licence": "CC BY-NC 4.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-large/resolve/{revision}/{name}",
+    "revision": "1fa1591c7b080e98da9655827c3a33a3972a4a83"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 38,
+     "sha256": "3aee5b9bc4f711ee885c2526d871f0c8c6c8c4b26b8e04253d0167f6a83264f5"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 461,
+     "sha256": "03576db3c13dd0471fdf5f5e1428befcb95de063fe699879150b293dc9e0a2c6"
+    },
+    {
+     "name": "onnx/model_fp16.onnx",
+     "bytes": 668656405,
+     "sha256": "8eefc7afb877b10d413c8e1024b012073c6e4f62735d39555b1083fee3aabf0a"
+    }
+   ]
+  },
+  {
+   "id": "da2-large-q4f16",
+   "version": "2026.04.14-1fa1591c",
+   "kind": "browser-model",
+   "title": "Depth Anything V2 Large (q4f16)",
+   "licence": "CC BY-NC 4.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-large/resolve/{revision}/{name}",
+    "revision": "1fa1591c7b080e98da9655827c3a33a3972a4a83"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 38,
+     "sha256": "3aee5b9bc4f711ee885c2526d871f0c8c6c8c4b26b8e04253d0167f6a83264f5"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 461,
+     "sha256": "03576db3c13dd0471fdf5f5e1428befcb95de063fe699879150b293dc9e0a2c6"
+    },
+    {
+     "name": "onnx/model_q4f16.onnx",
+     "bytes": 234560369,
+     "sha256": "8d180bf55d92bdae8c1a15ea3f13ad18f4e7d2721037779f0ddd7b6dbe92fad8"
+    }
+   ]
+  },
+  {
+   "id": "da2-large-fp32",
+   "version": "2026.04.14-1fa1591c",
+   "kind": "browser-model",
+   "title": "Depth Anything V2 Large (fp32)",
+   "licence": "CC BY-NC 4.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-large/resolve/{revision}/{name}",
+    "revision": "1fa1591c7b080e98da9655827c3a33a3972a4a83"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 38,
+     "sha256": "3aee5b9bc4f711ee885c2526d871f0c8c6c8c4b26b8e04253d0167f6a83264f5"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 461,
+     "sha256": "03576db3c13dd0471fdf5f5e1428befcb95de063fe699879150b293dc9e0a2c6"
+    },
+    {
+     "name": "onnx/model.onnx",
+     "bytes": 1336922232,
+     "sha256": "a93aa89b5e92e30e0afbe0f7c3ec692b35cfca791ae9004a190fb0ca2010e905"
+    }
+   ]
+  },
+  {
+   "id": "da2-small-fp16",
+   "version": "2026.04.14-4472b736",
+   "kind": "browser-model",
+   "title": "Depth Anything V2 Small (fp16)",
+   "licence": "Apache-2.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/{revision}/{name}",
+    "revision": "4472b7362082ad9968fee890ca0f1e5aca36b93d"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 38,
+     "sha256": "3aee5b9bc4f711ee885c2526d871f0c8c6c8c4b26b8e04253d0167f6a83264f5"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 461,
+     "sha256": "03576db3c13dd0471fdf5f5e1428befcb95de063fe699879150b293dc9e0a2c6"
+    },
+    {
+     "name": "onnx/model_fp16.onnx",
+     "bytes": 49642442,
+     "sha256": "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04"
+    }
+   ]
+  },
+  {
+   "id": "da2-small-q4f16",
+   "version": "2026.04.14-4472b736",
+   "kind": "browser-model",
+   "title": "Depth Anything V2 Small (q4f16)",
+   "licence": "Apache-2.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/{revision}/{name}",
+    "revision": "4472b7362082ad9968fee890ca0f1e5aca36b93d"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 38,
+     "sha256": "3aee5b9bc4f711ee885c2526d871f0c8c6c8c4b26b8e04253d0167f6a83264f5"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 461,
+     "sha256": "03576db3c13dd0471fdf5f5e1428befcb95de063fe699879150b293dc9e0a2c6"
+    },
+    {
+     "name": "onnx/model_q4f16.onnx",
+     "bytes": 19126267,
+     "sha256": "eca72971aea64216d767c70c534160de53b5435b588d362bac6dbd5a73f9bf1e"
+    }
+   ]
+  },
+  {
+   "id": "da2-small-fp32",
+   "version": "2026.04.14-4472b736",
+   "kind": "browser-model",
+   "title": "Depth Anything V2 Small (fp32)",
+   "licence": "Apache-2.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/{revision}/{name}",
+    "revision": "4472b7362082ad9968fee890ca0f1e5aca36b93d"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 38,
+     "sha256": "3aee5b9bc4f711ee885c2526d871f0c8c6c8c4b26b8e04253d0167f6a83264f5"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 461,
+     "sha256": "03576db3c13dd0471fdf5f5e1428befcb95de063fe699879150b293dc9e0a2c6"
+    },
+    {
+     "name": "onnx/model.onnx",
+     "bytes": 99060839,
+     "sha256": "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+    }
+   ]
+  },
+  {
+   "id": "da3-mono-large-onnx-fp16",
+   "version": "2026.10.29-17ee0593",
+   "kind": "browser-model",
+   "title": "Depth Anything 3 Mono-Large (ONNX) (fp16)",
+   "licence": "Apache-2.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX/resolve/{revision}/{name}",
+    "revision": "17ee0593a09b26b69e0922f1e794fa32b025349e"
+   },
+   "files": [
+    {
+     "name": "da-v3-mono-large_fp16_opset21_optimized.onnx",
+     "bytes": 687732291,
+     "sha256": "33f7e4e609bb13ba7874edcc274a92a6ca5cbea8d1c54abeb1dbb2e7441fb764"
+    }
+   ]
+  },
+  {
+   "id": "da3-mono-large-onnx-q4f16",
+   "version": "2026.10.29-17ee0593",
+   "kind": "browser-model",
+   "title": "Depth Anything 3 Mono-Large (ONNX) (q4f16)",
+   "licence": "Apache-2.0",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX/resolve/{revision}/{name}",
+    "revision": "17ee0593a09b26b69e0922f1e794fa32b025349e"
+   },
+   "files": [
+    {
+     "name": "da-v3-mono-large_q4f16_opset21_optimized.onnx",
+     "bytes": 352473291,
+     "sha256": "a910dddbae9572da268efba6cf3d3c0cca83cffcfabfa6b31d13debf4cab268d"
+    }
+   ]
+  },
+  {
+   "id": "birefnet-lite-fp16",
+   "version": "2025.10.26-de15b22b",
+   "kind": "browser-model",
+   "title": "BiRefNet lite (fp16)",
+   "licence": "MIT",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/{revision}/{name}",
+    "revision": "de15b22ba131738a16dff04aab8bdf8dc32e3ac1"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 81,
+     "sha256": "50acd2d700ee3d5facdcf3aab2312bb586372726dce8bdd5741bdae0ca6eb84f"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 391,
+     "sha256": "447d9ccb2c4129ab0ca045fc293e7d79dbc45e293ac1e94818d865db77f65a54"
+    },
+    {
+     "name": "onnx/model_fp16.onnx",
+     "bytes": 114538221,
+     "sha256": "d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402"
+    }
+   ]
+  },
+  {
+   "id": "birefnet-lite-fp32",
+   "version": "2025.10.26-de15b22b",
+   "kind": "browser-model",
+   "title": "BiRefNet lite (fp32)",
+   "licence": "MIT",
+   "source": {
+    "type": "url",
+    "url": "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/{revision}/{name}",
+    "revision": "de15b22ba131738a16dff04aab8bdf8dc32e3ac1"
+   },
+   "files": [
+    {
+     "name": "config.json",
+     "bytes": 81,
+     "sha256": "50acd2d700ee3d5facdcf3aab2312bb586372726dce8bdd5741bdae0ca6eb84f"
+    },
+    {
+     "name": "preprocessor_config.json",
+     "bytes": 391,
+     "sha256": "447d9ccb2c4129ab0ca045fc293e7d79dbc45e293ac1e94818d865db77f65a54"
+    },
+    {
+     "name": "onnx/model.onnx",
+     "bytes": 224005088,
+     "sha256": "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333"
+    }
+   ]
+  },
+  {
+   "id": "transformers-runtime",
+   "version": "4.3.2-ort1.31.0-dev.20260914",
+   "kind": "runtime",
+   "title": "transformers.js 4.3.2 + ONNX Runtime Web 1.31.0-dev (JS + WASM)",
+   "licence": "Apache-2.0 (transformers.js) / MIT (ONNX Runtime)",
+   "source": {
+    "type": "server",
+    "path": "modules/moinens-ai-gen/vendor/transformers"
+   },
+   "files": [
+    {
+     "name": "transformers.min.js",
+     "bytes": 587917,
+     "sha256": "8b5a3171f8876bab2b1820a7d65eb87628e3d30bb5ea85b9dd398e76eb34decb"
+    },
+    {
+     "name": "ort-wasm-simd-threaded.asyncify.mjs",
+     "bytes": 53057,
+     "sha256": "0966b6105cd936744498aa60df7a22cbd47af3374dbc64a9ab561c08a71e3611"
+    },
+    {
+     "name": "ort-wasm-simd-threaded.asyncify.wasm",
+     "bytes": 26861777,
+     "sha256": "49871f5a4409519797e127440868a6d1923339d9185907f301a5b2a1d90af082"
     }
    ]
   }
