@@ -7,7 +7,11 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { encodeDepthPng16, encodeGray8, encodeDepthRG16 } from "../../scripts/depth/post.mjs";
+import { encodeDepthPng16 as encodeNew, encodeGray8, encodeDepthRG16 as encodeRGNew } from "../../scripts/depth/post.mjs";
+// D230 made 12 bits + "Up" the default: this measurement re-encodes with the encoding of the files BEFORE D230 (16 bits,
+// Paeth), so it stays reproducible; verify-d230.mjs checks the new default encoder against it.
+const encodeDepthPng16 = (D, w, h) => encodeNew(D, w, h, undefined, { bits: 16, filter: 4 });
+const encodeDepthRG16 = (D, A, w, h) => encodeRGNew(D, A, w, h, undefined, { bits: 16, filter: 4 });
 import { decodePng, deflateZlib, crc32 } from "../../scripts/img/png.mjs";
 import { prepareDepth, MAX_SHIFT, depthFromPng, conditionDepth } from "../../scripts/parallax/parallax-core.mjs";
 import { halfToFloat } from "../../scripts/img/half.mjs";

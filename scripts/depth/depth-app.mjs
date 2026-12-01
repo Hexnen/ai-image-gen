@@ -3,7 +3,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { normalizeDepth, fmtMB } from "../depth-settings.mjs";
-import { runDepth, previewUrl, realignDepth, activeGenerativeMap } from "./run.mjs";
+import { runDepth, previewUrl, realignDepth, activeGenerativeMap, sweepDepthCandidatesOnce } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
 import { escapeHTML as esc, fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
@@ -187,6 +187,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     const el = this.element;
+    // D238: kept paid pictures nothing can use any more are emptied in the background (once per page load, GM only)
+    if (options?.isFirstRender) sweepDepthCandidatesOnce();
     // layout pass: as tall as the content (source preview, later the result and its facts), up to the screen
     fitHeight(this, { scrollers: [".window-content"], min: 300, growOnly: !options?.isFirstRender, force: !!options?.isFirstRender });
     // W6-R: no path / engine change while a run is busy (the controls are disabled too)

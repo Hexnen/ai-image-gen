@@ -1,7 +1,7 @@
 // W6-I: post-processing of a depth map (research dev/depth-model-research.md §7.2). Pure: typed arrays in, typed
 // arrays out, no Foundry, no DOM (the PNG encoder takes an injectable zlib deflate). Tested in Node: dev/test-depth-post.mjs.
 import { DATA_ROOT } from "../constants.mjs";
-import { crc32, deflateZlib, PNG_CHANNELS, encodePng } from "../img/png.mjs";
+import { crc32, deflateZlib, PNG_CHANNELS, PNG_FILTER, encodePng } from "../img/png.mjs";
 
 /** Folder for depth files of images we may not write next to (URLs, core/system/module folders). */
 export const DEPTH_FALLBACK_DIR = `${DATA_ROOT}/_depth`;
@@ -307,7 +307,7 @@ export function postProcess(D, { w, h, mask = null, guide = null, post = {}, mod
 }
 
 // ---------- lossless PNG encoding: ../img/png.mjs (cleanup AIG-12); re-exported here (Talking Heads imports encodePng from this file) ----------
-export { crc32, deflateZlib, PNG_CHANNELS, encodePng };
+export { crc32, deflateZlib, PNG_CHANNELS, PNG_FILTER, encodePng };
 
 /** 0..1 → 0..65535 integers. */
 export function toUint16(D) {
@@ -316,23 +316,41 @@ export function toUint16(D) {
   return out;
 }
 
-/** 16-bit grayscale PNG (near = white). */
-export function encodeDepthPng16(D, w, h, deflate) {
-  const q = toUint16(D);
+/**
+ * D230 (owner, 2026-12-01): stored depth maps keep 12 bits of precision inside the unchanged 16-bit containers (png16 /
+ * png-rg16), rounded with bit replication so the values still span 0..65535 (0 -> 0, 4095 -> 65535): every decoder and
+ * the sidecar's `d = gray / 65535` stay as they are, and old 16-bit files load exactly as before. Measured
+ * (dev/depth-format/REPORT.md, 6 real maps): with the "Up" row filter -51.7 % file size; the error (max 8/65535 of the
+ * depth range) is below the RGBA16F precision the portrait uploads to the GPU.
+ */
+export const DEPTH_BITS = 12;
+export const DEPTH_PNG_FILTER = PNG_FILTER.up;
+
+/** 16-bit samples (0..65535) rounded to `bits` bits, replicated back onto 0..65535 (idempotent). In place; returns `q`. */
+export function quantizeDepth16(q, bits = DEPTH_BITS) {
+  if (!(bits >= 1 && bits < 16)) return q;
+  const m = (1 << bits) - 1;
+  for (let i = 0; i < q.length; i++) q[i] = Math.round((Math.round((q[i] * m) / 65535) * 65535) / m);
+  return q;
+}
+
+/** 16-bit grayscale PNG (near = white). `bits` / `filter`: D230 (16 + PNG_FILTER.paeth = the files before D230). */
+export function encodeDepthPng16(D, w, h, deflate, { bits = DEPTH_BITS, filter = DEPTH_PNG_FILTER } = {}) {
+  const q = quantizeDepth16(toUint16(D), bits);
   const raw = new Uint8Array(w * h * 2);
   for (let i = 0; i < q.length; i++) { raw[2 * i] = q[i] >> 8; raw[2 * i + 1] = q[i] & 0xff; }
-  return encodePng({ width: w, height: h, colorType: 0, bitDepth: 16, raw }, deflate);
+  return encodePng({ width: w, height: h, colorType: 0, bitDepth: 16, raw }, deflate, { filter });
 }
 
 /** 8-bit RGB PNG with 16-bit depth packed in R (high byte) + G (low byte) and the mask in B (0 without a mask).
- *  Shader decode: d = (r * 255.0 * 256.0 + g * 255.0) / 65535.0. */
-export function encodeDepthRG16(D, A, w, h, deflate) {
-  const q = toUint16(D);
+ *  Shader decode: d = (r * 255.0 * 256.0 + g * 255.0) / 65535.0. `bits` / `filter`: D230/D231 like encodeDepthPng16. */
+export function encodeDepthRG16(D, A, w, h, deflate, { bits = DEPTH_BITS, filter = DEPTH_PNG_FILTER } = {}) {
+  const q = quantizeDepth16(toUint16(D), bits);
   const raw = new Uint8Array(w * h * 3);
   for (let i = 0; i < q.length; i++) {
     raw[3 * i] = q[i] >> 8; raw[3 * i + 1] = q[i] & 0xff; raw[3 * i + 2] = A ? Math.round(clamp01(A[i]) * 255) : 0;
   }
-  return encodePng({ width: w, height: h, colorType: 2, bitDepth: 8, raw }, deflate);
+  return encodePng({ width: w, height: h, colorType: 2, bitDepth: 8, raw }, deflate, { filter });
 }
 
 /** 8-bit grayscale PNG of a 0..1 map (mask file, preview). */

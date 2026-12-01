@@ -12,7 +12,7 @@ import {
   normalizeView, viewFromTypeParallax, depthNameFor, inflateZlib, pngInfo, pngRawSize, imageSize, DEPTH_LIMITS, prepareDepth,
   toHalf, halfToFloat, withRev, boxFactorFor, normalSource, NORMAL_SMOOTH
 } from "../scripts/parallax/parallax-core.mjs";
-import { encodeDepthPng16, encodeDepthRG16, encodeGray8, crc32 } from "../scripts/depth/post.mjs";
+import { encodeDepthPng16, encodeDepthRG16, encodeGray8, crc32, toUint16, quantizeDepth16 } from "../scripts/depth/post.mjs";
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -83,24 +83,30 @@ const rnd = (() => { let s = 12345; return () => ((s = (s * 1103515245 + 12345) 
 
 // ---------- PNG decoding ----------
 
-await test("decodes our png16 writer exactly (16 bit grey), detects png16", async () => {
+await test("decodes our png16 writer exactly (16 bit grey; D230: the 12-bit values it stores, and 16 bit exactly), detects png16", async () => {
   const w = 37, h = 23;
   const D = fill(w, h, (x, y) => ((x * 131 + y * 977) % 65536) / 65535);
   const png = await decodePng(await encodeDepthPng16(D, w, h, deflate), inflate);
   assert.equal(png.bitDepth, 16); assert.equal(png.colorType, 0);
   const r = depthFromPng(png);
   assert.equal(r.format, "png16"); assert.equal(r.bits, 16); assert.equal(r.mask, null);
-  for (let i = 0; i < D.length; i++) assert.equal(Math.round(r.D[i] * 65535), Math.round(D[i] * 65535), `px ${i}`);
+  const q = quantizeDepth16(toUint16(D));
+  for (let i = 0; i < D.length; i++) assert.equal(Math.round(r.D[i] * 65535), q[i], `px ${i}`);
+  const r16 = depthFromPng(await decodePng(await encodeDepthPng16(D, w, h, deflate, { bits: 16 }), inflate));
+  for (let i = 0; i < D.length; i++) assert.equal(Math.round(r16.D[i] * 65535), Math.round(D[i] * 65535), `px ${i} (16 bit)`);
 });
 
 await test("decodes our png-rg16 writer: 16 bit from R+G, mask from B; without a mask B=0 → mask null", async () => {
   const w = 29, h = 17;
   const D = fill(w, h, (x, y) => ((x * 4099 + y * 337) % 65536) / 65535);
   const A = fill(w, h, (x) => (x > 14 ? 1 : x > 12 ? 0.5 : 0));
-  const png = await decodePng(await encodeDepthRG16(D, A, w, h, deflate), inflate);
+  const png = await decodePng(await encodeDepthRG16(D, A, w, h, deflate, { bits: 16 }), inflate);
   const r = depthFromPng(png, { hint: "png-rg16" });
   assert.equal(r.format, "rg16"); assert.equal(r.bits, 16);
   for (let i = 0; i < D.length; i++) assert.equal(Math.round(r.D[i] * 65535), Math.round(D[i] * 65535));
+  const r12 = depthFromPng(await decodePng(await encodeDepthRG16(D, A, w, h, deflate), inflate), { hint: "png-rg16" });
+  const q = quantizeDepth16(toUint16(D));
+  for (let i = 0; i < D.length; i++) assert.equal(Math.round(r12.D[i] * 65535), q[i], `px ${i} (12 bit, D231)`);
   near(r.mask[20], 1, 1e-7); near(r.mask[13], 128 / 255, 1e-7); near(r.mask[0], 0, 1e-7);
   // no sidecar: the heuristic finds the packing (G = low byte is unrelated to R)
   assert.equal(detectDepthFormat(png), "rg16");

@@ -313,7 +313,7 @@ await test("cutout flow source: saveCutout saves cutoutFile (WebP, else PNG); de
   assert.match(f, /export async function cutoutFile\(r\) \{\n  return \(await cutoutWebp\(r\)\) \?\? cutoutPng\(r\);/);
   assert.match(f, /saveImageBlobEx\(await cutoutFile\(r\), \{ dir, name, passthrough: true, exactName: true \}\)/);
   assert.doesNotMatch(f, /saveImageBlobEx\(await cutoutPng/);
-  assert.match(src("scripts/depth/post.mjs"), /encodePng\(\{ width: w, height: h, colorType: 0, bitDepth: 16, raw \}, deflate\)/);
+  assert.match(src("scripts/depth/post.mjs"), /encodePng\(\{ width: w, height: h, colorType: 0, bitDepth: 16, raw \}, deflate, \{ filter \}\)/);   // D230: 12 bits in the 16-bit container, filter Up
   assert.match(src("scripts/depth/run.mjs"), /skipOptimize: true/);
 });
 

@@ -9,15 +9,16 @@
 // The paid picture of the generative engine is stored under `ai-image-gen/_candidates/depth/` BEFORE post-processing;
 // any later failure (flat, encode, mask, upload, session lost) leaves `e.recover`, and `runDepth({recover})` saves it
 // again from that picture without a new paid call.
-import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
+import { MODULE_ID } from "../constants.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, imageToDepth, maskUsable, parseRunFile, resizeBilinear } from "./post.mjs";
 import { planBrowserRun } from "./plan.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
+import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf } from "./candidates.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 const now = () => performance.now();
-/** Where paid generative pictures are kept until their map is saved (W6-R). */
-export const DEPTH_CANDIDATE_DIR = `${DATA_ROOT}/_candidates/depth`;
+/** Where paid generative pictures are kept until their map is saved (W6-R); candidateFor: D235 moved to candidates.mjs. */
+export { DEPTH_CANDIDATE_DIR, candidateFor };
 /** Upload retry delays for errors that may pass (network / unknown); session and permission errors are not retried. */
 export const UPLOAD_RETRY_MS = [1000, 3000];
 
@@ -82,7 +83,17 @@ const foundryIO = {
     const { uploadOrThrow } = await import("../save-image.mjs");
     return uploadOrThrow(dir, file, options);
   },
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms))
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  /** D236: bytes of a Data file (HEAD), null when unknown. */
+  async size(path) {
+    const { fileBytes } = await import("../save-image.mjs");
+    return fileBytes(path);
+  },
+  /** D235: overwrite a used paid picture with a 1x1 tombstone of the same name and type. */
+  async tombstone(path) {
+    const { tombstoneFile } = await import("../save-image.mjs");
+    return tombstoneFile(path);
+  }
 };
 
 /**
@@ -250,9 +261,23 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   if (recover) {
     // W6-R: save again from the stored paid picture: no generation, no cost
     status("post");
-    const blob = recover.blob ?? (recover.candidatePath ? (await load(recover.candidatePath)).blob : null);
+    // D236: a kept picture already emptied (a map from it was saved meanwhile, D235) is not decoded as a 1x1 "map": the
+    // saved map made from it becomes the image's map again (no new file, no cost)
+    const candPath = recover.candidatePath ? normalizeImagePath(recover.candidatePath) : null;
+    const emptied = !recover.blob && candPath && parseCandidate(candPath) && isTombSize(await sizeOf(io, candPath));
+    const blob = emptied ? null : recover.blob ?? (candPath ? (await load(candPath)).blob : null);
+    const pic = blob ? await decode(blob) : null;
+    if (emptied || (!recover.blob && blob && candPath && isTombPicture(pic))) {
+      const saved = await savedMapOfCandidate({ key, cand: candPath, io, readJson: deps.readJson ?? fetchJson, loadBytes: deps.loadBytes ?? fetchBytes, img });
+      if (!saved) throw Object.assign(new Error("The paid picture was emptied and no saved map made from it was found."), { code: "candidateEmptied", path: candPath });
+      Object.assign(res, saved.res, { model: recover.model ?? saved.res.model ?? "generative", device: "api", cost: 0, recovered: true, candidatePath: candPath });
+      res.notes.push("recoveredSavedMap");
+      try { await index.remember(res.key, saved.entry); } catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
+      try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: res.depthPath, format: res.format }); } catch (e) { console.warn(`${MODULE_ID} | depthSaved hook`, e); }
+      status("done");
+      return res;
+    }
     if (!blob) throw new Error("The paid picture is not available any more.");
-    const pic = await decode(blob);
     if (!(pic?.w > 0 && pic?.h > 0)) throw new Error("The stored picture could not be read.");
     D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
     modelSize = Math.min(pic.w, pic.h);
@@ -390,6 +415,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     } catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
     // B3 (2026-11-30): listeners (the cutout's Talking Heads bust) pick up a map made after them
     try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: res.depthPath, format: fmt }); } catch (e) { console.warn(`${MODULE_ID} | depthSaved hook`, e); }
+    // D237: the image's map changed: its kept paid pictures nothing can use any more are emptied (never fails the run)
+    res.candidates = await sweepDepthCandidates({ keys: [key], deps: { io, index, readJson: deps.readJson } });
     res.depth = p.depth;
     res.maskA = A;
     res.bytes = bytes.length;
@@ -442,19 +469,22 @@ export async function activeGenerativeMap(path, { index = depthIndex, readJson =
   return { key, depthPath, metaPath: meta ? metaPath : null, format: meta?.encoding?.format ?? info?.format ?? null, run: parsed?.run ?? meta?.run ?? null, meta };
 }
 
-/** The kept paid picture of a generative map, when it is still on disk: sidecar `candidate`, else by run name. */
-export function candidateFor(key, map, listed) {
-  const named = map.meta?.candidate ? normalizeImagePath(map.meta.candidate) : null;
-  if (named && listed.has(named)) return named;
-  const run = String(map.run ?? "").replace(/-\d+$/, "");
-  if (!run) return null;
-  const stem = depthPathsFor(key).stem;
-  for (const ext of ["png", "webp", "jpg"]) {
-    const p = `${DEPTH_CANDIDATE_DIR}/${stem}.${run}.${ext}`;
-    if (listed.has(p)) return p;
+/**
+ * D236: the kept paid picture of a generative map that is still a real picture (candidateFor, skipping tombstones: HEAD
+ * size <= CANDIDATE_TOMB_MAX_BYTES), or null.
+ */
+export async function liveCandidateFor(key, map, io) {
+  const listed = new Set(await io.list(DEPTH_CANDIDATE_DIR));
+  for (let i = 0; i < 4; i++) {
+    const c = candidateFor(key, map, listed);
+    if (!c) return null;
+    if (!isTombSize(await sizeOf(io, c))) return c;
+    listed.delete(c);
   }
   return null;
 }
+
+const sizeOf = async (io, p) => { try { return (await io.size?.(p)) ?? null; } catch { return null; } };
 
 /**
  * Align the image's active generative map (or `depthPath`) to the picture and save the result as a new version.
@@ -493,18 +523,22 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
   // source: the kept paid picture (raw, post-processed like the original run) or the saved map (warp only)
   // a map already warped at generation is the aligned version of its picture: starting again from the raw picture
   // would only repeat that warp, so the saved map is the source then (a newer reference can still move it)
-  const candidatePath = meta.align?.warped ? null : candidateFor(key, map, await io.list(DEPTH_CANDIDATE_DIR));
+  // D236: a picture already emptied (tombstone: HEAD size, or a 1x1 picture when the server gave no size) is skipped:
+  // the saved map is the source then, as for a picture that is gone
+  let candidatePath = meta.align?.warped ? null : await liveCandidateFor(key, map, io);
   const fmtIn = map.format === "png-rg16" ? "png-rg16" : "png16";
   let D, A = null, modelSize = 518;
-  const from = candidatePath ? "candidate" : "map";
   if (candidatePath) {
     const pic = await decode((await load(candidatePath)).blob);
-    if (!(pic?.w > 0 && pic?.h > 0)) throw new Error("The stored picture could not be read.");
-    D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
-    const g = Array.isArray(meta.generated) && meta.generated.length === 2 && meta.generated.every((v) => v > 0) ? meta.generated : [pic.w, pic.h];
-    modelSize = Math.min(...g);
-    res.candidatePath = candidatePath;
+    if (isTombPicture(pic)) candidatePath = null;
+    else {
+      D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
+      const g = Array.isArray(meta.generated) && meta.generated.length === 2 && meta.generated.every((v) => v > 0) ? meta.generated : [pic.w, pic.h];
+      modelSize = Math.min(...g);
+      res.candidatePath = candidatePath;
+    }
   }
+  const from = candidatePath ? "candidate" : "map";
   // the saved map: the source when the picture is gone, and the carrier of the original figure mask (rg16 channel B)
   if (!candidatePath || (fmtIn === "png-rg16" && meta.encoding?.mask === "B")) {
     const PC = await import("../parallax/parallax-core.mjs");
@@ -602,6 +636,8 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
   try {
     await index.remember(key, { depth: res.depthPath, format: fmt, mask: maskPath, sidecar: !!res.metaPath, rev: runAt });
   } catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
+  // D237: a warped version is active now: the picture it was made from is not needed any more (never fails the realign)
+  res.candidates = await sweepDepthCandidates({ keys: [key], deps: { io, index, readJson: deps.readJson ?? fetchJson } });
   res.depth = D;
   res.maskA = A;
   res.bytes = bytes.length;
@@ -635,4 +671,94 @@ export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, 
   await index.remember(key, { depth: depthPath, format: "png16", mask: null, sidecar: !!metaPath, rev: runAt });
   try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: depthPath, format: "png16" }); } catch { /* no hooks (tests) */ }
   return { depthPath, metaPath };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// D235-D238 (2026-12-01): kept paid pictures (`_candidates/depth/`) that nothing can use any more are emptied
+// (tombstones, rule in candidates.mjs). GM only. After every saved map / realign for that image, and once per page load
+// for the whole folder when the depth window opens (sweepDepthCandidatesOnce).
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Sidecars of the image's generative maps (rev >= `minRev`) in its depth folder: [{path, rev, n, meta}]. */
+async function generativeSidecars(key, io, readJson, minRev = 0) {
+  const paths = depthPathsFor(key);
+  const out = [];
+  for (const f of await io.list(paths.dir)) {
+    const p = parseRunFile(f, paths.prefix);
+    if (!p || p.kind !== "meta" || p.engine !== "generative" || p.rev < minRev) continue;
+    let meta = null;
+    try { meta = await readJson(f); } catch { meta = null; }
+    if (meta && typeof meta === "object") out.push({ path: f, rev: p.rev, n: p.n, meta });
+  }
+  return out;
+}
+
+/**
+ * D236: the newest saved map of `key` made from the kept picture `cand` (a sidecar names it and its map is listed), read
+ * back for the window's preview. @returns {Promise<{res:object, entry:object}|null>}
+ */
+async function savedMapOfCandidate({ key, cand, io, readJson, loadBytes, img }) {
+  const files = new Set(await io.list(depthPathsFor(key).dir));
+  const found = (await generativeSidecars(key, io, readJson))
+    .filter((s) => typeof s.meta.candidate === "string" && normalizeImagePath(s.meta.candidate) === cand)
+    .map((s) => ({ ...s, depth: normalizeImagePath(typeof s.meta.depth === "string" ? s.meta.depth : s.path.replace(/_depth\.json$/i, "_depth.png")) }))
+    .filter((s) => files.has(s.depth))
+    .sort((a, b) => b.rev - a.rev || b.n - a.n)[0];
+  if (!found) return null;
+  const meta = found.meta;
+  const format = meta.encoding?.format === "png-rg16" ? "png-rg16" : "png16";
+  const mask = format === "png16" && typeof meta.encoding?.mask === "string" && meta.encoding.mask.endsWith(".png") ? meta.encoding.mask : null;
+  const PC = await import("../parallax/parallax-core.mjs");
+  const bytes = await loadBytes(found.depth);
+  const d = PC.depthFromPng(await PC.decodePng(bytes), { hint: format });
+  const fit = (M) => (d.w === img.w && d.h === img.h ? M : resizeBilinear(M, d.w, d.h, img.w, img.h));
+  return {
+    res: { depthPath: found.depth, metaPath: found.path, format, maskPath: mask, depth: fit(d.D), maskA: d.mask ? fit(d.mask) : null, bytes: bytes.length, model: meta.model, ...(meta.align ? { align: meta.align } : {}) },
+    entry: { depth: found.depth, format, mask, sidecar: true, rev: found.rev }
+  };
+}
+
+/**
+ * D235/D237: empty the kept paid pictures of `keys` (default: every image of this world's depth index) that nothing can
+ * use any more. Never throws. `deps` (tests): {io, index, readJson}.
+ * @returns {Promise<{cleared:number, bytes:number, results:{path:string, why:string}[]}>}
+ */
+export async function sweepDepthCandidates({ keys = null, deps = {} } = {}) {
+  const out = { cleared: 0, bytes: 0, results: [] };
+  if (!globalThis.game?.user?.isGM) return out;
+  const io = deps.io ?? foundryIO;
+  const index = deps.index ?? depthIndex;
+  const readJson = deps.readJson ?? fetchJson;
+  if (typeof io.tombstone !== "function" || typeof io.list !== "function") return out;
+  try {
+    const cands = [...(await io.list(DEPTH_CANDIDATE_DIR))].map((f) => parseCandidate(f)).filter(Boolean);
+    if (!cands.length) return out;
+    const stems = stemsOf((keys ?? (index.entries?.() ?? []).map((e) => e.image)).map((k) => index.keyOf?.(k) ?? k));
+    const sidecars = new Map();   // key -> sidecars (read once per key)
+    for (const c of cands) {
+      const key = stems.get(c.stem) ?? null;
+      if (!key) { if (!keys) out.results.push({ path: c.path, why: "no-image" }); continue; }
+      const size = await sizeOf(io, c.path);
+      const active = await activeGenerativeMap(key, { index, readJson }).catch(() => null);
+      if (!sidecars.has(key)) sidecars.set(key, await generativeSidecars(key, io, readJson).catch(() => []));
+      const d = candidateDecision({ cand: c.path, key, active, sidecars: sidecars.get(key).filter((s) => s.rev >= c.rev).map((s) => s.meta), size });
+      if (d.clear) {
+        // the active map once more right before emptying (another page may have saved or switched it meanwhile)
+        if (activeNeeds(key, await activeGenerativeMap(key, { index, readJson }).catch(() => null), c.path)) { out.results.push({ path: c.path, why: "active-unwarped" }); continue; }
+        try { await io.tombstone(c.path); } catch (e) { console.warn(`${MODULE_ID} | depth: emptying ${c.path}`, e); out.results.push({ path: c.path, why: "tombstone-failed" }); continue; }
+        out.cleared++; out.bytes += size ?? 0;
+      }
+      out.results.push({ path: c.path, why: d.why });
+    }
+    if (out.cleared) console.info(`${MODULE_ID} | depth: ${out.cleared} kept paid picture(s) emptied (${(out.bytes / 1048576).toFixed(1)} MB): a map from them is saved and not needed for "Align to picture" any more`);
+  } catch (e) { console.warn(`${MODULE_ID} | depth: kept pictures clean-up`, e); }
+  return out;
+}
+
+let candidatesSwept = null;
+/** D238: the whole-folder sweep, once per page load (GM, in the background). @returns {Promise|null} */
+export function sweepDepthCandidatesOnce() {
+  if (!globalThis.game?.user?.isGM || candidatesSwept) return candidatesSwept;
+  candidatesSwept = sweepDepthCandidates();
+  return candidatesSwept;
 }

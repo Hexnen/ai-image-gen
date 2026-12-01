@@ -74,6 +74,12 @@ export function registerDepth() {
       /** The image's active map when it is generative ({depthPath, metaPath, format, run, meta}), else null. */
       activeGenerative: (path) => import("./run.mjs").then((m) => m.activeGenerativeMap(path)),
       /**
+       * D238: empty (tombstone) the kept paid pictures in _candidates/depth that nothing can use any more (rule D235 in
+       * candidates.mjs); GM only. `keys` = images to look at (default: every image of this world's depth index).
+       * @returns {Promise<{cleared:number, bytes:number, results:{path:string, why:string}[]}>}
+       */
+      sweepCandidates: ({ keys = null } = {}) => import("./run.mjs").then((m) => m.sweepDepthCandidates({ keys })),
+      /**
        * Generative depth maps through the provider's Batch API (half price, later; see gen-batch.mjs). Nothing is asked
        * here: the CALLER shows the cost and gets the GM's yes first. Results go to the handler registered under `apply`.
        */

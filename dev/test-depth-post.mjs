@@ -8,7 +8,7 @@ import { inflateSync } from "node:zlib";
 import {
   percentile, maskShare, maskUsable, normalizeRobust, sobel, fillFlyingPixels, boxMean, guidedFilter, maskedMean, maskedMax,
   snapToMask, smoothInterior, applyGamma, resizeBilinear, luminance, imageToDepth, postProcess, POST_DEFAULTS,
-  crc32, encodePng, toUint16, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, DEPTH_FALLBACK_DIR
+  crc32, encodePng, toUint16, quantizeDepth16, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, DEPTH_FALLBACK_DIR
 } from "../scripts/depth/post.mjs";
 import { planBrowserRun, onnxFile, fileUrl, HF_HOST, MASK_REPOS } from "../scripts/depth/plan.mjs";
 import { depthDefaults, normalizeDepth } from "../scripts/depth-settings.mjs";
@@ -40,14 +40,17 @@ function readPng(bytes) {
   const ch = ihdr.color === 2 ? 3 : 1, bpp = ch * ihdr.depth / 8, stride = ihdr.w * bpp;
   const out = new Uint8Array(stride * ihdr.h);
   const paeth = (a, b2, c) => { const p = a + b2 - c, pa = Math.abs(p - a), pb = Math.abs(p - b2), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b2 : c; };
+  const filters = new Set();
   for (let y = 0; y < ihdr.h; y++) {
-    assert.equal(raw[y * (stride + 1)], 4, "Paeth filter");
+    const f = raw[y * (stride + 1)];
+    filters.add(f);
+    assert.ok(f === 4 || f === 2, `filter ${f}: Paeth, or Up for depth maps (D230)`);
     for (let x = 0; x < stride; x++) {
       const a = x >= bpp ? out[y * stride + x - bpp] : 0, b2 = y ? out[(y - 1) * stride + x] : 0, c = x >= bpp && y ? out[(y - 1) * stride + x - bpp] : 0;
-      out[y * stride + x] = (raw[y * (stride + 1) + 1 + x] + paeth(a, b2, c)) & 0xff;
+      out[y * stride + x] = (raw[y * (stride + 1) + 1 + x] + (f === 4 ? paeth(a, b2, c) : b2)) & 0xff;
     }
   }
-  return { ...ihdr, data: out };
+  return { ...ihdr, data: out, filters: [...filters] };
 }
 
 // ---------- step by step ----------
@@ -234,23 +237,28 @@ await test("postProcess: the §7.2 order, mask steps only with a usable mask, ou
 });
 
 // ---------- lossless files ----------
-await test("16-bit grey PNG round trip: exact 16-bit values, near = white", async () => {
+await test("16-bit grey PNG round trip: exact (12-bit replicated, D230) 16-bit values, near = white; bits 16 = exact", async () => {
   const w = 37, h = 11;
   const D = fill(w, h, (x, y) => ((x * 131 + y * 977) % 1000) / 999);
   const png = readPng(await encodeDepthPng16(D, w, h));
   assert.deepEqual([png.w, png.h, png.depth, png.color], [w, h, 16, 0]);
-  const q = toUint16(D);
+  const q = quantizeDepth16(toUint16(D));
   for (let i = 0; i < q.length; i++) assert.equal((png.data[2 * i] << 8) | png.data[2 * i + 1], q[i]);
+  const exact = readPng(await encodeDepthPng16(D, w, h, undefined, { bits: 16 }));
+  const q16 = toUint16(D);
+  for (let i = 0; i < q16.length; i++) assert.equal((exact.data[2 * i] << 8) | exact.data[2 * i + 1], q16[i]);
   assert.equal(toUint16(Float32Array.from([1]))[0], 65535);
   assert.equal(toUint16(Float32Array.from([2, -1]))[0], 65535);
 });
 
-await test("RG16 PNG: R high byte, G low byte, mask in B; the shader formula restores the depth to 1/65535", async () => {
+await test("RG16 PNG: R high byte, G low byte, mask in B; the shader formula restores the depth to 1/65535 (bits 16) / 8.5/65535 (12, D231)", async () => {
   const w = 16, h = 9;
   const D = fill(w, h, (x, y) => (x + y * w) / (w * h - 1));
   const A = fill(w, h, (x) => x / (w - 1));
-  const png = readPng(await encodeDepthRG16(D, A, w, h));
+  const png = readPng(await encodeDepthRG16(D, A, w, h, undefined, { bits: 16 }));
   assert.deepEqual([png.depth, png.color], [8, 2]);
+  const p12 = readPng(await encodeDepthRG16(D, A, w, h));
+  for (let i = 0; i < w * h; i++) assert.ok(Math.abs((p12.data[3 * i] * 256 + p12.data[3 * i + 1]) / 65535 - D[i]) <= 8.5 / 65535, `12-bit ${i}`);
   for (let i = 0; i < w * h; i++) {
     const r = png.data[3 * i] / 255, g = png.data[3 * i + 1] / 255;
     const d = (r * 255 * 256 + g * 255) / 65535;
