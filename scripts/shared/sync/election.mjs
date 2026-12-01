@@ -378,7 +378,7 @@ export class PageElection {
 
   /** D80: has every message the server sent to this page before NOW been handled? A mark to itself and back (FIFO per link).
    *  false: no echo within pingMs (this page cannot hear itself). Without any echo so far (a stub network): true. */
-  #heard() {
+  heard() {
     if ( !this.echoes ) return Promise.resolve(true);
     const now = this.now();
     if ( this.barrier && this.barrier.at >= now && this.barrier.epoch === this.connects ) return this.barrier.p;
@@ -413,7 +413,7 @@ export class PageElection {
           if ( !this.pings.has(nonce) ) return;
           // sent before a reconnect: it may have left only now, with the mark, from socket.io's send buffer: no verdict
           if ( epoch !== this.connects ) return done(null);
-          this.#heard().then((heard) => {
+          this.heard().then((heard) => {
             if ( !this.pings.has(nonce) ) return;
             if ( !heard || epoch !== this.connects ) return done(null);
             // everything the sibling sent before now is handled (D80). D86: no answer for deadMs since the first ping, and
@@ -517,7 +517,7 @@ export class PageElection {
         const peers = this.list();
         // D84: also this page's own mark and back, with or without siblings: its link works (a cut it has not noticed,
         // e.g. after a long freeze, answers false), and everything the server sent to it before now has been handled
-        const [alive, heard] = await Promise.all([Promise.all(peers.map((p) => this.ping(p.id))), this.#heard()]);
+        const [alive, heard] = await Promise.all([Promise.all(peers.map((p) => this.ping(p.id))), this.heard()]);
         peers.forEach((p, i) => { if ( alive[i] === false && this.peers.get(p.id)?.born === p.born ) this.#drop(p.id, p.born, "confirm"); });
         const acting = await this.resolve();
         // a slow round trip means this page may have been frozen after its ping went out: the pong was sent before a

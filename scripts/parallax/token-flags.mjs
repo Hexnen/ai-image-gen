@@ -3,7 +3,7 @@
 // queued write per scene; the future S5 seam).
 import { MODULE_ID } from "../constants.mjs";
 import { gmOnList, gmOnListAfterAll, gmOnToReapply, TOKEN_MODES } from "./token-core.mjs";
-import { serial } from "../sync/doc-write.mjs";
+import { serial, timedWrite } from "../sync/doc-write.mjs";
 
 export const FLAG = "tokenParallax";
 /** W6-U: scene flag, ids of tokens whose "on" a GM confirmed (scenes are GM-only: an owner cannot forge it). */
@@ -39,7 +39,7 @@ export function mirrorGmOn(doc, mode) {
     const changes = [...q.pending];
     q.pending.clear();
     const next = gmOnListAfterAll(scene.getFlag(MODULE_ID, FLAG_GM_ON), changes);
-    if (next) await scene.setFlag(MODULE_ID, FLAG_GM_ON, next);
+    if (next) await timedWrite(scene.setFlag(MODULE_ID, FLAG_GM_ON, next));   // P20 D113 (F18)
   });
 }
 

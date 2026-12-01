@@ -23,7 +23,7 @@
 // before the first call).
 import { MODULE_ID } from "../constants.mjs";
 import { depthPathsFor, parseRunFile } from "./post.mjs";
-import { serial } from "../sync/doc-write.mjs";
+import { serial, timedWrite } from "../sync/doc-write.mjs";
 
 export const INDEX_SETTING = "depthIndex";
 export const INDEX_VERSION = 1;
@@ -484,7 +484,7 @@ async function readDataJson(path) {
 /** The index bound to this Foundry client (world setting + FilePicker.browse). */
 export const depthIndex = createDepthIndex({
   read: () => game.settings.get(MODULE_ID, INDEX_SETTING),
-  write: (idx) => game.settings.set(MODULE_ID, INDEX_SETTING, idx),
+  write: (idx) => timedWrite(game.settings.set(MODULE_ID, INDEX_SETTING, idx)),   // P20 D113: its queue never hangs (F18)
   listDir: listDataDir,
   readJson: readDataJson,
   canBrowse: () => !!game.user && (game.user.isGM || !!game.user.can?.("FILES_BROWSE")),

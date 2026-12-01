@@ -4,7 +4,7 @@ import { listBatches } from "./batch/record.mjs";
 import { committedFromBatches } from "./ui-kit/wallet.mjs";
 import { LIMIT_ORDER, capOf, evaluateLimits, fmtMoney } from "./gen-rules.mjs";
 import { fmt as F } from "./ui-kit/util.mjs";
-import { dropKey, serial as makeSerial } from "./sync/doc-write.mjs";
+import { dropKey, serial as makeSerial, timedWrite } from "./sync/doc-write.mjs";
 
 // Doba i miesiąc liczone w czasie LOKALNYM (nie UTC), żeby "dzienny" limit resetował się o północy użytkownika.
 const p2 = (n) => String(n).padStart(2, "0");
@@ -180,6 +180,6 @@ export function recordCost(cost) {
       const [path, del] = dropKey(`flags.${MODULE_ID}.${SPEND_FLAG}.${k}`);   // v14 ForcedDeletion; the legacy "-=key" otherwise
       upd[path] = del;
     }
-    await user.update(upd);
+    await timedWrite(user.update(upd));   // P20 D113: a lost answer (F18) never holds the cost queue for good
   });
 }

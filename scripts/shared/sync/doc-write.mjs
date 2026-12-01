@@ -71,6 +71,17 @@ export function diffPaths(prefix, stored, next, del) {
 
 export const WRITE_MS = 15000;
 
+/**
+ * F18 [K]: Foundry's socket dispatch has no timeout; a write whose answer died with the connection never settles. `timed(p)`
+ * settles like p, or rejects Error(code) after ms (default WRITE_MS, "writeTimeout"), so a queue behind it moves on. The write
+ * itself may still land later. 0.2.7 D112/D113: the lease uses it, and modules guard their own server writes with it.
+ */
+export function timed(p, { ms = WRITE_MS, code = "writeTimeout", setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  let t;
+  const guard = new Promise((_, reject) => { t = setTimer(() => reject(new Error(code)), ms); });
+  return Promise.race([Promise.resolve(p), guard]).finally(() => clearTimer(t));
+}
+
 export function createDocWrite({ io, page }) {
   const del = () => (typeof io.deletion === "function" ? io.deletion() : null);
   const log = (kind, extra) => io.trace?.push({ page: page.id, kind: `doc.${kind}`, ...extra });

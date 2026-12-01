@@ -5,6 +5,18 @@
 // not fit them; who may write is decided by the roles and leases of sync/lib.mjs. The per-page spend share (limits.mjs) is keyed by
 // the library's page id.
 
+import { timed, WRITE_MS } from "../shared/sync/doc-write.mjs";
+
+/**
+ * P20 (2026-12-01, sync-primitives.md §21 D113): a server write made inside a serial queue (a world setting, a document or
+ * user update) never holds the queue for good. Foundry's socket dispatch has no timeout (F18): a write whose answer died with
+ * the connection never settles, and every later write of that queue (the batch records, the cost) would wait forever. The
+ * write rejects "writeTimeout" after writeTuning.ms (the library's WRITE_MS, 15 s); it may still land later. The queue itself
+ * has no limit: it also runs long tasks (a pipeline step, an upscale) that are not writes.
+ */
+export const writeTuning = { ms: WRITE_MS };
+export const timedWrite = (p) => timed(p, { ms: writeTuning.ms });
+
 /**
  * A serial queue: `run(fn)` starts fn() after every earlier fn of the same queue has settled, and returns fn's own
  * promise (its value or its rejection). A rejected fn never blocks the later ones.

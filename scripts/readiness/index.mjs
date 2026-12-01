@@ -15,7 +15,7 @@ import {
 import { registerAigenColumns } from "./aigen-columns.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { registerPlanSetting, listPlans, getPlan, approveJob, retryJob, skipJob, cancelPlan, removePlan } from "./plan-engine.mjs";
-import { serial as makeSerial } from "../sync/doc-write.mjs";
+import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
 
 export const readinessRegistry = createRegistry({ emit: () => Hooks.callAll("moinensAiGen.readinessUpdate") });
 
@@ -38,7 +38,7 @@ function write(fn) {
   return serial(async () => {
     if (!game.user?.isGM) throw new Error("Only a GM can change recipes.");
     let s = fn(recipeStore());
-    await game.settings.set(MODULE_ID, RECIPE_SETTING, s);
+    await timedWrite(game.settings.set(MODULE_ID, RECIPE_SETTING, s));   // P20 D113 (F18)
     // Bughunt r5: the setting is written whole, so another GM client writing at the same moment (from its own older
     // copy) can erase this change. Re-read after a round trip and apply the change again onto the fresh store if it
     // is missing (fn is idempotent: applied to a store that has the change, it returns the same store).
@@ -48,7 +48,7 @@ function write(fn) {
       const again = fn(fresh);
       if (same(again, fresh)) break;
       s = again;
-      await game.settings.set(MODULE_ID, RECIPE_SETTING, s);
+      await timedWrite(game.settings.set(MODULE_ID, RECIPE_SETTING, s));
     }
     return s;
   });

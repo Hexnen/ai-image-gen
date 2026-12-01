@@ -5,7 +5,7 @@ import { redact } from "../redact.mjs";
 import { recordCost } from "../limits.mjs";
 import { logBatchResult } from "../call-log.mjs";
 import { statsPatch } from "../optimize.mjs";
-import { claimLease, releaseLease, markIngested, patchBatch, holdsLease, refreshBatch } from "./record.mjs";
+import { claimLease, releaseLease, markIngested, patchBatch, holdsLease, checkLease } from "./record.mjs";
 import { applyBatchItem, finishPatch } from "./apply.mjs";
 import { role, confirmRole } from "../sync/lib.mjs";
 
@@ -18,11 +18,12 @@ import { role, confirmRole } from "../sync/lib.mjs";
  * Between this check and the save nothing waits on a timer (D20).
  * aigen B2 (2026-12-01): the lease is judged on this page's copy of the record; a thawed tab whose socket was cut during the
  * freeze has a copy without the broadcasts it missed (the sibling's take-over and finish), and judged "still mine" on it. So the
- * copy is re-read from the server first (record.mjs refreshBatch; false while the socket is down).
+ * copy is re-read from the server first. P20 (moinen-sync 0.2.7 D110/D111): the library's lease check() does that re-read (the
+ * slot's refresh in record.mjs; false while the socket is down), and a page that rejoined holds nothing; before 0.2.7 this module
+ * re-read the slot itself here (refreshBatch).
  */
 export async function ingestFence(id) {
-  if (!(await refreshBatch(id))) return false;
-  if (!holdsLease(id)) return false;
+  if (!(await checkLease(id))) return false;
   if (role.mineNow("jobs") && !(await confirmRole("jobs"))) return false;
   return holdsLease(id);
 }

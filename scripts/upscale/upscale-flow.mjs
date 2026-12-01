@@ -27,7 +27,7 @@ import {
 import { STEPPE, STEPPE_MODEL, STEPPE_PAD, normalizeHff } from "./steppe-core.mjs";
 import { withGpuHold } from "../gpu-hold.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
-import { serial as makeSerial } from "../sync/doc-write.mjs";
+import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
 
 /** Kafle Teraz naraz (limity zapytań dostawców; wynik i tak czeka na najwolniejszy). */
 export const TILE_CONCURRENCY = 2;
@@ -265,8 +265,9 @@ export function updateState(t, fn) {
     const cur = readState(t);
     const next = fn(cur);
     if (next === undefined || next === cur) return cur;
-    if (next === null) await t.doc.unsetFlag(MODULE_ID, t.flag);
-    else await t.doc.update({ [`flags.${MODULE_ID}.${t.flag}`]: next });
+    // P20 D113: a lost answer (F18) never holds this queue for good
+    if (next === null) await timedWrite(t.doc.unsetFlag(MODULE_ID, t.flag));
+    else await timedWrite(t.doc.update({ [`flags.${MODULE_ID}.${t.flag}`]: next }));
     return readState(t);
   });
 }

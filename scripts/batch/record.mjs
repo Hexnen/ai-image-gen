@@ -7,7 +7,7 @@ import { redact } from "../redact.mjs";
 import { stripRecord, saveSecrets, migrateRecordSecrets } from "./secrets.mjs";
 import { holdsRetry } from "./outcome.mjs";
 import { sleep } from "../ui-kit/util.mjs";
-import { serial as makeSerial } from "../sync/doc-write.mjs";
+import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
 import { leaseFactory, serverNow } from "../sync/lib.mjs";
 
 export const SLOTS = 32;
@@ -102,22 +102,19 @@ async function freshSlotOf(id) {
   if (!(await freshSlot(i))) throw Object.assign(new Error(`Batch ${id}: not written: this page's copy may be out of date (connection lost?). Try again.`), { code: "stale" });
   return readSlot(i)?.id === id ? i : findSlot(id);
 }
-/** Ingest fence (ingest.mjs): this page's copy of the batch is current now. -> Promise<boolean> */
-export async function refreshBatch(id) {
-  const i = findSlot(id);
-  return i < 0 ? false : freshSlot(i);
-}
 const sameClaim = (a, b) => (a?.page ?? null) === (b?.page ?? null) && (Number(a?.gen) || 0) === (Number(b?.gen) || 0);
 
 /**
- * The batch record as the document the library's lease reads and writes (writes go through this page's serial queue). The lease
- * decides on this page's copy and calls update() in the same task (moinen-sync doc-write patch): the claim it saw is kept as the
- * base, and after the re-read from the server a change of a claim whose holder or gen differs from that base is refused (a lease
- * decision taken on a stale copy never lands: aigen B2).
+ * The batch record as the document the library's lease reads and writes (writes go through this page's serial queue).
+ * refresh(): the library's lease (0.2.7 D111) re-reads the slot from the server before every claim / renew / release / check,
+ * so its decision is taken on a current copy. update() still re-reads the slot (the whole record is written, and earlier writes
+ * of this queue may have waited) and keeps the claim the lease saw as the base: a change of a claim whose holder or gen differs
+ * from that base after the re-read is refused (aigen B2).
  */
 const slotDoc = (id) => ({
   id: `batch:${id}`,
   read: () => getBatch(id) ?? {},
+  refresh: async () => { const i = findSlot(id); return i < 0 ? true : freshSlot(i); },
   update: (changes) => {
     const seen = getBatch(id) ?? {};
     const roots = [...new Set(Object.keys(changes ?? {}).map((p) => p.split(".")[0]))];
@@ -163,10 +160,11 @@ function readSlot(i) {
  * (players get every world setting); it stays in this browser (batch/secrets.mjs).
  */
 function writeSlot(i, rec) {
-  if (!rec) return game.settings.set(MODULE_ID, slotKey(i), {});
+  // P20 D113: no answer (F18) rejects "writeTimeout" after 15 s instead of holding the module's write queue for good
+  if (!rec) return timedWrite(game.settings.set(MODULE_ID, slotKey(i), {}));
   const { rec: clean, secrets } = stripRecord(rec);
   saveSecrets(rec.id, secrets, Number(rec.createdAt) || Date.now());
-  return game.settings.set(MODULE_ID, slotKey(i), clean);
+  return timedWrite(game.settings.set(MODULE_ID, slotKey(i), clean));
 }
 
 function findSlot(id) {
@@ -323,8 +321,10 @@ export async function releaseLease(id) {
   await batchLease(id, "lease").release();
 }
 
-/** This page holds the ingest lease of the batch now (the record as this page sees it). */
+/** This page holds the ingest lease of the batch now (the record as this page sees it; false after it rejoined: lib D110). */
 export const holdsLease = (id) => batchLease(id, "lease").held();
+/** The ingest fence (ingest.mjs): held, decided on a copy re-read from the server now (lib 0.2.7 D111). -> Promise<boolean> */
+export const checkLease = (id) => batchLease(id, "lease").check();
 
 /**
  * Bughunt r3: claim the pick of an "awaiting-pick" record before the slow copy / apply, so two GM clients (or tabs)

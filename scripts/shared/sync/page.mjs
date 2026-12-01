@@ -11,6 +11,11 @@
 //                            loading, D82; settling: loaded but not yet answering in time, ranks after the others, D87)
 //   page.stale()             reconnected since load (D19): its copy of the world may lack broadcasts it missed; ranks last
 //   page.epoch()             how many times the socket reconnected since load (rpc: records heard before a cut are incomplete)
+//   page.incarnation()       this page's load time AS ITS SIBLINGS SEE IT (peers()[i].born on their side): changes when the page
+//                            rejoins (reconnect, D19; declared gone by a sibling, D3; back from the page cache). 0.2.7 D110
+//   page.heard()             Promise<boolean>: this page's own mark came back (D80): everything the server sent to it before
+//                            the call has been handled, whatever order a thawed tab runs its backlog in. false: it cannot hear
+//                            itself within PING_MS (cut off, frozen again). 0.2.7 D111
 //   page.onChange(fn)        fn({acting, peers}) when the acting state or the page set changed; returns off()
 //   page.silentUnlessActing(timeout)  for CONFIG.queries handlers (S3): a sibling never answers before the asker's timeout
 //   page.confirm()           Promise<boolean>: still the acting page, checked NOW with a round trip to every sibling, and the
@@ -51,7 +56,7 @@ export function createPage(io, { channel, settleMs, pingMs, watchMs, quiet } = {
     // node, tests without a socket, or a page with no carrier module: alone by definition
     Object.assign(page, {
       acting: () => Promise.resolve(true), actingNow: () => true, confirm: () => Promise.resolve(true), peers: () => [], stale: () => false, epoch: () => 0,
-      election: null, stop() {}
+      incarnation: () => born, heard: () => Promise.resolve(true), election: null, stop() {}
     });
     return page;
   }
@@ -86,6 +91,8 @@ export function createPage(io, { channel, settleMs, pingMs, watchMs, quiet } = {
     peers: () => el.list(),
     stale: () => el.stale,
     epoch: () => el.connects,
+    incarnation: () => el.born,
+    heard: () => (io.online && !io.online() ? Promise.resolve(false) : el.heard()),
     stop: () => { el.stop(); try { bc?.close?.(); } catch {} }
   });
   el.start();
