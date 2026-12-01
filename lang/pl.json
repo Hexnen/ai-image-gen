@@ -2228,6 +2228,19 @@
   "AIIMG.Pipe.Why.bigEnough": "Portret jest już blisko najdłuższego boku z zakładki Upscale.",
   "AIIMG.Pipe.Why.reuse": "Potok używa istniejącej postaci / mapy głębi tego portretu: bez powiększania.",
   "AIIMG.Pipe.Why.upscaled": "Portret jest już powiększony.",
+  "AIIMG.Pipe.UpAsk.Note": "Poprzednie zadanie Upscale tego portretu ma opłacone kafle ({n}, {spent}). Nowe powiększenie je zastąpi, a ich pliki zostaną opróżnione.",
+  "AIIMG.Pipe.UpAsk.Batch": "{n} z nich jest jeszcze w batchu.",
+  "AIIMG.Pipe.UpAsk.otherPicture": "Tamto zadanie jest z innego obrazu, więc potok go nie dokończy.",
+  "AIIMG.Pipe.UpAsk.batchBusy": "Batch tamtego zadania jeszcze trwa, więc potok go teraz nie dokończy.",
+  "AIIMG.Pipe.UpAsk.Resume": "Dokończ stare zadanie ({price})",
+  "AIIMG.Pipe.UpAsk.ResumeFree": "Dokończ stare zadanie (za darmo)",
+  "AIIMG.Pipe.UpAsk.Replace": "Zastąp (opróżnij kafle: {n})",
+  "AIIMG.Pipe.UpAsk.Skip": "Pomiń powiększenie",
+  "AIIMG.Pipe.UpAsk.Notice": "{name}: potok czeka na decyzję o poprzednim zadaniu Upscale.",
+  "AIIMG.Pipe.UpAsk.PaidBody": "Dokończenie starego zadania: płatne kafle ({n}), około {price}. Zrobić?",
+  "AIIMG.Pipe.Why.keptJob": "Poprzednie zadanie Upscale zostaje nietknięte.",
+  "AIIMG.Pipe.Note.upResumed": "Dokończono poprzednie zadanie Upscale: {w}×{h} (×{x}). Oryginał wraca w oknie Upscale.",
+  "AIIMG.Pipe.UpResumeTiles": "Stare zadanie: kafel {done} z {total}…",
   "AIIMG.Cutout.Stage.cache": "Czytam model z pamięci przeglądarki",
   "AIIMG.Cutout.Stage.wait": "Czekam na inną kartę, która pobiera model",
   "AIIMG.Cutout.Stage.waitGpu": "Czekam na kartę graficzną (w innej karcie działa model)",
@@ -2237,5 +2250,7 @@
   "AIIMG.Cutout.Problem.toonoutDownload": "Modelu ToonOut nie ma jeszcze w tej przeglądarce. Najpierw wytnij jeden portret ręcznie (zapyta przed jednorazowym pobraniem).",
   "AIIMG.Settings.Assets.Name": "Zasoby (modele)",
   "AIIMG.Settings.Assets.Label": "Otwórz",
-  "AIIMG.Settings.Assets.Hint": "Duże pliki modeli, które ładuje tylko przeglądarka MG (ToonOut): skąd pochodzą, co ma ta przeglądarka, pobieranie i sprzątanie."
+  "AIIMG.Settings.Assets.Hint": "Duże pliki modeli, które ładuje tylko przeglądarka MG (ToonOut): skąd pochodzą, co ma ta przeglądarka, pobieranie i sprzątanie.",
+  "AIIMG.DepthRun.Note.recoveredSavedMap": "Opłacony obraz był już użyty i opróżniony: zapisana z niego mapa znów jest mapą obrazu (nic nowego, bez kosztu).",
+  "AIIMG.DepthRun.Err.candidateEmptied": "Zachowany opłacony obraz został opróżniony, a nie ma zapisanej z niego mapy."
 }

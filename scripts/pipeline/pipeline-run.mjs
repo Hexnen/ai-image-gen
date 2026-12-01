@@ -22,10 +22,10 @@ import { getKey } from "../settings.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
 import {
   STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
-  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS
+  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
 } from "./pipeline-core.mjs";
 import { STEPPE } from "../upscale/steppe-core.mjs";
-import { outputSize, MIN_GAIN, normalizeUpscaleSettings, jobProgress } from "../upscale/upscale-core.mjs";
+import { outputSize, MIN_GAIN, normalizeUpscaleSettings, jobProgress, paidTilesOf } from "../upscale/upscale-core.mjs";
 import { normalizeBackground } from "../background/background-core.mjs";
 import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
 import { currentSource, currentPlan, sourceNoteKey, tokenUpToDate, borderKey, portraitProblem } from "./current-core.mjs";
@@ -168,6 +168,8 @@ export async function startPipeline({ doc, typeKey = resolveTypeKey(doc), row = 
   if (!plan.some((s) => s.on || (s.want && s.reason))) return null;
   // D57: remember how a generated picture was painted, so a later "Uruchom potok na obecnym portrecie" cuts it the same way
   if (pr && !cur && doc.img) doc.setFlag(MODULE_ID, "prep", { src: doc.img, kind: pr.kind, key: pr.key ?? "" }).catch((e) => console.warn(`${MODULE_ID} | pipeline prep record`, e));
+  // D223: a run of this actor held on the upscale question is about an older picture: the new run replaces it
+  for (const r of runs.values()) if (r.uuid === doc.uuid && !r.finished && r.steps.some((x) => x.state === "approve" && x.ask)) cancelRun(r.id);
   const run = {
     id: `p${++seq}`, uuid: doc.uuid, name: doc.name ?? "", img: doc.img ?? "", typeKey, source, at: Date.now(), approved: { ...approved },
     abort: new AbortController(), finished: false, ctx: {}, bg: background ? normalizeBackground(background) : null, recompose, prep: pr,
@@ -191,7 +193,9 @@ export function cancelRun(id) {
   const run = runs.get(id);
   if (!run || run.finished) return false;
   run.abort.abort();
-  for (const s of run.steps) if (s.state === "wait") { s.state = "skip"; s.reason = "cancelled"; }
+  for (const s of run.steps) if (s.state === "wait" || (s.state === "approve" && s.ask)) { s.state = "skip"; s.reason = "cancelled"; s.ask = null; }
+  // D223: a held run has no loop left to finish it
+  run.finished = !run.steps.some((x) => x.state === "run");
   emit(run);
   return true;
 }
@@ -208,13 +212,16 @@ async function execute(run, only = null) {
     if (id === "bust" && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
     if (id === "background" && !run.recompose && !run.cur?.figure && step(run, "cutout")?.state !== "done") { set(run, s, { state: "skip", reason: "needsCutout" }); continue; }
     const t0 = Date.now();
-    set(run, s, { state: "run", note: "", detail: "", offer: null });
+    set(run, s, { state: "run", note: "", detail: "", offer: null, ask: null });
     try {
       await RUNNERS[id](run, s);
       if (s.state === "run") set(run, s, { state: "done", ms: Date.now() - t0 });
     } catch (e) {
       handleFailure(run, s, e, t0);
     }
+    // D223: a held upscale question: every later step works from the picture it decides, so they wait for the click
+    // (decideUpscale runs them; cancel / a newer run of the actor skips them). The queue moves on meanwhile.
+    if (s.state === "approve" && s.ask) break;
   }
   run.finished = !run.steps.some((x) => x.state === "wait" || x.state === "run");
   emit(run);
@@ -297,6 +304,37 @@ export async function approvePaid(id, stepId, kind) {
   return retryFree(id, stepId);
 }
 
+/**
+ * D221: the GM's answer to a held upscale question (from the step list; never called by the runner): "resume" (finish
+ * the old job: its own engine; with paid tiles left the click is asked once more with the price, like every paid step),
+ * "replace" (a new job, the old tiles are emptied: the button says so) or "skip" (no upscale; the old job stays).
+ * The step runs again with the choice (it re-checks the job: a changed one asks again), then the rest of the chain.
+ */
+export async function decideUpscale(id, kind) {
+  const run = runs.get(id);
+  const s = run && step(run, "upscale");
+  if (!s || s.state !== "approve" || !s.ask || !UPSCALE_CHOICES.includes(kind)) return null;
+  const ask = s.ask;
+  if (kind === "resume") {
+    if (!ask.canResume) return null;
+    if (ask.price > 0) {
+      const ok = await foundry.applications.api.DialogV2.confirm({
+        window: { title: L("AIIMG.Pipe.PaidTitle"), icon: "fa-solid fa-coins" },
+        content: `<p>${foundry.utils.escapeHTML(F("AIIMG.Pipe.UpAsk.PaidBody", { n: ask.todo, price: money(ask.price) }))}</p>`,
+        yes: { default: false }, no: { default: true }, rejectClose: false
+      });
+      if (ok !== true || s.ask !== ask) return null;   // no, or answered meanwhile (another click / cancel)
+      run.approved.upscale = ask.price;
+    }
+  }
+  run.ctx.upChoice = { kind, jobId: ask.jobId };
+  Object.assign(s, { state: "wait", ask: null, note: "", reason: "" });
+  run.finished = false;
+  if (run.abort.signal.aborted) run.abort = new AbortController();
+  emit(run);
+  return enqueue(() => execute(run));
+}
+
 /** A failed paid depth whose picture is kept: save it again (no new call). */
 export function recoverStep(id, stepId) {
   const run = runs.get(id);
@@ -336,12 +374,36 @@ const RUNNERS = {
       // the portrait already is this job's result (a re-run): nothing to do
       if (prep.src !== prep.current) { set(run, s, { state: "skip", reason: "upscaled" }); return; }
       if (!prep.plan.ok) { set(run, s, { state: "skip", reason: "bigEnough" }); return; }
-      if (!prep.resumable) await U.startJob(prep);
-      const total = prep.plan.tiles.length;
+      // D220-D223 (owner, 2026-12-01): an unfinished job with PAID tiles is never replaced without the GM. No dialog here
+      // (batch picks / background runs): the step stops at "Do akceptacji" with the choices in the step list, the rest
+      // of the chain waits (execute stops), the queue moves on, one notification says so. The GM's choice is used once.
+      let resumed = false;
+      if (!prep.resumable) {
+        const old = U.readState(t);
+        const choice = run.ctx.upChoice ?? null;
+        run.ctx.upChoice = null;
+        const v = upscaleReplaceVerdict({ old, src: prep.src, resume: paidTilesOf(old).tiles ? U.resumeInfo(t, old) : null, choice, approved: run.approved.upscale });
+        if (v.act === "ask") {
+          const parts = [F("AIIMG.Pipe.UpAsk.Note", { n: v.tiles, spent: money(v.spent), engine: old.provider ?? "" })];
+          if (v.batch) parts.push(F("AIIMG.Pipe.UpAsk.Batch", { n: v.batch }));
+          if (v.whyNot && v.whyNot !== "unknown") parts.push(L(`AIIMG.Pipe.UpAsk.${v.whyNot}`));
+          set(run, s, { state: "approve", ask: { jobId: v.jobId, tiles: v.tiles, canResume: v.canResume, todo: v.todo, price: v.price }, note: parts.join(" "), detail: "" });
+          ui.notifications?.info(F("AIIMG.Pipe.UpAsk.Notice", { name: run.name }));
+          s.tech = `held · old job ${v.jobId} (${old.provider ?? "?"}) · ${v.done} done, ${v.batch} in a batch, ${money(v.spent)} · ${v.canResume ? `resume ${v.todo} tile(s) ~${money(v.price)}` : `no resume: ${v.whyNot}`}`;
+          return;
+        }
+        if (v.act === "skip") { set(run, s, { state: "skip", reason: "keptJob" }); return; }
+        if (v.act === "start") await U.startJob(prep);
+        resumed = v.act === "resume";
+      }
+      const job0 = U.readState(t);
+      const total = job0?.status?.length ?? prep.plan.tiles.length;
+      const spent0 = Number(job0?.spent) || 0;
       const r = await U.runTiles(t, {
         signal: run.abort.signal,
-        onProgress: (st) => set(run, s, { detail: F("AIIMG.Pipe.UpscaleTiles", { done: jobProgress(st).done, total }) })
+        onProgress: (st) => set(run, s, { detail: F(resumed ? "AIIMG.Pipe.UpResumeTiles" : "AIIMG.Pipe.UpscaleTiles", { done: jobProgress(st).done, total }) })
       });
+      if (resumed) s.cost = Math.max(0, (Number(r.state?.spent) || 0) - spent0);
       if (r.cancelled) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
       if (r.stopped?.code === "comfyDown") { set(run, s, { state: "skip", reason: "steppeDown", note: String(r.stopped.message ?? "") }); return; }
       if (r.stopped) throw r.stopped;
@@ -355,8 +417,11 @@ const RUNNERS = {
       if (pf?.src && pf.src === old) await doc.setFlag(MODULE_ID, "prep", { ...pf, src: out.path }).catch((e) => console.warn(`${MODULE_ID} | pipeline prep record`, e));
       run.img = out.path;
       const secs = Math.round(((r.ms ?? []).reduce((a, b) => a + b, 0) + (out.ms?.total ?? 0)) / 100) / 10;
-      s.note = F("AIIMG.Pipe.Note.upscaled", { w: out.width, h: out.height, x: (Math.round(prep.plan.out.scale * 100) / 100).toLocaleString(game.i18n.lang), s: secs });
-      s.tech = `steppe · ${prep.plan.tiles.length} tile(s) · ${prep.plan.passes} pass(es) · ${old} → ${out.path}`;
+      const scale = (Math.round((resumed ? Number(job0?.scale) || prep.plan.out.scale : prep.plan.out.scale) * 100) / 100).toLocaleString(game.i18n.lang);
+      s.note = F(resumed ? "AIIMG.Pipe.Note.upResumed" : "AIIMG.Pipe.Note.upscaled", { w: out.width, h: out.height, x: scale, s: secs });
+      if (resumed && s.cost > 0) Object.assign(s, { paid: true, price: s.cost });
+      s.tech = resumed ? `resumed ${job0?.provider ?? "?"} job ${job0?.jobId ?? ""} · ${total} tile(s) · ${old} → ${out.path}`
+        : `steppe · ${prep.plan.tiles.length} tile(s) · ${prep.plan.passes} pass(es) · ${old} → ${out.path}`;
     } finally {
       U.releaseWorker();
     }

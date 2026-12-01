@@ -15,6 +15,7 @@
 // picture and every later step (cutout, depth, background, token, bust) works from it. It never stops the chain: when
 // ComfyUI does not answer (or the model is missing, or the picture is already big) it is skipped with the reason.
 import { GEN_BG, DEFAULT_GEN_BG, KEY_CHOICES } from "../keycut/keycut-core.mjs";
+import { paidTilesOf } from "../upscale/upscale-core.mjs";
 
 /** Steps in run order. */
 export const STEPS = Object.freeze(["upscale", "cutout", "depth", "background", "token", "bust"]);
@@ -118,6 +119,33 @@ export const approvalOf = (steps) => Object.fromEntries(chainPrice(steps).parts.
 
 /** May a paid step spend `usd` against the approved amount (+2 %)? Nothing approved = no. */
 export const withinApproval = (usd, approved) => Number(approved) > 0 && (Number(usd) || 0) <= Number(approved) * (1 + APPROVE_SLACK) + 1e-6;
+
+/** D221: the GM's choices when the upscale step would replace an unfinished job with paid tiles. */
+export const UPSCALE_CHOICES = Object.freeze(["resume", "replace", "skip"]);
+
+/**
+ * D220-D222: what the upscale step does with the actor's earlier upscale job when the new one is not the same job.
+ *   old       the job state now in the flag (null = none)
+ *   src       the picture the new job would upscale (prepareUpscale().src)
+ *   resume    {todo, price, batchBusy} of finishing `old` (null = not known: never resumed blind)
+ *   choice    {kind, jobId} the GM clicked (applies only to the job it was about)
+ *   approved  USD the GM approved for finishing it (paid tiles left; +2 % like every paid step)
+ * @returns {{act:"start"|"ask"|"resume"|"skip", jobId?, tiles?, done?, batch?, spent?, canResume?, whyNot?, todo?, price?}}
+ *   start = a new job (the old one, if any, is replaced as before: no paid tiles to lose)
+ */
+export function upscaleReplaceVerdict({ old = null, src = "", resume = null, choice = null, approved = 0 } = {}) {
+  const paid = paidTilesOf(old);
+  if (!paid.tiles) return { act: "start" };
+  const whyNot = old.src !== src ? "otherPicture" : !resume ? "unknown" : resume.batchBusy ? "batchBusy" : "";
+  const canResume = !whyNot;
+  const price = canResume ? Math.max(0, Number(resume.price) || 0) : 0;
+  const info = { jobId: old.jobId, ...paid, canResume, whyNot, todo: canResume ? Math.max(0, Number(resume.todo) || 0) : 0, price };
+  const kind = choice && choice.jobId === old.jobId && UPSCALE_CHOICES.includes(choice.kind) ? choice.kind : "";
+  if (kind === "replace") return { ...info, act: "start" };
+  if (kind === "skip") return { ...info, act: "skip" };
+  if (kind === "resume" && canResume && (price <= 0 || withinApproval(price, approved))) return { ...info, act: "resume" };
+  return { ...info, act: "ask" };
+}
 
 /**
  * The figure's box in an alpha map (values 0..1, w*h): {x0, y0, x1, y1, cx} or null when nothing is opaque enough.

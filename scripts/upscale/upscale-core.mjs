@@ -511,6 +511,19 @@ export function resultName(src, scale, jobId) {
 /** Silnik planu zadania (Steppe dzieli inaczej: kafel w swojej rozdzielczości). */
 export const engineOf = (st) => (st?.provider === STEPPE ? STEPPE : "");
 
+/**
+ * D220: opłacone kafle NIEZAKOŃCZONEGO zadania (bez wyniku), które nowe zadanie by wyrzuciło: gotowe albo wysłane
+ * w batchu przez płatny silnik (kafle Steppe nic nie kosztują). Sklejone zadanie: wynik zostaje, nic opłaconego nie ginie.
+ * @returns {{tiles:number, done:number, batch:number, spent:number}}  tiles 0 = nic opłaconego nie przepadnie
+ */
+export function paidTilesOf(st) {
+  const none = { tiles: 0, done: 0, batch: 0, spent: 0 };
+  if (!st?.jobId || st.result || st.tilesCleared || engineOf(st) === STEPPE) return none;
+  const p = jobProgress(st);
+  const tiles = p.done + p.batch;
+  return tiles ? { tiles, done: p.done, batch: p.batch, spent: Number(st.spent) || 0 } : none;
+}
+
 /** Tło-wideo (webm/mp4…) nie jest obrazem: nie do upscale'u. */
 export const isVideoPath = (p) => /\.(webm|mp4|m4v|ogv|ogg|mov)(\?|$)/i.test(String(p ?? ""));
 

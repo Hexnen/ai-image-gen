@@ -2228,6 +2228,19 @@
   "AIIMG.Pipe.Why.bigEnough": "The portrait is already close to the Upscale tab's longest side.",
   "AIIMG.Pipe.Why.reuse": "The pipeline reuses this portrait's figure / depth map: no upscale.",
   "AIIMG.Pipe.Why.upscaled": "The portrait is already upscaled.",
+  "AIIMG.Pipe.UpAsk.Note": "The portrait's previous upscale job has paid tiles ({n}, {spent}). A new upscale replaces it and empties their files.",
+  "AIIMG.Pipe.UpAsk.Batch": "{n} of them are still in a batch.",
+  "AIIMG.Pipe.UpAsk.otherPicture": "That job is for another picture, so the pipeline cannot finish it.",
+  "AIIMG.Pipe.UpAsk.batchBusy": "That job's batch is still running, so the pipeline cannot finish it now.",
+  "AIIMG.Pipe.UpAsk.Resume": "Finish the old job ({price})",
+  "AIIMG.Pipe.UpAsk.ResumeFree": "Finish the old job (free)",
+  "AIIMG.Pipe.UpAsk.Replace": "Replace (empty tiles: {n})",
+  "AIIMG.Pipe.UpAsk.Skip": "Skip upscaling",
+  "AIIMG.Pipe.UpAsk.Notice": "{name}: the pipeline waits for your decision on the previous upscale job.",
+  "AIIMG.Pipe.UpAsk.PaidBody": "Finishing the old job: paid tiles ({n}), about {price}. Go ahead?",
+  "AIIMG.Pipe.Why.keptJob": "The previous upscale job stays untouched.",
+  "AIIMG.Pipe.Note.upResumed": "Finished the previous upscale job: {w}×{h} (×{x}). The original comes back in the Upscale window.",
+  "AIIMG.Pipe.UpResumeTiles": "Old job: tile {done} of {total}…",
   "AIIMG.Cutout.Stage.cache": "Reading the model from this browser's cache",
   "AIIMG.Cutout.Stage.wait": "Waiting for another tab that is downloading the model",
   "AIIMG.Cutout.Stage.waitGpu": "Waiting for the graphics card (another tab is running a model)",
@@ -2237,5 +2250,7 @@
   "AIIMG.Cutout.Problem.toonoutDownload": "The ToonOut model is not in this browser yet. Cut out one portrait by hand first (it asks before the one-time download).",
   "AIIMG.Settings.Assets.Name": "Assets (models)",
   "AIIMG.Settings.Assets.Label": "Open",
-  "AIIMG.Settings.Assets.Hint": "Big model files only the GM's browser loads (ToonOut): where they come from, what this browser holds, download or clean up."
+  "AIIMG.Settings.Assets.Hint": "Big model files only the GM's browser loads (ToonOut): where they come from, what this browser holds, download or clean up.",
+  "AIIMG.DepthRun.Note.recoveredSavedMap": "The paid picture was already used and emptied: the map saved from it is the image's map again (nothing new written, no cost).",
+  "AIIMG.DepthRun.Err.candidateEmptied": "The kept paid picture was emptied and no saved map made from it was found."
 }

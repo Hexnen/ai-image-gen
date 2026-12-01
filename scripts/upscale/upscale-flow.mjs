@@ -310,6 +310,24 @@ const jobConfig = (t, st) => requestConfig(st.typeKey || t.typeKey, settingsOf(t
   provider: st.provider, model: st.model, quality: st.quality, imageSize: st.imageSize, ...(st.hff != null ? { hff: st.hff } : {})
 }).cfg;
 
+/**
+ * D222: co kosztuje dokończenie zapisanego zadania `st` tak, jak „Kontynuuj” w oknie (jego własny silnik): kafle do
+ * zrobienia, cena (Teraz), czy jego batch jeszcze trwa. Dla potoku, który pyta przed zastąpieniem opłaconych kafli.
+ * @returns {{todo:number, price:number, batchBusy:boolean}|null}  null = nie da się oszacować
+ */
+export function resumeInfo(t, st = readState(t)) {
+  if (!st?.jobId) return null;
+  try {
+    const busy = !batchFinished(st);
+    const todo = todoTiles(st, { includeBatch: !busy }).length;
+    const price = costEstimate(todo, perTileEstimate(jobConfig(t, st), st.opts, "fast")).total;
+    return Number.isFinite(price) ? { todo, price, batchBusy: busy } : null;
+  } catch (e) {
+    console.warn(`${MODULE_ID} | upscale: resume estimate`, e);
+    return null;
+  }
+}
+
 // ---------- kafle Teraz ----------
 
 const tileDoc = (t, tile) => ({ name: `Upscale: ${t.name} ${tile.name}`, uuid: t.doc.uuid, documentName: t.doc.documentName, type: "upscale" });

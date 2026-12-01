@@ -3,7 +3,7 @@
 // with its price, save the paid picture again). Technical details (model, files, times) sit behind "Szczegóły".
 // Closing never stops the run: it finishes in the background and Pracownia keeps its row.
 import { MODULE_ID } from "../constants.mjs";
-import { getRun, runOf, retryFree, approvePaid, recoverStep, cancelRun, showBust } from "./pipeline-run.mjs";
+import { getRun, runOf, retryFree, approvePaid, recoverStep, cancelRun, showBust, decideUpscale } from "./pipeline-run.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
 
@@ -22,6 +22,7 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
       retry: PipelineApp.#onRetry,
       paid: PipelineApp.#onPaid,
       recover: PipelineApp.#onRecover,
+      upAsk: PipelineApp.#onUpAsk,
       cancel: PipelineApp.#onCancel,
       stage: PipelineApp.#onStage,
       pracownia: () => import("../workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open()),
@@ -74,7 +75,13 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (s.state === "fail" && o.recover) actions.push({ act: "recover", icon: "fa-solid fa-floppy-disk", label: L("AIIMG.Pipe.Recover") });
       if (s.state === "fail" && o.paid) actions.push({ act: "paid", kind: "alt", icon: "fa-solid fa-coins", label: F(`AIIMG.Pipe.Alt.${s.id}`, { price: o.paid.price != null ? money(o.paid.price) : "?" }) });
       if (s.state === "fail" && o.paidAgain) actions.push({ act: "paid", kind: "again", icon: "fa-solid fa-coins", label: F("AIIMG.Pipe.PaidAgain", { price: money(o.paidAgain.price) }) });
-      if (s.state === "approve") actions.push({ act: "paid", kind: "approve", icon: "fa-solid fa-check", label: F("AIIMG.Pipe.Approve", { price: money(s.price) }) });
+      // D221: the upscale step holds on an old job with paid tiles: finish it (when the pipeline can), replace it, or no upscale
+      if (s.state === "approve" && s.ask) {
+        const a = s.ask;
+        if (a.canResume) actions.push({ act: "upAsk", kind: "resume", icon: "fa-solid fa-play", label: a.price > 0 ? F("AIIMG.Pipe.UpAsk.Resume", { price: money(a.price) }) : L("AIIMG.Pipe.UpAsk.ResumeFree") });
+        actions.push({ act: "upAsk", kind: "replace", icon: "fa-solid fa-trash-can", label: F("AIIMG.Pipe.UpAsk.Replace", { n: a.tiles }) });
+        actions.push({ act: "upAsk", kind: "skip", icon: "fa-solid fa-forward", label: L("AIIMG.Pipe.UpAsk.Skip") });
+      } else if (s.state === "approve") actions.push({ act: "paid", kind: "approve", icon: "fa-solid fa-check", label: F("AIIMG.Pipe.Approve", { price: money(s.price) }) });
       if (s.state === "skip" && s.reason === "needsCutout" && s.afterRetry) { /* waits for the cutout's retry */ }
       const why = s.state === "skip" ? L(`AIIMG.Pipe.Why.${s.reason || "off"}`) : "";
       const state = L(`AIIMG.Pipe.State.${s.state}`);
@@ -102,6 +109,7 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static #onRetry(ev, target) { retryFree(this.runId, target.dataset.step); }
   static #onPaid(ev, target) { approvePaid(this.runId, target.dataset.step, target.dataset.kind); }
   static #onRecover(ev, target) { recoverStep(this.runId, target.dataset.step); }
+  static #onUpAsk(ev, target) { decideUpscale(this.runId, target.dataset.kind); }
   static #onCancel() { cancelRun(this.runId); }
   static async #onStage(ev, target) {
     target.disabled = true;
