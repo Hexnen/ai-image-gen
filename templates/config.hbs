@@ -626,12 +626,26 @@
               </select>
               {{#unless upscale.hasKey}}<p class="hint aiimg-warn">{{localize "AIIMG.Upscale.ErrNoKey"}}</p>{{/unless}}
             </div>
+            {{#if upscale.steppe}}
+            <p class="hint {{#unless upscale.steppeOk}}aiimg-warn{{/unless}}" role="status"><i class="fa-solid fa-microchip" aria-hidden="true"></i> {{upscale.steppeStatus}}</p>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-ucomfy">{{localize "AIIMG.Settings.ComfyUrl.Name"}}</label>
+              <input id="aiimg-ucomfy" type="text" name="steppe.comfyUrl" value="{{upscale.comfyUrl}}" maxlength="64" aria-describedby="aiimg-ucomfy-hint" {{#unless isGM}}disabled{{/unless}}>
+              <p class="hint" id="aiimg-ucomfy-hint">{{localize "AIIMG.Settings.ComfyUrl.Hint"}}</p>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-uhff">{{localize "AIIMG.Steppe.Hff"}}</label>
+              <input id="aiimg-uhff" type="number" name="upscale.hff" value="{{upscale.hff}}" min="-1" max="1" step="0.05" data-dtype="Number" aria-describedby="aiimg-uhff-hint" {{#unless isGM}}disabled{{/unless}}>
+              <p class="hint" id="aiimg-uhff-hint">{{localize "AIIMG.Steppe.HffHint"}}</p>
+            </div>
+            {{else}}
             <div class="aiimg-field">
               <label class="aiimg-lbl" for="aiimg-umodel">{{localize "AIIMG.Upscale.Cfg.Model"}}</label>
               <select id="aiimg-umodel" name="upscale.model" {{#unless isGM}}disabled{{/unless}}>
                 {{#each upscale.models}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
               </select>
             </div>
+            {{/if}}
             {{#if upscale.qualities}}
             <div class="aiimg-field">
               <label class="aiimg-lbl" for="aiimg-uq">{{localize "AIIMG.Upscale.Cfg.Quality"}}</label>
@@ -650,6 +664,7 @@
             {{/if}}
             {{#if upscale.estimate}}<p class="hint">{{upscale.estimate}}</p>{{/if}}
           </section>
+          {{#unless upscale.steppe}}
           <section class="aiimg-card" aria-labelledby="aiimg-c-uprompt">
             <h3 id="aiimg-c-uprompt">{{localize "AIIMG.Upscale.Cfg.CardPrompt"}}</h3>
             <div class="aiimg-field">
@@ -662,6 +677,7 @@
               <p class="hint" id="aiimg-uprompt-hint">{{localize "AIIMG.Upscale.Cfg.PromptHint"}}</p>
             </div>
           </section>
+          {{/unless}}
         </div>
       </div>
     </div>

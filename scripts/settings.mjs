@@ -9,6 +9,7 @@ import { registerPortraitSetting } from "./parallax/portrait.mjs";
 import { registerTokenSettings } from "./parallax/token-parallax.mjs";
 import { registerDepthIndexSetting } from "./depth/depth-index.mjs";
 import { TIER_SETTING } from "./tiers.mjs";
+import { COMFY_URL_DEFAULT, cleanComfyUrl } from "./depth-settings.mjs";
 
 const { NumberField, StringField, ObjectField, BooleanField } = foundry.data.fields;
 
@@ -86,6 +87,18 @@ export function registerSettings() {
     restricted: true,
     type: new BooleanField({ initial: true }),
     onChange: () => syncOptimizerProfile()
+  });
+
+  // 2026-12-01 Steppe: address of THIS browser's ComfyUI (the GM's own PC). Client scope: every browser has its own;
+  // loopback only (cleanComfyUrl), so a page can never be pointed at another machine. config:false (W5-F: no client
+  // setting in a player's Configure Settings): edited in the type editor's Upscale tab when Steppe is chosen (GM only).
+  game.settings.register(MODULE_ID, "comfyUrl", {
+    name: "AIIMG.Settings.ComfyUrl.Name",
+    hint: "AIIMG.Settings.ComfyUrl.Hint",
+    scope: "client",
+    config: false,
+    type: new StringField({ initial: COMFY_URL_DEFAULT }),
+    onChange: () => import("./upscale/upscale-flow.mjs").then((m) => m.forgetSteppeProbe?.()).catch(() => {})
   });
 
   // W6-N: depth parallax on actor sheet portraits (on by default) + the shared image -> depth map index (hidden)
@@ -188,4 +201,8 @@ function moveSettingsToHub() {
 // it with a clear message (key-check.mjs) instead of letting fetch() throw.
 // W6-H: the value comes from key-vault.mjs (world store in memory, else this browser's client copy); "" for a non-GM.
 export const getKey = (provider) => normalizeApiKey(vaultKey(provider));
+/** This browser's ComfyUI address (loopback only; anything else = the default). */
+export function comfyUrl() {
+  try { return cleanComfyUrl(game.settings.get(MODULE_ID, "comfyUrl")); } catch { return COMFY_URL_DEFAULT; }
+}
 export const getLimit = (key) => game.settings.get(MODULE_ID, `limit.${key}`);

@@ -8,8 +8,11 @@ import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
 import {
   targetFor, prepareUpscale, estimateRun, readinessFor, startJob, runTiles, submitUpscaleBatch, stitchJob, useResult,
-  restoreOriginal, discardJob, readState, batchFinished, releaseWorker
+  restoreOriginal, discardJob, readState, batchFinished, releaseWorker, settingsOf, steppeProblemText, forgetSteppeProbe
 } from "./upscale-flow.mjs";
+import { STEPPE } from "./steppe-core.mjs";
+import { getConfig } from "../config-store.mjs";
+import * as providers from "../providers/index.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
@@ -43,7 +46,8 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       discard: UpscaleApp.#onDiscard,
       openConfig: UpscaleApp.#onOpenConfig,
       openLimits: () => openLimitSettings(),
-      openResult: UpscaleApp.#onOpenResult
+      openResult: UpscaleApp.#onOpenResult,
+      recheck: UpscaleApp.#onRecheck
     }
   };
 
@@ -72,6 +76,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.target = target;
     this.opts = null;          // opcje biegu: z zakładki Upscale typu przy pierwszym przygotowaniu
     this.mode = "fast";
+    this.engine = "";          // 2026-12-01: "" = the type's Upscale tab, "steppe" = local Steppe, "paid" = the Image tab's model
     this.prep = null;
     this.error = "";
     this.busy = "";            // "" | "start" | "run" | "batch" | "stitch" | "apply"
@@ -96,7 +101,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const seq = ++this.#prepSeq;
     this.prep = null;
     try {
-      const p = await prepareUpscale(this.target, { opts: this.opts ?? undefined, mode: this.mode });
+      const p = await prepareUpscale(this.target, { opts: this.opts ?? undefined, mode: this.mode, provider: this.#engineProvider() });
       if (seq !== this.#prepSeq) return;
       this.prep = p; this.error = "";
       this.opts ??= p.opts;
@@ -105,6 +110,26 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.error = safeMessage(e?.message ?? String(e));
     }
     if (this.rendered) this.render();
+  }
+
+  /** Dostawca wybrany silnikiem okna ("" = jak w zakładce Upscale typu). */
+  #engineProvider() {
+    if (this.engine === STEPPE) return STEPPE;
+    if (this.engine === "paid") { try { return getConfig(this.target.typeKey).provider || ""; } catch { return ""; } }
+    return "";
+  }
+
+  /** Lista „Silnik”: zakładka typu, Steppe (lokalnie), model obrazu (płatny) — bez powtórzeń. */
+  #engineOptions() {
+    let typeProv = "", imageProv = "";
+    try { typeProv = settingsOf(this.target).provider || ""; imageProv = getConfig(this.target.typeKey).provider || ""; } catch { /* no type */ }
+    const label = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : providers.PROVIDERS[id]?.label ?? id);
+    const typeLabel = F("AIIMG.Steppe.EngineType", { v: label(typeProv || imageProv) });
+    const opts = [{ value: "", label: typeLabel }];
+    if (typeProv !== STEPPE) opts.push({ value: STEPPE, label: L("AIIMG.Steppe.EngineLocal") });
+    else opts.push({ value: "paid", label: F("AIIMG.Steppe.EnginePaid", { v: label(imageProv) }) });
+    if (this.engine && !opts.some((o) => o.value === this.engine)) this.engine = "";
+    return opts.map((o) => ({ ...o, selected: o.value === this.engine }));
   }
 
   /** Stan z flagi zmienił się (kafel gotowy, batch): bez nowego wczytania obrazu; inne zadanie = przygotuj od nowa. */
@@ -137,6 +162,11 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const isScene = t.kind === "scene";
     const levels = isScene ? t.doc?.levels?.size ?? 1 : 1;
     const result = st?.result && (!p || st.src === p.src) ? st.result : "";
+    const steppe = p?.cfg?.provider === STEPPE;
+    const steppeWhy = steppe && p.steppe && !p.steppe.ok ? steppeProblemText(p.steppe) : "";
+    const estimate = !est ? "" : steppe
+      ? F(job ? "AIIMG.Steppe.EstimateLeft" : "AIIMG.Steppe.Estimate", { n: est.tiles, passes: p.plan.passes, x: 2 ** p.plan.passes })
+      : F(job ? "AIIMG.Upscale.EstimateLeft" : "AIIMG.Upscale.Estimate", { n: est.tiles, per: money(est.perTile), total: money(est.total) });
     return {
       id: this.id,
       busy: !!this.busy, running: this.busy === "run", stitching: this.busy === "stitch", error: this.error,
@@ -161,7 +191,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       canBatch: ready?.canBatch ?? false,
       noBatch: ready && !ready.canBatch ? L(ready.noBatchReason === "model" ? "AIIMG.Upscale.NoBatchModel" : "AIIMG.Upscale.NoBatchProvider") : "",
       mode: this.mode,
-      estimate: est ? F(job ? "AIIMG.Upscale.EstimateLeft" : "AIIMG.Upscale.Estimate", { n: est.tiles, per: money(est.perTile), total: money(est.total) }) : "",
+      estimate, steppe, steppeWhy, engineOptions: this.#engineOptions(),
       ...this.#money(est),
       job: !!job,
       progress: prog ? {
@@ -171,7 +201,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       } : null,
       failedErrors,
       stitchText: this.stitchProgress ? F("AIIMG.Upscale.Stitching", { done: this.stitchProgress.done, total: this.stitchProgress.total }) : "",
-      canStart: !!p && p.plan.ok && !this.busy && (!job || todoTiles(job, { includeBatch: batchFinished(job) }).length > 0),
+      canStart: !!p && p.plan.ok && !this.busy && !steppeWhy && (!job || todoTiles(job, { includeBatch: batchFinished(job) }).length > 0),
       startLabel: L(this.mode === "batch" ? "AIIMG.Upscale.SendBatch" : job && prog?.done ? "AIIMG.Upscale.Resume" : "AIIMG.Upscale.Start"),
       canStitch: !!job && prog.complete && !this.busy,
       result, resultName: fileName(result),
@@ -202,7 +232,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (!n) return;
       this.#readForm();
       // plan / prompt / koszt zależą od skali, limitu, kontekstu, wskazówki i trybu; blokada i wyrównanie tylko od składania
-      if (["scale", "maxEdge", "context", "hint", "mode"].includes(n)) { clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#prepare(), 150); }
+      if (["scale", "maxEdge", "context", "hint", "mode", "engine"].includes(n)) { clearTimeout(this.#timer); this.#timer = setTimeout(() => this.#prepare(), 150); }
       else this.render();
     });
   }
@@ -217,6 +247,8 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       lock: !!fd.lock, align: !!fd.align, context: !!fd.context, hint: fd.hint ?? o.hint
     });
     this.mode = fd.mode === "batch" ? "batch" : "fast";
+    if (fd.engine !== undefined) this.engine = [STEPPE, "paid"].includes(fd.engine) ? fd.engine : "";
+    if (this.engine === STEPPE) this.mode = "fast";
   }
 
   async _onClose(options) {
@@ -322,6 +354,12 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const app = m.ImageConfigApp.open({ typeKey });
       if (app) { app.activeTab = "upscale"; app.render?.(); }
     });
+  }
+
+  /** Steppe: ComfyUI was started / fixed: ask again. */
+  static async #onRecheck() {
+    forgetSteppeProbe();
+    await this.#prepare();
   }
 
   static #onOpenResult() {

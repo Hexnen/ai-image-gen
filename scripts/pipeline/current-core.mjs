@@ -143,6 +143,8 @@ export function currentPlan(steps, cur, have = {}) {
   return (steps ?? []).map((s0) => {
     const s = { ...s0 };
     const free = () => { s.on = true; s.reason = ""; s.paid = false; s.price = 0; };
+    // 2026-12-01: the upscale would make a new picture that the reused figure / depth map no longer match: skipped
+    if (s.id === "upscale" && s.want && (reuse || have.depth)) { s.on = false; s.reason = "reuse"; }
     if (s.id === "cutout" && reuse && s.want) { free(); s.mode = "reuse"; }
     if (s.id === "depth" && have.depth && s.want && s.reason !== "notActor") { free(); s.mode = "reuse"; }
     if (s.id === "background" && s.on && cur?.keepComposite) s.mode = "keep";

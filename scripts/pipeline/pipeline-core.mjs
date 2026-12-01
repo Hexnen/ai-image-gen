@@ -11,10 +11,15 @@
 // fallback; its background step always runs (with the texture, or "clear": the figure without a background is the
 // portrait), so the key colour never stays as the portrait.
 
+// 2026-12-01: step "upscale" (Steppe, the local ComfyUI upscaler, free) runs FIRST: the portrait becomes the upscaled
+// picture and every later step (cutout, depth, background, token, bust) works from it. It never stops the chain: when
+// ComfyUI does not answer (or the model is missing, or the picture is already big) it is skipped with the reason.
 import { GEN_BG, DEFAULT_GEN_BG, KEY_CHOICES } from "../keycut/keycut-core.mjs";
 
 /** Steps in run order. */
-export const STEPS = Object.freeze(["cutout", "depth", "background", "token", "bust"]);
+export const STEPS = Object.freeze(["upscale", "cutout", "depth", "background", "token", "bust"]);
+/** Steppe readiness reason ("down" | "nodes" | "model" | "vae") -> the pipeline's skip reason. */
+export const UPSCALE_REASONS = Object.freeze({ down: "steppeDown", nodes: "steppeNodes", model: "steppeModel", vae: "steppeVae" });
 /** Token methods: a crop of the portrait (free) or leave the token as it is. ("generate" = the generate dialog's Token target.) */
 export const TOKEN_METHODS = Object.freeze(["crop", "keep"]);
 /** Price tolerance of a paid step against what the GM approved (decision 6 of ux-review: 2 %). */
@@ -30,6 +35,7 @@ export function normalizePipelineSettings(raw, base = null) {
   const pick = (k, list, d) => (list.includes(r[k]) ? r[k] : list.includes(b[k]) ? b[k] : d);
   return {
     auto: bool("auto", true),          // run after "Użyj tej" (off = the steps stay in the portrait menu only)
+    upscale: bool("upscale", true),    // 2026-12-01: Steppe in the local ComfyUI (skipped with the reason when it is not running)
     cutout: bool("cutout", true),
     depth: bool("depth", true),
     token: pick("token", TOKEN_METHODS, "crop"),
@@ -45,7 +51,7 @@ export function normalizePipelineSettings(raw, base = null) {
 /** One run's switches: the type's settings with the generate dialog's one-off row on top ({cutout, depth, background, token, bust} booleans). */
 export function runSwitches(settings, row = null) {
   const s = normalizePipelineSettings(settings);
-  const on = { cutout: s.cutout, depth: s.depth, background: s.background, token: s.token === "crop", bust: s.bust };
+  const on = { upscale: s.upscale, cutout: s.cutout, depth: s.depth, background: s.background, token: s.token === "crop", bust: s.bust };
   if (row && typeof row === "object") for (const k of STEPS) if (typeof row[k] === "boolean") on[k] = row[k];
   return on;
 }
@@ -59,6 +65,8 @@ export function runSwitches(settings, row = null) {
  *   cutoutPrice   USD of an OpenAI cutout (null = cannot estimate)
  *   depthEngine   "browser"|"generative"|"comfyui"   depthReady: true | false (model not downloaded) | null (unknown yet)
  *   depthPrice    USD of a generative map (null = cannot estimate)
+ *   upscaleProblem  "" (ready or not known yet: the step checks again when it runs) | a Steppe readiness reason
+ *                 ("down" | "nodes" | "model" | "vae", UPSCALE_REASONS) | "bigEnough" (the picture cannot grow ×1.25)
  *   bgTexture     the type's tab "Tło" has a texture (phase 2)
  *   keyed         the picture has no usable background of its own (key colour / transparent, phase 3): the background
  *                 step always runs; without a texture (or with the row's switch off) in mode "clear" = the figure alone
@@ -69,6 +77,9 @@ export function planSteps(switches, env = {}) {
   const out = [];
   const add = (id, want, reason, paid = false, price = 0) => out.push({ id, want: !!want, on: !!want && !reason, reason: want ? reason : "off", paid: !!want && !reason && paid, price: !!want && !reason && paid ? Math.max(0, Number(price) || 0) : 0 });
   const actor = env.isActor !== false;
+  // upscale (2026-12-01, free, local): first, so every later step works from the bigger picture
+  const up = env.upscaleProblem ? UPSCALE_REASONS[env.upscaleProblem] ?? env.upscaleProblem : "";
+  add("upscale", sw.upscale, !actor ? "notActor" : up);
   // cutout
   const cutPaid = env.cutoutMethod === "openai";
   const cutOwn = env.cutoutMethod === "key" || env.cutoutMethod === "alpha";
@@ -81,7 +92,8 @@ export function planSteps(switches, env = {}) {
   add("depth", sw.depth, depWhy, depPaid, env.depthPrice);
   // background (phase 2, free): the cut-out figure over the type's texture; needs the cutout (or, for a re-composite,
   // the actor's figure: env.hasFigure) and a texture
-  const cutOn0 = out[0].on || !!env.hasFigure;
+  const cutStep = () => out.find((s) => s.id === "cutout");
+  const cutOn0 = cutStep().on || !!env.hasFigure;
   const keyed = !!env.keyed;
   const bgMode = env.bgTexture && sw.background ? "texture" : keyed ? "clear" : "texture";
   add("background", sw.background || keyed, !actor ? "notActor" : !env.bgTexture && !keyed ? "noTexture" : !cutOn0 ? "needsCutout" : "");
@@ -89,7 +101,7 @@ export function planSteps(switches, env = {}) {
   // token: a crop of the portrait (works without the cutout: then a centred top crop)
   add("token", sw.token, actor ? "" : "notActor");
   // bust: the cutout picture is the bust
-  const cutOn = out[0].on;
+  const cutOn = cutStep().on;
   const bustWhy = !actor ? "notActor" : !env.thActive ? "noTalkingHeads" : !cutOn ? "needsCutout" : "";
   add("bust", sw.bust, bustWhy);
   return out;

@@ -6,6 +6,7 @@ import {
   axisWeights, bandHeight, BandStitcher, cellMeans, lockColours, toGray, estimateShift, ALIGN_FRAC, CONTEXT_EDGE, clamp,
   FLATTEN_COLOR
 } from "./upscale-core.mjs";
+import { padSize, padCrop } from "./steppe-core.mjs";
 import { serial } from "../sync/doc-write.mjs";
 
 let src = null;        // ImageBitmap obrazu (spłaszczony na FLATTEN_COLOR, gdy miał przezroczystość)
@@ -53,10 +54,26 @@ async function load({ url }) {
   return { w: src.width, h: src.height, alpha: !!alphaSrc };
 }
 
+/**
+ * Steppe (2026-12-01): kafel w SWOJEJ rozdzielczości, dopełniony do wielokrotności `pad` px (siatka VAE FLUX.2; ComfyUI
+ * inaczej przycina) powtórzeniem ostatniej kolumny / wiersza; składanie odcina dopełnienie (padCrop).
+ */
+async function nativeTile({ rect, pad }) {
+  const p = padSize(rect.w, rect.h, pad);
+  const { c, ctx } = canvas2d(p.w, p.h);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+  if (p.w > rect.w) ctx.drawImage(src, rect.x + rect.w - 1, rect.y, 1, rect.h, rect.w, 0, p.w - rect.w, rect.h);
+  if (p.h > rect.h) ctx.drawImage(src, rect.x, rect.y + rect.h - 1, rect.w, 1, 0, rect.h, rect.w, p.h - rect.h);
+  if (p.w > rect.w && p.h > rect.h) ctx.drawImage(src, rect.x + rect.w - 1, rect.y + rect.h - 1, 1, 1, rect.w, rect.h, p.w - rect.w, p.h - rect.h);
+  return { send: await c.convertToBlob({ type: "image/png" }), context: null, w: p.w, h: p.h };
+}
+
 /** Kafel do wysłania: wycinek mapy przeskalowany do R×R (PNG); opcjonalnie obraz kontekstu z czerwoną ramką. */
-async function tile({ url, rect, R, context }) {
+async function tile({ url, rect, R, context, pad }) {
   if (url) await load({ url });   // bughunt r5: every window shares this worker; the job names its own image
   if (!src) throw new Error("No map loaded.");
+  if (pad) return nativeTile({ rect, pad });
   const { c, ctx } = canvas2d(R, R);
   ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, R, R);
   const send = await c.convertToBlob({ type: "image/png" });
@@ -105,10 +122,12 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
     catch (e) { throw Object.assign(new Error(`Tile ${t.idx + 1}: ${e.message}`), { tile: t.idx }); }
     decodeMs += performance.now() - d0;
     const m0 = performance.now();
-    // wynik modelu może mieć inne proporcje: środek przycięty do kwadratu kafla (jak resultCrop w AI Tile)
+    // wynik modelu może mieć inne proporcje: środek przycięty do kwadratu kafla (jak resultCrop w AI Tile);
+    // Steppe: kafel był dopełniony do siatki `pad` px, jego część to lewy górny róg wyniku
     const want = t.w / t.h, have = bmp.width / bmp.height;
     let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
-    if (Math.abs(Math.log(have / want)) > 0.01) {
+    if (opts.pad) ({ sx, sy, sw, sh } = padCrop(t.w, t.h, bmp.width, bmp.height, opts.pad));
+    else if (Math.abs(Math.log(have / want)) > 0.01) {
       if (have > want) { sw = Math.round(bmp.height * want); sx = Math.round((bmp.width - sw) / 2); }
       else { sh = Math.round(bmp.width / want); sy = Math.round((bmp.height - sh) / 2); }
     }

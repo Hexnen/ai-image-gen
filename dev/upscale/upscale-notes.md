@@ -3,6 +3,132 @@
 2026-11-29. Wszystko poniżej to decyzje **tymczasowe** (do potwierdzenia przez właściciela). Żadne płatne zapytanie
 nie poszło: jakość prawdziwego modelu nie jest sprawdzona.
 
+## Steppe: lokalny, darmowy upscale (2026-12-01, decyzje tymczasowe)
+
+Zlecenie właściciela: „dodaj upscale steppe do pipelinu”. Steppe (ComfyUI-Steppe, model `steppe_flux_2_200M_1step`,
+VAE `flux2-vae`) działa w ComfyUI na komputerze MG. Wszystko poniżej oznaczone **[T]** to decyzja tymczasowa do potwierdzenia.
+
+### Jak to wpięte
+
+- **Silnik Upscale „steppe”** obok OpenAI / Gemini / OpenRouter: w zakładce Upscale typu (lista „Dostawca”: „Steppe
+  (lokalnie, ComfyUI)”) i w samym oknie Upscale (nowa lista **Silnik**: „Jak w zakładce Upscale (…)”, „Steppe: lokalnie,
+  za darmo” albo — gdy typ już ma Steppe — „Model obrazu (…), płatny”). Działa wszędzie, gdzie jest Upscale: mapa sceny,
+  portret, token (HUD i prototyp), przedmiot, makro, kafelek. **[T]** domyślnym silnikiem typów zostaje model obrazu; Steppe
+  trzeba wybrać (w zakładce albo jednorazowo w oknie).
+- **Kafle, nie cały obraz [T].** Steppe to jeszcze jeden „model” istniejącej ścieżki kafli: każdy kafel idzie w SWOJEJ
+  rozdzielczości (dopełniony do wielokrotności 16 px powtórzeniem krawędzi; ComfyUI inaczej obcina — sprawdzone: 941×1672
+  wracało jako 1856×3328), wraca ×2 (jeden przebieg) albo ×4 (dwa przebiegi łańcuchem); składanie odcina dopełnienie,
+  wyrównuje, trzyma kolory oryginału (VAE lekko przesuwa kolor i kształt — blokada kolorów i wyrównanie to naprawiają)
+  i miesza zakładki. Powód: cały obraz 2160×3840 → 4320×7680 rano zabił ComfyUI (patrz niżej).
+  - Bok kafla: wynik ≤ 2048 px → kafel źródła 1024 px przy ×2, 512 px przy ×3/×4. Kafel nie musi być kwadratem (krótszy
+    bok obrazu = jeden kafel na całą długość). ×3 = dwa przebiegi (×4) i składanie zmniejsza do ×3.
+  - VAE zwykły (nie kafelkowy) **[T]**: kafel ≤ 2048 px dekoduje się w całości; kafelkowe kodowanie+dekodowanie kosztowało
+    ~4 s więcej na kafel (9,2–10,4 s vs 5,3–5,9 s na kafel 1024 px, zmierzone), a szczyt VRAM i tak < 4,5 GB.
+  - Ostrość `hff` w zakładce Upscale (domyślnie 0,9 = domyślna Steppe) **[T]**; zmiana hff = nowe zadanie.
+  - Kafle po kolei (jedna karta), ziarno = numer kafla + 1 (wznowienie daje to samo). Pliki kafli i wynik WebP 0,92 jak
+    dotąd w `ai-image-gen/upscale/<Dokument>/<jobId>/`; „Użyj tego obrazu” / „Przywróć oryginał” bez zmian.
+  - Batch: niedostępny dla Steppe (nie ma sensu). Koszt: 0, bez budżetu, limitów i wpisów w dzienniku wywołań **[T]**.
+  - Na czas biegu strona trzyma `gpuHold` (paralaksa portretów/tokenów pauzuje, ten sam GPU); po biegu moduł woła
+    `POST /free` (ComfyUI zwalnia modele i VRAM dla Foundry) **[T]**.
+- **Potok postaci: nowy krok „Powiększenie” jako PIERWSZY [T]** (przed wycięciem): portret staje się powiększonym obrazem
+  przez to samo zadanie Upscale (więc „Przywróć oryginał” w oknie Upscale cofa), a wycięcie, głębia, tło, token
+  i popiersie robią się już z większego obrazu. Ustawienia (skala, najdłuższy bok, hff, kolory, wyrównanie) z zakładki
+  Upscale typu, ale silnik w potoku to ZAWSZE Steppe (nigdy płatny model). **[T]** domyślnie włączony (zakładka „Potok”,
+  wiersz „Powiększenie”, i jednorazowy wiersz w oknie generowania). Nigdy nie zatrzymuje łańcucha:
+  - ComfyUI nie odpowiada / brak węzłów / modelu / VAE → krok pominięty z powodem (`steppeDown` …), reszta idzie;
+  - portret już blisko najdłuższego boku (zysk < ×1,25) → `bigEnough`; portret już jest tym powiększeniem → `upscaled`;
+  - „Uruchom potok na obecnym portrecie”, gdy potok używa istniejącej postaci albo mapy głębi tego portretu → `reuse`
+    (nowy plik nie pasowałby do nich); zwykły obraz bez nich jest powiększany.
+  - Zapis D57 (`prep`, obraz na kolorze kluczującym) idzie za nowym plikiem portretu.
+- **Kto i gdzie:** tylko MG (okno i potok już były tylko dla MG). Przeglądarka MG łączy się z ComfyUI NA SWOIM komputerze:
+  adres w ustawieniu klienta `comfyUrl` (domyślnie `http://127.0.0.1:8188`, przyjmowany tylko adres pętli zwrotnej;
+  edycja w zakładce Upscale typu po wybraniu Steppe — nie w „Ustawieniach”, bo tam gracze widzą ustawienia klienta).
+  MG na innym komputerze bez ComfyUI → komunikat „ComfyUI nie odpowiada pod …” z poleceniem startu; nic się nie psuje.
+  ComfyUI musi być uruchomiony z CORS: `comfy launch --background -- --enable-cors-header`.
+- **Nic nie jest pobierane:** moduł startuje bieg tylko, gdy `GET /models/latent_upscale_models` i `/models/vae` pokazują
+  pliki na dysku (węzeł ładujący sam ściąga brakujące modele z Hugging Face — tego unikamy). Uwaga: węzeł pakietu przy
+  każdym ładowaniu robi `HEAD` do huggingface.co po config.json (widać w logu ComfyUI; to nie pobieranie modelu).
+  Kto chce zero ruchu: `HF_HUB_OFFLINE=1` w środowisku ComfyUI (niesprawdzone).
+
+### Pomiary (RTX 3070 Ti 8 GB, 16 GB RAM; ścieżka modułu: plan → worker „tile” → ComfyUI → worker „stitch”)
+
+Narzędzie: `node dev/upscale/steppe-e2e.mjs <in> <out> [przypadki]` (prywatny headless Chrome, prawdziwy ComfyUI,
+nvidia-smi co 200 ms, zestaw roboczy procesu python ComfyUI co ~250 ms). Bazowe VRAM ≈ 1,05 GB (pulpit, inne programy).
+Pierwszy kafel każdego przypadku jest „zimny” (ładowanie modeli po `/free`).
+
+| przypadek | wynik | kafle | Steppe (suma kafli) | sklejanie | razem | szczyt VRAM (całej karty) | dodane przez Steppe | GPU śr./maks. | szczyt RAM ComfyUI (baza ~0,7 GB) | VRAM po biegu → po `/free` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| portret 941×1672 ×2 | 1882×3344 | 2 (1×2), 1 przebieg | 13,3 s (7,2 / 6,1) | 1,6 s | **15,0 s** | 3,87 GB | ~2,8 GB | 31 % / 100 % | 1,73 GB | 1,25 → 1,06 GB |
+| portret ×4 | 3764×6688 | 8 (2×4), 2 przebiegi | 45,0 s (4,1–8,1 / kafel) | 10,8 s | **55,9 s** | 4,39 GB | ~3,3 GB | 43 % / 100 % | 1,79 GB | 1,60 → 1,05 GB |
+| mapa 1080×1920 ×2 | 2160×3840 | 4 (2×2), 1 | 29,8 s (6,1–10,2) | 3,1 s | **33,2 s** | 4,06 GB | ~3,0 GB | 38 % / 100 % | 1,63 GB | 1,24 → 1,05 GB |
+| mapa 1080×1920 ×4 | 4320×7680 | 15 (3×5), 2 | 72,4 s (4,1–7,1) | 12,1 s | **84,7 s** | 4,41 GB | ~3,4 GB | 53 % / 100 % | 1,79 GB | 1,59 → 1,04 GB |
+| mapa 2160×3840 ×2 | 4320×7680 | 15 (3×5), 1 | 62,1 s (4,0–5,1) | 12,5 s | **75,1 s** | 4,40 GB | ~3,4 GB | 55 % / 100 % | 1,42 GB | 1,59 → 1,04 GB |
+
+- Obciążenie: ComfyUI dokłada ~2,8–3,4 GB VRAM w szczycie (karta 8 GB: zostaje ~3,6 GB dla Foundry i reszty) i
+  ~0,7–1,1 GB RAM do swojego procesu; GPU pracuje zrywami (średnio 30–55 %, szczyty 100 %), między kaflami stoi
+  (wysyłka PNG, odczyt wyniku, zapis).
+- Po biegu bez `/free` ComfyUI trzyma ~0,2–0,55 GB VRAM (modele w pamięci); moduł po każdym biegu woła `POST /free`
+  i VRAM wraca do bazy (zmierzone: 1,04–1,06 GB).
+- Czasy kafli wolniejsze niż w porannym benchmarku całego obrazu (tam portret ×2 7–9 s w jednym kawałku): każdy kafel
+  to osobny graf (kodowanie VAE, przebieg, dekodowanie, PNG tam i z powrotem). Za to rozmiar nie ma sufitu VRAM.
+- Wygląd (obrazy niżej): ostrzej niż Lanczos, krawędzie i drobny detal wyraźne; Steppe dodaje ziarno/fakturę na gładkich
+  płaszczyznach (asfalt, skóra). Szwów kafli nie widać (blokada kolorów: średnia poprawka 0,8–2,6 / 255; wyrównanie nie
+  musiało przesuwać żadnego kafla).
+
+### Czemu ComfyUI padł rano
+
+Log `ComfyUI/user/comfyui_8188.log`: przy DRUGIM biegu całego obrazu 2160×3840 → 4320×7680 (po udanym pierwszym, 71 s)
+proces skończył się `Fatal Python error: Aborted` w `ComfyUI-Steppe/steppe/flux_transformer.py:349 from_residual`
+(float32 całego latentu wyniku, alokator `cudaMallocAsync`). To natywne przerwanie przy alokacji, nie wyjątek OOM.
+Maszyna miała wtedy ~1,3 GB wolnego RAM z 16 GB. Wniosek **[T]**: nigdy cały duży obraz naraz — kafle ≤ 2048 px.
+
+### Obrazy (dev/upscale/)
+
+- `steppe-portrait-before-after.jpg`: twarz, Lanczos vs Steppe ×2 i ×4 (przez kafle i sklejanie modułu).
+- `steppe-map-before-after.jpg`: mapa 1080 ×2 (środek, zakładka kafli) i 2160 → 4320×7680.
+- `steppe-map-seam-corner.jpg`: róg czterech kafli mapy 4320×7680 w powiększeniu.
+- `steppe-portrait-x2-whole.jpg`, `steppe-map2160-x2-whole.jpg`: całe wyniki (zmniejszone).
+- `steppe-live/`: zrzuty z żywego testu na torze (okno, zakładki, potok).
+
+### Testy
+
+- `node dev/test-steppe.mjs` (11): hff, przebiegi, bok kafla, dopełnienie 16 px i jego przycięcie, graf (1/2 przebiegi,
+  zwykły/kafelkowy VAE, wynik w temp), werdykt gotowości (brak serwera / węzłów / modelu / VAE), wynik `/history`, plan
+  Steppe w upscale-core (kafel nie-kwadratowy, ×3/×4), stan zadania z hff, krok potoku (pierwszy, darmowy, powody,
+  `reuse` przy obecnym portrecie), klient ComfyUI na atrapie fetch (upload, kolejka, odpytywanie, `/view`, błąd, brak
+  serwera, przerwanie zdejmuje graf z kolejki).
+- `dev/test-pipeline.mjs` zaktualizowany (nowy krok w STEPS, ustawieniach i przełącznikach).
+
+### Żywy test na torze 20 (2026-12-01, `dev/upscale/steppe-live.mjs`, GM w headless Chrome, świat `invincible`)
+
+Uruchomienie: `STEPPE_IN=<katalog z map1080.png> node dev/upscale/steppe-live.mjs <out> --port 30020` przy torze postawionym
+przez `lane-prep.ps1 up -agent steppe -lane 20 -aigen <drzewo>`. Wynik i zrzuty: `dev/upscale/steppe-live/` (`live-report.json`).
+
+| sprawdzenie | wynik |
+|---|---|
+| L1 okno Upscale na portrecie aktora (941×1672) | lista silników „Jak w zakładce Upscale (OpenAI)” / „Steppe: lokalnie, za darmo”; po wyborze Steppe: 2 kafle, 1 przebieg, start aktywny; bieg 25,4 s; „Użyj” → `img` = 1882×3344; „Przywróć” → oryginał |
+| L2 mapa sceny 1080×1920 (tło poziomu) | 4 kafle 2×2, kafle 6,0–6,7 s (27,5 s), sklejanie 3,5 s → 2160×3840; użyte i przywrócone; wymiary sceny i siatka bez zmian |
+| L3 potok postaci: powiększenie + token | powiększenie „done” (14,2 s, portret 1882×3344, flaga upscale ustawiona), token wycięty z powiększonego portretu (1882×1882 → 400×400) |
+| L4 ComfyUI nie odpowiada (adres na zamkniętym porcie) | krok powiększenia pominięty z powodem `steppeDown` i podpowiedzią, token i tak zrobiony z oryginału |
+| L5 edytor typu | zakładka Upscale: dostawca Steppe, status „gotowy”, adres ComfyUI, hff; karta promptu ukryta; wiersz „Powiększenie” w zakładce potoku |
+
+- Pierwsze podejście padło na 404: ten tor zapisuje wgrane PNG jako `.webp` (`portrait-1.webp`); skrypt bierze teraz ścieżkę
+  zwróconą przez upload. To był błąd testu, nie modułu.
+- Zestaw toru `node dev-shared/harness/run.mjs aigen --agent steppe`: bieg `aigen-2026-12-01T13-31-07` 6/7 (B2 „zamrożona karta
+  w trakcie batcha”: dwa przedmioty zastosowane dwa razy; kod batcha nie był zmieniany), powtórka `aigen-2026-12-01T13-34-51`
+  **7/7**. Wcześniejszy bieg innego agenta `13-01-14` też 7/7, więc B2 wygląda na niestabilny test czasowy (do obserwacji).
+- Klatki/s karty Foundry podczas biegu: **nie dało się sensownie zmierzyć**. Headless Chrome bez akceleracji (ostrzeżenie Foundry)
+  rysuje 3–6 kl./s już przed biegiem (5 próbek: 14, 11, 3, 3, 3) i tyle samo w trakcie (20 próbek: min 3, śr. 4,9, maks. 6).
+  Spadku przez Steppe nie widać, ale to nie jest pomiar zwykłej karty z GPU; do sprawdzenia w prawdziwej przeglądarce.
+
+### Do potwierdzenia przez właściciela
+
+1. Krok „Powiększenie” domyślnie włączony w potoku i stoi pierwszy (przed wycięciem).
+2. Skala / najdłuższy bok potoku = te z zakładki Upscale typu (domyślnie ×2, 4096 px); portret 1024×1536 → 2048×3072.
+3. hff 0,9 (ostro, z ziarnem) czy łagodniej (np. 0,6–0,7) dla portretów.
+4. Domyślny silnik zakładki Upscale nadal płatny model; Steppe z wyboru.
+5. `POST /free` po każdym biegu (VRAM wraca do Foundry, ale następny bieg ładuje modele od nowa: +1–3 s na pierwszy kafel).
+
 ## Zakres
 
 - Pierwsze zlecenie: „upscale map. dzielimy na kwadraty i wysyłamy do modelu żeby poprawił jakość”.

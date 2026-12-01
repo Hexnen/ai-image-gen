@@ -12,6 +12,8 @@
 // Siatka sceny się nie zmienia: wymiary sceny / tokenu / kafelka zostają, zmienia się tylko plik (te same proporcje,
 // więcej pikseli). Mały obraz = jeden kafel. Ustawienia każdego typu: zakładka „Upscale” w oknie typów (cfg.upscale).
 
+import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF } from "./steppe-core.mjs";
+
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
 /** Id obsługi wyników batcha (api.registerBatchApply). */
 export const UPSCALE_APPLY_ID = "moinens-ai-gen.upscale";
@@ -109,6 +111,7 @@ export function upscaleDescription(opts) {
  * OpenRouter = 1024 (rozmiar nieznany, wynik i tak skalowany).
  */
 export function requestEdge(provider, imageSize) {
+  if (provider === STEPPE) return STEPPE_EDGE;   // 2026-12-01: longest output side of one Steppe tile (local)
   if (provider === "openai") return OPENAI_EDGE;
   if (provider === "gemini") return GEMINI_PX[imageSize] ?? GEMINI_PX[GEMINI_DEFAULT_SIZE];
   return 1024;
@@ -120,17 +123,20 @@ export function requestEdge(provider, imageSize) {
  */
 export function normalizeUpscaleSettings(saved = {}, defaults = {}) {
   const s = saved && typeof saved === "object" ? saved : {};
-  const d = { enabled: true, provider: "", model: "", quality: "", imageSize: "", prompt: DEFAULT_UPSCALE_PROMPT, ...DEFAULT_UPSCALE_OPTS, ...defaults };
+  const d = { enabled: true, provider: "", model: "", quality: "", imageSize: "", prompt: DEFAULT_UPSCALE_PROMPT, hff: DEFAULT_HFF, ...DEFAULT_UPSCALE_OPTS, ...defaults };
   const str = (v, dv, max = 80) => (v == null ? dv : String(v).slice(0, max));
   const prompt = str(s.prompt, d.prompt, 4000);
   return {
     ...normalizeUpscaleOptions(s, normalizeUpscaleOptions(d)),
     enabled: bool(s.enabled, d.enabled),
-    provider: ["", "openai", "gemini", "openrouter"].includes(s.provider) ? s.provider : d.provider,
+    // 2026-12-01: "steppe" = the local Steppe upscaler in ComfyUI (free; steppe-core.mjs)
+    provider: ["", "openai", "gemini", "openrouter", STEPPE].includes(s.provider) ? s.provider : d.provider,
     model: str(s.model, d.model),
     quality: str(s.quality, d.quality, 16),
     imageSize: ["", "0.5K", "1K", "2K", "4K"].includes(s.imageSize) ? s.imageSize : d.imageSize,
-    prompt: prompt.trim() ? prompt : d.prompt
+    prompt: prompt.trim() ? prompt : d.prompt,
+    // Steppe sharpness (high frequency feature, -1..1; -1 = the model chooses)
+    hff: normalizeHff(s.hff, normalizeHff(d.hff))
   };
 }
 
@@ -223,13 +229,18 @@ export function axisWeights(spans, outLen, { hard = false } = {}) {
  * @returns {{srcW, srcH, out:{width,height,scale,capped,gain}, R, T, O, kx, ky, cols, rows, colSpans, rowSpans,
  *   tiles:{idx,r,c,x,y,w,h,ox,oy,ow,oh,name}[], gx:number, ok:boolean, reason:string}}
  */
-export function planUpscale({ srcW, srcH, R, opts }) {
+export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
   const o = normalizeUpscaleOptions(opts);
   const W = Math.max(1, Math.round(num(srcW, 1))), H = Math.max(1, Math.round(num(srcH, 1)));
   const out = outputSize(W, H, o.scale, o.maxEdge);
   const edge = Math.max(64, Math.round(num(R, 1024)));
-  // bok kafla w px źródła: wynik kafla ≈ R (model rysuje w pełnej rozdzielczości), najwyżej krótszy bok mapy
-  const T = Math.max(1, Math.min(W, H, Math.max(MIN_TILE, Math.floor(edge / out.scale))));
+  // bok kafla w px źródła: wynik kafla ≈ R (model rysuje w pełnej rozdzielczości), najwyżej krótszy bok mapy.
+  // Steppe (2026-12-01): kafel idzie w swojej rozdzielczości i wraca ×2 / ×4 (passes), więc bok = R / 2^passes; kafel
+  // nie musi być kwadratem (krótsza oś obrazu = jeden kafel na całą jej długość).
+  const steppe = engine === STEPPE;
+  const passes = steppe ? passesFor(out.scale) : 0;
+  const T = steppe ? Math.max(1, Math.min(Math.max(W, H), steppeTile(out.scale, edge)))
+    : Math.max(1, Math.min(W, H, Math.max(MIN_TILE, Math.floor(edge / out.scale))));
   const O = T >= W && T >= H ? 0 : Math.max(Math.min(OVERLAP_MIN, Math.floor(T / 4)), Math.round(T * OVERLAP_FRAC));
   const cols = axisLayout(W, T, O), rows = axisLayout(H, T, O);
   const kx = out.width / W, ky = out.height / H;
@@ -245,7 +256,7 @@ export function planUpscale({ srcW, srcH, R, opts }) {
   const gx = Math.max(4, Math.round(T / LOCK_CELL));
   let ok = true, reason = "";
   if (out.gain < MIN_GAIN) { ok = false; reason = "gain"; }
-  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason };
+  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason, engine: steppe ? STEPPE : "", passes };
 }
 
 export const tileName = (r, c) => `t-${String(r).padStart(2, "0")}-${String(c).padStart(2, "0")}`;
@@ -450,6 +461,7 @@ export function newJobState({ jobId, levelId, src, plan, cfg, opts, dir, field =
     srcW: plan.srcW, srcH: plan.srcH, outW: plan.out.width, outH: plan.out.height, scale: plan.out.scale,
     R: plan.R, T: plan.T, O: plan.O, cols: plan.cols.length, rows: plan.rows.length,
     provider: cfg.provider, model: cfg.model, quality: cfg.quality ?? "", imageSize: cfg.imageSize ?? "",
+    ...(cfg.provider === STEPPE ? { hff: normalizeHff(cfg.hff) } : {}),
     opts: normalizeUpscaleOptions(opts),
     status: Array(n).fill(TILE_STATUS.pending), paths: Array(n).fill(""), errors: Array(n).fill(""),
     spent: 0, batchId: "", result: "", original: "", applied: false, createdAt
@@ -465,7 +477,8 @@ export function sameJob(st, { src, plan, cfg, opts, field, prompt }) {
   return st.src === src && st.srcW === plan.srcW && st.srcH === plan.srcH && st.outW === plan.out.width && st.outH === plan.out.height &&
     st.T === plan.T && st.O === plan.O && st.R === plan.R && st.status?.length === plan.tiles.length &&
     st.provider === cfg.provider && st.model === cfg.model && (st.quality ?? "") === (cfg.quality ?? "") &&
-    (st.imageSize ?? "") === (cfg.imageSize ?? "") && !!st.opts?.context === o.context && (st.opts?.hint ?? "") === o.hint;
+    (st.imageSize ?? "") === (cfg.imageSize ?? "") && !!st.opts?.context === o.context && (st.opts?.hint ?? "") === o.hint &&
+    (cfg.provider !== STEPPE || normalizeHff(st.hff) === normalizeHff(cfg.hff));
 }
 
 export function jobProgress(st) {
@@ -494,6 +507,9 @@ export function resultName(src, scale, jobId) {
   const s = Math.round(num(scale, 2) * 100) / 100;
   return `${stem}-x${String(s).replace(".", "_")}-${String(jobId).slice(0, 8)}`;
 }
+
+/** Silnik planu zadania (Steppe dzieli inaczej: kafel w swojej rozdzielczości). */
+export const engineOf = (st) => (st?.provider === STEPPE ? STEPPE : "");
 
 /** Tło-wideo (webm/mp4…) nie jest obrazem: nie do upscale'u. */
 export const isVideoPath = (p) => /\.(webm|mp4|m4v|ogv|ogg|mov)(\?|$)/i.test(String(p ?? ""));

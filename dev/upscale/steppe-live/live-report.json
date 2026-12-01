@@ -1,0 +1,155 @@
+{
+ "origin": "http://127.0.0.21:30020",
+ "checks": {
+  "L1-window-portrait": {
+   "ok": true,
+   "actor": "Actor.Ug9ZMw79VWeIhTEm",
+   "options": [
+    "=As in the Upscale tab (OpenAI)",
+    "steppe=Steppe: local, free"
+   ],
+   "provider": "steppe",
+   "tiles": 2,
+   "passes": 1,
+   "steppe": {
+    "ok": true,
+    "reason": "",
+    "url": "http://127.0.0.1:8188"
+   },
+   "estimate": "Local in ComfyUI, free: 2 tiles, each ×2 (1 Steppe pass(es)).",
+   "startDisabled": false,
+   "runS": 25.4,
+   "result": "ai-image-gen/upscale/actor-steppe-l1/portrait-1-x2-fme8doli-mx4qhizfewg.webp",
+   "tileStatus": "dd",
+   "used": {
+    "img": "ai-image-gen/upscale/actor-steppe-l1/portrait-1-x2-fme8doli-mx4qhizfewg.webp",
+    "size": "1882x3344"
+   },
+   "restored": "ai-image-gen/_steppe-live/portrait-1.webp",
+   "fpsBefore": [
+    14,
+    11,
+    3,
+    3,
+    3
+   ],
+   "fpsDuringRun": [
+    3,
+    4,
+    6,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "s": 28.6
+  },
+  "L2-scene-map": {
+   "ok": true,
+   "before": "ai-image-gen/_steppe-live/map1080-1.webp",
+   "grid": "2x2",
+   "passes": 1,
+   "stopped": null,
+   "tileMs": [
+    6581,
+    6309,
+    5982,
+    6665
+   ],
+   "tilesS": 27.5,
+   "out": "2160x3840",
+   "stitchMs": 3464,
+   "after": "ai-image-gen/upscale/scene-steppe-l2/map1080-1-x2-s1pbdczu-mx4qia6tggw.webp",
+   "sceneAfter": {
+    "w": 1080,
+    "h": 1920,
+    "grid": 100
+   },
+   "restored": "ai-image-gen/_steppe-live/map1080-1.webp",
+   "sceneUnchanged": true,
+   "s": 31.9
+  },
+  "L3-pipeline-upscale-token": {
+   "ok": true,
+   "started": true,
+   "finished": true,
+   "steps": [
+    {
+     "id": "upscale",
+     "state": "done",
+     "reason": "",
+     "note": "Upscaled locally to 1882×3344 (×2) in 14.2 s. The original comes back in the Upscale window.",
+     "ms": 16074,
+     "tech": "steppe · 2 tile(s) · 1 pass(es) · ai-image-gen/_steppe-live/portrait-1.webp → ai-image-gen/upscale/actor-steppe-l3/portrait-1-x2-ba9kuj4r-mx4qin6mjmq.webp"
+    },
+    {
+     "id": "token",
+     "state": "done",
+     "reason": "",
+     "note": "Cut from the portrait, without depth (the depth step did not run).",
+     "ms": 2328,
+     "tech": "1882×1882 @ 0,0 · ai-image-gen/invincible/actor-superhero/steppe-l3-token-mx4qionvd7n.webp"
+    }
+   ],
+   "img": "ai-image-gen/upscale/actor-steppe-l3/portrait-1-x2-ba9kuj4r-mx4qin6mjmq.webp",
+   "imgSize": "1882x3344",
+   "token": "ai-image-gen/invincible/actor-superhero/steppe_l3.Token.mx4qioo1.webp",
+   "tokenSize": "400x400",
+   "upscaleFlag": true,
+   "s": 19.7
+  },
+  "L4-pipeline-comfy-down": {
+   "ok": true,
+   "started": true,
+   "finished": true,
+   "steps": [
+    {
+     "id": "upscale",
+     "state": "skip",
+     "reason": "steppeDown",
+     "note": "ComfyUI does not answer at http://127.0.0.1:8199. Start it on this computer: comfy launch --background -- --enable-cors-header",
+     "ms": 0
+    },
+    {
+     "id": "token",
+     "state": "done",
+     "reason": "",
+     "note": "Cut from the portrait, without depth (the depth step did not run).",
+     "ms": 2589,
+     "tech": "941×941 @ 0,0 · ai-image-gen/invincible/actor-superhero/steppe-l4-token-mx4qiswzh55.webp"
+    }
+   ],
+   "img": "ai-image-gen/_steppe-live/portrait-1.webp",
+   "imgSize": "941x1672",
+   "token": "ai-image-gen/invincible/actor-superhero/steppe_l4.Token.mx4qit6h.webp",
+   "tokenSize": "400x400",
+   "upscaleFlag": false,
+   "s": 4
+  },
+  "L5-config-tab": {
+   "ok": true,
+   "key": "invincible.Actor.superhero",
+   "hff": true,
+   "comfy": "http://127.0.0.1:8188",
+   "status": "Steppe ready in ComfyUI (http://127.0.0.1:8188).",
+   "prompt": false,
+   "pipelineRow": true,
+   "s": 5.1
+  }
+ },
+ "guardHits": [],
+ "errors": []
+}

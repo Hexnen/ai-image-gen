@@ -3,11 +3,11 @@ import { MAX_EDGES, FORMATS, OPTIMIZER_ID, optimizeEnabled, optimizerApi, output
 import { safeMessage } from "./redact.mjs";
 import { detectImageTypes, virtualGroups } from "./image-types.mjs";
 import { getConfig, setConfig, resetConfig, isConfigured, sizePresetsFor, fitConfig, clampCount, depthEnv } from "./config-store.mjs";
-import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT } from "./depth-settings.mjs";
+import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT, cleanComfyUrl } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getUsage } from "./limits.mjs";
 import { saveRefFile, saveTestExampleEx } from "./save-image.mjs";
-import { getKey } from "./settings.mjs";
+import { getKey, comfyUrl } from "./settings.mjs";
 import { buildTestPrompt, fitTestConfig, estimateTest, estimateTestInfo, generateTest, estimateInfo } from "./generate-flow.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { TestDrawerApp } from "./test-drawer-app.mjs";
@@ -28,7 +28,8 @@ import { GEN_BG, KEY_CHOICES } from "./keycut/keycut-core.mjs";
 import { ensureBgPartial, editorContext as bgEditorContext, readEditor as readBgEditor, mountBgEditor } from "./background/background-editor.mjs";
 import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOONOUT_SIZE_MB, TOONOUT_DIR, TOONOUT_FILE, openaiSize } from "./cutout/cutout-core.mjs";
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
-import { requestConfig, perTileEstimate } from "./upscale/upscale-flow.mjs";
+import { requestConfig, perTileEstimate, steppeReadyNow, steppeProblemText } from "./upscale/upscale-flow.mjs";
+import { STEPPE, DEFAULT_HFF } from "./upscale/steppe-core.mjs";
 import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
 import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
 // C7 (2026-11-30): the depth tab context, the paid test drawer's read-only parts and the F26 copy dialogs live in their own files
@@ -374,15 +375,39 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       perBatch = providers.supportsBatchFor(eff.provider, eff.model) ? perTileEstimate(eff, up, "batch") : 0;
     } catch { /* unknown model: no estimate */ }
     const prov = up.provider || cfg.provider;
-    const caps = eff ? providers.modelCaps(eff.provider, eff.model) : null;
+    const steppe = up.provider === STEPPE;
+    const caps = eff && !steppe ? providers.modelCaps(eff.provider, eff.model) : null;
     const same = (lbl) => F("AIIMG.Upscale.Cfg.Same", { v: lbl });
-    const provLabel = (id) => providers.PROVIDERS[id]?.label ?? id;
+    const provLabel = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : providers.PROVIDERS[id]?.label ?? id);
+    // 2026-12-01 Steppe (local ComfyUI): no model / quality / prompt; sharpness (hff) and whether ComfyUI answers
+    if (steppe) {
+      const st = steppeReadyNow(() => { if (this.rendered && this.activeTab === "upscale") this.render(); });
+      return {
+        ...up, steppe: true,
+        providers: [{ id: "", label: same(provLabel(cfg.provider)), selected: false },
+          ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: false })),
+          { id: STEPPE, label: provLabel(STEPPE), selected: true }],
+        models: null, qualities: null, sizes: null,
+        scales: SCALES.map((v) => ({ id: v, label: `×${v}`, selected: v === up.scale })),
+        edges: OUT_EDGES.map((v) => ({ id: v, label: `${v} px`, selected: v === up.maxEdge })),
+        toggles: ["lock", "align"].map((k) => ({
+          name: `upscale.${k}`, checked: !!up[k], label: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}`), hint: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}Hint`)
+        })),
+        hffDefault: DEFAULT_HFF,
+        comfyUrl: comfyUrl(),
+        estimate: F("AIIMG.Steppe.CfgEstimate", { R }),
+        steppeStatus: st == null ? L("AIIMG.Steppe.Checking") : st.ok ? F("AIIMG.Steppe.Ready", { url: st.url }) : steppeProblemText(st),
+        steppeOk: !!st?.ok,
+        hasKey: true
+      };
+    }
     const modelLabel = (p, id) => providers.listModels(p).find((m) => m.id === id)?.label ?? id;
     const sameModel = prov === cfg.provider ? modelLabel(prov, cfg.model) : modelLabel(prov, providers.defaultModelId(prov));
     return {
       ...up,
       providers: [{ id: "", label: same(provLabel(cfg.provider)), selected: !up.provider },
-        ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: id === up.provider }))],
+        ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: id === up.provider })),
+        { id: STEPPE, label: provLabel(STEPPE), selected: false }],
       models: [{ id: "", label: same(sameModel), selected: !up.model },
         ...providers.listModels(prov).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === up.model }))],
       qualities: eff?.provider === "openai" ? [{ id: "", label: same(L(`AIIMG.Quality.${cfg.quality}`)), selected: !up.quality },
@@ -460,7 +485,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     let plan = [];
     try {
       const { planFor } = await import("./pipeline/pipeline-run.mjs");
-      plan = await planFor(this.selectedKey, { cutout: true, depth: true, background: true, token: true, bust: true }, { onChange: () => { if (this.rendered) this.render(); } });
+      plan = await planFor(this.selectedKey, { upscale: true, cutout: true, depth: true, background: true, token: true, bust: true }, { onChange: () => { if (this.rendered) this.render(); } });
     } catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); }
     const why = (id) => { const s = plan.find((x) => x.id === id); return s?.reason && s.reason !== "off" ? L(`AIIMG.Pipe.Why.${s.reason}`) : ""; };
     const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: `$${s.price.toFixed(3)}` }) : L("AIIMG.Pipe.Free"); };
@@ -482,6 +507,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       auto: p.auto,
       gen,
       rows: [
+        { id: "upscale", label: L("AIIMG.Pipe.Step.upscale"), checked: p.upscale, method: `${L("AIIMG.Pipe.Cfg.UpscaleHint")} · ${L("AIIMG.Pipe.Free")}`, why: why("upscale"), tab: "upscale", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: cutMethod, why: p.genBg === "none" ? why("cutout") : "", tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "background", label: L("AIIMG.Pipe.Step.background"), checked: p.background, method: `${L("AIIMG.Pipe.Cfg.BgHint")} · ${price("background")}`, why: why("background"), tab: "background", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
@@ -654,12 +680,17 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // Upscale tab: fields named upscale.<key>; checkboxes are read from the form (unchecked = absent in the data)
     if (form.querySelector("[name='upscale.provider']")) {
       const u = { ...(d.upscale ?? {}) };
-      for (const k of ["provider", "model", "quality", "imageSize", "scale", "maxEdge", "hint", "prompt"]) if (fd[`upscale.${k}`] !== undefined) u[k] = fd[`upscale.${k}`];
+      for (const k of ["provider", "model", "quality", "imageSize", "scale", "maxEdge", "hint", "prompt", "hff"]) if (fd[`upscale.${k}`] !== undefined) u[k] = fd[`upscale.${k}`];
       for (const k of ["enabled", "lock", "align", "context"]) {
         const c = form.querySelector(`input[name='upscale.${k}']`);
         if (c) u[k] = c.checked;
       }
       d.upscale = normalizeUpscaleSettings(u, normalizeUpscaleSettings(d.upscale));
+    }
+    // Steppe: this browser's ComfyUI address (a client setting, loopback only; not part of the type)
+    if (fd["steppe.comfyUrl"] !== undefined) {
+      const url = cleanComfyUrl(fd["steppe.comfyUrl"]);
+      if (url !== comfyUrl()) game.settings.set(MODULE_ID, "comfyUrl", url).catch((e) => console.warn(`${MODULE_ID} | comfyUrl`, e));
     }
     // Karta postaci tab: fields named charRef.<key> (the checkbox read from the form)
     if (form.querySelector("[name='charRef.prompt']")) {
@@ -689,7 +720,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // Potok tab: fields named pipeline.<key> (checkboxes read from the form)
     if (form.querySelector("[name='pipeline.auto']")) {
       const c = { ...(d.pipeline ?? {}) };
-      for (const k of ["auto", "cutout", "depth", "background", "bust"]) {
+      for (const k of ["auto", "upscale", "cutout", "depth", "background", "bust"]) {
         const el = form.querySelector(`input[name='pipeline.${k}']`);
         if (el) c[k] = el.checked;
       }

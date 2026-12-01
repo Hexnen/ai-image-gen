@@ -212,7 +212,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.target !== "portrait" || !pipelineApplies(this.doc, typeKey)) { this.#pipeRow = null; this.#pipeKey = ""; return null; }
     if (this.#pipeKey !== typeKey || !this.#pipeRow) {
       const s = pipelineSettings(typeKey);
-      this.#pipeRow = { cutout: s.auto && s.cutout, depth: s.auto && s.depth, background: s.auto && s.background, token: s.auto && s.token === "crop", bust: s.auto && s.bust };
+      this.#pipeRow = { upscale: s.auto && s.upscale, cutout: s.auto && s.cutout, depth: s.auto && s.depth, background: s.auto && s.background, token: s.auto && s.token === "crop", bust: s.auto && s.bust };
       this.#pipeKey = typeKey;
     }
     return this.#pipeRow;

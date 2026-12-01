@@ -22,8 +22,10 @@ import { getKey } from "../settings.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
 import {
   STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
-  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice
+  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS
 } from "./pipeline-core.mjs";
+import { STEPPE } from "../upscale/steppe-core.mjs";
+import { outputSize, MIN_GAIN, normalizeUpscaleSettings, jobProgress } from "../upscale/upscale-core.mjs";
 import { normalizeBackground } from "../background/background-core.mjs";
 import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
 import { currentSource, currentPlan, sourceNoteKey, tokenUpToDate, borderKey, portraitProblem } from "./current-core.mjs";
@@ -103,6 +105,15 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
   const d = normalizeDepth(cfg.depth ?? {}, { webgpu: !!navigator.gpu });
   const depthEngine = overrides.depthEngine ?? d.engine;
   const w = size?.w ?? cfg.width ?? 1024, h = size?.h ?? cfg.height ?? 1024;
+  // 2026-12-01 upscale step: Steppe readiness from a cache refreshed in the background (null = not known yet: the step
+  // checks again when it runs); a picture that cannot grow ×1.25 within the type's longest side is "bigEnough"
+  let upscaleProblem = "";
+  try {
+    const { steppeReadyNow } = await import("../upscale/upscale-flow.mjs");
+    const st = steppeReadyNow(() => onChange?.());
+    const us = normalizeUpscaleSettings(cfg.upscale);
+    upscaleProblem = st && !st.ok ? st.reason : outputSize(w, h, us.scale, us.maxEdge).gain < MIN_GAIN ? "bigEnough" : "";
+  } catch (e) { console.warn(`${MODULE_ID} | pipeline: steppe readiness`, e); }
   const env = {
     isActor: true,
     thActive: !!game.modules.get("moinens-talking-heads")?.active,
@@ -115,7 +126,8 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
     // phase 2: the background step needs a texture (the type's tab "Tło", or the one a re-composite was given)
     bgTexture: !!normalizeBackground(overrides.background ?? cfg.background).src,
     hasFigure: !!overrides.hasFigure || !!cur?.figure,
-    keyed: !!prep || !!cur?.keyed
+    keyed: !!prep || !!cur?.keyed,
+    upscaleProblem
   };
   const plan = planSteps(runSwitches(cfg.pipeline, row), env);
   return cur ? currentPlan(plan, cur, { depth: !!overrides.current?.haveDepth }) : plan;
@@ -307,6 +319,49 @@ export async function showBust(id) {
 // ------------------------------------------------------------------ the steps
 
 const RUNNERS = {
+  // 2026-12-01: Steppe in this GM's own ComfyUI (free, local GPU): the portrait becomes the upscaled picture through the
+  // Upscale feature's own job (tiles, colour lock, alignment, stitching; "Przywróć oryginał" in the Upscale window undoes
+  // it). Never a paid engine here, whatever the Upscale tab says. ComfyUI not answering = skipped, the chain goes on.
+  async upscale(run, s) {
+    const doc = await fromUuid(run.uuid);
+    if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
+    const U = await import("../upscale/upscale-flow.mjs");
+    const ready = await U.steppeReady({ fresh: true });
+    if (!ready.ok) { set(run, s, { state: "skip", reason: UPSCALE_REASONS[ready.reason] ?? "steppeDown", note: U.steppeProblemText(ready) }); return; }
+    const t = U.targetFor(doc, { field: "img" });
+    set(run, s, { detail: L("AIIMG.Pipe.UpscaleStage") });
+    const old = doc.img;
+    try {
+      const prep = await U.prepareUpscale(t, { provider: STEPPE });
+      // the portrait already is this job's result (a re-run): nothing to do
+      if (prep.src !== prep.current) { set(run, s, { state: "skip", reason: "upscaled" }); return; }
+      if (!prep.plan.ok) { set(run, s, { state: "skip", reason: "bigEnough" }); return; }
+      if (!prep.resumable) await U.startJob(prep);
+      const total = prep.plan.tiles.length;
+      const r = await U.runTiles(t, {
+        signal: run.abort.signal,
+        onProgress: (st) => set(run, s, { detail: F("AIIMG.Pipe.UpscaleTiles", { done: jobProgress(st).done, total }) })
+      });
+      if (r.cancelled) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
+      if (r.stopped?.code === "comfyDown") { set(run, s, { state: "skip", reason: "steppeDown", note: String(r.stopped.message ?? "") }); return; }
+      if (r.stopped) throw r.stopped;
+      const pr = jobProgress(r.state);
+      if (!pr.complete) throw new Error(F("AIIMG.Pipe.Err.upscaleTiles", { n: pr.failed, err: (r.state?.errors ?? []).find(Boolean) ?? "" }));
+      set(run, s, { detail: L("AIIMG.Pipe.UpscaleStitch") });
+      const out = await U.stitchJob(t);
+      await U.useResult(t);
+      // D57: a keyed picture's record follows the portrait (a later "obecny portret" run cuts it the same way)
+      const pf = doc.getFlag(MODULE_ID, "prep");
+      if (pf?.src && pf.src === old) await doc.setFlag(MODULE_ID, "prep", { ...pf, src: out.path }).catch((e) => console.warn(`${MODULE_ID} | pipeline prep record`, e));
+      run.img = out.path;
+      const secs = Math.round(((r.ms ?? []).reduce((a, b) => a + b, 0) + (out.ms?.total ?? 0)) / 100) / 10;
+      s.note = F("AIIMG.Pipe.Note.upscaled", { w: out.width, h: out.height, x: (Math.round(prep.plan.out.scale * 100) / 100).toLocaleString(game.i18n.lang), s: secs });
+      s.tech = `steppe · ${prep.plan.tiles.length} tile(s) · ${prep.plan.passes} pass(es) · ${old} → ${out.path}`;
+    } finally {
+      U.releaseWorker();
+    }
+  },
+
   async cutout(run, s) {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));

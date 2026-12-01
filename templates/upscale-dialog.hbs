@@ -12,6 +12,8 @@
   {{#if preparing}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Upscale.Preparing"}}</p>{{/if}}
 
   <div class="aiimg-tile-grid">
+    <label data-tooltip="AIIMG.Steppe.EngineHint"><span>{{localize "AIIMG.Steppe.Engine"}}</span>
+      <select name="engine" {{#if busy}}disabled{{/if}}>{{#each engineOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
     <label data-tooltip="AIIMG.Upscale.ScaleHint"><span>{{localize "AIIMG.Upscale.Scale"}}</span>
       <select name="scale" {{#if busy}}disabled{{/if}}>{{#each scaleOptions}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
     <label data-tooltip="AIIMG.Upscale.MaxEdgeHint"><span>{{localize "AIIMG.Upscale.MaxEdge"}}</span>
@@ -20,15 +22,18 @@
   <div class="aiimg-upscale-checks">
     <label data-tooltip="AIIMG.Upscale.LockHint"><input type="checkbox" name="lock" {{#if lock}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Lock"}}</label>
     <label data-tooltip="AIIMG.Upscale.AlignHint"><input type="checkbox" name="align" {{#if align}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Align"}}</label>
-    <label data-tooltip="AIIMG.Upscale.ContextHint"><input type="checkbox" name="context" {{#if context}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Context"}}</label>
+    {{#unless steppe}}<label data-tooltip="AIIMG.Upscale.ContextHint"><input type="checkbox" name="context" {{#if context}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Context"}}</label>{{/unless}}
   </div>
+  {{#unless steppe}}
   <div class="form-group stacked">
     <label for="{{id}}-hint">{{localize "AIIMG.Upscale.Hint"}}</label>
     <textarea id="{{id}}-hint" name="hint" rows="2" placeholder="{{localize 'AIIMG.Upscale.HintPlaceholder'}}" {{#if busy}}disabled{{/if}}>{{hint}}</textarea>
   </div>
+  {{/unless}}
 
   {{#if facts}}<p class="notes aiimg-tile-facts">{{facts}}</p>{{/if}}
   {{#each warnings}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{this}}</p>{{/each}}
+  {{#if steppeWhy}}<p class="aiimg-warn" role="status"><i class="fa-solid fa-plug-circle-xmark"></i> {{steppeWhy}} <button type="button" class="aiimg-kit-link" data-action="recheck"><i class="fa-solid fa-rotate"></i> {{localize "AIIMG.Steppe.Recheck"}}</button></p>{{/if}}
 
   <fieldset class="aiimg-tile-mode">
     <legend>{{localize "AIIMG.Tile.Mode"}}</legend>
@@ -41,14 +46,14 @@
     {{#if ready}}{{ready.providerLabel}} · {{ready.modelLabel}}{{/if}}
     <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Upscale.TypeSettings"}}</button>
   </p>
-  {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid fa-coins"></i> <span data-role="estimate">{{estimate}}</span></p>{{/if}}
+  {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid {{#if steppe}}fa-microchip{{else}}fa-coins{{/if}}"></i> <span data-role="estimate">{{estimate}}</span></p>{{/if}}
   <div class="aiimg-tile-wallet" data-role="wallet">{{{wallet}}}</div>
   <p class="aiimg-error aiimg-tile-limit" role="status" {{#unless limitText}}hidden{{/unless}}><i class="fa-solid fa-sack-dollar"></i> <span>{{limitText}}</span> <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>
 
   {{#if progress}}
   <div class="aiimg-upscale-progress" role="status">
     <div class="aiimg-upscale-bar"><span style="width: {{progress.pct}}%"></span></div>
-    <span>{{progress.text}}{{#if progress.extra}} · {{progress.extra}}{{/if}} · {{localize "AIIMG.Upscale.Spent"}} {{progress.spent}}</span>
+    <span>{{progress.text}}{{#if progress.extra}} · {{progress.extra}}{{/if}}{{#unless steppe}} · {{localize "AIIMG.Upscale.Spent"}} {{progress.spent}}{{/unless}}</span>
     {{#each failedErrors}}<small class="notes aiimg-upscale-err">{{this}}</small>{{/each}}
   </div>
   {{/if}}

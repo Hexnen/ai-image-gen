@@ -9,19 +9,19 @@ let n = 0;
 const t = (name, fn) => { fn(); n++; };
 
 t("defaults (background phase 2, key colour phase 3)", () => {
-  assert.deepEqual(P.normalizePipelineSettings(null), { auto: true, cutout: true, depth: true, token: "crop", bust: true, background: true, genBg: "key", keyColour: "auto" });
+  assert.deepEqual(P.normalizePipelineSettings(null), { auto: true, upscale: true, cutout: true, depth: true, token: "crop", bust: true, background: true, genBg: "key", keyColour: "auto" });
   const s = P.normalizePipelineSettings({ auto: false, token: "bogus", background: false, keyColour: true }, { depth: false, token: "keep" });
   assert.equal(s.auto, false); assert.equal(s.depth, false); assert.equal(s.token, "keep");
   assert.equal(s.background, false); assert.equal(s.keyColour, "auto", "a boolean is not a key choice");
-  assert.deepEqual(P.STEPS, ["cutout", "depth", "background", "token", "bust"]);
+  assert.deepEqual(P.STEPS, ["upscale", "cutout", "depth", "background", "token", "bust"]);
 });
 
 t("runSwitches: dialog row overrides the type", () => {
-  assert.deepEqual(P.runSwitches({ token: "keep" }), { cutout: true, depth: true, background: true, token: false, bust: true });
-  assert.deepEqual(P.runSwitches({}, { depth: false, bust: "x", background: false }), { cutout: true, depth: false, background: false, token: true, bust: true });
+  assert.deepEqual(P.runSwitches({ token: "keep" }), { upscale: true, cutout: true, depth: true, background: true, token: false, bust: true });
+  assert.deepEqual(P.runSwitches({}, { depth: false, bust: "x", background: false, upscale: false }), { upscale: false, cutout: true, depth: false, background: false, token: true, bust: true });
 });
 
-const ALL = { cutout: true, depth: true, background: true, token: true, bust: true };
+const ALL = { upscale: true, cutout: true, depth: true, background: true, token: true, bust: true };
 const by = (steps) => Object.fromEntries(steps.map((s) => [s.id, s]));
 
 t("planSteps: free chain", () => {
