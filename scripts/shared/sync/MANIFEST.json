@@ -1,9 +1,9 @@
 {
  "note": "moinen-sync: byte-identical copy of dev-shared/moinen-sync/src (canonical). Never edit here; run dev-shared/moinen-sync/sync.mjs.",
  "source": "dev-shared/moinen-sync/src",
- "version": "0.2.4",
- "stamp": "57bce57eee9a0ccb",
- "commit": "dedb60d83386f16309aa4e512bc790e28cfc04b8",
+ "version": "0.2.5",
+ "stamp": "1df0cde2b76aa3b5",
+ "commit": "ab677f2a3323235802ed1fe9091162a8a5c085d6",
  "dirty": false,
  "algo": "sha256",
  "files": {
@@ -12,7 +12,7 @@
   "doc-write.mjs": "6a7173084badba051e4ce5b57ef9c3f0427890a8ec1268812aefdb05b3f9f42f",
   "election.mjs": "9a058fdf60c37ff9c085bb981f3b273847b300f0c2b736f77782cb82ddf29117",
   "form-baseline.mjs": "7dff510ca800fef6a7c055a9cb74dfcf2d7aeab8b70be23152fa6f9bf18cc264",
-  "foundry-io.mjs": "16cd2de4a5e53c541430b4d3a2a775a45b7b96c3cd8ee5fdfff899e80c803b72",
+  "foundry-io.mjs": "48e7f7aef30fc2eef2071bf5037a42683fc3c776a56066551b65d4591b113579",
   "index.mjs": "f819197573dacffc150e4f632b6aff3eb6ed01f04fdc0958aa3599f5d6216b91",
   "lease.mjs": "1dd42e1e43b7fb3f65af7215061a54cd59a77dad7ab63c3b147fd76bd8bf1ff2",
   "page.mjs": "8a5ad8c2978efa8a129f8c5e65b41a320f8251cd0a3d3ea31227e23c6038ec44",
@@ -22,9 +22,9 @@
   "rpc.mjs": "c114ed3788c8296d1b4af7d6baee860f549c3d841e793ffa39553b248a8b14f9",
   "scope.mjs": "fd49af8d8c61e5c1404ef3fdcd20392c63b265eccfe9f6d30da6d5ed54927316",
   "settings.mjs": "358eee308ec8b08d26317e2c5ea21da5dbf930facb141b009347a0b9694b34f6",
-  "stamp.mjs": "e3416f08b4e46e325b9d54b4fa8c036c17648782aa998d582817604bdb0f8435",
+  "stamp.mjs": "220a7e894633feea7d84cec2dd5abb4824183b55df959860563602ea23aa3d49",
   "trace.mjs": "b534c12b206758773266e59d5151637bf5c5fd3e0d6f06454f7bed199cae67d7",
-  "version.mjs": "6c8bdcef8266fce01c69848e78b516114fd5f06a829432d7a561129cd8100257",
-  "world-store.mjs": "a1170457df870789ccbb36f38764bb75c0f7e4cec5c5c89464b5cc1ba7591a8d"
+  "version.mjs": "53798b71b7ad0677f228c7e8a79ed96e152e689b11ce22725d2592706f1f8d27",
+  "world-store.mjs": "021ff38ca0e58f6bcd0796ec74917f9db405dbe50546902ef4d0c1de97ffef2b"
  }
 }

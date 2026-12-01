@@ -29,6 +29,10 @@
 //       key = "namespace.name". F9 [K] client-settings.mjs:291-300 (world: update the first Setting, else create; options
 //       reach every client), setting.mjs:41-51 (create/updateSetting everywhere with userId); F10 [K] :312-329 (client:
 //       localStorage, clientSettingChanged only in the writing tab) + the `storage` event in the other tabs [W].
+//       refresh(key) -> Promise<boolean>   (0.2.5, D90) re-read a world setting from the server and replay what this page's
+//       copy lacks as the broadcast it missed (see settingsIO); true when the copy now matches the server.
+import { settingDiff } from "./world-store.mjs";
+
 export function foundryIO({ trace = null } = {}) {
   const g = globalThis;
   const game = g.game;
@@ -151,6 +155,53 @@ function settingsIO(g, game) {
       return !!game.settings.storage.get("world")?.getSetting?.(key, c.scope === "user" ? game.userId : null);
     },
     set: (key, value, options) => game.settings.set(...split(key), value, options),
+    refresh: (key) => refreshWorld(g, game, key, conf(key)),
     onChange: (fn) => { wire(); listeners.add(fn); return () => listeners.delete(fn); }
   };
+}
+
+// D90 (0.2.5): a stale page (D19) re-reads one world setting and replays what it missed. The read: a "get" through the
+// document backend (client/data/client-backend.mjs:37-43 [K]: SocketInterface "modifyDocument" with action "get", answered
+// to this socket only, never broadcast: common/abstract/backend.mjs:46-51 [K]; the server runs `find(query)` on the world's
+// Setting store: dist/database/backend/server-backend.mjs _getDocuments [K]). The replay: the difference (settingDiff) is
+// handed to the socket's own "modifyDocument" listeners as the broadcast it would have been (client-backend.mjs:596-599 [K]:
+// the listener that applies every broadcast), so Foundry updates the WorldSettings collection, calls Setting#_onCreate /
+// _onUpdate (the module's registered onChange) and the create/update/deleteSetting hooks exactly as for a live broadcast
+// (client-backend.mjs #handleCreate/Update/DeleteDocuments). The operation carries `msRefresh: true`; no timestamp (the
+// user's activity time is not touched). Afterwards the copy is checked against what the server said.
+async function refreshWorld(g, game, key, c) {
+  if ( !c ) return false;
+  if ( c.scope === "client" ) return true;
+  const cls = g.CONFIG?.Setting?.documentClass;
+  const col = game.settings?.storage?.get("world");
+  const fns = game.socket?.listeners?.("modifyDocument") ?? [];
+  if ( !cls?.database || !col || !fns.length ) return false;
+  const user = c.scope === "user" ? game.userId : null;
+  const mine = (d) => d.key === key && (d.user ?? null) === user;
+  const row = (src) => ({ _id: src._id, value: src.value, mt: src._stats?.modifiedTime, src });
+  const before = serverEpoch(game);
+  const got = await cls.database.get(cls, { query: { key } });
+  const server = (got ?? []).map((d) => d?._source ?? d).filter(mine).map(row);
+  const local = col.contents.map((d) => d._source).filter(mine).map(row);
+  const diff = settingDiff(local, server, { before });
+  const clone = (x) => g.foundry.utils.deepClone(x);
+  const replay = (action, result, userId) => {
+    const operation = { action, modifiedTime: Date.now(), render: true, msRefresh: true };
+    if ( action === "update" ) Object.assign(operation, { diff: true, recursive: true });
+    const response = { type: "Setting", action, operation, result, userId: userId ?? null, broadcast: true };
+    for ( const fn of fns ) { try { fn(response); } catch ( e ) { console.warn("moinen-sync | refresh replay", e); } }
+  };
+  for ( const d of diff.create ) replay("create", [clone(d.src)], d.src._stats?.lastModifiedBy);
+  for ( const d of diff.update ) replay("update", [{ _id: d._id, value: d.value, _stats: clone(d.src._stats) }], d.src._stats?.lastModifiedBy);
+  if ( diff.remove.length ) replay("delete", diff.remove.map((d) => d._id), null);
+  if ( !diff.create.length && !diff.update.length && !diff.remove.length ) return true;
+  // the handlers are async (a few awaits before the collection changes): wait until the copy matches; microtasks first
+  // (a hidden tab's timers are throttled to ~1 s), then timers, at most ~1 s
+  const matches = () => server.every((s) => {
+    const l = col.get(s._id)?._source;
+    return !!l && (l.value === s.value || Number(l._stats?.modifiedTime) > Number(s.mt));
+  }) && diff.remove.every((d) => !col.has(d._id));
+  for ( let i = 0; i < 200 && !matches(); i++ ) await null;
+  for ( let i = 0; i < 40 && !matches(); i++ ) await new Promise((r) => setTimeout(r, 25));
+  return matches();
 }
