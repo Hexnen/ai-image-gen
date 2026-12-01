@@ -184,7 +184,8 @@ przez `lane-prep.ps1 up -agent steppe -lane 20 -aigen <drzewo>`. Wynik i zrzuty:
 ## Koszt, postęp, wznawianie, batch
 
 - 2026-12-01 D190-D194: kafle zadania zakończonego (wynik użyty / zadanie sklejone zastąpione lub porzucone) są
-  zastępowane nagrobkami 1×1 px (Foundry nie kasuje plików); niezakończone zostają. Szczegóły: `dev/disk-space-notes.md`.
+  zastępowane nagrobkami 1×1 px (Foundry nie kasuje plików). D210-D216: także kafle zadania niezakończonego, gdy zostało
+  porzucone / zastąpione (nie da się go już wznowić); znacznik `job.json` (świat) dla sprzątania w tle. Szczegóły: `dev/disk-space-notes.md`.
 
 - **Wzór**: `razem = liczba kafli × estimateInfo(cfg R×R, obrazy wejściowe = 1 kafel (+1 kontekst), tryb).limit` —
   ten sam szacunek, którego używają limity wydatków. Okno pokazuje to przed startem (i „Zostało: …” przy wznowieniu),

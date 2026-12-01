@@ -572,3 +572,75 @@ export function tilesToClear(files, sizes = new Map()) {
     return !(Number.isFinite(n) && n <= TOMB_MAX_BYTES);
   });
 }
+
+// ---------- porzucone zadania (D210-D216, 2026-12-01) ----------
+// Zadanie niezakończone, którego żaden stan już nie wskazuje (porzucone, zastąpione nowym, dokument usunięty), nie
+// może być wznowione: jego kafle też idą na nagrobki. Folder upscale jest wspólny dla WSZYSTKICH światów Data
+// (`ai-image-gen/upscale/<Dokument-nazwa>`), a przeglądarka widzi tylko stany swojego świata: dlatego zadanie dostaje
+// przy starcie znacznik `job.json` (świat + jobId). Sprzątanie w tle rusza kafle niezakończonego zadania tylko z
+// znacznikiem TEGO świata; foldery bez znacznika (sprzed D211) — tylko starą regułą D192 (jest wynik).
+
+/** Znacznik folderu zadania (nie kafel: TILE_FILE_RE go nie łapie, nagrobek go nie rusza). */
+export const JOB_MARKER = "job.json";
+
+/** Treść znacznika: mały JSON bez sekretów. */
+export const jobMarker = ({ jobId, world, uuid = "", flag = "", createdAt = Date.now() }) =>
+  ({ v: 1, kind: "upscale-job", jobId: String(jobId ?? ""), world: String(world ?? ""), uuid: String(uuid ?? ""), flag: String(flag ?? ""), createdAt });
+
+/** Czy znacznik mówi, że folder `jobId` należy do świata `world` (dokładnie; brak / obcy / zepsuty = nie). */
+export function markerOwns(m, { jobId, world } = {}) {
+  return !!m && typeof m === "object" && m.v === 1 && m.kind === "upscale-job" && !!world && m.world === world && !!jobId && m.jobId === jobId;
+}
+
+/** jobId wszystkich stanów upscale we flagach modułu jednego dokumentu (`upscale`, `upscaleToken`, każdy inny klucz ze stanem upscale). */
+export function upscaleJobIdsOf(flags) {
+  const out = [];
+  if (!flags || typeof flags !== "object") return out;
+  for (const [k, v] of Object.entries(flags)) {
+    if (!v || typeof v !== "object" || typeof v.jobId !== "string" || !v.jobId) continue;
+    if (k === UPSCALE_FLAG || k === `${UPSCALE_FLAG}Token` || /(^|\/)upscale\//.test(String(v.dir ?? ""))) out.push(v.jobId);
+  }
+  return out;
+}
+
+/**
+ * jobId zadań, do których folderu batch może jeszcze zapisać kafel (`stillWrites(rec)`: rekord nie zakończony albo
+ * czeka na „Ponów zapis”). Pozycje upscale'u: `meta.apply === UPSCALE_APPLY_ID`, jobId z `meta.payload.jobId`
+ * (albo z id pozycji `<jobId>-<idx>`).
+ */
+export function busyJobIds(records, stillWrites) {
+  const out = new Set();
+  for (const r of records ?? []) {
+    if (!r || !stillWrites(r)) continue;
+    const items = Array.isArray(r.items) ? r.items : Object.values(r.items ?? {});
+    for (const i of items) {
+      if (i?.meta?.apply !== UPSCALE_APPLY_ID) continue;
+      const id = String(i.meta.payload?.jobId ?? String(i.id ?? "").split("-")[0]);
+      if (JOB_DIR_RE.test(id)) out.add(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Foldery zadań w folderze upscale celu do opróżnienia przez sprzątanie w tle. Nigdy: zadanie wskazywane przez stan
+ * w świecie (`keep`) ani takie, do którego batch może jeszcze pisać (`busy`). Dalej:
+ *  - znacznik (`markers`: jobId → obiekt) TEGO świata (`world`) → `why: "abandoned"` (bez względu na wynik: żaden stan nie wznowi);
+ *  - znacznik obcy, zepsuty albo nieczytelny (`null`) → nic (inny świat mógł je wznowić);
+ *  - brak znacznika (`undefined`, zadania sprzed D211) → tylko D192: jest plik wyniku → `why: "finished"`.
+ * @returns {{dir:string, jobId:string, result:string|null, why:"abandoned"|"finished"}[]}
+ */
+export function sweepJobDirs({ dirs = [], files = [], keep = new Set(), busy = new Set(), markers = new Map(), world = "" } = {}) {
+  const out = [];
+  if (!world) return out;
+  for (const d of dirs) {
+    const jobId = baseName(d);
+    if (!JOB_DIR_RE.test(jobId) || keep.has(jobId) || busy.has(jobId)) continue;
+    const dir = String(d).replace(/\/+$/, "");
+    const result = resultFileOf(files, jobId);
+    const m = markers.get(jobId);
+    if (m === undefined) { if (result) out.push({ dir, jobId, result, why: "finished" }); continue; }
+    if (markerOwns(m, { jobId, world })) out.push({ dir, jobId, result, why: "abandoned" });
+  }
+  return out;
+}

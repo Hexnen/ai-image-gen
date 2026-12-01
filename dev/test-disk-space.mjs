@@ -2,6 +2,8 @@
 // tombstones (Foundry has no file delete), unfinished jobs keep theirs; (2) cutouts are saved as WebP with alpha (PNG
 // only as a fallback); depth maps stay 16-bit PNG. Pure parts run here; the browser parts (canvas WebP, upload, HEAD)
 // were checked live on a lane (dev/disk-space-notes.md) and are pinned by source checks below.
+// D210-D216 (2026-12-01, owner decision): tiles of an ABANDONED job (discarded / replaced / no record left), finished or
+// not, are emptied too; the background sweep needs this world's job.json marker, no record and no batch still writing.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
@@ -100,22 +102,147 @@ await test("flow source: clean-up wired to Use / replacing a stitched job / disc
   const s = src("scripts/upscale/upscale-flow.mjs");
   const fn = (name) => { const i = s.indexOf(name); assert.ok(i >= 0, name); return s.slice(i, s.indexOf("\n}\n", i)); };
   assert.match(fn("export async function useResult"), /clearTilesOf\(t\)/);
-  assert.match(fn("export async function startJob"), /canClearTiles\(old\)[\s\S]*clearJobTiles\(old\.dir, old\.result\)/);
-  assert.match(fn("export async function discardJob"), /canClearTiles\(st\)[\s\S]*clearJobTiles/);
+  // D210 (2026-12-01): replacing / discarding empties the old job's tiles whatever its state (pinned in the D210 test below)
+  assert.match(fn("export async function startJob"), /clearAbandonedTiles\(old\)/);
+  assert.match(fn("export async function discardJob"), /clearAbandonedTiles\(st\)/);
   assert.match(fn("export async function stitchJob"), /st\.tilesCleared\) throw/);
   assert.match(fn("export async function prepareUpscale"), /sweepTiles\(t\)/);
   const clear = fn("export async function clearJobTiles");
-  assert.match(clear, /startsWith\(UPSCALE_ROOT\)/, "only folders under ai-image-gen/upscale/");
-  assert.match(clear, /JOB_DIR_RE\.test/, "only a job folder");
+  assert.match(clear, /isJobDir\(d\)/, "only a job folder under ai-image-gen/upscale/");
+  const isJob = s.slice(s.indexOf("const isJobDir"), s.indexOf("\n", s.indexOf("const isJobDir")));
+  assert.match(isJob, /startsWith\(UPSCALE_ROOT\)/, "only folders under ai-image-gen/upscale/");
+  assert.match(isJob, /JOB_DIR_RE\.test/, "only a job folder");
+  assert.match(isJob, /!d\.includes\("\.\."\)/);
   assert.match(clear, /fileBytes\(result\)[\s\S]*TOMB_MAX_BYTES[\s\S]*no-result/, "the result must be on the server first");
-  assert.match(clear, /tilesToClear\(/);
-  assert.match(clear, /tombstoneFile\(f\)/);
-  assert.match(fn("export function sweepTiles"), /st\?\.applied && canClearTiles\(st\)[\s\S]*finishedJobDirs\([\s\S]*keep: worldJobIds\(\)/);
+  const tomb = fn("async function tombstoneTiles");
+  assert.match(tomb, /tilesToClear\(/);
+  assert.match(tomb, /tombstoneFile\(f\)/);
+  assert.match(fn("export function sweepTiles"), /st\?\.applied && canClearTiles\(st\)[\s\S]*sweepJobDirs\(/);
   // runTiles / Steppe / batch still save tiles under the job folder with fixed names (resume without paying again)
   assert.equal((s.match(/saveImageBlobEx\([^)]*dir: st\.dir, name: tile\.name, passthrough: true, exactName: true, ifExists: "reuse"/g) ?? []).length, 2);
   const app = src("scripts/upscale/upscale-app.mjs");
   assert.match(app, /canStitch: [^\n]*!job\.tilesCleared/);
   assert.match(src("templates/upscale-dialog.hbs"), /\{\{#if tilesCleared\}\}/);
+});
+
+// ---------- D210-D216 (2026-12-01): tiles of an ABANDONED unfinished job are emptied too ----------
+const core = await import("../scripts/upscale/upscale-core.mjs");
+const W = "invincible";
+
+await test("D211 job marker: job.json names the world and the job; only an exact match owns the folder", () => {
+  assert.equal(core.JOB_MARKER, "job.json");
+  assert.ok(!core.TILE_FILE_RE.test(core.JOB_MARKER), "the marker is never a tile (never tombstoned)");
+  const m = core.jobMarker({ jobId: "AbCdEfGh1234", world: W, uuid: "Scene.x", flag: "upscale", createdAt: 7 });
+  assert.deepEqual(m, { v: 1, kind: "upscale-job", jobId: "AbCdEfGh1234", world: W, uuid: "Scene.x", flag: "upscale", createdAt: 7 });
+  assert.equal(core.markerOwns(m, { jobId: "AbCdEfGh1234", world: W }), true);
+  assert.equal(core.markerOwns(m, { jobId: "AbCdEfGh1234", world: "other-world" }), false, "another world's job");
+  assert.equal(core.markerOwns(m, { jobId: "ZZCdEfGh1234", world: W }), false, "a marker copied into another folder");
+  assert.equal(core.markerOwns({ ...m, v: 2 }, { jobId: "AbCdEfGh1234", world: W }), false, "unknown version");
+  assert.equal(core.markerOwns({ ...m, kind: "x" }, { jobId: "AbCdEfGh1234", world: W }), false);
+  assert.equal(core.markerOwns(null, { jobId: "AbCdEfGh1234", world: W }), false);
+  assert.equal(core.markerOwns(m, { jobId: "AbCdEfGh1234", world: "" }), false, "no world id = never");
+});
+
+await test("D212 upscaleJobIdsOf: every upscale job state in a document's module flags (portrait, prototype token, any other key)", () => {
+  assert.deepEqual(core.upscaleJobIdsOf(null), []);
+  assert.deepEqual(core.upscaleJobIdsOf({}), []);
+  const f = {
+    upscale: { jobId: "AAAAAAAAAAAA", dir: "ai-image-gen/upscale/actor-x/AAAAAAAAAAAA" },
+    upscaleToken: { jobId: "BBBBBBBBBBBB", dir: "" },
+    later: { jobId: "CCCCCCCCCCCC", dir: "ai-image-gen/upscale/actor-x/CCCCCCCCCCCC" },
+    depth: { jobId: "not-upscale", dir: "ai-image-gen/_depth/x" },
+    junk: "x", nul: null
+  };
+  assert.deepEqual(core.upscaleJobIdsOf(f).sort(), ["AAAAAAAAAAAA", "BBBBBBBBBBBB", "CCCCCCCCCCCC"]);
+});
+
+await test("D213 busyJobIds: jobs a batch can still write tiles for (not terminal, or a save retry pending); others free", () => {
+  const rec = (status, ids, extra = {}) => ({ status, items: ids.map((id) => ({ id, meta: { apply: core.UPSCALE_APPLY_ID, payload: { jobId: id.split("-")[0], idx: 0 } } })), ...extra });
+  const stillWrites = (r) => !["done", "error", "cancelled"].includes(r.status) || !!r.retry;
+  const recs = [
+    rec("pending", ["AAAAAAAAAAAA-0", "AAAAAAAAAAAA-1"]), rec("done", ["BBBBBBBBBBBB-0"]), rec("done", ["CCCCCCCCCCCC-3"], { retry: true }),
+    rec("submitting", ["DDDDDDDDDDDD-2"]),
+    { status: "pending", items: [{ id: "x-1", meta: { apply: "talking-heads", payload: { jobId: "EEEEEEEEEEEE" } } }] },
+    { status: "pending", items: [{ id: "FFFFFFFFFFFF-4", meta: { apply: core.UPSCALE_APPLY_ID } }] }   // no payload: the id prefix
+  ];
+  assert.deepEqual([...core.busyJobIds(recs, stillWrites)].sort(), ["AAAAAAAAAAAA", "CCCCCCCCCCCC", "DDDDDDDDDDDD", "FFFFFFFFFFFF"]);
+  assert.deepEqual([...core.busyJobIds(null, stillWrites)], []);
+});
+
+await test("D214 sweepJobDirs: an orphan UNFINISHED job is emptied only with this world's marker, no record, no batch writing", () => {
+  const root = "ai-image-gen/upscale/scene-x";
+  const ids = { orphan: "Orphan000001", other: "OtherWorld01", busy: "BatchBusy001", rec: "Recorded0001", nomk: "NoMarker0001", bad: "BadMarker001", fin: "Finished0001", finmk: "FinMarked001", stole: "StolenMark01" };
+  const dirs = [...Object.values(ids).map((i) => `${root}/${i}`), `${root}/not-a-job`];
+  const files = [`${root}/map-x2-finished-mx2bzmql2bw.webp`, `${root}/map-x2-finmarke-mx2bzmql2bw.webp`];
+  const mk = (jobId, world = W) => core.jobMarker({ jobId, world, uuid: "Scene.x", flag: "upscale", createdAt: 1 });
+  const markers = new Map([
+    [ids.orphan, mk(ids.orphan)], [ids.other, mk(ids.other, "another-world")], [ids.busy, mk(ids.busy)], [ids.rec, mk(ids.rec)],
+    [ids.bad, null], [ids.finmk, mk(ids.finmk)], [ids.stole, mk(ids.orphan)]
+  ]);   // NoMarker0001 / Finished0001: no marker file (jobs from before D211)
+  const out = core.sweepJobDirs({ dirs, files, keep: new Set([ids.rec]), busy: new Set([ids.busy]), markers, world: W });
+  const by = Object.fromEntries(out.map((j) => [j.jobId, j]));
+  assert.deepEqual(Object.keys(by).sort(), [ids.finmk, ids.fin, ids.orphan].sort());
+  assert.equal(by[ids.orphan].why, "abandoned"); assert.equal(by[ids.orphan].dir, `${root}/${ids.orphan}`);
+  assert.equal(by[ids.finmk].why, "abandoned", "marked and stitched: abandoned too (no result check needed)");
+  assert.equal(by[ids.fin].why, "finished"); assert.equal(by[ids.fin].result, files[0], "unmarked: only the D192 rule (result on disk)");
+  // the same input with this job recorded / another world / a batch on it: nothing
+  assert.deepEqual(core.sweepJobDirs({ dirs: [`${root}/${ids.orphan}`], files, keep: new Set([ids.orphan]), busy: new Set(), markers, world: W }), []);
+  assert.deepEqual(core.sweepJobDirs({ dirs: [`${root}/${ids.orphan}`], files, keep: new Set(), busy: new Set(), markers, world: "another-world" }), []);
+  assert.deepEqual(core.sweepJobDirs({ dirs: [`${root}/${ids.fin}`], files, keep: new Set(), busy: new Set([ids.fin]), markers, world: W }), [], "a batch writing into an old finished folder");
+  assert.deepEqual(core.sweepJobDirs({ dirs: [`${root}/${ids.orphan}`], files, keep: new Set(), busy: new Set(), markers, world: "" }), [], "no world id");
+  assert.deepEqual(core.sweepJobDirs({}), []);
+});
+
+await test("D210 flow source: discard / replace empty the abandoned job's tiles (any state) after the record is gone", () => {
+  const s = src("scripts/upscale/upscale-flow.mjs");
+  const fn = (name) => { const i = s.indexOf(name); assert.ok(i >= 0, name); return s.slice(i, s.indexOf("\n}\n", i)); };
+  const discard = fn("export async function discardJob");
+  assert.match(discard, /updateState\(t, \(\) => null\)[\s\S]*clearAbandonedTiles\(st\)/, "record removed first, then the tiles");
+  assert.doesNotMatch(discard, /canClearTiles/, "unfinished jobs too");
+  const start = fn("export async function startJob");
+  assert.match(start, /updateState\(t, \(\) => st\)[\s\S]*writeJobMarker\(/, "marker written after the new record");
+  assert.match(start, /clearAbandonedTiles\(old\)/);
+  assert.doesNotMatch(start, /canClearTiles\(old\)/);
+  const ab = fn("export async function clearAbandonedTiles");
+  assert.match(ab, /worldJobIds\(\)\.has\(/, "a record in this world (a duplicated document) still resumes it");
+  assert.match(ab, /isJobDir\(/, "only a job folder under ai-image-gen/upscale/");
+  assert.match(ab, /tombstoneTiles\(/);
+  assert.doesNotMatch(ab, /fileBytes\(st\.result\)/, "no result needed: the job can never be resumed");
+});
+
+await test("D215 flow source: a run whose job was abandoned (another page / window) stops, never writes into the new job, empties its tiles", () => {
+  const s = src("scripts/upscale/upscale-flow.mjs");
+  const fn = (name) => { const i = s.indexOf(name); assert.ok(i >= 0, name); return s.slice(i, s.indexOf("\n}\n", i)); };
+  for (const name of ["export async function runTiles", "async function runSteppeTiles"]) {
+    const body = fn(name);
+    assert.doesNotMatch(body, /updateState\(t, \(s\) => withTile\(s,/, `${name}: every tile update checks the jobId`);
+    assert.match(body, /abandoned\(t, st0?\)/, `${name}: checks whether its job is still the record`);
+    assert.match(body, /finishRun\(/, `${name}: ends through finishRun`);
+  }
+  assert.match(fn("async function finishRun"), /clearAbandonedTiles\(/);
+});
+
+await test("D214 flow source: the sweep reads markers, batches and this world's id, and re-checks the records before each folder", () => {
+  const s = src("scripts/upscale/upscale-flow.mjs");
+  const fn = (name) => { const i = s.indexOf(name); assert.ok(i >= 0, name); return s.slice(i, s.indexOf("\n}\n", i)); };
+  const sw = fn("export function sweepTiles");
+  assert.match(sw, /sweepJobDirs\(\{[^}]*markers[^}]*busy: batchBusyJobIds\(\)[^}]*world: game\.world\?\.id/);
+  assert.match(sw, /worldJobIds\(\)\.has\(j\.jobId\)\) continue/);
+  const w = fn("export function worldJobIds");
+  assert.match(w, /\.items/, "owned items of actors");
+  assert.match(w, /delta/, "unlinked tokens' actor deltas");
+  assert.match(w, /upscaleJobIdsOf/);
+});
+
+await test("D216 UI text: discarding / replacing says the tiles are emptied (no 'tiles stay')", () => {
+  for (const lang of ["en", "pl"]) {
+    const j = JSON.parse(src(`lang/${lang}.json`));
+    for (const k of ["AIIMG.Upscale.DiscardHint", "AIIMG.Upscale.DiscardBody", "AIIMG.Upscale.NewJobBody"]) {
+      assert.ok(j[k], `${lang} ${k}`);
+      assert.doesNotMatch(j[k], /tiles of an unfinished job stay|otherwise they stay|kafle niedokończonego zostają|inaczej zostają/, `${lang} ${k}`);
+      assert.match(j[k], lang === "en" ? /emptied/ : /opróżni/, `${lang} ${k}`);
+    }
+  }
 });
 
 await test("save-image: tombstone = upload of a 1x1 picture of the SAME type under the same name, never re-encoded", () => {

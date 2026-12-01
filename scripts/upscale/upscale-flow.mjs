@@ -10,8 +10,9 @@ import * as providers from "../providers/index.mjs";
 import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
 import { submitBatch } from "../batch/index.mjs";
 import { batchApplyHandler } from "../batch/external.mjs";
-import { getBatch, isActive } from "../batch/record.mjs";
-import { saveImageBlobEx, slug, tombstoneFile, fileBytes } from "../save-image.mjs";
+import { getBatch, isActive, listBatches, TERMINAL } from "../batch/record.mjs";
+import { holdsRetry } from "../batch/outcome.mjs";
+import { saveImageBlobEx, slug, tombstoneFile, fileBytes, uploadOrThrow, ensureDir } from "../save-image.mjs";
 import { statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
 import { redact } from "../redact.mjs";
@@ -22,8 +23,8 @@ import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
-  normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared, finishedJobDirs,
-  tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE
+  normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared,
+  tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE, JOB_MARKER, jobMarker, upscaleJobIdsOf, busyJobIds, sweepJobDirs
 } from "./upscale-core.mjs";
 import { STEPPE, STEPPE_MODEL, STEPPE_PAD, normalizeHff } from "./steppe-core.mjs";
 import { withGpuHold } from "../gpu-hold.mjs";
@@ -274,7 +275,11 @@ export function updateState(t, fn) {
   });
 }
 
-/** Nowe zadanie (stary stan usunięty; jego pliki zostają na dysku). */
+/**
+ * Nowe zadanie. Stary stan usunięty; D210: zastąpione zadanie (sklejone czy niezakończone) nie może już być wznowione,
+ * więc jego kafle idą na nagrobki (w tle; wynik zostaje). Znacznik `job.json` (D211) dopiero PO zapisie stanu: folder ze
+ * znacznikiem zawsze ma już swój stan w świecie, więc sprzątanie w innej karcie go nie ruszy.
+ */
 export async function startJob(prep) {
   const t = prep.target;
   const jobId = foundry.utils.randomID(12);
@@ -285,8 +290,9 @@ export async function startJob(prep) {
   const old = readState(t);
   await updateState(t, () => null);
   const next = await updateState(t, () => st);
-  // D191: the replaced job was finished (stitched): its tiles cannot be used any more (an unfinished one keeps them)
-  if (canClearTiles(old)) clearJobTiles(old.dir, old.result).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing old tiles`, e));
+  await writeJobMarker(t, st);
+  // D191 + D210: the replaced job can never be resumed (no record points at it): its tiles are emptied
+  if (old?.jobId && old.jobId !== st.jobId) clearAbandonedTiles(old).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing old tiles`, e));
   return next;
 }
 
@@ -323,6 +329,21 @@ async function filesInDir(dir) {
   } catch { return new Map(); }
 }
 
+/** Zmiana stanu tylko, gdy to nadal zadanie `jobId` (D215: zadanie porzucone / zastąpione w innej karcie nie pisze do nowego). */
+const onJob = (jobId, fn) => (s) => (s?.jobId === jobId ? fn(s) : undefined);
+/** D215: stan celu nie jest już tym zadaniem (porzucone, zastąpione: w innym oknie, karcie albo przez innego MG). */
+const abandoned = (t, st) => readState(t)?.jobId !== st.jobId;
+
+/**
+ * Koniec biegu. Zadanie porzucone w trakcie: kafle zapisane przez ten bieg po porzuceniu też idą na nagrobki
+ * (D215; porzucający wyczyścił to, co było wtedy na dysku), bieg kończy się błędem `abandoned` (bez sklejania).
+ */
+async function finishRun(t, st, res) {
+  if (!abandoned(t, st)) return res;
+  await clearAbandonedTiles(st).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles of a dropped job`, e));
+  return { ...res, state: readState(t), stopped: res.stopped ?? Object.assign(new Error(L("AIIMG.Upscale.ErrAbandoned")), { code: "abandoned" }) };
+}
+
 /** Błąd, po którym nie ma sensu wysyłać dalszych kafli (brak klucza, limit, pusty prompt). */
 const stopsRun = (e) => !!(e?.aiimgLimit || ["no-key", "empty-prompt", "bad-refs", "versions", "comfyDown", "comfyTimeout"].includes(e?.code));
 
@@ -341,7 +362,10 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
   // zapisane wcześniej pliki (bieg przerwany po zapisie) = gotowe, bez nowego zapytania
   const existing = await filesInDir(st.dir);
   for (const tile of plan.tiles) {
-    if (st.status[tile.idx] !== TILE_STATUS.done && existing.has(tile.name)) st = await updateState(t, (s) => withTile(s, tile.idx, TILE_STATUS.done, { path: existing.get(tile.name) }));
+    if (st.status[tile.idx] !== TILE_STATUS.done && existing.has(tile.name)) {
+      const n = await updateState(t, onJob(st.jobId, (s) => withTile(s, tile.idx, TILE_STATUS.done, { path: existing.get(tile.name) })));
+      if (n?.jobId === st.jobId) st = n;
+    }
   }
   const todo = todoTiles(st, { includeBatch: batchFinished(st) });
   const cfg = jobConfig(t, st);
@@ -363,7 +387,7 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
     } catch (e) {
       if (e?.name === "AbortError" || signal?.aborted) return;
       if (stopsRun(e)) { run.stopped = e; return; }
-      await updateState(t, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) }));
+      await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) })));
       onProgress?.(readState(t), idx);
       return;
     }
@@ -371,17 +395,17 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
     try {
       const { path, stats } = await saveImageBlobEx(c.blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
       if (c.logId) await updateCall(c.logId, statsPatch(stats)).catch(() => {});
-      await updateState(t, (s) => withTile(s, idx, TILE_STATUS.done, { path, cost: res.cost }));
+      await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.done, { path, cost: res.cost })));
     } catch (e) {
-      await updateState(t, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(`Could not save the tile: ${e?.message ?? e}`, 300), cost: res.cost }));
+      await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(`Could not save the tile: ${e?.message ?? e}`, 300), cost: res.cost })));
     }
     onProgress?.(readState(t), idx);
   };
   const lanes = Array.from({ length: Math.max(1, Math.min(concurrency, todo.length)) }, async () => {
-    while (next < todo.length && !signal?.aborted && !run.stopped) await one(todo[next++]);
+    while (next < todo.length && !signal?.aborted && !run.stopped && !abandoned(t, st)) await one(todo[next++]);
   });
   await Promise.all(lanes);
-  return { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted };
+  return finishRun(t, st, { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted });
 }
 
 /**
@@ -391,7 +415,7 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
  * Paralaksa strony pauzuje na czas biegu (gpu-hold: ten sam GPU), na końcu ComfyUI zwalnia modele (VRAM dla Foundry).
  */
 async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress } = {}) {
-  let st = st0;
+  const st = st0;   // this job (src, dir, jobId); the record may move on to another job meanwhile (D215)
   const url = comfyUrl();
   const run = { stopped: null, ms: [] };
   onProgress?.(st, null);
@@ -402,18 +426,18 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress } = 
   try {
     await withGpuHold(async () => {
       for (const idx of todo) {
-        if (signal?.aborted || run.stopped) break;
+        if (signal?.aborted || run.stopped || abandoned(t, st0)) break;
         const tile = plan.tiles[idx];
         try {
           const { send } = await rpc("tile", { url: fileUrl(st.src), rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, pad: STEPPE_PAD });
           const r = await steppeUpscale(send, { url, passes: plan.passes, hff: cfg.hff, seed: idx + 1, name: `${clientId}.png`, clientId, signal });
           run.ms.push(r.ms);
           const { path } = await saveImageBlobEx(r.blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
-          st = await updateState(t, (s) => withTile(s, idx, TILE_STATUS.done, { path }));
+          await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.done, { path })));
         } catch (e) {
           if (e?.name === "AbortError" || signal?.aborted) break;
           if (stopsRun(e)) { run.stopped = e; break; }
-          st = await updateState(t, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) }));
+          await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) })));
         }
         onProgress?.(readState(t), idx);
       }
@@ -422,7 +446,7 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress } = 
     await freeComfy(url);
   }
   if (run.ms.length) console.info(`${MODULE_ID} | steppe tiles`, { n: run.ms.length, ms: run.ms, passes: plan.passes });
-  return { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted, ms: run.ms };
+  return finishRun(t, st0, { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted, ms: run.ms });
 }
 
 // ---------- Batch ----------
@@ -526,13 +550,15 @@ export async function restoreOriginal(t) {
 }
 
 /**
- * Porzuć zadanie (stan usunięty). D191: zadanie zakończone (sklejone) = jego kafle zastąpione nagrobkami; kafle
- * niezakończonego zostają (zapłacone, właściciel decyduje). Wynik (WebP) zostaje zawsze.
+ * Porzuć zadanie (stan usunięty). D191 + D210 (decyzja właściciela 2026-12-01): porzucone zadanie, sklejone czy
+ * niezakończone, nie może już być wznowione — najpierw znika stan, potem kafle idą na nagrobki (chyba że inny dokument
+ * tego świata wskazuje to samo zadanie). Wynik (WebP) zostaje zawsze.
  */
 export async function discardJob(t) {
   const st = readState(t);
-  if (canClearTiles(st)) await clearJobTiles(st.dir, st.result).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
-  return updateState(t, () => null);
+  const next = await updateState(t, () => null);
+  await clearAbandonedTiles(st).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
+  return next;
 }
 
 // ---------- sprzątanie kafli (D190-D194; czysta logika: upscale-core.mjs) ----------
@@ -546,10 +572,18 @@ const UPSCALE_ROOT = `${DATA_ROOT}/upscale/`;
  */
 export async function clearJobTiles(dir, result) {
   const d = String(dir ?? "").replace(/\/+$/, "");
-  if (!d.startsWith(UPSCALE_ROOT) || !JOB_DIR_RE.test(d.split("/").pop() ?? "")) return { ok: false, cleared: 0, bytes: 0, reason: "not-a-job-folder" };
+  if (!isJobDir(d)) return { ok: false, cleared: 0, bytes: 0, reason: "not-a-job-folder" };
   if (!game.user?.isGM) return { ok: false, cleared: 0, bytes: 0, reason: "not-gm" };
   const rb = result ? await fileBytes(result) : null;
   if (!(rb > TOMB_MAX_BYTES)) return { ok: false, cleared: 0, bytes: 0, reason: "no-result" };
+  return tombstoneTiles(d, "finished");
+}
+
+/** Folder zadania: `ai-image-gen/upscale/<cel>/<jobId>` (bez „..”). */
+const isJobDir = (d) => d.startsWith(UPSCALE_ROOT) && !d.includes("..") && JOB_DIR_RE.test(d.split("/").pop() ?? "");
+
+/** Nagrobki dla plików kafli folderu zadania `d` (już opróżnione pomijane; inne pliki, w tym `job.json`, nietknięte). */
+async function tombstoneTiles(d, why) {
   const files = [...(await filesInDir(d)).values()].map((f) => f.replace(/^\/+/, ""));
   const sizes = new Map();
   for (const f of files) if (TILE_FILE_RE.test(f.split("/").pop() ?? "")) sizes.set(f, await fileBytes(f));
@@ -558,9 +592,54 @@ export async function clearJobTiles(dir, result) {
     await tombstoneFile(f);
     cleared++; bytes += sizes.get(f) ?? 0;
   }
-  if (cleared) console.info(`${MODULE_ID} | upscale: ${cleared} tile file(s) of a finished job emptied (${(bytes / 1048576).toFixed(1)} MB)`, d);
+  if (cleared) console.info(`${MODULE_ID} | upscale: ${cleared} tile file(s) of a ${why} job emptied (${(bytes / 1048576).toFixed(1)} MB)`, d);
   return { ok: true, cleared, bytes };
 }
+
+/**
+ * D210: kafle porzuconego zadania (stan `st` już usunięty albo zastąpiony) na nagrobki — sklejonego czy nie, bez
+ * sprawdzania wyniku: żaden stan go nie wznowi. Nie, gdy inny dokument tego świata nadal wskazuje to zadanie
+ * (np. zduplikowany aktor z tą samą flagą) albo folder nie jest folderem tego zadania.
+ */
+export async function clearAbandonedTiles(st) {
+  if (!st?.jobId || st.tilesCleared) return { ok: false, cleared: 0, bytes: 0, reason: "nothing" };
+  const d = String(st.dir ?? "").replace(/\/+$/, "");
+  if (!isJobDir(d) || d.split("/").pop() !== st.jobId) return { ok: false, cleared: 0, bytes: 0, reason: "not-a-job-folder" };
+  if (!game.user?.isGM) return { ok: false, cleared: 0, bytes: 0, reason: "not-gm" };
+  if (worldJobIds().has(st.jobId)) return { ok: false, cleared: 0, bytes: 0, reason: "still-recorded" };
+  return tombstoneTiles(d, "dropped");
+}
+
+/** D211: znacznik folderu zadania (świat + jobId). Błąd nie zatrzymuje zadania: bez znacznika sprzątanie w tle go nie ruszy. */
+async function writeJobMarker(t, st) {
+  const world = game.world?.id;
+  if (!world || !st?.dir) return false;
+  try {
+    await ensureDir(st.dir);
+    const body = JSON.stringify(jobMarker({ jobId: st.jobId, world, uuid: t.doc?.uuid ?? "", flag: t.flag, createdAt: st.createdAt }));
+    await uploadOrThrow(st.dir, new File([body], JOB_MARKER, { type: "application/json" }));
+    return true;
+  } catch (e) {
+    console.warn(`${MODULE_ID} | upscale: job marker not written (this job's tiles are then never swept in the background)`, e);
+    return false;
+  }
+}
+
+/** Znacznik folderu: obiekt, `undefined` = brak pliku (zadanie sprzed D211), `null` = nieczytelny / folder nie do przejrzenia. */
+async function readJobMarker(dir) {
+  let res;
+  try { res = await foundry.applications.apps.FilePicker.implementation.browse("data", dir); } catch { return null; }
+  const f = (res?.files ?? []).map((x) => { try { return decodeURIComponent(String(x)); } catch { return String(x); } })
+    .find((x) => x.split("/").pop() === JOB_MARKER);
+  if (!f) return undefined;
+  try {
+    const r = await fetch(foundry.utils.getRoute(f.replace(/^\/+/, "")), { cache: "no-store" });
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+
+/** D213: zadania, do których folderu batch tego świata może jeszcze zapisać kafel (aktywny albo czeka na „Ponów zapis”). */
+export const batchBusyJobIds = () => busyJobIds(listBatches(), (r) => !TERMINAL.includes(r.status) || holdsRetry(r));
 
 /** Wyczyść kafle bieżącego zadania celu, jeśli jest zakończone; zapamiętaj to w stanie (koniec ponownego sklejania). */
 export async function clearTilesOf(t) {
@@ -571,24 +650,32 @@ export async function clearTilesOf(t) {
   return r;
 }
 
-/** jobId wszystkich stanów upscale w świecie (sceny, ich tokeny i kafelki, aktorzy, przedmioty, makra). */
+/**
+ * jobId wszystkich stanów upscale w świecie: sceny, ich tokeny (i delty aktorów niepowiązanych tokenów z ich
+ * przedmiotami) i kafelki, aktorzy z posiadanymi przedmiotami, przedmioty, makra (D212).
+ */
 export function worldJobIds() {
   const ids = new Set();
-  const add = (doc) => {
-    const f = doc?.flags?.[MODULE_ID];
-    for (const k of [UPSCALE_FLAG, `${UPSCALE_FLAG}Token`]) if (f?.[k]?.jobId) ids.add(String(f[k].jobId));
-  };
-  for (const s of game.scenes ?? []) { add(s); for (const d of s.tokens ?? []) add(d); for (const d of s.tiles ?? []) add(d); }
-  for (const c of [game.actors, game.items, game.macros]) for (const d of c ?? []) add(d);
+  const add = (doc) => { for (const id of upscaleJobIdsOf(doc?.flags?.[MODULE_ID])) ids.add(id); };
+  const withItems = (a) => { add(a); for (const i of a?.items ?? []) add(i); };
+  for (const s of game.scenes ?? []) {
+    add(s);
+    for (const d of s.tokens ?? []) { add(d); if (d.delta) withItems(d.delta); }
+    for (const d of s.tiles ?? []) add(d);
+  }
+  for (const a of game.actors ?? []) withItems(a);
+  for (const c of [game.items, game.macros]) for (const d of c ?? []) add(d);
   return ids;
 }
 
 const swept = new Set();
 /**
- * D192: sprzątanie przy otwarciu okna / kroku potoku dla celu. (1) Bieżące zadanie celu zastosowane („Użyj”) i
- * jeszcze z kaflami (zadania sprzed D190) → clearTilesOf. (2) Stare foldery zadań w folderze upscale celu, których
- * żaden stan już nie wskazuje, a ich wynik istnieje (zastąpione nowym zadaniem, porzucone po sklejeniu) → nagrobki.
- * Zadania bez wyniku (przerwane, z błędem, w batchu) nigdy. Raz na folder na wczytanie strony; tylko MG; błędy w konsoli.
+ * D192 + D214: sprzątanie przy otwarciu okna / kroku potoku dla celu. (1) Bieżące zadanie celu zastosowane („Użyj”) i
+ * jeszcze z kaflami (zadania sprzed D190) → clearTilesOf. (2) Foldery zadań w folderze upscale celu, których żaden
+ * stan w świecie nie wskazuje i do których żaden batch nie może już pisać: ze znacznikiem TEGO świata → nagrobki
+ * (porzucone, zastąpione, dokument usunięty; także niezakończone); bez znacznika (sprzed D211) → tylko gdy jest wynik.
+ * Obcy / nieczytelny znacznik → nic. Przed każdym folderem stany sprawdzane jeszcze raz. Raz na folder na wczytanie
+ * strony; tylko MG; błędy w konsoli.
  */
 export function sweepTiles(t) {
   if (!game.user?.isGM) return null;
@@ -603,7 +690,18 @@ export function sweepTiles(t) {
     let res;
     try { res = await FP.browse("data", root); } catch { return; }   // no folder yet
     const dec = (p) => { try { return decodeURIComponent(String(p)); } catch { return String(p); } };
-    const jobs = finishedJobDirs({ dirs: (res?.dirs ?? []).map(dec), files: (res?.files ?? []).map(dec), keep: worldJobIds() });
-    for (const j of jobs) await clearJobTiles(j.dir, j.result);
+    const dirs = (res?.dirs ?? []).map(dec), files = (res?.files ?? []).map(dec);
+    const keep = worldJobIds();
+    const markers = new Map();
+    for (const d of dirs) {
+      const id = d.replace(/\/+$/, "").split("/").pop() ?? "";
+      if (JOB_DIR_RE.test(id) && !keep.has(id)) markers.set(id, await readJobMarker(d));
+    }
+    const jobs = sweepJobDirs({ dirs, files, keep, markers, busy: batchBusyJobIds(), world: game.world?.id ?? "" });
+    for (const j of jobs) {
+      if (worldJobIds().has(j.jobId)) continue;   // a record for it appeared meanwhile (another page started / resumed it)
+      if (j.why === "finished") await clearJobTiles(j.dir, j.result);
+      else if (isJobDir(j.dir) && !batchBusyJobIds().has(j.jobId)) await tombstoneTiles(j.dir, "dropped");
+    }
   })().catch((e) => console.warn(`${MODULE_ID} | upscale: tile clean-up`, e));
 }
