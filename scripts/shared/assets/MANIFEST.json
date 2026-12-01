@@ -1,13 +1,13 @@
 {
  "note": "moinen-assets: byte-identical copy of dev-shared/moinen-assets/src (canonical). Never edit here; run dev-shared/moinen-assets/sync.mjs.",
  "source": "dev-shared/moinen-assets/src",
- "version": "0.2.0",
- "stamp": "2072cc7ac1e2f610",
- "commit": "b207cf96238d593a70371e8489e953782563b330",
- "dirty": true,
+ "version": "0.2.1",
+ "stamp": "cbd3b2a6affaa312",
+ "commit": "cb4d8b6fc3c1d475dffef86a6d883af4a980406e",
+ "dirty": false,
  "algo": "sha256",
  "files": {
-  "assets-app.mjs": "96e1832272e7e30948aaf8c72d6ee6f180f5417b40ce025dd0e4407cd2a19609",
+  "assets-app.mjs": "26de861a8c4c78943fef74b2278c199125b1aa6fd2b595dfae5ec2fe3e54142e",
   "bytes.mjs": "4b442cbee548b0cd774c05992be85450256ef8ee495620bd6cddb9be44adcad9",
   "foundry-io.mjs": "596275192928dff03c37c88dda0e8def7563b64b0753e727b87982f2459a8835",
   "index.mjs": "bb5c4b33f8152ca03c43d475057a0fc4d691ffbbdbbb7ccafcd78f08d6baa306",
@@ -15,9 +15,9 @@
   "locks.mjs": "910d96760212c7d5409afc111d5d284d07be9ad9f61be52a94a0b269f05f578d",
   "manifest.mjs": "03de2a4060cb0d911b9f8794d9f42492c9c79a1fd3e2c3732f87e9413e57f59d",
   "page.mjs": "b20a446d3afea241b1522ede73eb0b0f17170049d4993ab4ad47cae776f011ab",
-  "stamp.mjs": "3d1b6d37ffe032409c594628ce6c08d215d27442c1b28486293bd20ed9a47282",
+  "stamp.mjs": "4af2759a31d8a830ebf8a6bd61b2f7d7a0a0c1c3b38f13ce736fae2991e13c5e",
   "store.mjs": "30fddb5560cb0504ccf08388cb336509c3538db500ff8ad7bbe17653b05a6503",
   "text.mjs": "feabb042f8f440c4d9e2ca3704c0549b62723fda034a686a3d85eea53609e103",
-  "version.mjs": "bcf573cb1a4e978a0b09b9142d6863141bee377c30159dfb71c3bfc63efc39b2"
+  "version.mjs": "7dea44e0b9d8d4f1c583e5954709b033790d33cf1ca04ca53b28f427b5492a08"
  }
 }

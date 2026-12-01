@@ -1,2 +1,2 @@
 // moinen-assets library version (semver). Bump on every runtime change, then `node sync.mjs --stamp`.
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";

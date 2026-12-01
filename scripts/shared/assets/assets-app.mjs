@@ -137,7 +137,13 @@ function buildClass() {
       } catch (e) {
         console.warn("moinen-assets |", e);
         this.notes.set(r.key, t(this.lang, "failed", { why: e?.message ?? String(e) }));
-      } finally { this.busy.delete(r.key); if ( this.rendered ) await this.render(); }
+      } finally {
+        this.busy.delete(r.key);
+        // No `if ( this.rendered )` guard: in v14 `rendered` is false while a render is still being built (NONE/RENDERING), so the
+        // guard could leave the window on a stale first render. render() without force waits in the same semaphore as close
+        // and does nothing for a window never opened or already closed.
+        await this.render();
+      }
     }
 
     static async #onPrune() {
