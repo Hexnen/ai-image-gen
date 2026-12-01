@@ -7,7 +7,22 @@ import { da3Input, da3Output, snapDa3Size } from "./da3.mjs";
 import { holdGpu } from "../gpu-hold.mjs";
 
 const VENDOR = `modules/${MODULE_ID}/vendor/transformers/`;
-const vendorUrl = (f) => new URL(foundry.utils.getRoute(`${VENDOR}${f}`), window.location.href).href;
+/**
+ * B2 (downloads audit 2026-12-01): every vendored runtime file is asked for with ?v=<first 8 hex of its sha256>
+ * (VENDOR.md; dev/test-depth-post.mjs checks these against the files). The library keeps the ORT .mjs/.wasm in Cache
+ * Storage "transformers-cache" under the URL it fetched, and Cloudflare keeps .js for hours: without the version in the
+ * URL a vendor upgrade could pair the new JS with an old cached WASM. Bump these together with the files.
+ */
+export const VENDOR_REV = Object.freeze({
+  "transformers.min.js": "8b5a3171",
+  "ort-wasm-simd-threaded.asyncify.mjs": "0966b610",
+  "ort-wasm-simd-threaded.asyncify.wasm": "49871f5a"
+});
+const vendorUrl = (f) => {
+  const u = new URL(foundry.utils.getRoute(`${VENDOR}${f}`), window.location.href);
+  if (VENDOR_REV[f]) u.searchParams.set("v", VENDOR_REV[f]);
+  return u.href;
+};
 
 let libPromise = null;
 /** Load the vendored library once and pin it to local runtime files + the Hugging Face host. */

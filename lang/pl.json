@@ -2224,5 +2224,13 @@
   "AIIMG.Pipe.Why.steppeVae": "W ComfyUI brak VAE FLUX.2.",
   "AIIMG.Pipe.Why.bigEnough": "Portret jest już blisko najdłuższego boku z zakładki Upscale.",
   "AIIMG.Pipe.Why.reuse": "Potok używa istniejącej postaci / mapy głębi tego portretu: bez powiększania.",
-  "AIIMG.Pipe.Why.upscaled": "Portret jest już powiększony."
+  "AIIMG.Pipe.Why.upscaled": "Portret jest już powiększony.",
+  "AIIMG.Cutout.Stage.cache": "Czytam model z pamięci przeglądarki",
+  "AIIMG.Cutout.Stage.wait": "Czekam na inną kartę, która pobiera model",
+  "AIIMG.Cutout.Stage.waitGpu": "Czekam na kartę graficzną (w innej karcie działa model)",
+  "AIIMG.Cutout.Problem.badModel": "Pliki ToonOut nie zgadzają się z assets.json modułu (rozmiar albo sha256): eksport na serwerze jest niepełny albo z innej kompilacji. Sprawdzenie: node dev-shared/moinen-assets/assets.mjs verify modules/moinens-ai-gen",
+  "AIIMG.Cutout.Problem.needsDownload": "Modelu ToonOut nie ma jeszcze w tej przeglądarce, a pobranie nie zostało potwierdzone.",
+  "AIIMG.Settings.Assets.Name": "Zasoby (modele)",
+  "AIIMG.Settings.Assets.Label": "Otwórz",
+  "AIIMG.Settings.Assets.Hint": "Duże pliki modeli, które ładuje tylko przeglądarka MG (ToonOut): skąd pochodzą, co ma ta przeglądarka, pobieranie i sprzątanie."
 }

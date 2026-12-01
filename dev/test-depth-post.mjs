@@ -376,6 +376,10 @@ await test("vendored transformers.js 4.3.2 + onnxruntime-web: files, versions, l
   assert.equal(sha("transformers.min.js"), "8b5a3171f8876bab2b1820a7d65eb87628e3d30bb5ea85b9dd398e76eb34decb");
   assert.equal(sha("ort-wasm-simd-threaded.asyncify.mjs"), "0966b6105cd936744498aa60df7a22cbd47af3374dbc64a9ab561c08a71e3611");
   assert.equal(sha("ort-wasm-simd-threaded.asyncify.wasm"), "49871f5a4409519797e127440868a6d1923339d9185907f301a5b2a1d90af082");
+  // B2: the ?v= of every runtime URL is the first 8 hex of the file's sha256 (a vendor upgrade must bump them)
+  const eng = read("scripts/depth/engine.mjs");
+  const rev = Object.fromEntries([...eng.matchAll(/"([\w.-]+)": "([0-9a-f]{8})"/g)].map((m) => [m[1], m[2]]));
+  for (const f of ["transformers.min.js", "ort-wasm-simd-threaded.asyncify.mjs", "ort-wasm-simd-threaded.asyncify.wasm"]) assert.equal(rev[f], sha(f).slice(0, 8), `VENDOR_REV ${f}`);
   assert.match(readFileSync(new URL("LICENSE", v), "utf8"), /Apache License\s+Version 2\.0/);
   assert.match(readFileSync(new URL("LICENSE-onnxruntime.txt", v), "utf8"), /MIT License[\s\S]*Microsoft Corporation/);
   const att = read("ATTRIBUTION.md");

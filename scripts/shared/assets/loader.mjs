@@ -1,0 +1,231 @@
+// moinen-assets: the loader (pure logic over an injected environment, node-tested with fakes). Load order of every blob:
+//   (1) page memory      the files of an asset stay in this page for `keepMs` after their last use (a batch of cutouts reads
+//                        the 455 MB once), then only the cache holds them
+//   (2) browser cache    Cache Storage by sha256 (store.mjs), persistent storage requested (navigator.storage.persist);
+//                        size + sha256 checked on every read, a bad entry is deleted and fetched again
+//   (3) the source       the asset's source (manifest.mjs): an export already on the Foundry server (same origin, no
+//                        internet), or a remote URL (Hugging Face, pinned revision) that is used only when the caller
+//                        passes allowSource AND confirmSource() says yes (the GM, after a dialog with the size)
+// Whole files stream in and are cut into their blobs on the way; before a blob goes to the cache its byte count and sha256
+// are checked. A failed fetch (network, HTTP 5xx, short body, wrong hash) is retried with a growing pause (retryMs); a 404
+// is not. The network part runs under the asset's Web Lock, so two tabs never download the same asset together: the
+// second waits, then reads what the first one cached. (Owner D2, 2026-12-01: no server storage tier; a later one would be
+// one more layer between (2) and (3).)
+import { blobsOf, assetBytes, sourceUrl } from "./manifest.mjs";
+import { sha256hex, streamParts } from "./bytes.mjs";
+import { assetLock, withLock } from "./locks.mjs";
+
+export const RETRY_MS = Object.freeze([1000, 3000, 9000]);
+export const KEEP_MS = 120_000;
+export const STATE_MS = 30_000;
+
+const err = (msg, props) => Object.assign(new Error(msg), props);
+const isAbort = (e) => e?.name === "AbortError";
+const abortError = () => err("Cancelled.", { name: "AbortError" });
+
+/**
+ * env: {
+ *   store, locks, fetch(url, init), route(path) (server paths -> URL), persist() -> Promise<bool> (optional),
+ *   sleep(ms), setTimer(fn, ms), clearTimer(t), now(), log(msg), retryMs, keepMs, stateMs, verifyCache (default true),
+ *   digest (default sha256hex)
+ * }
+ */
+export function createLoader(env) {
+  const E = {
+    retryMs: RETRY_MS, keepMs: KEEP_MS, stateMs: STATE_MS, verifyCache: true, digest: sha256hex, route: (p) => `/${p}`,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)), setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t?.unref?.(); return t; }, clearTimer: (t) => clearTimeout(t),
+    now: () => Date.now(), log: () => {}, persist: null, ...env
+  };
+  /** bytes per origin (memory / cache / server / remote), rejected cache entries, retries, requests */
+  const stats = { memory: 0, cache: 0, server: 0, remote: 0, streamed: 0, rejected: 0, retries: 0, requests: 0, loads: 0, persisted: null };
+  const memory = new Map();   // "id@version" -> {files: Map(name -> Uint8Array), timer}
+  const inflight = new Map(); // "id@version" -> Promise (one load per asset per page at a time)
+  const states = new Map();   // "id@version" -> {at, value}
+  const keyOf = (a) => `${a.id}@${a.version}`;
+  let persistAsked = null;
+  const askPersist = () => (persistAsked ??= Promise.resolve().then(() => E.persist?.()).then((v) => { stats.persisted = v ?? null; return v; }, () => null));
+
+  const touch = (a, keepMs) => {
+    const m = memory.get(keyOf(a));
+    if ( !m ) return;
+    if ( m.timer ) E.clearTimer(m.timer);
+    m.timer = null;
+    if ( keepMs > 0 ) m.timer = E.setTimer(() => { memory.delete(keyOf(a)); E.log(`${keyOf(a)}: dropped from page memory (idle)`); }, keepMs);
+    else memory.delete(keyOf(a));
+  };
+
+  /** Is the source reachable? {source: "server"|"remote", reachable: bool|null}; a server source is asked with a HEAD
+      (memo stateMs; B12: no 1.46 MB body every 30 s), a remote one is never contacted for this. */
+  async function sourceState(a, { fresh = false } = {}) {
+    const k = keyOf(a), m = states.get(k);
+    if ( !fresh && m && E.now() - m.at < E.stateMs ) return m.value;
+    const src = sourceUrl(a, a.files[0].name, E.route);
+    let value;
+    if ( !src ) value = { source: null, reachable: false };
+    else if ( src.remote ) value = { source: "remote", reachable: null };
+    else {
+      let ok = false;
+      try { ok = (await E.fetch(src.url, { method: "HEAD", cache: "no-cache" })).ok; } catch { ok = false; }
+      value = { source: "server", reachable: ok };
+    }
+    states.set(k, { at: E.now(), value });
+    return value;
+  }
+
+  /** What this browser holds: {blobs, cached, bytes, total, inMemory}. */
+  async function browserState(a) {
+    const blobs = blobsOf(a);
+    let cached = 0, bytes = 0;
+    for ( const b of blobs ) if ( await E.store.has(b.sha256) ) { cached++; bytes += b.bytes; }
+    return { blobs: blobs.length, cached, bytes, total: assetBytes(a), inMemory: memory.has(keyOf(a)) };
+  }
+
+  /**
+   * Can the asset be loaded here? {ok, from: "memory"|"cache"|"server"|"remote"|null, missing (bytes not in this browser),
+   * confirm (a remote download that needs the GM's yes)}.
+   */
+  async function available(a) {
+    if ( memory.has(keyOf(a)) ) return { ok: true, from: "memory", missing: 0, confirm: false };
+    const b = await browserState(a);
+    if ( b.cached === b.blobs ) return { ok: true, from: "cache", missing: 0, confirm: false };
+    const s = await sourceState(a);
+    const missing = b.total - b.bytes;
+    if ( s.source === "server" ) return { ok: s.reachable, from: s.reachable ? "server" : null, missing, confirm: false };
+    if ( s.source === "remote" ) return { ok: true, from: "remote", missing, confirm: true };
+    return { ok: false, from: null, missing, confirm: false };
+  }
+
+  /**
+   * Load the files of an asset (all, or `files`: [name]) -> Map(name -> Uint8Array, byteOffset 0, exact length).
+   * opts: onProgress({loaded, total, unit: "bytes"}), onStage("cache" | "wait" | "download"), signal, keepMs (page memory
+   * after the last use; 0 = do not keep), allowSource (a remote source may be used at all), confirmSource({bytes, asset})
+   * -> Promise<bool> (asked before a remote download; no answer = no download).
+   */
+  async function load(a, opts = {}) {
+    const k = keyOf(a);
+    while ( inflight.has(k) ) await inflight.get(k).catch(() => {});
+    const p = loadNow(a, opts);
+    inflight.set(k, p);
+    try { return await p; } finally { if ( inflight.get(k) === p ) inflight.delete(k); }
+  }
+
+  async function loadNow(a, { files = null, onProgress, onStage, signal, keepMs = E.keepMs, allowSource = false, confirmSource = null } = {}) {
+    stats.loads++;
+    const names = files ?? a.files.map((f) => f.name);
+    const want = a.files.filter((f) => names.includes(f.name));
+    if ( want.length !== names.length ) throw err(`${a.id}: unknown file(s) ${names.filter((n) => !want.some((f) => f.name === n)).join(", ")}`, { code: "badRequest" });
+    const total = assetBytes(a, names);
+    const mem = memory.get(keyOf(a))?.files ?? new Map();
+    const out = new Map();
+    for ( const f of want ) if ( mem.has(f.name) ) { out.set(f.name, mem.get(f.name)); stats.memory += f.bytes; }
+    const done = new Map();
+    const memBytes = want.filter((f) => out.has(f.name)).reduce((n, f) => n + f.bytes, 0);
+    const report = () => { let n = memBytes; for ( const v of done.values() ) n += v; onProgress?.({ loaded: Math.min(n, total), total, unit: "bytes" }); };
+    report();
+    const todo = want.filter((f) => !out.has(f.name));
+    if ( todo.length ) {
+      const target = new Map(todo.map((f) => [f.name, new Uint8Array(f.bytes)]));
+      const blobs = blobsOf(a, todo.map((f) => f.name)).map((b) => ({ ...b, dst: target.get(b.file).subarray(b.offset, b.offset + b.bytes) }));
+      const pending = new Set(blobs);
+      const tagOf = (b) => `${keyOf(a)}/${b.file}${b.index >= 0 ? `#${b.index}` : ""}`;
+      const fromCache = async (b) => {
+        const bytes = await E.store.get(b.sha256);
+        if ( !bytes ) return false;
+        let bad = bytes.byteLength !== b.bytes ? `${bytes.byteLength} bytes, expected ${b.bytes}` : "";
+        if ( !bad && E.verifyCache && (await E.digest(bytes)) !== b.sha256 ) bad = "sha256 differs";
+        if ( bad ) {
+          stats.rejected++;
+          E.log(`${tagOf(b)}: cached copy rejected (${bad}); deleted, fetching again`);
+          await E.store.delete(b.sha256);
+          return false;
+        }
+        b.dst.set(bytes);
+        done.set(b, b.bytes); stats.cache += b.bytes; report();
+        return true;
+      };
+      onStage?.("cache");
+      for ( const b of blobs ) { if ( signal?.aborted ) throw abortError(); if ( await fromCache(b) ) pending.delete(b); }
+      if ( pending.size ) {
+        await withLock(E.locks, assetLock(a), async () => {
+          for ( const b of [...pending] ) if ( await fromCache(b) ) pending.delete(b);   // another tab may have cached it while we waited
+          if ( pending.size ) await fetchMissing(a, pending, { done, report, signal, onStage, allowSource, confirmSource });
+        }, { onWait: () => onStage?.("wait"), signal });
+      }
+      for ( const [name, bytes] of target ) out.set(name, bytes);
+      if ( keepMs > 0 ) {
+        const m = memory.get(keyOf(a)) ?? { files: new Map(), timer: null };
+        for ( const [name, bytes] of target ) m.files.set(name, bytes);
+        memory.set(keyOf(a), m);
+      }
+    }
+    touch(a, keepMs);
+    return out;
+  }
+
+  async function retrying(what, fn, signal) {
+    for ( let i = 0; ; i++ ) {
+      try { return await fn(); } catch (e) {
+        if ( isAbort(e) || e?.final || e?.code === "insecure" || i >= E.retryMs.length || signal?.aborted ) throw e;
+        stats.retries++;
+        E.log(`${what}: ${e?.message ?? e}; retry ${i + 1}/${E.retryMs.length} in ${E.retryMs[i]} ms`);
+        await E.sleep(E.retryMs[i]);
+      }
+    }
+  }
+
+  async function fetchMissing(a, pending, { done, report, signal, onStage, allowSource, confirmSource }) {
+    const first = sourceUrl(a, a.files[0].name, E.route);
+    if ( !first ) throw err(`${keyOf(a)}: no usable source in the manifest`, { code: "noModel" });
+    const origin = first.remote ? "remote" : "server";
+    if ( first.remote ) {
+      const bytes = [...pending].reduce((n, b) => n + b.bytes, 0);
+      if ( !allowSource ) throw err(`${keyOf(a)}: ${bytes} bytes would come from the internet; not allowed here`, { code: "needsDownload", bytes });
+      if ( !(await confirmSource?.({ bytes, asset: a })) ) throw err(`${keyOf(a)}: download not confirmed`, { code: "needsDownload", bytes, declined: true });
+    }
+    onStage?.("download");
+    askPersist();
+    const byFile = new Map();
+    for ( const b of pending ) byFile.set(b.file, true);
+    for ( const file of byFile.keys() ) {
+      const parts = blobsOf(a, [file]).map((x) => [...pending].find((b) => b.file === file && b.index === x.index) ?? { ...x, dst: null });
+      const { url } = sourceUrl(a, file, E.route);
+      await retrying(`${keyOf(a)}/${file} (${origin})`, async () => {
+        for ( const b of parts ) if ( pending.has(b) ) done.set(b, 0);
+        report();
+        stats.requests++;
+        const r = await E.fetch(url, { cache: "no-store", signal });
+        if ( r.status === 404 ) throw err(`${url}: not found`, { code: "noModel", final: true });
+        if ( !r.ok ) throw err(`${url}: HTTP ${r.status}`, { code: "http", status: r.status, final: r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429 });
+        await streamParts(r.body, parts.map((b) => ({ bytes: b.bytes, dst: b.dst ?? undefined })), {
+          signal,
+          skip: (i) => !pending.has(parts[i]),
+          onBytes: (n, i) => { stats.streamed += n; if ( pending.has(parts[i]) ) { done.set(parts[i], done.get(parts[i]) + n); report(); } },
+          onPart: async (i, view) => {
+            const b = parts[i];
+            const sha = await E.digest(view);
+            if ( sha !== b.sha256 ) throw err(`${keyOf(a)}/${file}${b.index >= 0 ? `#${b.index}` : ""}: sha256 differs from the manifest (got ${sha.slice(0, 12)}, want ${b.sha256.slice(0, 12)})`, { code: "hash" });
+            stats[origin] += b.bytes;
+            await E.store.put(b.sha256, view);
+            pending.delete(b);
+          }
+        });
+      }, signal);
+    }
+  }
+
+  /** Drop an asset (or every asset) from page memory. */
+  function forget(a = null) {
+    for ( const [k, m] of memory ) if ( !a || k === keyOf(a) ) { if ( m.timer ) E.clearTimer(m.timer); memory.delete(k); }
+    if ( a ) states.delete(keyOf(a)); else states.clear();
+  }
+
+  /** Delete cached blobs that no listed asset uses ("remove old versions") -> number deleted. */
+  async function prune(assets) {
+    const keep = new Set(assets.flatMap((a) => blobsOf(a).map((b) => b.sha256)));
+    let n = 0;
+    for ( const sha of await E.store.keys() ) if ( !keep.has(sha) && await E.store.delete(sha) ) n++;
+    return n;
+  }
+
+  return { load, sourceState, browserState, available, forget, prune, stats, inMemory: (a) => memory.has(keyOf(a)), askPersist };
+}

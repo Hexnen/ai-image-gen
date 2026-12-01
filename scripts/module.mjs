@@ -93,6 +93,12 @@ Hooks.once("ready", async () => {
       openKeys,
       openBatches: () => BatchesApp.open(),
       openLog: () => LogApp.open(),
+      // moinen-assets (downloads audit, step 2): ToonOut and later models through the shared loader; GM only
+      assets: {
+        open: () => import("./shared/assets/index.mjs").then((m) => m.openAssetsWindow()),
+        handle: () => import("./shared/assets/index.mjs").then((m) => m.assets(MODULE_ID)),
+        stats: () => import("./shared/assets/index.mjs").then((m) => m.assetStats())
+      },
       // UX phase 3 (I-1): Pracownia + the job registry (other modules list their own work: api.jobs.register)
       openPracownia: (o) => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open(o)),
       jobs: {
@@ -173,6 +179,8 @@ Hooks.once("ready", async () => {
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)
   registerPipeline(api);
   game.modules.get(MODULE_ID).api = api;
+  // moinen-assets: list this module's assets.json in the shared "Zasoby" window (GM only; players and the tablet load nothing)
+  if (game.user.isGM) import("./shared/assets/index.mjs").then((m) => m.assets(MODULE_ID)).catch((e) => console.error(`${MODULE_ID} | moinen-assets`, e));
   // AI builder pack registry (spec 3.3): GM only, loaded dynamically; it imports a system pack only for the matching system, and a failure never touches image generation.
   if (game.user.isGM) import("./build/registry.mjs").then((m) => m.startBuildRegistry(api)).catch((e) => console.error(`${MODULE_ID} | AI builder registry failed to load`, e));
   if (game.user.isGM) import("./build/builder-api.mjs").then((m) => m.attachBuilder(api)).catch((e) => console.error(`${MODULE_ID} | AI builder harness failed to load`, e));

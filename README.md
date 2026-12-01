@@ -153,6 +153,22 @@ Cloudflare's free plan a single upload is limited to 100 MB, so `toonout.weights
 host's file manager). Then reload the clients. Check: open a portrait's cutout window; the ToonOut option no longer says
 the model is missing.
 
+**Checked copy with the node tool** (2026-12-01, moinen-assets): `assets.json` in this module lists every ToonOut file with
+its size and sha256 (the weights also per ≤ 95 MB chunk). On a machine with the Foundry data folder:
+- `node dev-shared/moinen-assets/assets.mjs verify modules/moinens-ai-gen [--data <Data>]` checks the copy on disk;
+- `node dev-shared/moinen-assets/assets.mjs install modules/moinens-ai-gen --from <export folder> [--data <Data>]` copies
+  an export into place (each file checked, written as `.part`, then renamed; correct files are skipped).
+After a new export run `node dev-shared/moinen-assets/assets.mjs manifest modules/moinens-ai-gen --id toonout --from
+<Data>/ai-image-gen/_models/toonout --exclude toonout.onnx` and bump the asset's `version`.
+
+**How the browser loads it** (moinen-assets loader, only in the GM's browser): page memory (2 minutes after a run) → this
+browser's persistent Cache Storage `moinen-assets` (per ≤ 95 MB chunk, keyed by sha256, checked on every read) → the
+source in `assets.json` (today the folder above on the Foundry server). So a cutout downloads the 455 MB once per browser,
+not on every run. Two tabs never download it together and never run a heavy model together. When the model moves to a
+Hugging Face repo, only the asset's `source` in `assets.json` changes (`{"type": "url", "url":
+"https://huggingface.co/<repo>/resolve/{revision}/{name}", "revision": "<commit>"}`); the GM is then asked before the
+one-time download. The "Zasoby (modele)" button in the settings hub shows what this browser holds.
+
 **Build them from scratch** (only if no machine has them; Python with torch, onnx and onnxruntime; nothing is
 downloaded by the scripts themselves):
 1. Get the weights `birefnet_finetuned_toonout.pth` from Hugging Face `joelseytre/toonout` (MIT; trained on a CC-BY 4.0

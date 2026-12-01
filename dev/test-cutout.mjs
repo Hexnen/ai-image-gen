@@ -193,7 +193,8 @@ await test("progress: a percentage only with a known total (owner: 100% from the
   assert.equal(progressParts(null), null);
   const t = src("scripts/cutout/toonout.mjs");
   assert.doesNotMatch(t, /progress_callback/, "the library's progress (loaded == total without Content-Length) is not used");
-  assert.match(t, /segmentBytes\(man\)/, "the download total comes from the manifest");
+  // 2026-12-01 (moinen-assets): the download total comes from assets.json, through the shared loader's onProgress
+  assert.match(t, /A\(\)\.load\(TOONOUT_ASSET, \{\s*onProgress,/, "the download total comes from the manifest");
 });
 await test("errors: shown as plain text escaped once by the template; a lost GPU device needs a reload", () => {
   const app = src("scripts/cutout/cutout-app.mjs");

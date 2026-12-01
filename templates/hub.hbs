@@ -160,6 +160,12 @@
       </fieldset>
       {{/if}}
 
+      <fieldset id="aiimg-hub-sec-assets">
+        <legend>{{localize "AIIMG.Settings.Assets.Name"}}</legend>
+        <p class="hint">{{localize "AIIMG.Settings.Assets.Hint"}}</p>
+        <p><button type="button" data-action="openAssets"><i class="fa-solid fa-box-archive" aria-hidden="true"></i> {{localize "AIIMG.Settings.Assets.Label"}}</button></p>
+      </fieldset>
+
       {{#each groups}}
       <fieldset class="aiimg-hub-group" id="aiimg-hub-sec-{{id}}" data-group="{{id}}">
         <legend>{{label}}</legend>

@@ -1,0 +1,807 @@
+{
+ "schema": 1,
+ "module": "moinens-ai-gen",
+ "assets": [
+  {
+   "id": "toonout",
+   "version": "2026.11.30",
+   "kind": "browser-model",
+   "title": "ToonOut (cutout, BiRefNet Swin-L anime fine-tune)",
+   "licence": "MIT (weights joelseytre/toonout, BiRefNet code); fine-tune data set CC BY 4.0",
+   "source": {
+    "type": "server",
+    "path": "ai-image-gen/_models/toonout",
+    "note": "local export: tools/export-toonout-onnx.py + tools/split-onnx.py; later an HF repo (switch source to {type: url, url, revision})"
+   },
+   "files": [
+    {
+     "name": "toonout.segments.json",
+     "bytes": 1461959,
+     "sha256": "9a17f42edf31f00481b90909f4d04545a79249f6f745f777287c4be2cdab4731"
+    },
+    {
+     "name": "toonout.s00.onnx",
+     "bytes": 9252,
+     "sha256": "0cbd333b6abd60954a5940f268d5f25d6a725c7a2ad230b6241c3f62415430e9"
+    },
+    {
+     "name": "toonout.s01.onnx",
+     "bytes": 18594,
+     "sha256": "318a5995ff8d9620779bde16e934eb0ac882a16e62bfdd953d0934ff40e19ef7"
+    },
+    {
+     "name": "toonout.s02.onnx",
+     "bytes": 6446,
+     "sha256": "cc7795c412076409156c46281b0be6fba939e068e44956d6df36f4337999e854"
+    },
+    {
+     "name": "toonout.s03.onnx",
+     "bytes": 2134,
+     "sha256": "ce4bef31ab5378014e4522f550298793ee8e196fc73b6af847c4bc76ad0bab5e"
+    },
+    {
+     "name": "toonout.s04.onnx",
+     "bytes": 1195,
+     "sha256": "81143d677ff4a60f96e038609e46dc4f44101ef6d4546cbf2a875bb9e8f9ad92"
+    },
+    {
+     "name": "toonout.s05.onnx",
+     "bytes": 10023,
+     "sha256": "1a8ab871cb7915684701df3f85be9068961081c129e8b8fd360599b9dd3ef784"
+    },
+    {
+     "name": "toonout.s06.onnx",
+     "bytes": 3271,
+     "sha256": "891795f9f11b81f55afe034ae83e9e18b5499666019ef2d54d6382a0a29d06b9"
+    },
+    {
+     "name": "toonout.s07.onnx",
+     "bytes": 3909,
+     "sha256": "d7e53d0912747acc64f7201bbe9787893bc5a505814b42df59f022cac602a6a4"
+    },
+    {
+     "name": "toonout.s08.onnx",
+     "bytes": 748,
+     "sha256": "3715bcd1e95a394763cffc72df8ba955f8e81311cc4ad667bfb8ed317c52619e"
+    },
+    {
+     "name": "toonout.s09.onnx",
+     "bytes": 2356,
+     "sha256": "0d1e211db7c9d7a388747e5e8f5ec1344cd61fbae2aa98b613b931c403c82745"
+    },
+    {
+     "name": "toonout.s10.onnx",
+     "bytes": 23142,
+     "sha256": "acc5bf5107fb2a760948b54ff20e670794f48adbd87bcabae7021b2db35111dd"
+    },
+    {
+     "name": "toonout.s100.onnx",
+     "bytes": 78303,
+     "sha256": "229d4602fbb076a4ad17bfaf18bc9b916d50f3f9e5c88cee3cb5e00010da6e63"
+    },
+    {
+     "name": "toonout.s101.onnx",
+     "bytes": 91176,
+     "sha256": "f4b13c7c9e03a1d879eaea065195194f15077a94315a3ed7c275020d675f8cf1"
+    },
+    {
+     "name": "toonout.s102.onnx",
+     "bytes": 110930,
+     "sha256": "3bce86320c0036686537013f2cbcb07b6cd3922a629e520abb9ac01248b7a739"
+    },
+    {
+     "name": "toonout.s103.onnx",
+     "bytes": 79223,
+     "sha256": "89e0b04cbf765ac99c9ff6d68e903c9fda18915268b160b98001a13ed2f28dab"
+    },
+    {
+     "name": "toonout.s104.onnx",
+     "bytes": 92172,
+     "sha256": "b68e0c733786d617f2c4f2b5e4c41aec6447735d08819f0f6766f1d066cce863"
+    },
+    {
+     "name": "toonout.s105.onnx",
+     "bytes": 111882,
+     "sha256": "4046e7929d6e5d9c3eba723a9f3d1a63998c2680e797bddf202a5790fd7b94ba"
+    },
+    {
+     "name": "toonout.s106.onnx",
+     "bytes": 79225,
+     "sha256": "c604aa47433134e4bf83aa3369e5d03597b1a5787ce0f2fba66717df0d6c1e2a"
+    },
+    {
+     "name": "toonout.s107.onnx",
+     "bytes": 92172,
+     "sha256": "72f16a3e8692d7c57442cac74308848106934b2ed864d2c3453b88b37a5cf0f2"
+    },
+    {
+     "name": "toonout.s108.onnx",
+     "bytes": 105192,
+     "sha256": "ead0f955cffd8228506476effca1b6f45e7aa7c83e57e1954a47bc5ed923655a"
+    },
+    {
+     "name": "toonout.s109.onnx",
+     "bytes": 251193,
+     "sha256": "2a783e2f238a4d62bb4b9d35b71c85f1a525ea9867617c86bce79868569927bf"
+    },
+    {
+     "name": "toonout.s11.onnx",
+     "bytes": 8289,
+     "sha256": "d64ab1962a04ecb685f258343a7925c1ee4bc6baea9159fd2044a205189c121d"
+    },
+    {
+     "name": "toonout.s110.onnx",
+     "bytes": 40722,
+     "sha256": "627a8f767d6716523aeb8ece194d876cfd42bb51f70de711c52fe1c83912549c"
+    },
+    {
+     "name": "toonout.s111.onnx",
+     "bytes": 919572,
+     "sha256": "ef4692311982162db358c38dc0173dc845e4bf80ac2275ee04067f54737a10ff"
+    },
+    {
+     "name": "toonout.s112.onnx",
+     "bytes": 924929,
+     "sha256": "2567091cdb4351281f8e8313cae71199cd6a928b52042ec0f37399ad416f46f3"
+    },
+    {
+     "name": "toonout.s113.onnx",
+     "bytes": 751802,
+     "sha256": "d5c2799606ad4327e283e96128da11a4e76380c3a1f930124cdd367bd7de7500"
+    },
+    {
+     "name": "toonout.s114.onnx",
+     "bytes": 234865,
+     "sha256": "56c53028ffdf672e51668b72e62fe3b578816db20cb970e5be83ab2a3990c7c5"
+    },
+    {
+     "name": "toonout.s115.onnx",
+     "bytes": 228095,
+     "sha256": "02682a6332442310d8103cac885e657c99b0216c62935c2522f5835a320c9ecb"
+    },
+    {
+     "name": "toonout.s116.onnx",
+     "bytes": 258364,
+     "sha256": "1075337aefffc88ace12aa169b65864ab7e74d20e70c741ae63d2bfe81b493e0"
+    },
+    {
+     "name": "toonout.s117.onnx",
+     "bytes": 150669,
+     "sha256": "1ac3021f0bd88446369f931df7ba0082f26c6d3f6cfce84525230bbda1146c53"
+    },
+    {
+     "name": "toonout.s118.onnx",
+     "bytes": 151396,
+     "sha256": "310c03e7fe7e9dc5783764f23653ccba337ab5e41dfdd2018d589933ee885b71"
+    },
+    {
+     "name": "toonout.s119.onnx",
+     "bytes": 151652,
+     "sha256": "882ce52fb5aba59d0c69ad653d0a39137e23cf772e24204efc2fc4017fbc3823"
+    },
+    {
+     "name": "toonout.s12.onnx",
+     "bytes": 2505,
+     "sha256": "cecf2fce4c287116b69afe577416ae67144bbc97132e10139aa95b156c09d0db"
+    },
+    {
+     "name": "toonout.s120.onnx",
+     "bytes": 108556,
+     "sha256": "8ed18939eb3cf636857c05bfc9903009c8c959ea4c3176cf0ffb399e198bb12a"
+    },
+    {
+     "name": "toonout.s121.onnx",
+     "bytes": 13559,
+     "sha256": "15faadbd35b9d3bd10e26ef88c259faf0350dbce63eeb7a3264313335e505f36"
+    },
+    {
+     "name": "toonout.s122.onnx",
+     "bytes": 69011,
+     "sha256": "b165f0b8524dd3a1d82f4d95b317326458e602c3c2635a43ecdc423e81ba59fa"
+    },
+    {
+     "name": "toonout.s123.onnx",
+     "bytes": 77012,
+     "sha256": "14ef5402d3f20ea2d9566c8f1e6bec9c3469dfb5f74b738a76a38cac170bbe33"
+    },
+    {
+     "name": "toonout.s124.onnx",
+     "bytes": 32133,
+     "sha256": "33e539406e8003d3a21816762058d78930fc862f404790b7ea8fd045ba9ab1e6"
+    },
+    {
+     "name": "toonout.s125.onnx",
+     "bytes": 41829,
+     "sha256": "8b03fb11b59251aeabd4d8ba7be4c8e802827ddd8f794b1800eb625c94ad4e72"
+    },
+    {
+     "name": "toonout.s126.onnx",
+     "bytes": 23922,
+     "sha256": "427535a6a785ca8c6273ae3330bb8203b4eff53e056fca2a7ce8b2a113487f0b"
+    },
+    {
+     "name": "toonout.s127.onnx",
+     "bytes": 151551,
+     "sha256": "5ad94376dec99132c670393dcf0222e79c6e27b6e917e16c1fb8d2166bf4fcb6"
+    },
+    {
+     "name": "toonout.s128.onnx",
+     "bytes": 42657,
+     "sha256": "4dd91284916c32989520ccade57ce5c53ce7bc568aeda7655bc8ca26157707b8"
+    },
+    {
+     "name": "toonout.s129.onnx",
+     "bytes": 41798,
+     "sha256": "0dcb80dddaa540bf5a2fd71e8f4aacfc125d77f6b5e4f9107f937211bd33c4cd"
+    },
+    {
+     "name": "toonout.s13.onnx",
+     "bytes": 1206,
+     "sha256": "72a3d41477961d9dd9b63ee2004af120521cc977893b420b4b403de4a7b27b7c"
+    },
+    {
+     "name": "toonout.s130.onnx",
+     "bytes": 29750,
+     "sha256": "05af90f3703e67b45f40218798adbcba26a4c272e9cf5e4b06adf273e3e060c3"
+    },
+    {
+     "name": "toonout.s131.onnx",
+     "bytes": 41143,
+     "sha256": "3672ab7ed466effb39d6ef3ba736982d45186db7d5d32937246bb323727cd731"
+    },
+    {
+     "name": "toonout.s132.onnx",
+     "bytes": 41317,
+     "sha256": "c1534693f019dee598a17a313983ede4e764b771aff12f095147abf6badb0d0b"
+    },
+    {
+     "name": "toonout.s133.onnx",
+     "bytes": 29774,
+     "sha256": "7e22ee33c1eabe15668d7f55f77326bca19db2103574d5b2a77267edb55efda9"
+    },
+    {
+     "name": "toonout.s134.onnx",
+     "bytes": 41998,
+     "sha256": "22bb4fefdfb39af394b9cb03efec5e291bd46b1cffffc78a9f5f99ec77d9a188"
+    },
+    {
+     "name": "toonout.s135.onnx",
+     "bytes": 40721,
+     "sha256": "a1cedc421bbe10d94cf8a35a256352e6ad96223fcbc159056b6c85df8549098b"
+    },
+    {
+     "name": "toonout.s136.onnx",
+     "bytes": 29815,
+     "sha256": "3e3e19d9238ee1bf16c93c97b2c002cab468f41a2018ddc9a09da6116ae4aa1e"
+    },
+    {
+     "name": "toonout.s137.onnx",
+     "bytes": 42002,
+     "sha256": "594febd2fb5ed8af4ed221d6c3484d7205c373e0017df06a91008bd40172a89c"
+    },
+    {
+     "name": "toonout.s138.onnx",
+     "bytes": 40723,
+     "sha256": "a613b1f9d37012784d1a003b33da80a81a802d0feae0b12bd3387dc71b49d610"
+    },
+    {
+     "name": "toonout.s139.onnx",
+     "bytes": 29843,
+     "sha256": "626c00f6c3f6d7f5dffa41f62d87e7d1824f415ddd5a717bb1d393ddd7375056"
+    },
+    {
+     "name": "toonout.s14.onnx",
+     "bytes": 130837,
+     "sha256": "b2b16d21f24c17de3182b5c8aad3167a84b87b5af80ec4d8d5896f34c04cc5e0"
+    },
+    {
+     "name": "toonout.s140.onnx",
+     "bytes": 41907,
+     "sha256": "b93e9e1ae21a4234bdb8a9bb5cd2626dbcd3cb0ef8050e9f0fa8c61bdadffb8e"
+    },
+    {
+     "name": "toonout.s141.onnx",
+     "bytes": 40755,
+     "sha256": "991c5260e457c9256a5e9c4705ab65ad44e9ef9a78f41868abfa137c35be6e4a"
+    },
+    {
+     "name": "toonout.s142.onnx",
+     "bytes": 30638,
+     "sha256": "e8dfa6cc8194619428332952dd909b42faf8ad45483219caead2138defe42beb"
+    },
+    {
+     "name": "toonout.s143.onnx",
+     "bytes": 41243,
+     "sha256": "7e8c3d7c1e58f8362955c0c1b413cb8b450c1f54b0d38214f5812398ec2d80fb"
+    },
+    {
+     "name": "toonout.s144.onnx",
+     "bytes": 40771,
+     "sha256": "fd1e1533e8782f58024b3f20b9f0a90811be4ab73c2a548c45654fe632175f0d"
+    },
+    {
+     "name": "toonout.s145.onnx",
+     "bytes": 18030,
+     "sha256": "7daf9c6325a4508e8085aee7dd092d5ed5c53733919f336a648c6f29181bedb7"
+    },
+    {
+     "name": "toonout.s146.onnx",
+     "bytes": 4695,
+     "sha256": "3d519ede8805b81d566f75c58ae4c09f75f961f65cc15ecb379fa76e6ff34605"
+    },
+    {
+     "name": "toonout.s147.onnx",
+     "bytes": 559,
+     "sha256": "3fc829bfe535537b034f721aa70951587be2a8157800fbb6ebd30ce32961b697"
+    },
+    {
+     "name": "toonout.s148.onnx",
+     "bytes": 10229,
+     "sha256": "7b82b2d0474efd3b8711b00a2f2fed197bec129967ab20c8045bc85bbbbb635e"
+    },
+    {
+     "name": "toonout.s149.onnx",
+     "bytes": 482,
+     "sha256": "f845f361a341fb3f49b1a3fb921ba992628040c367ef857966c867dbd2dc2414"
+    },
+    {
+     "name": "toonout.s15.onnx",
+     "bytes": 128430,
+     "sha256": "cdd8628eb082418856bb107b2be52536d868b777e46a807b812e4e7ea52c8a0d"
+    },
+    {
+     "name": "toonout.s150.onnx",
+     "bytes": 1700,
+     "sha256": "3247ab7b9efee878d4e175c4380619246c2a397395c98b5b0d5422556457184d"
+    },
+    {
+     "name": "toonout.s16.onnx",
+     "bytes": 2583,
+     "sha256": "d4e2b845723a9d5adda412ef698e35399a71f816d1e13cbe20117b784a3ab524"
+    },
+    {
+     "name": "toonout.s17.onnx",
+     "bytes": 12128,
+     "sha256": "0317ece196129293d66130f0a861544fb2379ddc48323f99bc6a2b2a410163e1"
+    },
+    {
+     "name": "toonout.s18.onnx",
+     "bytes": 5925,
+     "sha256": "860cc62c2a3810f84d980dcd9c8da9bd0484b4bee0b59ecb12385c8184be60b9"
+    },
+    {
+     "name": "toonout.s19.onnx",
+     "bytes": 3916,
+     "sha256": "36972518a25849687bc7bf59a21ddf16839cff7218dabef45f07397e51549e3f"
+    },
+    {
+     "name": "toonout.s20.onnx",
+     "bytes": 742,
+     "sha256": "247c369765b1e6b0b6ead0d54209afd0c5b3677ed97c1bd2f3e43f225a90c062"
+    },
+    {
+     "name": "toonout.s21.onnx",
+     "bytes": 875,
+     "sha256": "9854424c830abfd6c24cd4bfd60432379a760398196b91ee8bfb05735a218463"
+    },
+    {
+     "name": "toonout.s22.onnx",
+     "bytes": 8355,
+     "sha256": "67b609e5948e93f5c69bc4c75937b6cb4c66f3374640f845a1f7a4544c79bb12"
+    },
+    {
+     "name": "toonout.s23.onnx",
+     "bytes": 32751,
+     "sha256": "8d0c117adb1368669690e3f19b0765d5c84800ac5ca60455ba278293d16991ac"
+    },
+    {
+     "name": "toonout.s24.onnx",
+     "bytes": 6260,
+     "sha256": "35d6261e286db6bb4d16cfba8d214673f5278045744509fea7e2993832b45cc8"
+    },
+    {
+     "name": "toonout.s25.onnx",
+     "bytes": 8110,
+     "sha256": "4058cfc39c90428c1e7a4f250b8e32879aa7efad5507e21d4f86cedf76b6b0db"
+    },
+    {
+     "name": "toonout.s26.onnx",
+     "bytes": 9893,
+     "sha256": "c248521c42c19ae994ef497176dec5be04e51f7527733b6dd70103ae838949dd"
+    },
+    {
+     "name": "toonout.s27.onnx",
+     "bytes": 7999,
+     "sha256": "c1019e1a0add9d2e0745b1c8cc6b8c0d658841e523f9f72e89de46f6921a1301"
+    },
+    {
+     "name": "toonout.s28.onnx",
+     "bytes": 26624,
+     "sha256": "e79f58b4b151757e4332f955350bae41d91bea02342236a5d3ba73595abae289"
+    },
+    {
+     "name": "toonout.s29.onnx",
+     "bytes": 133602,
+     "sha256": "7d30e2a7bdc5d132e888c47ee862f5593d93c381ee3c749048a2f0b95dc20bd6"
+    },
+    {
+     "name": "toonout.s30.onnx",
+     "bytes": 130621,
+     "sha256": "7477a5563683ccc3ba727f7c8e4430e6b4edda91c9a36ed5b08cf322484c87ed"
+    },
+    {
+     "name": "toonout.s31.onnx",
+     "bytes": 16624,
+     "sha256": "22ebee91a03e22afdd98a8729e78631590865f136ca2587000ffee47e395db16"
+    },
+    {
+     "name": "toonout.s32.onnx",
+     "bytes": 5892,
+     "sha256": "c6580803d93e5522e62ee71af4a89b96e38b6bd91466834cd6429669bc67c6c4"
+    },
+    {
+     "name": "toonout.s33.onnx",
+     "bytes": 11432,
+     "sha256": "71227206fed1006643aa4a2945531b783b39ad46a5e00c8aa5884bc9a899f5e7"
+    },
+    {
+     "name": "toonout.s34.onnx",
+     "bytes": 35764,
+     "sha256": "6adae4855bda5c7d0b6ef11c73dd1c279a9ab1e847eab14c24f7a6cdc2daadf5"
+    },
+    {
+     "name": "toonout.s35.onnx",
+     "bytes": 21668,
+     "sha256": "e0b8603b56219bcdbd1aa5babdcb482e6e6d90fd991ade6b740299487b47129f"
+    },
+    {
+     "name": "toonout.s36.onnx",
+     "bytes": 36268,
+     "sha256": "97cde8c3300d486756a3b4a15d3bf1f0deb367432e8223a15bfdd4a25ca41de5"
+    },
+    {
+     "name": "toonout.s37.onnx",
+     "bytes": 137689,
+     "sha256": "255bd0460a184132d95bfd0e96b93cd798ed48d1eb39448c56370a7dbe1b5fb9"
+    },
+    {
+     "name": "toonout.s38.onnx",
+     "bytes": 155575,
+     "sha256": "f35ca7f5754ab3138d7c37f08d2bba122f4601d24f4deacacc6721e21ee79b5e"
+    },
+    {
+     "name": "toonout.s39.onnx",
+     "bytes": 31876,
+     "sha256": "eba5f09a9bd3ad9263a68bf5d41444c53492309f63f1a62ec894c7770aefe763"
+    },
+    {
+     "name": "toonout.s40.onnx",
+     "bytes": 9148,
+     "sha256": "604b2976fc40e7b262b9f45c186798f30a44248d50df034e897f62b7475f14ee"
+    },
+    {
+     "name": "toonout.s41.onnx",
+     "bytes": 20123,
+     "sha256": "e4fc3be4d0932b777bf66486154f47ad99cbd0d4edbd95b704afaec609a84983"
+    },
+    {
+     "name": "toonout.s42.onnx",
+     "bytes": 40234,
+     "sha256": "3c5b74e6d01b757ee18f4310339e7243d503fb2e83eb6cedcc37beb358849dc5"
+    },
+    {
+     "name": "toonout.s43.onnx",
+     "bytes": 137864,
+     "sha256": "7b6b28cf8e5cd1cc0837e6eb840b46d5b5a4f160b4d8866be107bd5b9e6cd601"
+    },
+    {
+     "name": "toonout.s44.onnx",
+     "bytes": 24358,
+     "sha256": "36c3ce02376cd67e5f6dcd6e370cfacefb3df721802914017b1a44a6d8c97509"
+    },
+    {
+     "name": "toonout.s45.onnx",
+     "bytes": 35724,
+     "sha256": "5c13f6b4c72cf34da6f1a94756a35c17e4e78b5386cd4819f2bb80fc38fe71a4"
+    },
+    {
+     "name": "toonout.s46.onnx",
+     "bytes": 21578,
+     "sha256": "75b85574383d2ffdfa0080b517b6cf53fd76662ccaadb02abfd582a8462d4d7e"
+    },
+    {
+     "name": "toonout.s47.onnx",
+     "bytes": 36280,
+     "sha256": "ec730c655d11bff25dc9b71367ba4e3a68410fe31a16769cee56b6e1b4cd4f63"
+    },
+    {
+     "name": "toonout.s48.onnx",
+     "bytes": 137689,
+     "sha256": "7a882383ac1e7bfb4422effb72e630037af6d261c26ef1dd4199acb457a16436"
+    },
+    {
+     "name": "toonout.s49.onnx",
+     "bytes": 155561,
+     "sha256": "62db366d2f8b3e01526ad36c9d9dc96382910fda7a43d130ffd584b42147e0f0"
+    },
+    {
+     "name": "toonout.s50.onnx",
+     "bytes": 31882,
+     "sha256": "8e82dacd1e2cabbef169320d284c82a6ebda2134e98ae40fc21b686f2ea5b0da"
+    },
+    {
+     "name": "toonout.s51.onnx",
+     "bytes": 9148,
+     "sha256": "209fa3b567339f020aee312c1f8b1a308513aa0e30185ea460847aa75faa8cec"
+    },
+    {
+     "name": "toonout.s52.onnx",
+     "bytes": 20123,
+     "sha256": "7900847856fa7a05318daf4df9abe3d9d425fd3ceee4e1edee1fde76894eae08"
+    },
+    {
+     "name": "toonout.s53.onnx",
+     "bytes": 40234,
+     "sha256": "ceb82891218cba95cfc731c6ec16c0b063d93a629634574928ca371bad38c50e"
+    },
+    {
+     "name": "toonout.s54.onnx",
+     "bytes": 137864,
+     "sha256": "9f471395fa33099270af1c487ac033565f1762d9e92126fe7e70ccd9c01e118c"
+    },
+    {
+     "name": "toonout.s55.onnx",
+     "bytes": 24358,
+     "sha256": "8509b73efb2659e18403afb9c64a12c6749b11a259d8323943d7cc563b839606"
+    },
+    {
+     "name": "toonout.s56.onnx",
+     "bytes": 35724,
+     "sha256": "62bac620046fcbf3e878492eed36771c9d035996dad708f7e1bbc83bfcfeef3b"
+    },
+    {
+     "name": "toonout.s57.onnx",
+     "bytes": 21578,
+     "sha256": "720a41efc85bc54d8f76db02530059af4f9a1a5d5d2244d6919a0181a996a920"
+    },
+    {
+     "name": "toonout.s58.onnx",
+     "bytes": 36280,
+     "sha256": "bc4254097e29930a78a3725464daa7b8fd3b18a0a9e9e3c3c1a1310b71c85391"
+    },
+    {
+     "name": "toonout.s59.onnx",
+     "bytes": 137689,
+     "sha256": "6e509e670cd220d0a0ad9ab8d4d2b8d95270eb7e74e0269001344bc94835f2a2"
+    },
+    {
+     "name": "toonout.s60.onnx",
+     "bytes": 155561,
+     "sha256": "a42c69f8eab932cc04954d9185da444ad5066fa8b74b9a79c1c741a76d34466b"
+    },
+    {
+     "name": "toonout.s61.onnx",
+     "bytes": 32143,
+     "sha256": "72ef70d76563fa3ed5a318e5a23e4f4c2ad725c88b563cb1a7ae1b76d04083d1"
+    },
+    {
+     "name": "toonout.s62.onnx",
+     "bytes": 9277,
+     "sha256": "f10c366e0f5d7677729f64511f2e094e7de5de5a6ec73d77899e81b777140a06"
+    },
+    {
+     "name": "toonout.s63.onnx",
+     "bytes": 20296,
+     "sha256": "98c6a3f3365e1e827703cf453241a802afa5ccbced878dd5efd8bffc8c67b00e"
+    },
+    {
+     "name": "toonout.s64.onnx",
+     "bytes": 40698,
+     "sha256": "f4d043d8eeb0bf5aff6114131334f54153074af347b356c0eb4da46a760b4408"
+    },
+    {
+     "name": "toonout.s65.onnx",
+     "bytes": 137992,
+     "sha256": "b91f2ca97aa180edc42dc6bbbb0ac6c0b5a73f799a1338f1518f95a9a4868796"
+    },
+    {
+     "name": "toonout.s66.onnx",
+     "bytes": 24613,
+     "sha256": "863a0e08c98757169f7f69ef75d66301f4ad861d4887c40f82b3e9423745235f"
+    },
+    {
+     "name": "toonout.s67.onnx",
+     "bytes": 36119,
+     "sha256": "7f9e29defebb970ca1962e14d33d42f8de747fbdd249b0e41f5ff5107a9ad710"
+    },
+    {
+     "name": "toonout.s68.onnx",
+     "bytes": 21765,
+     "sha256": "8593b4ead3273476b8b12ee9ec30328801538f92da53a6bf18c69b5783d7b2a3"
+    },
+    {
+     "name": "toonout.s69.onnx",
+     "bytes": 36704,
+     "sha256": "a9c4dd90fffa41dacb54012709078a4f95ed5061236477775bc6ed8fe59c635b"
+    },
+    {
+     "name": "toonout.s70.onnx",
+     "bytes": 137828,
+     "sha256": "1deb03eeeacde1b2478634ed619e5b7da9a93f1f582038c5a40bb91aa2dad948"
+    },
+    {
+     "name": "toonout.s71.onnx",
+     "bytes": 155852,
+     "sha256": "8f046ed0420939cfafeeb35a6a680b479a0e50d6f6e88dc413641e91b76ef344"
+    },
+    {
+     "name": "toonout.s72.onnx",
+     "bytes": 32238,
+     "sha256": "6c26df7d2b8ffe5f18d6f5afce78f13d179ae8e3f44d6b73858ca0bc03c84836"
+    },
+    {
+     "name": "toonout.s73.onnx",
+     "bytes": 9289,
+     "sha256": "0cb4002c1b34e6e463cb160b2035de180c3ab3baa64fbb1b893eb6e453c88932"
+    },
+    {
+     "name": "toonout.s74.onnx",
+     "bytes": 20306,
+     "sha256": "d975e51eae1e9687c667b1776600b629965ba5262c75eb03a43a8ad8373765fc"
+    },
+    {
+     "name": "toonout.s75.onnx",
+     "bytes": 40723,
+     "sha256": "c74151befb10d6eaae376a3c633ad8ac5f2db8a00721c8eb4dbdbe457c82c323"
+    },
+    {
+     "name": "toonout.s76.onnx",
+     "bytes": 138010,
+     "sha256": "8c19a6064157aa98ddd23c64c4c6852ab5834092df11d7d7e6065b21a4772325"
+    },
+    {
+     "name": "toonout.s77.onnx",
+     "bytes": 24621,
+     "sha256": "b393543b4ff90a3db57082d7a73224415cea43f8769ff8dc9aa26a3cd409c535"
+    },
+    {
+     "name": "toonout.s78.onnx",
+     "bytes": 36135,
+     "sha256": "818f35136e488efe95af5b14c19754f2340c3482aa98c40579ebe5c71e967de7"
+    },
+    {
+     "name": "toonout.s79.onnx",
+     "bytes": 21779,
+     "sha256": "abff5b4469d15c0f998610be58d96eafb6730ff0a19a2438466f950c32e22683"
+    },
+    {
+     "name": "toonout.s80.onnx",
+     "bytes": 36714,
+     "sha256": "f61f1bd56b1ca0a8029fed2a70ebc95835fb70355cea83e964cebc86bebc1f4d"
+    },
+    {
+     "name": "toonout.s81.onnx",
+     "bytes": 137842,
+     "sha256": "f1b1f5d01aa4e4540952ef8cc68aca57968a614a7111724438cac24989bb60ef"
+    },
+    {
+     "name": "toonout.s82.onnx",
+     "bytes": 155870,
+     "sha256": "40f1b571f0e15afc065441f2e924362e2f7190ea66ebee07177f0bfbcbf79a55"
+    },
+    {
+     "name": "toonout.s83.onnx",
+     "bytes": 21660,
+     "sha256": "330459bbba6fa253730e5dba94cd2b67b52c44c35f1a42c6873d48c52b8ab649"
+    },
+    {
+     "name": "toonout.s84.onnx",
+     "bytes": 37766,
+     "sha256": "b23c12fde84a485611a9064a47f449d8038fec531339eb844e3c1cec5e8cfb93"
+    },
+    {
+     "name": "toonout.s85.onnx",
+     "bytes": 165270,
+     "sha256": "03561c6e2c61606554c7b7671ea58f881024ffb6d9ca6c103904fc36a79ee1da"
+    },
+    {
+     "name": "toonout.s86.onnx",
+     "bytes": 150439,
+     "sha256": "5ee2748efe3419434d8ab0bbe1cb7926dedd5cd9769d70366d2cb38b5b8773c0"
+    },
+    {
+     "name": "toonout.s87.onnx",
+     "bytes": 223209,
+     "sha256": "471f5aad2ee2473373e5547173dd2f824892ca82dd2d86b3cfc3a99f58b643d7"
+    },
+    {
+     "name": "toonout.s88.onnx",
+     "bytes": 22416,
+     "sha256": "ff67df2637d1618642ebada8cf182f510380a51d384919ee5eabe4169ff78ccd"
+    },
+    {
+     "name": "toonout.s89.onnx",
+     "bytes": 35134,
+     "sha256": "3fb15bfb9abaccb240916efa5bec5b817e188f557b3d9a5ed06e07f769b72f29"
+    },
+    {
+     "name": "toonout.s90.onnx",
+     "bytes": 10663,
+     "sha256": "14d1334ef856ebcf9b9fa4635361ea522faa19fa52e8f2ece96eb6689876e8dc"
+    },
+    {
+     "name": "toonout.s91.onnx",
+     "bytes": 26848,
+     "sha256": "4efbf4f0b4705de988519eafeb349e3e542e15ddd8cec87e741364761601c80c"
+    },
+    {
+     "name": "toonout.s92.onnx",
+     "bytes": 237244,
+     "sha256": "230eba16092ab308a7774e928b947dd5788acd30e0b18226f6a0d50c4fe28422"
+    },
+    {
+     "name": "toonout.s93.onnx",
+     "bytes": 55735,
+     "sha256": "fe280f5f82b9b9114b1a99c1e647bf1e17a5b85bd2730834761fc48c44758bb6"
+    },
+    {
+     "name": "toonout.s94.onnx",
+     "bytes": 35870,
+     "sha256": "7ea7de877f2f16539ba92211a7958f3a9ba42ed8fc433198c0cf50f1eaf7a403"
+    },
+    {
+     "name": "toonout.s95.onnx",
+     "bytes": 316322,
+     "sha256": "ebe2ea9acb75814e8de807e347981d0336b86830bc9a1a141657caf252352eb7"
+    },
+    {
+     "name": "toonout.s96.onnx",
+     "bytes": 112006,
+     "sha256": "201076ae121ce57e8440e5f97a78ceaa4fd4c8cb32f8f24b5ab2aa854aa50b02"
+    },
+    {
+     "name": "toonout.s97.onnx",
+     "bytes": 78302,
+     "sha256": "34f8e7d9b4aecd114e57581d4bffff92a79d62df9e9d1e6e6b84be870db74d90"
+    },
+    {
+     "name": "toonout.s98.onnx",
+     "bytes": 91175,
+     "sha256": "a0814300e33735786845a2247621fd3dbe5c3dbeb931b5d771e5553babaa1b85"
+    },
+    {
+     "name": "toonout.s99.onnx",
+     "bytes": 110550,
+     "sha256": "ead8126f9607a1e990f45eeaa71abd1e44ee4113a8dba15eeb8f433288d23700"
+    },
+    {
+     "name": "toonout.weights.bin",
+     "bytes": 462879360,
+     "sha256": "8eca03b7f8384e9ed984df484269e724503c4c27039df9f882d82bdffeed9944",
+     "chunks": [
+      {
+       "bytes": 94371840,
+       "sha256": "fe4acecb5c3780bba66e636f330dda98abe27822dc92a1ac9e2480addf318eac"
+      },
+      {
+       "bytes": 94371840,
+       "sha256": "66b989832c5959efac50442e89f43aa83864ca71adb12cfccf6075d7455ae44b"
+      },
+      {
+       "bytes": 94371840,
+       "sha256": "bea5118de80a66c0d7fa003d8b68f508e1fad16d6a709270ec87bfc4df6f542c"
+      },
+      {
+       "bytes": 94371840,
+       "sha256": "f8fedd41d08c8744c8f9d91a2bcc30d4f97cf4632839d0be1d080023d493a2cd"
+      },
+      {
+       "bytes": 85392000,
+       "sha256": "5892411416c3150166d6fa97cd16b1630450d2e9e9c926aa0ab59f8965d6d85d"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

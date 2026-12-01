@@ -62,6 +62,8 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       openType: HubApp.#onOpenType,
       openTypes: HubApp.#onOpenType,
       openLog: () => import("./log-app.mjs").then((m) => m.LogApp.open()),
+      // moinen-assets (downloads audit, step 2): the "Zasoby" window of the shared loader (ToonOut today)
+      openAssets: () => import("./shared/assets/index.mjs").then((m) => m.openAssetsWindow()),
       openBatches: () => import("./batch-app.mjs").then((m) => m.BatchesApp.open()),
       // UX phase 3 fix: the hub's Budżet links lead to Pracownia (the old windows stay one click away from there)
       openPracownia: (event, target) => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.open({ view: target?.dataset?.view || null })),

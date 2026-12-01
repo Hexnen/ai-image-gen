@@ -31,6 +31,15 @@ if (!filter) {
     console.log(`${ok ? "ok  " : "FAIL"} moinen-sync copy check ${lines.at(-1) ?? ""}`);
     if (!ok) console.log(lines.slice(-30).map((l) => `     ${l}`).join("\n"));
   }
+  // moinen-assets (downloads audit step 2): scripts/shared/assets/ must equal its MANIFEST.json (dev-shared/moinen-assets/sync.mjs)
+  const assetsTool = path.resolve(mod, "../../dev-shared/moinen-assets/sync.mjs");
+  if (!existsSync(assetsTool)) { console.log(`FAIL moinen-assets copy check: ${assetsTool} not found`); failed.push("moinen-assets copy check"); }
+  else {
+    const r = spawnSync(process.execPath, [assetsTool, "--check", "."], { cwd: mod, encoding: "utf8", timeout: 120000 });
+    const lines = `${r.stderr ?? ""}${r.stdout ?? ""}`.trim().split(/\r?\n/);
+    if (r.status !== 0) failed.push("moinen-assets copy check");
+    console.log(`${r.status === 0 ? "ok  " : "FAIL"} moinen-assets copy check ${lines.at(-1) ?? ""}`);
+  }
 }
 for (const f of files) {
   const t0 = Date.now();

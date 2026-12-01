@@ -2224,5 +2224,13 @@
   "AIIMG.Pipe.Why.steppeVae": "ComfyUI has no FLUX.2 VAE.",
   "AIIMG.Pipe.Why.bigEnough": "The portrait is already close to the Upscale tab's longest side.",
   "AIIMG.Pipe.Why.reuse": "The pipeline reuses this portrait's figure / depth map: no upscale.",
-  "AIIMG.Pipe.Why.upscaled": "The portrait is already upscaled."
+  "AIIMG.Pipe.Why.upscaled": "The portrait is already upscaled.",
+  "AIIMG.Cutout.Stage.cache": "Reading the model from this browser's cache",
+  "AIIMG.Cutout.Stage.wait": "Waiting for another tab that is downloading the model",
+  "AIIMG.Cutout.Stage.waitGpu": "Waiting for the graphics card (another tab is running a model)",
+  "AIIMG.Cutout.Problem.badModel": "The ToonOut files do not match this module's assets.json (size or sha256): the export on the server is incomplete or from another build. Check it with: node dev-shared/moinen-assets/assets.mjs verify modules/moinens-ai-gen",
+  "AIIMG.Cutout.Problem.needsDownload": "The ToonOut model is not in this browser yet and its download was not confirmed.",
+  "AIIMG.Settings.Assets.Name": "Assets (models)",
+  "AIIMG.Settings.Assets.Label": "Open",
+  "AIIMG.Settings.Assets.Hint": "Big model files only the GM's browser loads (ToonOut): where they come from, what this browser holds, download or clean up."
 }

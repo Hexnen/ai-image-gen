@@ -84,7 +84,7 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     try { r = await toonoutMask(img, { onStage, onProgress, signal }); }
     catch (e) {
       // a lost GPU device / a broken runtime: say what happened in plain words (the raw ONNX Runtime text goes to the console)
-      if (e?.code === "gpuLost" || e?.code === "runtimeBroken" || e?.code === "noModel") {
+      if (["gpuLost", "runtimeBroken", "noModel", "badModel", "needsDownload"].includes(e?.code)) {
         console.error(`${MODULE_ID} | toonout`, e);
         throw problemError(e.code);
       }

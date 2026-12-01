@@ -1,7 +1,7 @@
 // Cutout, method "toonout": ToonOut (BiRefNet Swin-L, anime / comic fine-tune) in this browser on WebGPU through the
 // vendored transformers.js / ONNX Runtime Web (the same library as the local depth, depth/engine.mjs). The model is
-// served by the Foundry server from Data/ai-image-gen/_models/toonout/ (made by tools/export-toonout-onnx.py and cut
-// by tools/split-onnx.py; nothing is fetched from the internet): toonout.segments.json, toonout.weights.bin (the
+// exported by tools/export-toonout-onnx.py and cut by tools/split-onnx.py (today it lies on the Foundry server in
+// Data/ai-image-gen/_models/toonout/; see the 2026-12-01 note below for how it is loaded): toonout.segments.json, toonout.weights.bin (the
 // float16 weights, once) and toonout.sNN.onnx (small graphs that take their weights as inputs).
 //
 // Why a chain of segments (2026-11-29, owner's "device lost" / Foundry restarting while cutting out): ONNX Runtime Web
@@ -19,42 +19,48 @@
 // the segment's GPU memory. That planned destroy is not a crash: a device counts as lost only when it goes while its
 // session is still ours (not yet released) or for any other reason ("unknown": OOM, driver reset, GPU process).
 //
-// Progress is ours, never the library's: the library reports loaded == total when the server sends no
+// Progress is ours, never transformers.js's: that library reports loaded == total when the server sends no
 // Content-Length (Foundry does not for these files), which read as "100%" from the start. The download is measured
-// against the byte counts in the manifest, then the run counts finished segments.
+// against the byte counts in assets.json (moinen-assets loader), then the run counts finished segments.
+// 2026-12-01 (downloads audit B1/B5/B8/B12, moinen-assets step 2): the files come through the shared loader
+// (scripts/shared/assets, vendored from dev-shared/moinen-assets; manifest = this module's assets.json, asset "toonout"):
+// page memory (2 min after the last run, so a batch reads them once) -> this browser's persistent Cache Storage by sha256
+// -> the source named in assets.json (today the export already on the Foundry server, Data/ai-image-gen/_models/toonout/;
+// later an HF repo: a manifest change only). Every file and every <= 95 MB chunk of the weights is checked (bytes + sha256)
+// before it is cached or used; a bad cache entry is dropped and fetched again; two tabs never download it together (Web
+// Lock per asset) and never run it together (cross-tab GPU lock "moinen-gpu"). Before, ~455 MB came over the network on
+// EVERY cutout without any check.
 import { MODULE_ID } from "../constants.mjs";
 import { holdGpu } from "../gpu-hold.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
-import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, segmentBytes, freeAfter, realLoss } from "./cutout-core.mjs";
+import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, freeAfter, realLoss } from "./cutout-core.mjs";
+import { assets, withGpu, confirmDownload } from "../shared/assets/index.mjs";
 
 const route = (p) => foundry.utils.getRoute(p);
-const fileUrl = (f) => route(`${TOONOUT_DIR}/${f}`);
-/** URL of the model manifest on this server. */
-export const toonoutUrl = () => fileUrl(TOONOUT_FILE);
+/** URL of the model manifest on this server (the legacy place, shown in the settings). */
+export const toonoutUrl = () => route(`${TOONOUT_DIR}/${TOONOUT_FILE}`);
+/** The asset id of ToonOut in assets.json. */
+export const TOONOUT_ASSET = "toonout";
+const A = () => assets(MODULE_ID);
+/** How long the files stay in page memory after a run (a pipeline batch cuts out several portraits in a row). */
+export const TOONOUT_KEEP_MS = 120_000;
 
 /** Set when the WebGPU device of this page was really lost (not ORT's own destroy after a release): only a reload helps. */
 let deviceDead = false;
 export const toonoutNeedsReload = () => deviceDead;
 
-/** The manifest, or null (never throws). */
-async function manifest() {
-  try {
-    const r = await fetch(toonoutUrl(), { cache: "no-store" });
-    if (!r.ok) return null;
-    const man = await r.json();
-    const bad = segmentProblem(man);
-    if (bad) { console.warn(`${MODULE_ID} | toonout: ${TOONOUT_FILE}: ${bad}`); return null; }
-    return man;
-  } catch { return null; }
-}
-
-/** Is the model on the server? {ok, bytes} (never throws). */
+/** Is the model available here (memory, this browser's cache, or its source)? {ok, bytes, from, confirm} (never throws). */
 export async function toonoutAvailable() {
-  const man = await manifest();
-  return man ? { ok: true, bytes: segmentBytes(man) } : { ok: false, bytes: 0 };
+  try {
+    const [av, a] = await Promise.all([A().available(TOONOUT_ASSET), A().asset(TOONOUT_ASSET)]);
+    return { ok: !!av.ok, bytes: a.files.reduce((n, f) => n + f.bytes, 0), from: av.from, confirm: !!av.confirm, missing: av.missing };
+  } catch (e) {
+    console.warn(`${MODULE_ID} | toonout: ${e?.message ?? e}`);
+    return { ok: false, bytes: 0, from: null, confirm: false, missing: 0 };
+  }
 }
 
-/** Can ToonOut run here? -> "" or a reason code: reload | noWebGPU | noModel. */
+/** Can ToonOut run here? -> "" or a reason code: reload | noWebGPU | noModel. (B12: a HEAD at most every 30 s, no body.) */
 export async function toonoutProblem() {
   if (deviceDead) return "reload";
   const gpu = await probeWebGPU();
@@ -63,31 +69,28 @@ export async function toonoutProblem() {
   return m.ok ? "" : "noModel";
 }
 
+/**
+ * The model's files: Map(name -> Uint8Array) with the parsed segment manifest checked against them.
+ * @returns {Promise<{man: object, files: Map<string, Uint8Array>}>}
+ */
+export async function loadToonoutModel({ onProgress, onStage, signal } = {}) {
+  const files = await A().load(TOONOUT_ASSET, {
+    onProgress, signal, keepMs: TOONOUT_KEEP_MS, allowSource: true, confirmSource: confirmDownload,
+    onStage: (st) => onStage?.(st === "wait" ? "wait" : st === "cache" ? "cache" : "download")
+  });
+  let man;
+  try { man = JSON.parse(new TextDecoder().decode(files.get(TOONOUT_FILE))); }
+  catch (e) { throw Object.assign(new Error(`${TOONOUT_FILE}: ${e?.message ?? e}`), { code: "badModel" }); }
+  const bad = segmentProblem(man)
+    || (!files.has(man.weights.file) ? `${man.weights.file} is not in assets.json` : "")
+    || (files.get(man.weights.file).byteLength !== Number(man.weights.bytes) ? "the weight file size differs from the segment manifest" : "")
+    || (man.segments.find((x) => !files.has(x.file))?.file ?? "");
+  if (bad) throw Object.assign(new Error(`ToonOut: ${bad}`), { code: "badModel" });
+  return { man, files };
+}
+
 /** Device loss / a dead GPU process (the owner's report: mapAsync "A valid external Instance reference no longer exists"). */
 export const deviceLost = (e) => /external Instance reference|Device (is )?lost|device was lost|mapAsync|DXGI_ERROR_DEVICE|context lost|GPU process/i.test(String(e?.message ?? e));
-
-/** Download one file and report its bytes as they arrive (the total comes from the manifest, not the response). */
-async function download(url, onBytes, signal) {
-  const r = await fetch(url, { signal });
-  if (!r.ok) throw Object.assign(new Error(`${url}: HTTP ${r.status}`), { code: "noModel" });
-  if (!r.body) { const b = await r.arrayBuffer(); onBytes(b.byteLength); return b; }
-  const len = Number(r.headers.get("content-length")) || 0;
-  const reader = r.body.getReader();
-  let buf = new Uint8Array(len || 1 << 20), n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (n + value.length > buf.length) {          // no / wrong Content-Length: grow by doubling (not per chunk)
-      const next = new Uint8Array(Math.max(buf.length * 2, n + value.length));
-      next.set(buf.subarray(0, n));
-      buf = next;
-    }
-    buf.set(value, n);
-    n += value.length;
-    onBytes(value.length);
-  }
-  return n === buf.length ? buf.buffer : buf.slice(0, n).buffer;
-}
 
 /** One segment session from bytes already downloaded (the library's own fetch is answered from memory). */
 async function segmentSession(T, file, bytes) {
@@ -161,10 +164,12 @@ const TYPED = { float32: Float32Array, float16: Uint16Array, int32: Int32Array, 
 
 let busy = null;
 /**
- * The figure mask of a picture at TOONOUT_RES² (Float32 0..1, row-major). One run at a time per page.
- * onStage("download" | "infer"), onProgress({loaded, total, unit: "bytes" | "steps"}).
- * Memory: the downloaded weights (~440 MB) live only during the run; each segment's session is released before the
- * next is made, and every tensor is dropped after the last segment that needs it.
+ * The figure mask of a picture at TOONOUT_RES² (Float32 0..1, row-major). One run at a time per page, and (Web Lock
+ * "moinen-gpu") one heavy model run at a time per browser.
+ * onStage("cache" | "wait" | "download" | "waitGpu" | "infer"), onProgress({loaded, total, unit: "bytes" | "steps"}).
+ * Memory: the model's bytes (~455 MB) stay in page memory TOONOUT_KEEP_MS after the run (then only the browser cache
+ * holds them); each segment's session is released before the next is made, and every tensor is dropped after the last
+ * segment that needs it.
  * @returns {Promise<{A:Float32Array, size:number, loadMs:number, inferMs:number, segments:number}>}
  */
 export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
@@ -173,56 +178,51 @@ export async function toonoutMask(img, { onProgress, onStage, signal } = {}) {
   let done;
   busy = new Promise((r) => { done = r; });
   let session = null;
-  const release = holdGpu();   // B4: the parallax pauses on purpose while the model runs, then comes back by itself
+  let release = () => {};
   try {
-    const man = await manifest();
-    if (!man) throw Object.assign(new Error("ToonOut model missing"), { code: "noModel" });
     const T = await loadLib();
     const t0 = performance.now();
-    onStage?.("download");
-    const total = segmentBytes(man);
-    let got = 0;
-    const tick = (n) => { got += n; onProgress?.({ loaded: Math.min(got, total), total, unit: "bytes" }); };
-    tick(0);
-    const weights = await download(fileUrl(man.weights.file), tick, signal);
-    const graphs = [];
-    for (const s of man.segments) graphs.push(await download(fileUrl(s.file), tick, signal));
+    onProgress?.({ loaded: 0, total: 0, unit: "bytes" });
+    const { man, files } = await loadToonoutModel({ onProgress, onStage, signal });
     const loadMs = performance.now() - t0;
-
-    const W = (name) => {
-      const [type, dims, off, nbytes] = man.weights.tensors[name];
-      const A = TYPED[type];
-      return new T.Tensor(type, new A(weights, off, nbytes / A.BYTES_PER_ELEMENT), dims);
-    };
-    onStage?.("infer");
-    const steps = man.segments.length;
-    onProgress?.({ loaded: 0, total: steps, unit: "steps" });
-    const vals = { [man.input]: new T.Tensor("float32", toonoutInput(pixelsOf(img, TOONOUT_RES, TOONOUT_RES)), [1, 3, TOONOUT_RES, TOONOUT_RES]) };
-    const t1 = performance.now();
-    for (const [i, s] of man.segments.entries()) {
-      if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
-      if (deviceDead) throw gpuLostError();   // lost between segments (the watcher saw it)
-      session = await segmentSession(T, s.file, graphs[i]);
-      graphs[i] = null;
-      const feeds = {};
-      for (const k of s.inputs) feeds[k] = vals[k];
-      for (const k of s.weights ?? []) feeds[k] = W(k);
-      const out = await session.model(feeds);
-      // a lost device can still hand back a (garbage) result; checked before the release that makes a destroy "planned"
-      if (deviceDead || await isLost(session.device)) { deviceDead = true; throw gpuLostError(); }
-      for (const k of s.outputs) vals[k] = out[k];
-      const done1 = session;
-      session = null;
-      await releaseSession(done1);
-      for (const k of freeAfter(man, i)) { vals[k]?.dispose?.(); delete vals[k]; }
-      onProgress?.({ loaded: i + 1, total: steps, unit: "steps" });
-    }
-    const o = vals[man.output];
-    return { A: Float32Array.from(o.data), size: TOONOUT_RES, loadMs, inferMs: performance.now() - t1, segments: steps };
+    const weights = files.get(man.weights.file);
+    return await withGpu(async () => {
+      release = holdGpu();   // B4: the parallax pauses on purpose while the model runs, then comes back by itself
+      const W = (name) => {
+        const [type, dims, off, nbytes] = man.weights.tensors[name];
+        const Arr = TYPED[type];
+        return new T.Tensor(type, new Arr(weights.buffer, weights.byteOffset + off, nbytes / Arr.BYTES_PER_ELEMENT), dims);
+      };
+      onStage?.("infer");
+      const steps = man.segments.length;
+      onProgress?.({ loaded: 0, total: steps, unit: "steps" });
+      const vals = { [man.input]: new T.Tensor("float32", toonoutInput(pixelsOf(img, TOONOUT_RES, TOONOUT_RES)), [1, 3, TOONOUT_RES, TOONOUT_RES]) };
+      const t1 = performance.now();
+      for (const [i, s] of man.segments.entries()) {
+        if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
+        if (deviceDead) throw gpuLostError();   // lost between segments (the watcher saw it)
+        session = await segmentSession(T, s.file, files.get(s.file));
+        const feeds = {};
+        for (const k of s.inputs) feeds[k] = vals[k];
+        for (const k of s.weights ?? []) feeds[k] = W(k);
+        const out = await session.model(feeds);
+        // a lost device can still hand back a (garbage) result; checked before the release that makes a destroy "planned"
+        if (deviceDead || await isLost(session.device)) { deviceDead = true; throw gpuLostError(); }
+        for (const k of s.outputs) vals[k] = out[k];
+        const done1 = session;
+        session = null;
+        await releaseSession(done1);
+        for (const k of freeAfter(man, i)) { vals[k]?.dispose?.(); delete vals[k]; }
+        onProgress?.({ loaded: i + 1, total: steps, unit: "steps" });
+      }
+      const o = vals[man.output];
+      return { A: Float32Array.from(o.data), size: TOONOUT_RES, loadMs, inferMs: performance.now() - t1, segments: steps };
+    }, { signal, onWait: () => onStage?.("waitGpu") });
   } catch (e) {
     if (deviceLost(e)) { deviceDead = true; e.code = "gpuLost"; }
     else if (runtimeBroken(e)) { deviceDead = true; e.code = "runtimeBroken"; }
     else if (deviceDead && e?.name !== "AbortError") e.code ??= "gpuLost";   // the watcher saw the loss; ORT's own words vary
+    else if (e?.code === "hash" || e?.code === "size") e.code = "badModel";   // the source differs from assets.json
     throw e;
   } finally {
     try { await releaseSession(session); } catch (e) { console.warn(`${MODULE_ID} | toonout dispose`, e); }
