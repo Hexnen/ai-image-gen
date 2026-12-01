@@ -1,16 +1,16 @@
 {
  "note": "moinen-sync: byte-identical copy of dev-shared/moinen-sync/src (canonical). Never edit here; run dev-shared/moinen-sync/sync.mjs.",
  "source": "dev-shared/moinen-sync/src",
- "version": "0.2.5",
- "stamp": "1df0cde2b76aa3b5",
- "commit": "ab677f2a3323235802ed1fe9091162a8a5c085d6",
+ "version": "0.2.6",
+ "stamp": "6b148ac04de21451",
+ "commit": "2767f5f62f92988ababa1893e0f1c8ac296c870e",
  "dirty": false,
  "algo": "sha256",
  "files": {
   "bus.mjs": "065e6d3b3bfb5bd991eb808ac26857fc1f84bc0cde426bed134aac8f35745c32",
   "core.mjs": "8b100791d22b73275697b0df97567ecfe38011ac8be04498c729583631547f5c",
   "doc-write.mjs": "6a7173084badba051e4ce5b57ef9c3f0427890a8ec1268812aefdb05b3f9f42f",
-  "election.mjs": "9a058fdf60c37ff9c085bb981f3b273847b300f0c2b736f77782cb82ddf29117",
+  "election.mjs": "c67de28f90f93808e6a19f4f0a70f56f83b757a271f0f5eb76ea8db10c1e2e39",
   "form-baseline.mjs": "7dff510ca800fef6a7c055a9cb74dfcf2d7aeab8b70be23152fa6f9bf18cc264",
   "foundry-io.mjs": "48e7f7aef30fc2eef2071bf5037a42683fc3c776a56066551b65d4591b113579",
   "index.mjs": "f819197573dacffc150e4f632b6aff3eb6ed01f04fdc0958aa3599f5d6216b91",
@@ -22,9 +22,9 @@
   "rpc.mjs": "c114ed3788c8296d1b4af7d6baee860f549c3d841e793ffa39553b248a8b14f9",
   "scope.mjs": "fd49af8d8c61e5c1404ef3fdcd20392c63b265eccfe9f6d30da6d5ed54927316",
   "settings.mjs": "358eee308ec8b08d26317e2c5ea21da5dbf930facb141b009347a0b9694b34f6",
-  "stamp.mjs": "220a7e894633feea7d84cec2dd5abb4824183b55df959860563602ea23aa3d49",
+  "stamp.mjs": "40a520f7338deaa8ba9116af5865116599be5465f97769b9d87e92d54b07b993",
   "trace.mjs": "b534c12b206758773266e59d5151637bf5c5fd3e0d6f06454f7bed199cae67d7",
-  "version.mjs": "53798b71b7ad0677f228c7e8a79ed96e152e689b11ce22725d2592706f1f8d27",
+  "version.mjs": "a2286d23a10aa50596b657fdaf996ee6b2651df34fa82d9669be5368ea5c7c6e",
   "world-store.mjs": "021ff38ca0e58f6bcd0796ec74917f9db405dbe50546902ef4d0c1de97ffef2b"
  }
 }

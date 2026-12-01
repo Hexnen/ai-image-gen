@@ -207,9 +207,18 @@ export class PageElection {
     if ( this.stopped ) return;
     const now = this.now();
     this.#say("hello", { again: true });
-    // a sibling that answered nothing for three watch periods is probed (its "here" answers refresh `seen`). Never dropped on
-    // the silence alone: a thawed page's own clock ran while it heard nothing (D80); the ping verdict waits for its echo
-    for ( const [id, p] of this.peers ) if ( now - p.seen > 3 * this.watchMs ) this.#probe(id, "silent");
+    // D91 (0.2.6): a settled sibling this page has heard nothing from for pingMs is probed on every tick, by the acting page too
+    // (until 0.2.5 only after three watch periods: a crashed NON-acting page stayed listed for 15-24 s, while a crashed acting
+    // page goes in ~WATCH_MS + deadMs because its siblings ping it every tick). Every page says hello every watchMs and any
+    // message refreshes `seen`, so a live sibling is mostly skipped. A sibling that says it is still loading or settling (busy
+    // by its own word, D82/D87) keeps the old three periods. Never dropped on the silence alone: a thawed page's own clock ran
+    // while it heard nothing (D80); the ping verdict waits for its echo and for deadMs (D86, slow is not dead)
+    const leadPinged = this.decided && !this.current ? this.#lead().id : null;   // resolve() below pings it anyway
+    for ( const [id, p] of this.peers ) {
+      if ( id === leadPinged ) continue;
+      const busy = p.ready === false || p.settling;
+      if ( now - p.seen > (busy ? 3 * this.watchMs : this.pingMs) ) this.#probe(id, "silent");
+    }
     for ( const [id, d] of this.dropped ) if ( now - d.at > 6 * this.watchMs ) this.dropped.delete(id);
     if ( this.decided ) this.resolve();   // a non-acting page pings the acting one: a dead leader is found without a caller
     this.#arm();
