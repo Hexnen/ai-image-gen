@@ -12,9 +12,10 @@ import { submitOpenAI, cancelOpenAI } from "./openai.mjs";
 import { submitGemini, cancelGemini } from "./gemini.mjs";
 import { logCall, settleBatchLog, readLog } from "../call-log.mjs";
 import { getBatch as getOne } from "./record.mjs";
+import { role } from "../sync/lib.mjs";
 
 export { listBatches, getBatch, removeBatch, isActive, pruneBatches, migrateBatchSecrets } from "./record.mjs";
-export { checkBatches, startPoller, stopPoller, kickPoller, cancelBatch, abandonBatch, CHECK_EVERY_MS, pollState } from "./poller.mjs";
+export { checkBatches, startPoller, stopPoller, kickPoller, cancelBatch, abandonBatch, CHECK_EVERY_MS, pollState, _testProvider } from "./poller.mjs";
 export { outcomeOf, attentionList, timingOf, describeItem, groupItems, subjectOf } from "./outcome.mjs";
 export { estimateBatchCost } from "./cost.mjs";
 export { retryBatchSave, retryableItems, isRetryableFailure } from "./retry.mjs";
@@ -22,12 +23,17 @@ export { retryBatchSave, retryableItems, isRetryableFailure } from "./retry.mjs"
 let settling = false;
 /**
  * N5: settle the call-log rows of every batch when its record is finished (local hook from record.mjs: only the client
- * that wrote the change), plus once at start-up for submit rows still "pending" whose record already finished.
+ * that wrote the change), plus once at start-up for submit rows still "pending" whose record already finished. Stage 5: that
+ * start-up sweep runs on this GM's jobs page only (and again on a page that takes the role over), not in every tab.
  */
 export async function startSettler() {
   if (settling || !game.user?.isGM) return;
   settling = true;
   Hooks.on("aiImageGen.batchSettled", (rec) => { settleBatchLog(rec).catch(() => {}); });
+  role.duty("jobs", sweepSettled);
+}
+
+async function sweepSettled() {
   try {
     const ids = new Set((await readLog()).filter((e) => e.kind === "batch-submit" && e.status === "pending" && e.batchId).map((e) => e.batchId));
     for (const id of ids) {

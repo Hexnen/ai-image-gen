@@ -31,6 +31,7 @@ import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
 import { registerPipeline, registerSceneDefault } from "./pipeline/entry.mjs";
+import { syncLib, page as syncPage, role as syncRole } from "./sync/lib.mjs";
 
 /**
  * The old module (id "ai-image-gen") is enabled at the same time: this one stays dormant (no API, no poller, no buttons,
@@ -49,6 +50,8 @@ const dormant = () => runningUnderOldId() || oldModuleActive();
 
 Hooks.once("init", () => {
   if (runningUnderOldId()) return;   // nothing under the new namespace until the server knows the new id
+  // stage 5 (sync-primitives.md §14): the moinen-sync library (page election, roles, bus, leases) is built here, once
+  try { syncLib(); } catch (e) { console.error(`${MODULE_ID} | moinen-sync`, e); }
   registerSettings();   // always: the settings must exist for the later copy and for the config window
   registerKeysMenu();   // GM-only window for the API keys (they are config:false: client settings would show to players)
   registerRecipeSetting(); // UX phase 4 (I-4): recipes (world setting, no secrets)
@@ -78,7 +81,9 @@ Hooks.once("ready", async () => {
     // (R-13: a player gets the builders but no spend/limit figures through the API)
     ui: buildUiApi(game.user?.isGM ? { wallet: (order, overrides) => liveWallet(order, overrides) } : {}),
     registerImageType: imageTypes.registerImageType,
-    unregisterImageType: imageTypes.unregisterImageType
+    unregisterImageType: imageTypes.unregisterImageType,
+    // stage 5: which page of this user does the jobs (batch poll / ingest) and writes the world migrations (diagnostics)
+    syncStatus: () => ({ page: syncPage.id, acting: syncPage.actingNow(), stale: syncPage.stale(), jobs: syncRole.mineNow("jobs"), activeGM: syncRole.mineNow("activeGM") })
   };
   // Everything else (settings access, estimates, generation, log, batch engine) is GM-only: a player gets none of it.
   if (game.user.isGM) {

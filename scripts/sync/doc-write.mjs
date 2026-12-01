@@ -1,6 +1,9 @@
 // C6 (2026-11-30), seam for moinen-sync S5 `docWrite`: the module's ONE local write queue and ONE key deletion.
-// Same behaviour as the ~10 hand-made `chain = Promise.resolve()` queues and the two ForcedDeletion helpers it replaced;
-// at the migration stage `docWrite.queue` / `docWrite.patch` replace this file.
+// Same behaviour as the ~10 hand-made `chain = Promise.resolve()` queues and the two ForcedDeletion helpers it replaced.
+// Stage 5 (2026-12-01, sync-primitives.md §14): kept as is. The queues serialise this page's read-change-write of WORLD SETTINGS
+// (batch slots, recipes, depth index, call log files), not of one document, so the library's per-document `docWrite.queue` does
+// not fit them; who may write is decided by the roles and leases of sync/lib.mjs. The per-page spend share (limits.mjs) is keyed by
+// the library's page id.
 
 /**
  * A serial queue: `run(fn)` starts fn() after every earlier fn of the same queue has settled, and returns fn's own

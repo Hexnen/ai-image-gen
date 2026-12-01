@@ -191,6 +191,22 @@ export function markSent(plan, id, { cost = 0, now = Date.now(), spec = null, by
   return touch(plan, now);
 }
 
+/**
+ * Stage 5: a job this tab marked "sent" but did NOT hand to its owner (the tab was frozen between the mark and the call and a
+ * sibling took the lease meanwhile): back to "waiting", the reservation comes back, the attempt is not counted. Nothing was paid;
+ * the tab holding the lease sends it.
+ */
+export function unsend(plan, id, now = Date.now()) {
+  const j = jobOf(plan, id);
+  if (!j || j.state !== "sent") return false;
+  plan.used = r6(Math.max(0, plan.used - (j.reserved ?? 0)));
+  j.reserved = 0;
+  j.state = "waiting";
+  j.attempts = Math.max(0, (j.attempts ?? 1) - 1);
+  delete j.sentAt; delete j.sentBy; delete j.seen;
+  return touch(plan, now);
+}
+
 /** The owner refused before anything was paid: the reservation comes back. */
 export function markSubmitFailed(plan, id, error, now = Date.now()) {
   const j = jobOf(plan, id);
@@ -410,10 +426,11 @@ export function normalizePlans(raw) {
 
 /**
  * The lease rule (pure): may `me` send now? {ok, renew} (renew = write a fresh lease). Another client's live lease
- * wins; one's own is renewed when less than half of it is left.
+ * wins; one's own is renewed when less than half of it is left. Stage 5: `alive(owner)` (default: yes) = the owner's page
+ * still answers (moinen-sync S1, plan-engine.mjs): a crashed or frozen tab's lease is free before `until`.
  */
-export function leaseCheck(lease, me, now = Date.now(), ms = 60_000) {
-  if (lease && lease.owner !== me && lease.until > now) return { ok: false, renew: false };
+export function leaseCheck(lease, me, now = Date.now(), ms = 60_000, alive = () => true) {
+  if (lease && lease.owner !== me && lease.until > now && alive(lease.owner)) return { ok: false, renew: false };
   if (lease?.owner === me && lease.until - now > ms / 2) return { ok: true, renew: false };
   return { ok: true, renew: true };
 }

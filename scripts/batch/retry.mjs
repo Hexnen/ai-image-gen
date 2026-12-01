@@ -7,14 +7,14 @@ import { b64ToBlob } from "../providers/util.mjs";
 import { redact } from "../redact.mjs";
 import { logBatchResult, logCall } from "../call-log.mjs";
 import { statsPatch } from "../optimize.mjs";
-import { getBatch, patchBatch, TERMINAL, leaseOwnerId, tuning } from "./record.mjs";
+import { getBatch, patchBatch, TERMINAL, batchLease, claimLive, RETRY_LEASE_MS } from "./record.mjs";
 import { applyBatchItem } from "./apply.mjs";
 import { openaiRetryRows, deleteOpenAIFiles } from "./openai.mjs";
 import { geminiRetryRows } from "./gemini.mjs";
 
 const ROWS = { openai: openaiRetryRows, gemini: geminiRetryRows };
-/** Czas blokady ponowienia w rekordzie (dwóch MG / dwie karty nie ponawiają naraz). */
-export const RETRY_LOCK_MS = 3 * 60 * 1000;
+/** Czas blokady ponowienia w rekordzie (dwóch MG / dwie karty nie ponawiają naraz): a moinen-sync S7 lease (record.mjs). */
+export const RETRY_LOCK_MS = RETRY_LEASE_MS;
 const running = new Set();
 
 /**
@@ -57,20 +57,16 @@ export async function retryBatchSave(batchId, { apiKey, apply = true } = {}) {
 
 async function retryLocked(batchId, rec, key, apply) {
   const rows = ROWS[rec.provider];
-  // Blokada w rekordzie: zapis tylko, gdy nikt inny jej nie trzyma (patchBatch jest seryjny na tym kliencie).
-  const me = leaseOwnerId();
-  if (rec.retrying && rec.retrying.owner !== me && rec.retrying.until > Date.now()) {
-    throw new Error(`Another client is retrying batch ${batchId}; try again in a few minutes.`);
-  }
-  const locked = await patchBatch(batchId, { retrying: { owner: me, until: Date.now() + RETRY_LOCK_MS } }, {});
-  if (!locked) throw new Error(`Batch ${batchId} not found.`);
+  // Blokada w rekordzie (stage 5: S7 lease `retrying` of this PAGE): claim = write, wait for a parallel claim, read the winner back.
+  const lock = batchLease(batchId, "retrying");
+  if (claimLive(batchId, "retrying") && !lock.held()) throw new Error(`Another client is retrying batch ${batchId}; try again in a few minutes.`);
+  if (!getBatch(batchId)) throw new Error(`Batch ${batchId} not found.`);
+  if (!(await lock.claim())) throw new Error(`Another client is retrying batch ${batchId}.`);
   try {
-    // Drugi klient mógł zapisać blokadę równolegle: poczekaj, aż jego zapis dotrze, i sprawdź, kto wygrał.
-    if (tuning.verifyMs) await new Promise((r) => setTimeout(r, tuning.verifyMs));
     const cur = getBatch(batchId);
-    if (cur?.retrying?.owner !== me) throw new Error(`Another client is retrying batch ${batchId}.`);
+    if (!cur) throw new Error(`Batch ${batchId} not found.`);
     // bughunt r4: a pick being applied right now (claimed) would drop or re-open what this retry adds: try again after it
-    if (cur.status === "awaiting-pick" && cur.pickClaim && cur.pickClaim.until > Date.now()) {
+    if (cur.status === "awaiting-pick" && claimLive(batchId, "pickClaim")) {
       throw new Error(`A version of batch ${batchId} is being picked right now; try again in a moment.`);
     }
     const want = new Map(retryableItems(cur).map((f) => [f.id, f]));
@@ -131,7 +127,7 @@ async function retryLocked(batchId, rec, key, apply) {
     // Bughunt r5: the parked case gets the same guards as a pick partia (a pick claimed or decided meanwhile is not re-opened).
     const parked = !cur.pick && candidates.some((c) => c.parked);
     if ((cur.pick || parked) && candidates.length) {
-      const claimed = fresh.status === "awaiting-pick" && fresh.pickClaim && fresh.pickClaim.until > Date.now();
+      const claimed = fresh.status === "awaiting-pick" && claimLive(batchId, "pickClaim");
       if (fresh.status === cur.status && !claimed) {
         patch.candidates = [...(fresh.candidates ?? []), ...candidates]; patch.status = "awaiting-pick"; onlyStatus = cur.status;
         if (parked) patch.parked = "changed";
@@ -151,8 +147,7 @@ async function retryLocked(batchId, rec, key, apply) {
     }
     return { saved, paths, failed: failed.map(({ id, error }) => ({ id, error })), gone, record };
   } finally {
-    const c = getBatch(batchId);
-    if (c?.retrying?.owner === me) await patchBatch(batchId, { retrying: undefined }).catch(() => {});
+    await lock.release().catch(() => {});
   }
 }
 

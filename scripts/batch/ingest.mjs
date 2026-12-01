@@ -5,8 +5,23 @@ import { redact } from "../redact.mjs";
 import { recordCost } from "../limits.mjs";
 import { logBatchResult } from "../call-log.mjs";
 import { statsPatch } from "../optimize.mjs";
-import { claimLease, releaseLease, markIngested, patchBatch, leaseOwnerId } from "./record.mjs";
+import { claimLease, releaseLease, markIngested, patchBatch, holdsLease } from "./record.mjs";
 import { applyBatchItem, finishPatch } from "./apply.mjs";
+import { role, confirmRole } from "../sync/lib.mjs";
+
+/**
+ * Stage 5 (2026-12-01, sync-primitives.md §14) FENCE before each result is saved / applied: this page still holds the batch's ingest
+ * lease AND, when it ingests as its GM user's jobs page, it is still that page, checked NOW with a round trip to its sibling tabs
+ * (moinen-sync page.confirm, D20). A tab that was frozen in the middle of an ingest learns here that a sibling took over (the sibling
+ * declared it gone and took the lease): it stops before it saves or applies another result, so no result is applied twice and no
+ * cost is booked twice. A page that is not its user's jobs page (a "Sprawdź teraz" that ran here before stage 5) only needs the lease.
+ * Between this check and the save nothing waits on a timer (D20).
+ */
+export async function ingestFence(id) {
+  if (!holdsLease(id)) return false;
+  if (role.mineNow("jobs") && !(await confirmRole("jobs"))) return false;
+  return holdsLease(id);
+}
 
 /** Ile razy (kolejnych sprawdzeń) próbujemy zapisać obraz, zanim uznamy pozycję za nieudaną. */
 export const MAX_ATTEMPTS = 3;
@@ -50,7 +65,9 @@ const persist = (rec, st) =>
 export const retryableOf = (failed) => (failed ?? []).filter((f) => f?.retry);
 
 /**
- * Pozycja ma ostateczny wynik: marker najpierw, koszt dopiero potem (crash = niedoliczenie, nie podwójne).
+ * Pozycja ma ostateczny wynik: marker najpierw, wpis logu i koszt dopiero potem (crash = niedoliczenie, nie podwójne). Stage 5: a
+ * marker that did not land (this page lost the lease: a sibling or another GM took over) books NOTHING: the new holder books it
+ * (before, the log row and the cost were written even then: a thawed tab booked the cost of a result its sibling also booked).
  * `saveFailed`: obraz JEST u dostawcy, zawiódł tylko zapis/podpięcie -> wpis z `retry: true` (W6-K), nie strata.
  */
 async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidate, parked = false, stats, saveFailed = false, reason }) {
@@ -66,8 +83,9 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   delete st.attempts[id];
   delete st.saved[id];
   delete st.nextTry[id];
-  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats) });
   const marked = await persist(rec, st);
+  if (!marked) return false;
+  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats) });
   await recordCost(cost);
   return marked;
 }
@@ -79,6 +97,7 @@ async function handleRow(rec, st, item, row) {
   }
   // W6-K: odstęp między próbami (nie trzy próby w 30 s); obraz czeka u dostawcy
   if ((st.nextTry[id] ?? 0) > Date.now()) { st.incomplete = true; return true; }
+  if (!(await ingestFence(rec.id))) return false;   // stage 5: lost the lease or the jobs page while waiting (frozen tab)
   const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id], { cost: row.cost ?? 0 });
   if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) st.saved[id] = r.path;
@@ -141,7 +160,7 @@ export function finishBatch(cur, st, { terminalStatus = "done", error, extra } =
   const retryable = retryableOf(r.failed).length;
   patch.retryable = retryable || undefined;
   if (retryable && extra) Object.assign(patch, extra);
-  return patchBatch(cur.id, patch, { onlyActive: true, leaseOwner: leaseOwnerId() });
+  return patchBatch(cur.id, patch, { onlyActive: true, lease: true });
 }
 
 /** Wyniki wygasły u dostawcy (404/410): zakończ, zachowując postęp z markera. */
@@ -149,7 +168,7 @@ export function expireBatch(cur, message) {
   return finishBatch(cur, stateOf(cur), { terminalStatus: "error", error: message });
 }
 
-/** Wykonaj `fn(świeży rekord)` tylko, gdy ten klient zdobył dzierżawę ingestu. */
+/** Wykonaj `fn(świeży rekord)` tylko, gdy ta strona zdobyła dzierżawę ingestu (S7, record.mjs). */
 export async function withLease(id, fn) {
   const cur = await claimLease(id);
   if (!cur) return false;

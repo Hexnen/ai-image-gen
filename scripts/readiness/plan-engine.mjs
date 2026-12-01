@@ -31,9 +31,14 @@ import { descriptionOf } from "./descriptions.mjs";
 import * as R from "./runner.mjs";
 import { locf as L, sleep } from "../ui-kit/util.mjs";
 import { serial as makeSerial } from "../sync/doc-write.mjs";
+import { inFoundry, page } from "../sync/lib.mjs";
 
 const TICK_MS = 15_000;
 const LEASE_MS = 60_000;
+// Stage 5 (2026-12-01, sync-primitives.md §14): in Foundry the lease owner is this PAGE (moinen-sync S1 page id), and a lease of a
+// page of this user that is neither this page nor a live sibling (crashed, closed, frozen and declared gone) is free at once instead
+// of after LEASE_MS. A plan still lives in ONE browser's storage, so the sender is any tab of that browser (not the user's acting
+// page, which may be another browser). Node tests: this module instance's own id (sessionStorage), as before.
 // this tab's id: kept across a reload of the same tab (sessionStorage is per tab), so an F5 does not wait for its own lease
 const CLIENT = (() => {
   try {
@@ -43,7 +48,15 @@ const CLIENT = (() => {
     return v;
   } catch { return Math.random().toString(36).slice(2, 10); }
 })();
-const me = () => `${game.user?.id ?? ""}:${CLIENT}`;
+const pageId = () => (inFoundry() ? page.id ?? CLIENT : CLIENT);
+const me = () => `${game.user?.id ?? ""}:${pageId()}`;
+/** The lease owner's page still answers (another user's: cannot be pinged, its `until` decides; node: always). */
+const ownerAlive = (owner) => {
+  if (!inFoundry()) return true;
+  const s = String(owner ?? ""), i = s.indexOf(":");
+  if (s.slice(0, i) !== (game.user?.id ?? "")) return true;
+  return page.liveSibling(s.slice(i + 1));
+};
 
 // ------------------------------------------------------------------------------------------------ store
 
@@ -218,8 +231,9 @@ async function tick() {
 
 /** The lease to SEND: this tab sends for LEASE_MS; another tab of this browser waits. Written only when taken / renewed. */
 async function takeLease() {
+  if (inFoundry()) await page.acting();   // the settle window: this tab knows its siblings before it judges a sibling's lease
   const r = await mutate((st) => {
-    const c = R.leaseCheck(st.lease, me(), Date.now(), LEASE_MS);
+    const c = R.leaseCheck(st.lease, me(), Date.now(), LEASE_MS, ownerAlive);
     if (!c.ok) return { save: false, value: false };
     if (!c.renew) return { save: false, value: true };
     st.lease = { owner: me(), until: Date.now() + LEASE_MS };
@@ -247,7 +261,7 @@ async function statusMap(plan, jobs) {
  * A sent job of ANOTHER live tab (its Teraz run may still be going, and its "running" is in that tab's memory): this tab
  * reads only its final answers (ready / error / n-a), never "missing", so it cannot fail it as "did not arrive".
  */
-const othersJob = (store, j) => j.state === "sent" && j.sentBy && j.sentBy !== me() && store.lease?.owner === j.sentBy && store.lease.until > Date.now();
+const othersJob = (store, j) => j.state === "sent" && j.sentBy && j.sentBy !== me() && store.lease?.owner === j.sentBy && store.lease.until > Date.now() && ownerAlive(j.sentBy);
 const finalOnly = (st) => (st && ["ready", "error", "n-a"].includes(st.state) ? st : null);
 
 async function step() {
@@ -357,6 +371,7 @@ async function sendReady(plan, ready) {
       free -= fit.size;
     } else free -= batchTiers.size;
     const t0 = Date.now();
+    const mark = inFoundry() ? page.loadMark() : null;   // this tab's load as its siblings see it (changes when declared gone)
     // one write: the decisions, and "sent" ONLY while this tab holds the lease; run() gets exactly the jobs this write
     // marked (a job another tab marked first is not waiting any more and is not ours)
     const marked = await withPlan(plan.id, (p, s) => {
@@ -366,12 +381,20 @@ async function sendReady(plan, ready) {
       for (const id of slots) R.markSlots(p, id, t0);
       for (const id of busy) R.markBusy(p, id, t0);
       const mine = [];
-      if (R.leaseCheck(s.lease, me(), t0, LEASE_MS).ok && s.lease?.owner === me()) {
+      if (R.leaseCheck(s.lease, me(), t0, LEASE_MS, ownerAlive).ok && s.lease?.owner === me()) {
         for (const g of send) if (R.markSent(p, g.job.id, { cost: g.spec.est.cost, now: t0, spec: g.spec, by: me() })) mine.push(g.job.id);
       }
       return { save: true, value: mine };
     });
-    const ours = new Set(marked.value ?? []);
+    let ours = new Set(marked.value ?? []);
+    if (ours.size && !(await stillSender(plan.id, mark))) {
+      // stage 5 FENCE before the paid call: this tab was frozen (or cut off) after it marked the jobs and a sibling declared it
+      // gone; the sibling may hold the lease now. Nothing was paid: the jobs go back to "waiting" for the lease holder to send.
+      const back = [...ours];
+      await withPlan(plan.id, (p) => back.map((id) => R.unsend(p, id)).some(Boolean));
+      console.warn(`${MODULE_ID} | plan ${plan.id}: this tab paused before sending; ${back.length} job(s) left for the tab that sends now`);
+      ours = new Set();
+    }
     const goNow = send.filter((g) => ours.has(g.job.id));
     if (!goNow.length) continue;
     // the owner's run: one call per column with every actor's spec
@@ -416,6 +439,19 @@ async function sendReady(plan, ready) {
       return true;
     });
   }
+}
+
+/**
+ * Stage 5 FENCE (Foundry): right before the owners' run() (the paid call). A round trip to this user's other pages first
+ * (page.confirm: it also drains the events a frozen tab queued, e.g. a sibling's "gone" verdict), then: this tab's load is the one
+ * that marked the jobs (not declared gone since) and the lease is still this tab's and live. Node tests: always.
+ */
+async function stillSender(planId, mark) {
+  if (!inFoundry()) return true;
+  await page.confirm();   // the answer (acting or not) does not matter here: the drain and the verdicts do
+  if (page.loadMark() !== mark) return false;
+  const st = planStore();
+  return !!getPlan(planId) && st.lease?.owner === me() && st.lease.until > Date.now() && ownerAlive(me());
 }
 
 /** GM only, once at ready: the engine starts (plans left from before a reload go on). */

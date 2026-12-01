@@ -416,8 +416,11 @@ await test("bughunt r4: 'Ponów zapis' on a waiting pick partia adds to the FRES
   const b = await makeBatch("Q");
   await R.patchBatch(b.id, { status: "awaiting-pick", pick: true, candidates: [{ id: "old", path: "ai-image-gen/_candidates/y/old.png" }],
     failed: [{ id: b.itemId, stage: "save", retry: true, error: "Upload failed" }], retryable: 1 });
-  await R.patchBatch(b.id, { pickClaim: { owner: "someone:else", until: Date.now() + 60_000 } });
+  // stage 5: the claim is a moinen-sync S7 lease of ANOTHER live page (a second module instance = another page in node)
+  const other = await import(`../scripts/batch/record.mjs?pickOther=${Date.now()}`);
+  assert.equal(await other.claimPick(b.id), true, "the other page claims the pick");
   await assert.rejects(retryBatchSave(b.id, { apiKey: KEY }), /being picked/);
+  await other.releasePick(b.id);
   await R.patchBatch(b.id, { pickClaim: undefined, retrying: undefined });
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
