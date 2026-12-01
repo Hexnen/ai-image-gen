@@ -20,7 +20,7 @@ export const isActive = (r) => ACTIVE.includes(r?.status);
 /** Czas ważności dzierżawy (lease) ingestu; odnawiana przy każdym markerze postępu. */
 export const LEASE_MS = 3 * 60 * 1000;
 /** Strojenie (testy ustawiają verifyMs = 0): how long a claim waits for a parallel claim's write before it reads the winner. */
-export const tuning = { verifyMs: 1200 };
+export const tuning = { verifyMs: 1200, refreshMs: 5000 };
 
 const serial = makeSerial();   // C6: the module's one local write queue (sync/doc-write.mjs)
 
@@ -60,19 +60,81 @@ function applyChanges(rec, changes) {
     else o[last] = structuredClone(v);
   }
 }
-/** The batch record as the document the library's lease reads and writes (writes go through this page's serial queue). */
+/*
+ * aigen B2 (2026-12-01, harness aigen-2026-12-01T13-31-07, traced in zz-aigen-b2-2026-12-01T14-21-35; test-batch-thaw-stale.mjs):
+ * a batch record is ONE world setting, so every write here is a read-modify-write of the WHOLE record from this page's copy. A tab
+ * that was frozen and whose socket was cut meanwhile comes back with a copy that lacks every broadcast it missed (moinen-sync D19:
+ * Foundry never re-sends them). Its copy still said "pending, my lease, ingested i1" after a sibling had taken the batch over and
+ * finished it; the thawed tab then released "its" lease (and, when its fence passed on that copy, wrote markers): the stale whole
+ * record went back to the server, the finished batch was "pending" again and its items were applied and booked a second time.
+ * Rule: before any read-modify-write of a slot (and in the ingest fence) this page re-reads that slot from the server (the library's
+ * D90 io.settings.refresh: one "get" round trip on the same socket, so every broadcast sent before it has been handled too, and
+ * what the copy lacks is replayed through Foundry's own handler), and writes NOTHING while its socket is down (socket.io would
+ * buffer the write and send it after the reconnect, computed from the old copy). Between the re-read and the write nothing waits
+ * on a timer (D20). Without the library io (node tests) the copy is the store itself: nothing to do.
+ */
+export const REFRESH_MS = 5000;
+const syncIO = () => { try { return globalThis.MoinenSync?.io ?? null; } catch { return null; } };
+const offline = (io) => !!io && typeof io.online === "function" && !io.online();
+/**
+ * This page's copy of slot `i` is current (re-read from the server just now) and its socket is up. A socket that is down is
+ * waited for (a short blip, a tab just thawed: socket.io reconnects within about a second), at most refreshMs. -> Promise<boolean>
+ */
+async function freshSlot(i) {
+  const io = syncIO();
+  if (!io) return true;
+  const until = Date.now() + (tuning.refreshMs ?? REFRESH_MS);
+  while (offline(io) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+  if (offline(io)) return false;
+  const refresh = io.settings?.refresh;
+  if (typeof refresh !== "function") return true;   // a library copy older than 0.2.5: as before
+  let t;
+  const guard = new Promise((r) => { t = setTimeout(() => r(false), Math.max(500, until - Date.now())); });
+  try {
+    const ok = await Promise.race([Promise.resolve().then(() => refresh(`${MODULE_ID}.${slotKey(i)}`)).then((v) => v === true, () => false), guard]);
+    return ok && !offline(io);
+  } finally { clearTimeout(t); }
+}
+/** The slot of batch `id` with this page's copy of it made current; -1 when the record is not there (on the server). */
+async function freshSlotOf(id) {
+  const i = findSlot(id);
+  if (i < 0) return -1;
+  if (!(await freshSlot(i))) throw Object.assign(new Error(`Batch ${id}: not written: this page's copy may be out of date (connection lost?). Try again.`), { code: "stale" });
+  return readSlot(i)?.id === id ? i : findSlot(id);
+}
+/** Ingest fence (ingest.mjs): this page's copy of the batch is current now. -> Promise<boolean> */
+export async function refreshBatch(id) {
+  const i = findSlot(id);
+  return i < 0 ? false : freshSlot(i);
+}
+const sameClaim = (a, b) => (a?.page ?? null) === (b?.page ?? null) && (Number(a?.gen) || 0) === (Number(b?.gen) || 0);
+
+/**
+ * The batch record as the document the library's lease reads and writes (writes go through this page's serial queue). The lease
+ * decides on this page's copy and calls update() in the same task (moinen-sync doc-write patch): the claim it saw is kept as the
+ * base, and after the re-read from the server a change of a claim whose holder or gen differs from that base is refused (a lease
+ * decision taken on a stale copy never lands: aigen B2).
+ */
 const slotDoc = (id) => ({
   id: `batch:${id}`,
   read: () => getBatch(id) ?? {},
-  update: (changes) => serial(async () => {
-    const i = findSlot(id);
-    if (i < 0) throw new Error(`Batch ${id} not found.`);
-    const cur = readSlot(i);
-    applyChanges(cur, changes);
-    sanitize(cur);
-    await writeSlot(i, cur);
-    return cur;
-  })
+  update: (changes) => {
+    const seen = getBatch(id) ?? {};
+    const roots = [...new Set(Object.keys(changes ?? {}).map((p) => p.split(".")[0]))];
+    const base = Object.fromEntries(roots.map((k) => [k, seen[k] ?? null]));
+    return serial(async () => {
+      const i = await freshSlotOf(id);
+      if (i < 0) throw new Error(`Batch ${id} not found.`);
+      const cur = readSlot(i);
+      for (const k of roots) {
+        if (k in TTL && !sameClaim(cur[k], base[k])) throw Object.assign(new Error(`Batch ${id}: ${k} changed meanwhile; not written.`), { code: "changed" });
+      }
+      applyChanges(cur, changes);
+      sanitize(cur);
+      await writeSlot(i, cur);
+      return cur;
+    });
+  }
 });
 /** "Ponów zapis" lock (retry.mjs RETRY_LOCK_MS). */
 export const RETRY_LEASE_MS = 3 * 60 * 1000;
@@ -193,7 +255,7 @@ export async function putBatch(rec) {
 
 export function removeBatch(id) {
   return serial(async () => {
-    const i = findSlot(id);
+    const i = await freshSlotOf(id);   // aigen B2: a stale copy could name a slot that holds another record by now
     if (i < 0) return false;
     await writeSlot(i, null);
     return true;
@@ -205,10 +267,13 @@ export function removeBatch(id) {
  * onlyActive: nie nadpisuj rekordu, który już nie jest aktywny.
  * onlyStatus: zapisz tylko, jeśli rekord ma dokładnie ten status (np. dwa okna wyboru tego samego batcha).
  * lease: zapisz tylko, jeśli ta STRONA nadal trzyma dzierżawę ingestu (S7; inaczej zwraca null).
+ * aigen B2: najpierw kopia slotu czytana z serwera (freshSlotOf); bez połączenia: z `lease` null, bez niego błąd "stale".
  */
 export function patchBatch(id, patch, { onlyActive = false, onlyStatus = null, lease = false } = {}) {
   return serial(async () => {
-    const i = findSlot(id);
+    let i;
+    try { i = await freshSlotOf(id); }   // aigen B2: the whole record is written from this copy: make it current first
+    catch (e) { if (lease) return null; throw e; }   // a lease write: "not ours now" (the ingest stops); else the caller shows it
     if (i < 0) return null;
     const cur = readSlot(i);
     if (onlyActive && !isActive(cur)) return cur;
@@ -288,7 +353,8 @@ export async function releasePick(id) {
 export function markIngested(id, doneIds, cost, failed = [], candidates = [], extra = {}) {
   const l = batchLease(id, "lease");
   return serial(async () => {
-    const i = findSlot(id);
+    let i;
+    try { i = await freshSlotOf(id); } catch { return false; }   // aigen B2: never a marker from a stale copy or while offline
     if (i < 0) return false;
     const cur = readSlot(i);
     const t = serverNow();   // NaN while the server clock is unknown (D51): held() is false then too

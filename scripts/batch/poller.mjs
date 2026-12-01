@@ -90,7 +90,8 @@ export async function checkBatches({ force = false } = {}) {
       } catch (e) {
         console.warn(`moinens-ai-gen | batch ${rec.id} check failed (will retry)`, e);
       }
-      await enforceMaxAge(rec.id);
+      // aigen B2: a record write can refuse now (this page's copy could not be made current, e.g. offline): next tick
+      try { await enforceMaxAge(rec.id); } catch (e) { console.warn(`moinens-ai-gen | batch ${rec.id}: max-age check failed (will retry)`, e); }
     }
   } finally {
     running = false;

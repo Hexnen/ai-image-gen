@@ -5,7 +5,7 @@ import { redact } from "../redact.mjs";
 import { recordCost } from "../limits.mjs";
 import { logBatchResult } from "../call-log.mjs";
 import { statsPatch } from "../optimize.mjs";
-import { claimLease, releaseLease, markIngested, patchBatch, holdsLease } from "./record.mjs";
+import { claimLease, releaseLease, markIngested, patchBatch, holdsLease, refreshBatch } from "./record.mjs";
 import { applyBatchItem, finishPatch } from "./apply.mjs";
 import { role, confirmRole } from "../sync/lib.mjs";
 
@@ -16,8 +16,12 @@ import { role, confirmRole } from "../sync/lib.mjs";
  * declared it gone and took the lease): it stops before it saves or applies another result, so no result is applied twice and no
  * cost is booked twice. A page that is not its user's jobs page (a "Sprawdź teraz" that ran here before stage 5) only needs the lease.
  * Between this check and the save nothing waits on a timer (D20).
+ * aigen B2 (2026-12-01): the lease is judged on this page's copy of the record; a thawed tab whose socket was cut during the
+ * freeze has a copy without the broadcasts it missed (the sibling's take-over and finish), and judged "still mine" on it. So the
+ * copy is re-read from the server first (record.mjs refreshBatch; false while the socket is down).
  */
 export async function ingestFence(id) {
+  if (!(await refreshBatch(id))) return false;
   if (!holdsLease(id)) return false;
   if (role.mineNow("jobs") && !(await confirmRole("jobs"))) return false;
   return holdsLease(id);
@@ -85,8 +89,11 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   delete st.nextTry[id];
   const marked = await persist(rec, st);
   if (!marked) return false;
-  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats) });
+  // aigen B3 (2026-12-01): the cost right after the marker, the log row after it. The log write can take a file upload; a tab
+  // that crashed in that gap had its result marked but never booked (zz-aigen-b2-2026-12-01T15-02-12 rep 2: cost 0.04 of 0.05).
+  // The window marker -> cost is now one user-flag write.
   await recordCost(cost);
+  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats) });
   return marked;
 }
 
