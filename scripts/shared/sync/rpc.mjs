@@ -134,12 +134,19 @@ export function createRpc({ io, page, roles, ns }) {
     return remember(key, entry.queue === false ? Promise.resolve().then(body) : enqueue(entry.role, body));
   }
 
-  /** Wait until this page acts (confirmed) or the deadline passes (then false). Wakes on a page change and every pingMs. */
+  /** Wait until this page acts (confirmed) or the deadline passes (then false). Wakes on a page change and every pingMs.
+   *  A change DURING the check (e.g. a tab that joined while the round trip ran: the round fails on the changed page set)
+   *  wakes it too: it checks again at once instead of waiting for the next change (library 0.2.3, D85). */
   async function standby(deadline) {
     for ( ;; ) {
-      if ( (await page.acting()) && (await page.confirm()) ) return true;
+      let woke = false;
+      const offWoke = page.onChange(() => { woke = true; });
+      let ok;
+      try { ok = (await page.acting()) && (await page.confirm()); } finally { offWoke(); }
+      if ( ok ) return true;
       const left = deadline - io.now();
       if ( left <= 0 ) return false;
+      if ( woke ) continue;
       await new Promise((resolve) => {
         let off = null;
         const t = io.setTimer(() => { off?.(); resolve(); }, Math.min(left, HANDOVER_MS * 2));

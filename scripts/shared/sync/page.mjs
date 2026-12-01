@@ -4,9 +4,11 @@
 //   page.prevId              id of the previous load of this browser tab (sessionStorage), or null; a duplicated tab gets the
 //                            original's id here while the original is still alive (F13 [W]), so never treat prevId as "dead"
 //   page.born                load time (ms)
-//   page.acting()            Promise<boolean>: the one acting page of this user (waits for the settle window)
+//   page.acting()            Promise<boolean>: the one acting page of this user (waits for the settle window and, in
+//                            Foundry, the "ready" hook: library 0.2.3 D82)
 //   page.actingNow()         the last decision, no waiting (false during the settle window: in doubt, do nothing)
-//   page.peers()             [{id, born, stale?}] known sibling pages of the same user
+//   page.peers()             [{id, born, stale?, joining?, settling?}] known sibling pages of the same user (joining: still
+//                            loading, D82; settling: loaded but not yet answering in time, ranks after the others, D87)
 //   page.stale()             reconnected since load (D19): its copy of the world may lack broadcasts it missed; ranks last
 //   page.epoch()             how many times the socket reconnected since load (rpc: records heard before a cut are incomplete)
 //   page.onChange(fn)        fn({acting, peers}) when the acting state or the page set changed; returns off()
@@ -17,12 +19,12 @@
 //   page.isOwn(options)      the echo of this page's own operation? (by page, never by user id: bughunt R3-62, R5-16)
 //
 // io: see foundry-io.mjs (Foundry) and test/sim.mjs (node). Without a socket (io.socket null) this page always acts.
-import { PageElection } from "./election.mjs";
+import { PageElection, QUIET } from "./election.mjs";
 
 export const SESSION_KEY = "moinen-sync.page";
 export const OPTION_KEY = "msPage";
 
-export function createPage(io, { channel, settleMs, pingMs, watchMs } = {}) {
+export function createPage(io, { channel, settleMs, pingMs, watchMs, quiet } = {}) {
   const id = io.randomID(16);
   const born = io.now();
   let prevId = null;
@@ -62,7 +64,9 @@ export function createPage(io, { channel, settleMs, pingMs, watchMs } = {}) {
       if ( m.t === "bye" ) { try { bc?.post(m); } catch {} }
     },
     now: io.now, setTimer: io.setTimer, clearTimer: io.clearTimer, settleMs, pingMs, watchMs, trace: io.trace,
-    onChange: notify
+    onChange: notify, waitLoad: typeof io.ready === "function",
+    // D87: a page with a "ready" (Foundry) settles after it before it outranks a working sibling; quiet: null switches it off
+    quiet: quiet !== undefined ? quiet : (typeof io.ready === "function" ? QUIET : null)
   });
   io.socket.on(channel, (m, senderId) => { if ( m?.ms === "page" ) el.receive(m, senderId); });
   bc?.on((m) => { if ( m?.ms === "page" && m.t === "bye" ) el.receive(m, m.user, { local: true }); });   // same browser = same origin
@@ -85,5 +89,7 @@ export function createPage(io, { channel, settleMs, pingMs, watchMs } = {}) {
     stop: () => { el.stop(); try { bc?.close?.(); } catch {} }
   });
   el.start();
+  // D82: the page leads nobody until Foundry's "ready" (a loading page is busy for seconds and cannot answer a ping)
+  if ( typeof io.ready === "function" ) io.ready(() => el.markLoaded());
   return page;
 }
