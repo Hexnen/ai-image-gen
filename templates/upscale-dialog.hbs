@@ -66,6 +66,7 @@
       <p><i class="fa-solid fa-image"></i> {{resultName}}</p>
       {{#if resultInfo}}<p class="notes">{{resultInfo}}</p>{{/if}}
       <p class="notes">{{#if applied}}{{localize "AIIMG.Upscale.IsApplied"}}{{else}}{{localize "AIIMG.Upscale.NotApplied"}}{{/if}}</p>
+      {{#if tilesCleared}}<p class="notes">{{localize "AIIMG.Upscale.TilesCleared"}}</p>{{/if}}
     </div>
   </div>
   {{/if}}

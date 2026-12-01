@@ -297,3 +297,30 @@ export function artUsesCutout(art, cutout) {
   const it = set?.default ? set.items?.[set.default] : null;
   return !!it && it.img === cutout;
 }
+
+/**
+ * D195 (2026-12-01): the cutout file is a WebP with alpha instead of a lossless PNG (1-1.7 MB each). Chromium encodes
+ * canvas WebP at quality 1 as LOSSLESS (VP8L), below 1 as lossy colour + a losslessly coded alpha plane. Measured on
+ * three real cutouts (dev/disk-space-notes.md): 0.95 = ~18 % of the PNG, alpha bit-exact (browser and Pillow decode),
+ * colour over grey mean 0.7-0.9 / 255, p99 4-5, PSNR 45-47 dB, no visible change at 3x zoom; lossless only ~70 %.
+ */
+export const CUTOUT_WEBP_QUALITY = 0.95;
+
+/**
+ * WebP (with alpha) of a cutout result {rgba, w, h}, or null when this browser cannot make one (no OffscreenCanvas,
+ * a size past WebP's 16383 px, an encoder that hands back PNG): the caller then saves the lossless PNG as before.
+ * A 2D canvas keeps colour premultiplied: alpha is exact, colour under fully transparent pixels is not kept (nothing
+ * reads it: every consumer draws or uploads the cutout premultiplied).
+ */
+export async function cutoutWebp(r, { quality = CUTOUT_WEBP_QUALITY, makeCanvas, makeImageData } = {}) {
+  try {
+    const mk = makeCanvas ?? ((w, h) => new OffscreenCanvas(w, h));
+    const id = makeImageData ?? ((d, w, h) => new ImageData(d, w, h));
+    const px = r.rgba instanceof Uint8ClampedArray ? r.rgba : new Uint8ClampedArray(r.rgba.buffer, r.rgba.byteOffset, r.rgba.byteLength);
+    if (px.length !== r.w * r.h * 4) return null;
+    const c = mk(r.w, r.h);
+    c.getContext("2d").putImageData(id(px, r.w, r.h), 0, 0);
+    const b = await c.convertToBlob({ type: "image/webp", quality });
+    return b && b.type === "image/webp" && b.size > 0 ? b : null;
+  } catch { return null; }
+}

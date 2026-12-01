@@ -196,6 +196,51 @@ export async function saveImageBlobEx(blob, { system = "core", docType = "Docume
   return { path: res.path, stats: statsOut() };
 }
 
+// ---------- nagrobki (D190): Foundry nie kasuje plików z przeglądarki ----------
+// Serwer Foundry nie ma trasy do usuwania plików (FilePicker umie tylko browse / upload / createDirectory). Jedyny
+// sposób, by odzyskać miejsce bez dostępu do dysku, to nadpisać plik tą samą nazwą czymś malutkim: upload zastępuje
+// istniejący plik. Zostaje nazwa (~40-100 B), znikają megabajty. Ten sam wzorzec: moinen-maps net/stream.mjs TOMB.
+
+/** 1×1 przezroczysty PNG (68 B), jak TOMB w moinen-maps. */
+export const TOMB_PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+const TOMB_TYPE = { png: "image/png", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg" };
+
+/** Bajty nagrobka dla rozszerzenia pliku (ten sam typ co nazwa: serwer i przeglądarki nie dostaną PNG w .webp). */
+export async function tombBlob(ext) {
+  const type = TOMB_TYPE[String(ext ?? "").toLowerCase()];
+  if (!type) throw new Error(`No tombstone for ".${ext}" files.`);
+  if (type === "image/png") return new Blob([TOMB_PNG], { type });
+  const c = new OffscreenCanvas(1, 1);
+  c.getContext("2d").clearRect(0, 0, 1, 1);
+  const b = await c.convertToBlob({ type, quality: 0.1 });
+  if (b?.type !== type) throw new Error(`This browser cannot encode ${type}.`);
+  return b;
+}
+
+/** Rozmiar pliku z Data w bajtach (HEAD, bez pobierania), albo null, gdy serwer go nie podał. */
+export async function fileBytes(path) {
+  try {
+    const res = await fetch(foundry.utils.getRoute(String(path).replace(/^\/+/, "")), { method: "HEAD", cache: "no-store" });
+    if (!res.ok) return null;
+    const n = Number(res.headers.get("content-length"));
+    return Number.isFinite(n) && res.headers.has("content-length") ? n : null;
+  } catch { return null; }
+}
+
+/**
+ * Zastąp plik `path` (w Data) nagrobkiem tej samej nazwy. Rzuca UploadError, gdy serwer odmówi.
+ * Wołający odpowiada za to, że plik nie jest już potrzebny.
+ */
+export async function tombstoneFile(path) {
+  const p = String(path ?? "").replace(/^\/+/, "");
+  const i = p.lastIndexOf("/");
+  if (i <= 0) throw new Error(`tombstone: "${p}" is not a file in a folder.`);
+  const dir = p.slice(0, i), name = p.slice(i + 1);
+  const blob = await tombBlob(name.split(".").pop());
+  // `optimized: true`: local-media-optimizer must not re-encode (or rename) the tombstone
+  return uploadOrThrow(dir, new File([blob], name, { type: blob.type }), { optimized: true });
+}
+
 export const MAX_REF_BYTES = 20 * 1024 * 1024;
 // Stałe referencje trafiają później do dostawców, którzy przyjmują tylko png/jpeg/webp.
 const REF_EXT = { "image/png": "png", "image/webp": "webp", "image/jpeg": "jpg" };

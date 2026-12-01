@@ -1,5 +1,5 @@
-// Cutout (background removal) of a document's portrait: run (ToonOut in this browser or an OpenAI edit), save the
-// lossless RGBA PNG, remember it on the document, and (setting "talkingHeads") make it the Talking Heads bust picture
+// Cutout (background removal) of a document's portrait: run (ToonOut in this browser or an OpenAI edit), save it as
+// a WebP with alpha (D195; lossless PNG only when the browser cannot encode WebP), remember it on the document, and (setting "talkingHeads") make it the Talking Heads bust picture
 // with the portrait's depth map. UI: cutout-app.mjs; pure parts: cutout-core.mjs; settings: tab "Wycinanie" (cfg.cutout).
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig, fitConfig } from "../config-store.mjs";
@@ -13,7 +13,7 @@ import { depthIndex } from "../depth/depth-index.mjs";
 import { toonoutMask, pixelsOf } from "./toonout.mjs";
 import {
   normalizeCutoutSettings, transparentModels, openaiSize, resizeMap, composeCutout, alphaOf, maskProblem, cutoutTarget,
-  talkingHeadsArt, artUsesCutout
+  talkingHeadsArt, artUsesCutout, cutoutWebp
 } from "./cutout-core.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
 
@@ -125,6 +125,11 @@ export async function cutoutPng(r) {
   return new Blob([bytes], { type: "image/png" });
 }
 
+/** D195: the file to save: WebP with alpha, else (no WebP encoder in this browser) the lossless PNG. Old PNG cutouts stay as they are. */
+export async function cutoutFile(r) {
+  return (await cutoutWebp(r)) ?? cutoutPng(r);
+}
+
 /** Object URL of a result for the preview (caller revokes it). */
 export async function previewUrl(r) {
   const c = new OffscreenCanvas(r.w, r.h);
@@ -146,7 +151,7 @@ export function cutoutOf(doc) {
 export async function saveCutout(doc, r, { talkingHeads } = {}) {
   const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const { dir, name } = cutoutTarget(r.src, tag);
-  const { path } = await saveImageBlobEx(await cutoutPng(r), { dir, name, passthrough: true, exactName: true });
+  const { path } = await saveImageBlobEx(await cutoutFile(r), { dir, name, passthrough: true, exactName: true });
   const prev = cutoutOf(doc);
   const history = [prev?.path, ...(prev?.history ?? [])].filter((p) => p && p !== path).slice(0, 5);
   await doc.setFlag(MODULE_ID, CUTOUT_FLAG, { path, src: r.src, method: r.method, model: r.model ?? "", cost: r.cost ?? 0, at: Date.now(), history });

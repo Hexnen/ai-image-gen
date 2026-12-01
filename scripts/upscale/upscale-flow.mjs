@@ -11,7 +11,7 @@ import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
 import { submitBatch } from "../batch/index.mjs";
 import { batchApplyHandler } from "../batch/external.mjs";
 import { getBatch, isActive } from "../batch/record.mjs";
-import { saveImageBlobEx, slug } from "../save-image.mjs";
+import { saveImageBlobEx, slug, tombstoneFile, fileBytes } from "../save-image.mjs";
 import { statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
 import { redact } from "../redact.mjs";
@@ -22,7 +22,8 @@ import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
-  normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf
+  normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared, finishedJobDirs,
+  tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE
 } from "./upscale-core.mjs";
 import { STEPPE, STEPPE_MODEL, STEPPE_PAD, normalizeHff } from "./steppe-core.mjs";
 import { withGpuHold } from "../gpu-hold.mjs";
@@ -242,6 +243,7 @@ export async function prepareUpscale(target, { opts, mode = "fast", provider = "
   const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o, engine: cfg.provider === STEPPE ? STEPPE : "" });
   const prompt = promptOf(cfg, o);
   const resumable = !!state && sameJob(state, { src, plan, cfg, opts: o, field: t.field, prompt });
+  sweepTiles(t);   // D192: tiles of finished jobs of this target (in the background, once per folder per page load)
   // Steppe: is this browser's ComfyUI ready (the window says why not; the pipeline skips the step)
   const steppe = cfg.provider === STEPPE ? await steppeReady() : null;
   return { target: t, src, current, srcW: dims.w, srcH: dims.h, alpha: !!dims.alpha, up, cfg, plan, opts: o, prompt, perTile: perTileEstimate(cfg, o, mode), state, resumable, steppe };
@@ -280,8 +282,12 @@ export async function startJob(prep) {
     jobId, levelId: t.levelId ?? "", field: t.field, typeKey: t.typeKey, src: prep.src, plan: prep.plan, cfg: prep.cfg,
     opts: prep.opts, prompt: prep.prompt, dir: `${upscaleDir(t)}/${jobId}`
   });
+  const old = readState(t);
   await updateState(t, () => null);
-  return updateState(t, () => st);
+  const next = await updateState(t, () => st);
+  // D191: the replaced job was finished (stitched): its tiles cannot be used any more (an unfinished one keeps them)
+  if (canClearTiles(old)) clearJobTiles(old.dir, old.result).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing old tiles`, e));
+  return next;
 }
 
 /** Batch zakończony (albo go nie ma): kafle „w batchu” bez wyniku wolno wysłać ponownie. */
@@ -484,6 +490,7 @@ export async function stitchJob(t, { onProgress, opts: over } = {}) {
   const st = readState(t);
   if (!st) throw new Error(L("AIIMG.Upscale.ErrNoJob"));
   if (!jobProgress(st).complete) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
+  if (st.tilesCleared) throw new Error(L("AIIMG.Upscale.ErrTilesCleared"));
   const plan = planOf(st);
   await rpc("load", { url: fileUrl(st.src) });
   const o = { ...st.opts, ...(over ?? {}) };
@@ -504,7 +511,10 @@ export async function useResult(t) {
   const current = sourceOf(t);
   const original = st.applied ? st.original : current;
   await setSource(t, st.result);
-  return updateState(t, (s) => ({ ...s, original, applied: true }));
+  const next = await updateState(t, (s) => ({ ...s, original, applied: true }));
+  // D190: the GM took the result: the job is finished, its tiles are emptied (no re-stitch from now on)
+  await clearTilesOf(t).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
+  return readState(t) ?? next;
 }
 
 /** Przywróć oryginał. */
@@ -515,5 +525,85 @@ export async function restoreOriginal(t) {
   return updateState(t, (s) => ({ ...s, applied: false }));
 }
 
-/** Porzuć zadanie (stan usunięty; zapisane pliki zostają: Foundry nie umie kasować plików). */
-export const discardJob = (t) => updateState(t, () => null);
+/**
+ * Porzuć zadanie (stan usunięty). D191: zadanie zakończone (sklejone) = jego kafle zastąpione nagrobkami; kafle
+ * niezakończonego zostają (zapłacone, właściciel decyduje). Wynik (WebP) zostaje zawsze.
+ */
+export async function discardJob(t) {
+  const st = readState(t);
+  if (canClearTiles(st)) await clearJobTiles(st.dir, st.result).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
+  return updateState(t, () => null);
+}
+
+// ---------- sprzątanie kafli (D190-D194; czysta logika: upscale-core.mjs) ----------
+
+const UPSCALE_ROOT = `${DATA_ROOT}/upscale/`;
+
+/**
+ * Zastąp nagrobkami pliki kafli (`t-RR-CC.<ext>`) folderu zadania `dir`. Tylko gdy wynik `result` jest na serwerze
+ * (HEAD: większy niż nagrobek) — inaczej nic (kafle to jedyna droga do wyniku bez płacenia ponownie).
+ * @returns {Promise<{ok:boolean, cleared:number, bytes:number, reason?:string}>}
+ */
+export async function clearJobTiles(dir, result) {
+  const d = String(dir ?? "").replace(/\/+$/, "");
+  if (!d.startsWith(UPSCALE_ROOT) || !JOB_DIR_RE.test(d.split("/").pop() ?? "")) return { ok: false, cleared: 0, bytes: 0, reason: "not-a-job-folder" };
+  if (!game.user?.isGM) return { ok: false, cleared: 0, bytes: 0, reason: "not-gm" };
+  const rb = result ? await fileBytes(result) : null;
+  if (!(rb > TOMB_MAX_BYTES)) return { ok: false, cleared: 0, bytes: 0, reason: "no-result" };
+  const files = [...(await filesInDir(d)).values()].map((f) => f.replace(/^\/+/, ""));
+  const sizes = new Map();
+  for (const f of files) if (TILE_FILE_RE.test(f.split("/").pop() ?? "")) sizes.set(f, await fileBytes(f));
+  let cleared = 0, bytes = 0;
+  for (const f of tilesToClear(files, sizes)) {
+    await tombstoneFile(f);
+    cleared++; bytes += sizes.get(f) ?? 0;
+  }
+  if (cleared) console.info(`${MODULE_ID} | upscale: ${cleared} tile file(s) of a finished job emptied (${(bytes / 1048576).toFixed(1)} MB)`, d);
+  return { ok: true, cleared, bytes };
+}
+
+/** Wyczyść kafle bieżącego zadania celu, jeśli jest zakończone; zapamiętaj to w stanie (koniec ponownego sklejania). */
+export async function clearTilesOf(t) {
+  const st = readState(t);
+  if (!canClearTiles(st)) return { ok: false, cleared: 0, bytes: 0, reason: "not-finished" };
+  const r = await clearJobTiles(st.dir, st.result);
+  if (r.ok) await updateState(t, (s) => (s?.jobId === st.jobId && !s.tilesCleared ? withTilesCleared(s) : undefined));
+  return r;
+}
+
+/** jobId wszystkich stanów upscale w świecie (sceny, ich tokeny i kafelki, aktorzy, przedmioty, makra). */
+export function worldJobIds() {
+  const ids = new Set();
+  const add = (doc) => {
+    const f = doc?.flags?.[MODULE_ID];
+    for (const k of [UPSCALE_FLAG, `${UPSCALE_FLAG}Token`]) if (f?.[k]?.jobId) ids.add(String(f[k].jobId));
+  };
+  for (const s of game.scenes ?? []) { add(s); for (const d of s.tokens ?? []) add(d); for (const d of s.tiles ?? []) add(d); }
+  for (const c of [game.actors, game.items, game.macros]) for (const d of c ?? []) add(d);
+  return ids;
+}
+
+const swept = new Set();
+/**
+ * D192: sprzątanie przy otwarciu okna / kroku potoku dla celu. (1) Bieżące zadanie celu zastosowane („Użyj”) i
+ * jeszcze z kaflami (zadania sprzed D190) → clearTilesOf. (2) Stare foldery zadań w folderze upscale celu, których
+ * żaden stan już nie wskazuje, a ich wynik istnieje (zastąpione nowym zadaniem, porzucone po sklejeniu) → nagrobki.
+ * Zadania bez wyniku (przerwane, z błędem, w batchu) nigdy. Raz na folder na wczytanie strony; tylko MG; błędy w konsoli.
+ */
+export function sweepTiles(t) {
+  if (!game.user?.isGM) return null;
+  const root = upscaleDir(t);
+  const key = `${root}|${t.flag}`;
+  if (swept.has(key)) return null;
+  swept.add(key);
+  return (async () => {
+    const st = readState(t);
+    if (st?.applied && canClearTiles(st)) await clearTilesOf(t);
+    const FP = foundry.applications.apps.FilePicker.implementation;
+    let res;
+    try { res = await FP.browse("data", root); } catch { return; }   // no folder yet
+    const dec = (p) => { try { return decodeURIComponent(String(p)); } catch { return String(p); } };
+    const jobs = finishedJobDirs({ dirs: (res?.dirs ?? []).map(dec), files: (res?.files ?? []).map(dec), keep: worldJobIds() });
+    for (const j of jobs) await clearJobTiles(j.dir, j.result);
+  })().catch((e) => console.warn(`${MODULE_ID} | upscale: tile clean-up`, e));
+}

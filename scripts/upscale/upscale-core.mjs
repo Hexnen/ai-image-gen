@@ -513,3 +513,62 @@ export const engineOf = (st) => (st?.provider === STEPPE ? STEPPE : "");
 
 /** Tło-wideo (webm/mp4…) nie jest obrazem: nie do upscale'u. */
 export const isVideoPath = (p) => /\.(webm|mp4|m4v|ogv|ogg|mov)(\?|$)/i.test(String(p ?? ""));
+
+// ---------- sprzątanie kafli (D190-D194) ----------
+// Kafle (`<dir zadania>/t-RR-CC.<ext>`, bajty dostawcy, ~9 MB każdy) są potrzebne tylko do wznowienia i ponownego
+// sklejenia. Foundry nie ma API do kasowania plików z przeglądarki: kafel zakończonego zadania jest NADPISYWANY
+// „nagrobkiem” 1×1 px (kilkadziesiąt bajtów, ta sama nazwa; wzorzec TOMB z moinen-maps net/stream.mjs).
+
+/** Nazwa pliku kafla (tylko takie pliki wolno zastąpić nagrobkiem). */
+export const TILE_FILE_RE = /^t-\d{2,}-\d{2,}\.(png|webp|jpe?g)$/i;
+/** Plik nie większy = już nagrobek (1×1 PNG / WebP / JPEG to 40-700 B; prawdziwy kafel ma setki KB). */
+export const TOMB_MAX_BYTES = 1024;
+/** Folder zadania: `<folder upscale celu>/<jobId>` (foundry.utils.randomID(12)). */
+export const JOB_DIR_RE = /^[A-Za-z0-9]{12}$/;
+
+/** Czy kafle tego stanu wolno zastąpić nagrobkami: komplet, wynik zapisany, jeszcze nie wyczyszczone. */
+export function canClearTiles(st) {
+  return !!st && !!st.dir && !!st.result && !st.tilesCleared && jobProgress(st).complete;
+}
+
+/** Stan po wyczyszczeniu kafli: ponowne sklejenie niemożliwe (kafle to nagrobki), wynik i „Użyj” zostają. */
+export const withTilesCleared = (st, at = Date.now()) => ({ ...st, tilesCleared: true, tilesClearedAt: at });
+
+const baseName = (p) => { const s = String(p ?? "").replace(/\/+$/, "").split("/").pop() ?? ""; try { return decodeURIComponent(s); } catch { return s; } };
+
+/**
+ * Plik wyniku zadania `jobId` wśród plików folderu upscale (resultName + slug zapisu: małe litery,
+ * `…-x<skala>-<8 znaków id>-<znacznik czasu>.<ext>`, skala 2,81 = `x2-81`), albo null. Zbyt długa nazwa obrazu mogła uciąć id: wtedy null
+ * (zadanie uznane za niezakończone, kafle zostają).
+ */
+export function resultFileOf(files, jobId) {
+  const tag = String(jobId ?? "").slice(0, 8).toLowerCase();
+  if (!/^[a-z0-9]{8}$/.test(tag)) return null;
+  const re = new RegExp(`-x[0-9]+(?:[-_][0-9]+)?-${tag}-[0-9a-z]+\.(webp|png)$`);   // scale 2.81 -> "x2_81" -> slug "x2-81"
+  return (files ?? []).find((f) => re.test(baseName(f).toLowerCase())) ?? null;
+}
+
+/**
+ * Foldery zadań w folderze upscale celu, których kafle wolno zastąpić nagrobkami: nazwa = jobId, istnieje plik wyniku
+ * tego zadania (sklejone = zakończone), a żaden stan zadania w świecie (`keep`: jobId z flag dokumentów) go nie wskazuje
+ * (te czyści tylko ich własny stan, który zapamiętuje `tilesCleared`).
+ * @returns {{dir:string, jobId:string, result:string}[]}
+ */
+export function finishedJobDirs({ dirs = [], files = [], keep = new Set() } = {}) {
+  const out = [];
+  for (const d of dirs) {
+    const jobId = baseName(d);
+    if (!JOB_DIR_RE.test(jobId) || keep.has(jobId)) continue;
+    const result = resultFileOf(files, jobId);
+    if (result) out.push({ dir: String(d).replace(/\/+$/, ""), jobId, result });
+  }
+  return out;
+}
+
+/** Pliki kafli folderu zadania, które jeszcze nie są nagrobkami (`sizes`: Map ścieżka → bajty; brak = nie wiadomo → czyścimy). */
+export function tilesToClear(files, sizes = new Map()) {
+  return (files ?? []).filter((f) => TILE_FILE_RE.test(baseName(f))).filter((f) => {
+    const n = sizes.get(f);
+    return !(Number.isFinite(n) && n <= TOMB_MAX_BYTES);
+  });
+}

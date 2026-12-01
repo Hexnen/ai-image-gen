@@ -203,7 +203,8 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       stitchText: this.stitchProgress ? F("AIIMG.Upscale.Stitching", { done: this.stitchProgress.done, total: this.stitchProgress.total }) : "",
       canStart: !!p && p.plan.ok && !this.busy && !steppeWhy && (!job || todoTiles(job, { includeBatch: batchFinished(job) }).length > 0),
       startLabel: L(this.mode === "batch" ? "AIIMG.Upscale.SendBatch" : job && prog?.done ? "AIIMG.Upscale.Resume" : "AIIMG.Upscale.Start"),
-      canStitch: !!job && prog.complete && !this.busy,
+      canStitch: !!job && prog.complete && !this.busy && !job.tilesCleared,   // D190: emptied tiles cannot be stitched again
+      tilesCleared: !!st?.tilesCleared && !!result,
       result, resultName: fileName(result),
       resultInfo: this.lastStitch ? F("AIIMG.Upscale.StitchInfo", {
         w: this.lastStitch.width, h: this.lastStitch.height, s: (this.lastStitch.ms.total / 1000).toFixed(1),
