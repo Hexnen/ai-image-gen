@@ -14,7 +14,7 @@ import { STEPPE } from "./steppe-core.mjs";
 import { getConfig } from "../config-store.mjs";
 import * as providers from "../providers/index.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
-import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -85,7 +85,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.abort = null;
     this.#prepare();
     this.#hooks.on(`update${target.doc.documentName}`, (doc, change) => {
-      if (doc.uuid === this.target.doc.uuid && foundry.utils.hasProperty(change, `flags.${MODULE_ID}`) && this.rendered && this.busy !== "stitch") this.#softRefresh();
+      if (doc.uuid === this.target.doc.uuid && foundry.utils.hasProperty(change, `flags.${MODULE_ID}`) && this.busy !== "stitch") this.#softRefresh();   // D200: also during the first render
     });
   }
 
@@ -109,7 +109,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (seq !== this.#prepSeq) return;
       this.error = safeMessage(e?.message ?? String(e));
     }
-    if (this.rendered) this.render();
+    rerender(this);   // D200: also when prepare finishes while the first render builds
   }
 
   /** Dostawca wybrany silnikiem okna ("" = jak w zakładce Upscale typu). */
@@ -293,7 +293,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     } finally {
       this.busy = ""; this.abort = null;
       this.prep = this.prep ? { ...this.prep, state: readState(t) } : null;
-      if (this.rendered) this.render();
+      rerender(this);
     }
   }
 
@@ -315,7 +315,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.error = safeMessage(e?.message ?? String(e));
     } finally {
       this.busy = ""; this.stitchProgress = null;
-      if (this.rendered) this.render();
+      rerender(this);
     }
   }
 

@@ -6,7 +6,7 @@ import { normalizeDepth, fmtMB } from "../depth-settings.mjs";
 import { runDepth, previewUrl, realignDepth, activeGenerativeMap } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
-import { escapeHTML as esc, fmt as F, loc as L } from "../ui-kit/util.mjs";
+import { escapeHTML as esc, fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const ms = (v) => (v == null ? "" : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
@@ -270,7 +270,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     } finally {
       this.busy = false;
       this.statusText = "";
-      if (this.rendered) this.render();
+      rerender(this);
     }
   }
 
@@ -332,8 +332,9 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (ac.signal.aborted) import("./engine.mjs").then((E) => E.releaseIdle()).catch(() => {});
       this.busy = false;
       this.statusText = "";
-      // bugfix: a window reopened during the run (old controller aborted) must still leave the busy state
-      if (!ac.signal.aborted || this.rendered) this.render();
+      // bugfix: a window reopened during the run (old controller aborted) must still leave the busy state; D200: a closed
+      // window stays closed (render without force), one rendering right now gets this render after its own
+      rerender(this);
     }
   }
 }

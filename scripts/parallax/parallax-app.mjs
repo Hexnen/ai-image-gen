@@ -10,7 +10,7 @@ import {
 import { ParallaxRenderer } from "./parallax-gl.mjs";
 import { LIGHT } from "./parallax-fx.mjs";
 import { loadPortrait, loadDepth, imagePathKey } from "./parallax-load.mjs";
-import { fmt as F, loc as L } from "../ui-kit/util.mjs";
+import { fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -158,7 +158,7 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
     m.cond = this.#gl ? null : c; // kept until a context exists
   }
 
-  #refresh() { if (this.rendered) this.render(); }   // a render in flight re-checks in _onRender
+  #refresh() { rerender(this); }   // D200: queued behind a render in flight (the first one too)
 
   // ------------------------------------------------------------------ context
 
@@ -247,8 +247,8 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     super._onRender?.(context, options);
-    // a load that finished after this render read its context (the first open loads the template in between, and a
-    // re-render is not 'rendered' while it builds) was not shown: `rendered` was false, so render again
+    // safety net: content changed after this render read its context (D200: #refresh already queues a render for
+    // loads finishing mid-render; this also catches a #setContent whose caller did not render)
     const stale = (context.imageLoading && this.image?.status !== "loading")
       || context.maps.length !== this.maps.length
       || context.maps.some((m, i) => m.key !== this.maps[i]?.key || m.status !== this.maps[i]?.status);

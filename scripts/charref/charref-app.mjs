@@ -7,7 +7,7 @@ import { fmtMoney } from "../gen-rules.mjs";
 import { listModels, PROVIDERS } from "../providers/index.mjs";
 import { charRefState, saveCharRefState, describeRun, runCharRef, uploadInput } from "./charref-flow.mjs";
 import { addInputs, removeInput, toggleInput, useVersion, removeVersion, MAX_EXTERNAL, MAX_NOTES } from "./charref-core.mjs";
-import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -195,7 +195,7 @@ export class CharRefApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     this.#busy = false;
     this.#ctl = null;
-    return this.rendered ? this.render() : undefined;
+    return rerender(this);
   }
 
   static #onCancel() { this.#ctl?.abort(); }

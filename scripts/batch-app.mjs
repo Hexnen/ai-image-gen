@@ -8,7 +8,7 @@ import { markBatchesSeen } from "./batch-notify.mjs";
 import { safeMessage } from "./redact.mjs";
 import { reasonSentence, reasonWithNote } from "./reason-text.mjs";
 import { fitHeight } from "./fit-window.mjs";
-import { clock, escapeHTML as esc, tx } from "./ui-kit/util.mjs";
+import { clock, escapeHTML as esc, tx, rerender } from "./ui-kit/util.mjs";
 import { scope } from "./sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -64,7 +64,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     super._onFirstRender?.(context, options);
     this.#hooks.on("aiImageGen.batchUpdate", this.#hook);
     // "wysłano 3 h temu" / "sprawdzono 14:02" stay current while the window is open
-    this.#tick = setInterval(() => { if (this.rendered) this.render(); }, 60_000);
+    this.#tick = setInterval(() => rerender(this), 60_000);
   }
 
   _onRender(context, options) {

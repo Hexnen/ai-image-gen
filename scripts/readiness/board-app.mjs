@@ -20,7 +20,7 @@ import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { startPlan, planCell, openPlans, holdText, progressText, runner as PR } from "./plan-engine.mjs";
 import { fitHeight } from "../fit-window.mjs";
-import { locf as L } from "../ui-kit/util.mjs";
+import { locf as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
@@ -459,7 +459,7 @@ export class ReadinessApp extends ApplicationV2 {
   #scheduleRefresh() {
     clearTimeout(this.#refreshTimer);
     this.dirty = true;
-    this.#refreshTimer = setTimeout(() => { if (this.rendered && !this.busy) this.render(); }, 350);
+    this.#refreshTimer = setTimeout(() => { if (!this.busy) rerender(this); }, 350);
   }
 
   async #onChange(ev) {
@@ -642,7 +642,7 @@ export class ReadinessApp extends ApplicationV2 {
     } finally {
       this.busy = false;
       this.dirty = true;
-      if (this.rendered) this.render();
+      rerender(this);
     }
   }
 }

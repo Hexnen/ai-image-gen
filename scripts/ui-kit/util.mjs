@@ -5,6 +5,16 @@ const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;
 /** Escape text for HTML (text and attribute values). */
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
 
+/**
+ * D200: re-render a window after async work finished (a prepare, a probe, an action). Never guard it with
+ * `app.rendered`: that is false while ANY render builds (a first render reads its context, then loads its template;
+ * a re-render likewise), so a result landing in that gap was dropped and the window stayed stale (the Upscale window
+ * kept "Reading the image…" until something else rendered it). ApplicationV2.render() queues behind the render in
+ * flight (one semaphore with close) and, without `force`, does nothing for a window not opened yet, failed or closed,
+ * so a plain call is both the correct and the safe one.
+ */
+export const rerender = (app) => app?.render?.();
+
 const i18n = () => globalThis.game?.i18n ?? null;
 const fill = (text, data = {}) => String(text).replace(/\{(\w+)\}/g, (m, k) => (k in data ? String(data[k]) : m));
 

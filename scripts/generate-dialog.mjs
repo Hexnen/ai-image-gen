@@ -36,7 +36,7 @@ import { chainPrice, approvalOf, STEPS as PIPE_STEPS } from "./pipeline/pipeline
 import { figureReference } from "./background/background-core.mjs";
 import { genPrep } from "./keycut/keycut-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
-import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
+import { escapeHTML as esc, fmt as F, loc as L, rerender } from "./ui-kit/util.mjs";
 import { watchSettings } from "./sync/settings.mjs";
 
 // C7 (2026-11-30): describeError lives in describe-error.mjs; re-exported here (old import path)
@@ -511,7 +511,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     let plan;
     // phase 3: the cutout of a picture painted on a key colour / with its own transparency (chroma / alpha, free)
     const prep = this.#genPrep(typeKey, cfg);
-    try { plan = await planFor(typeKey, row, { onChange: () => { if (this.rendered && !this.busy) this.render(); }, size: { w: cfg.width, h: cfg.height }, overrides: { prep: prep.prep } }); }
+    try { plan = await planFor(typeKey, row, { onChange: () => { if (!this.busy) rerender(this); }, size: { w: cfg.width, h: cfg.height }, overrides: { prep: prep.prep } }); }
     catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); return null; }
     this.#pipePlan = plan;
     const chain = chainPrice(plan);

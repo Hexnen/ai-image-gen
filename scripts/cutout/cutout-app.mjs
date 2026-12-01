@@ -14,7 +14,7 @@ import { toonoutProblem } from "./toonout.mjs";
 import {
   settingsFor, cutoutModels, estimateOpenai, hasOpenaiKey, runCutout, previewUrl, saveCutout, cutoutOf, TH_ID
 } from "./cutout-flow.mjs";
-import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const money = (v) => `$${Number(v || 0).toFixed(3)}`;
@@ -64,10 +64,10 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.toonout = null;                           // "" ok | problem code | null = not checked yet
     this.abort = null;
     this.size = null;                              // the portrait's natural size (the OpenAI estimate is made for it)
-    toonoutProblem().then((p) => { this.toonout = p; if (this.rendered) this.render(); });
+    toonoutProblem().then((p) => { this.toonout = p; rerender(this); });   // D200: may land while the first render builds
     if (doc?.img) {
       const im = new Image();
-      im.onload = () => { this.size = { w: im.naturalWidth, h: im.naturalHeight }; if (this.rendered && this.s.method === "openai") this.render(); };
+      im.onload = () => { this.size = { w: im.naturalWidth, h: im.naturalHeight }; if (this.s.method === "openai") rerender(this); };
       im.src = foundry.utils.getRoute(doc.img);
     }
   }
@@ -174,7 +174,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
     } finally {
       this.busy = ""; this.stage = ""; this.progress = null; this.abort = null;
-      if (this.rendered) this.render();
+      rerender(this);
     }
   }
 
@@ -213,7 +213,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.error = redact(e?.message ?? String(e), 500);
     } finally {
       this.busy = "";
-      if (this.rendered) this.render();
+      rerender(this);
     }
   }
 

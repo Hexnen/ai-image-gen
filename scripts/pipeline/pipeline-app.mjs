@@ -4,7 +4,7 @@
 // Closing never stops the run: it finishes in the background and Pracownia keeps its row.
 import { MODULE_ID } from "../constants.mjs";
 import { getRun, runOf, retryFree, approvePaid, recoverStep, cancelRun, showBust } from "./pipeline-run.mjs";
-import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -54,7 +54,7 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onFirstRender(ctx, opts) {
     super._onFirstRender?.(ctx, opts);
-    const re = foundry.utils.debounce(() => { if (this.rendered) this.render(); }, 80);
+    const re = foundry.utils.debounce(() => rerender(this), 80);
     this.hooks.on("moinensAiGen.pipelineUpdate", (run) => { if (run?.id === this.runId) re(); });
   }
 

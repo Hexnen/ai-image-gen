@@ -235,3 +235,30 @@ to przekazanie bloba, nie sklejanie). Wycinanie kafli do wysłania: ~1,3 s na ka
   6 serwerów Foundry innych agentów (limit 2), a wolny tor 3 nie ma modułu. Worker i sklejanie sprawdzone w
   przeglądarce poza Foundry (te same pliki modułu).
 - Batch end-to-end.
+
+## Okno stoi na „Czytam obraz…” (2026-12-01, D200)
+
+- **D200** Przyczyna: okna odświeżały się po pracy asynchronicznej przez `if (this.rendered) this.render()`. W
+  ApplicationV2 `rendered` jest `false` przez cały czas budowania renderu (stan NONE podczas `_prepareContext`,
+  RENDERING podczas wczytywania szablonu; RENDERED dopiero gdy HTML jest w oknie). `UpscaleApp` zaczyna `#prepare()`
+  w konstruktorze; gdy kończy się po tym, jak pierwszy render przeczytał kontekst (`preparing`), a przed jego końcem,
+  odświeżenie było pomijane i okno zostawało na spinnerze, aż coś innego je przerysowało. To samo dotyczy każdego
+  renderu w locie (np. `onProgress` → `render()`, a zaraz potem `finally`). Poprawka: `rerender(app)` w
+  `scripts/ui-kit/util.mjs` = zwykłe `app.render()`: render() czeka w semaforze za renderem w locie, a bez `force` nic
+  nie robi dla okna jeszcze nieotwartego, z błędem albo zamkniętego — więc jest i poprawne, i bezpieczne (nie otwiera
+  zamkniętego okna). Bez opóźnień, bez ponownych sprawdzeń w `_onRender`.
+- Zamienione (ten sam wzorzec): upscale-app (prepare, hook flagi, finally ×2), cutout-app (sprawdzenie ToonOut i
+  rozmiar obrazu w konstruktorze, finally ×2), config-app (sonda Steppe i `planFor` onChange wołane w trakcie
+  `_prepareContext`), generate-dialog (`planFor` onChange), depth-app (finally ×2), charref-app, pipeline-app,
+  board-app (×2), batch-app (zegar), tile-app i parallax-app (miały już łatkę w `_onRender`; tile: łatka usunięta,
+  parallax: zostaje jako siatka bezpieczeństwa dla `#setContent` bez renderu).
+- Nie ruszone: `scripts/shared/assets/assets-app.mjs:140` (`finally { … if (this.rendered) await this.render(); }`):
+  kopia synchronizowana z `dev-shared/moinen-assets` (MANIFEST), poprawka należy do źródła. Ryzyko małe (przed pracą
+  jest `await this.render()`), ale to ten sam wzorzec.
+- Test: `node dev/test-render-race.mjs` (prawdziwy `UpscaleApp` na wiernej kopii cyklu renderu Foundry v14, przepływ
+  obrazu podmieniony w `dev/fixtures/render-race/`; plus sprawdzenie, że w `scripts/` nie ma już strażnika
+  `rendered` przed `render()`). Przed: 2 ok / 4 FAIL; po: 6 ok.
+- Na żywo (tor 1, świat invincible): przed (drzewo HEAD) z opóźnieniem 300 ms w `_renderHTML` (symulacja wolnego
+  szablonu) prepare kończy się w stanie RENDERING (30-75 ms), jest jeden render z `preparing` i okno stoi na
+  „Reading the image…” (2 aktorów). Po: drugi render z `preparing: false`, okno pokazuje plik, wymiary, plan i koszt.
+  Bez opóźnienia na tym PC wyścig nie wystąpił (prepare 60-200 ms dłużej niż pierwszy render).

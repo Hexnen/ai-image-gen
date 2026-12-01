@@ -31,7 +31,7 @@ import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from
 import { requestConfig, perTileEstimate, steppeReadyNow, steppeProblemText } from "./upscale/upscale-flow.mjs";
 import { STEPPE, DEFAULT_HFF } from "./upscale/steppe-core.mjs";
 import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
-import { escapeHTML as esc, fmt as F, loc as L } from "./ui-kit/util.mjs";
+import { escapeHTML as esc, fmt as F, loc as L, rerender } from "./ui-kit/util.mjs";
 // C7 (2026-11-30): the depth tab context, the paid test drawer's read-only parts and the F26 copy dialogs live in their own files
 import { depthContext, fmtSlider, ALL_QUALITIES, ALL_IMAGE_SIZES } from "./config-depth.mjs";
 import { MAX_TEST_VERSIONS, testContext, updateTestPreview } from "./config-test-panel.mjs";
@@ -381,7 +381,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const provLabel = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : providers.PROVIDERS[id]?.label ?? id);
     // 2026-12-01 Steppe (local ComfyUI): no model / quality / prompt; sharpness (hff) and whether ComfyUI answers
     if (steppe) {
-      const st = steppeReadyNow(() => { if (this.rendered && this.activeTab === "upscale") this.render(); });
+      const st = steppeReadyNow(() => { if (this.activeTab === "upscale") rerender(this); });   // D200: the probe can answer while this render builds
       return {
         ...up, steppe: true,
         providers: [{ id: "", label: same(provLabel(cfg.provider)), selected: false },
@@ -485,7 +485,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     let plan = [];
     try {
       const { planFor } = await import("./pipeline/pipeline-run.mjs");
-      plan = await planFor(this.selectedKey, { upscale: true, cutout: true, depth: true, background: true, token: true, bust: true }, { onChange: () => { if (this.rendered) this.render(); } });
+      plan = await planFor(this.selectedKey, { upscale: true, cutout: true, depth: true, background: true, token: true, bust: true }, { onChange: () => rerender(this) });   // D200
     } catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); }
     const why = (id) => { const s = plan.find((x) => x.id === id); return s?.reason && s.reason !== "off" ? L(`AIIMG.Pipe.Why.${s.reason}`) : ""; };
     const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: `$${s.price.toFixed(3)}` }) : L("AIIMG.Pipe.Free"); };

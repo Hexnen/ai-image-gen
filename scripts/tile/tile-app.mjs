@@ -15,7 +15,7 @@ import { TILE_TYPE_KEY, CONTEXT_FACTORS, normalizeTileOptions, normalizeStrokes,
 import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
-import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -96,7 +96,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (seq !== this.#prepSeq) return this.prepared;
     this.job = job;
     this.error = error;
-    if (this.rendered) this.render();   // a render in flight re-checks in _onRender
+    rerender(this);   // D200: queued behind a render in flight (the first one too)
     return this.job;
   }
 
@@ -235,10 +235,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     if (options?.isFirstRender) { ta?.focus(); ta?.setSelectionRange(ta.value.length, ta.value.length); }
     else if (ta && this.#caret && document.activeElement === ta) ta.setSelectionRange(...this.#caret);
     this.#caret = null;
-    // the capture finished after this render read its context (the first open loads the template in between, and a
-    // re-render is not 'rendered' while it builds): `rendered` was false then, so render again or the spinner and the
-    // disabled Generate button stay until an option changes
-    if (context.preparing && (this.job || this.error)) this.render();
+    // D200: a capture finishing while this render built is shown by the render #prepare queued (rerender), no re-check here
     ta?.addEventListener("input", (ev) => {
       this.description = ev.target.value;
       const p = el.querySelector("[data-role=prompt]");
