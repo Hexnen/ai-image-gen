@@ -24,3 +24,6 @@ dev/upscale/**/*.png
 dev/upscale/**/*.jpg
 dev/upscale/**/*.webp
 dev/depth-da3/*.png
+# depth-format measurement inputs/outputs (copies of the owner portraits, demo media)
+dev/depth-format/in/
+dev/depth-format/out/
