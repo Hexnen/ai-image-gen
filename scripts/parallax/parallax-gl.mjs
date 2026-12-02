@@ -14,9 +14,13 @@
 // - light, rim, dust, vignette each with its own amount (0 = off); normals from a smoothed copy (uDep.g; W6-V: guided
 //   filter at display scale for portraits / tokens), uRelief = height of depth 1 as a fraction of the short side.
 // - texture LOD from the undisplaced uv (textureGrad): no mip seams along depth edges.
-// `cond`, the stretch factor and the ray search mirror parallax-core.mjs (condition, stretchFactor, marchRay), which the
-// Node tests cover. W6-P: the dust and light/rim code lives in parallax-fx.mjs (GLSL_FX), shared with the token filter.
+// `cond` and the stretch factor mirror parallax-core.mjs (condition, stretchFactor); the ray search is parallax-march.mjs
+// (marchGlsl here, firstSurface in marchRay), shared with the token filter and Map Parallax; the Node tests cover them. W6-P: the dust and light/rim code lives in parallax-fx.mjs (GLSL_FX), shared with the token filter.
 import { GLSL_FX } from "./parallax-fx.mjs";
+import { marchGlsl } from "./parallax-march.mjs";
+
+/** The ray search (parallax-march.mjs, shared with the token filter and Map Parallax): 64 steps at most, 6 bisections. */
+const MARCH = marchGlsl({ params: "vec2 uv", at: (h) => `at(uv, ${h})`, maxSteps: 64, bisect: 6 });
 
 const VS = `#version 300 es
 out vec2 vP;
@@ -45,6 +49,7 @@ float cond(float d){ float g = pow(clamp(d, 0.0, 1.0), uGamma); return clamp((g 
 float H(vec2 p){ return cond(textureLod(uDep, p, 0.0).r); }
 float G(vec2 p){ return cond(textureLod(uDep, p, 0.0).g); }
 vec2 at(vec2 uv, float h){ return uv - uOff * (h - uFocus); }
+${MARCH}
 ${GLSL_FX}
 void main(){
   vec2 q = (vP - uRect.xy) / uRect.zw;
@@ -52,21 +57,9 @@ void main(){
   vec2 gx = dFdx(uv), gy = dFdy(uv);               // LOD from the undisplaced uv (uniform control flow)
   if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) { outColor = vec4(uBg, 1.0); return; }
 
-  // --- ray search: first surface from the near plane down ---
-  float n = float(uSteps), hPrev = 1.0, hit = -1.0;
-  for (int i = 0; i <= 64; i++) {
-    if (i > uSteps) break;
-    float hh = 1.0 - float(i) / n;
-    if (H(at(uv, hh)) >= hh) { hit = hh; break; }
-    hPrev = hh;
-  }
-  float h = 0.0;
-  if (hit >= 1.0) h = 1.0;
-  else if (hit >= 0.0) {
-    float lo = hit, hi = hPrev;
-    for (int k = 0; k < 6; k++) { float m = 0.5 * (lo + hi); if (H(at(uv, m)) >= m) lo = m; else hi = m; }
-    h = 0.5 * (lo + hi);
-  }
+  // --- ray search: first surface from the near plane down (parallax-march.mjs) ---
+  float hit, hitH;
+  float h = march(uv, 1.0, 0.0, float(uSteps), hit, hitH);
   vec2 s = clamp(at(uv, h), 0.0, 1.0);
   vec4 dep = textureLod(uDep, s, 0.0);
   float d = cond(dep.r);

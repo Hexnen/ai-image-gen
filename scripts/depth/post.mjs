@@ -336,7 +336,18 @@ export function quantizeDepth16(q, bits = DEPTH_BITS) {
 
 /** 16-bit grayscale PNG (near = white). `bits` / `filter`: D230 (16 + PNG_FILTER.paeth = the files before D230). */
 export function encodeDepthPng16(D, w, h, deflate, { bits = DEPTH_BITS, filter = DEPTH_PNG_FILTER } = {}) {
-  const q = quantizeDepth16(toUint16(D), bits);
+  return gray16Png(quantizeDepth16(toUint16(D), bits), w, h, deflate, filter);
+}
+
+/**
+ * The same file from 16-bit samples (0..65535, `v` is not changed): for heights kept as integers (Map Parallax's baked depth,
+ * through api.imgLib). `bits` / `filter` as encodeDepthPng16.
+ */
+export function encodeDepthPng16Samples(v, w, h, deflate = deflateZlib, { bits = DEPTH_BITS, filter = DEPTH_PNG_FILTER } = {}) {
+  return gray16Png(quantizeDepth16(Uint16Array.from(v), bits), w, h, deflate, filter);
+}
+
+function gray16Png(q, w, h, deflate, filter) {
   const raw = new Uint8Array(w * h * 2);
   for (let i = 0; i < q.length; i++) { raw[2 * i] = q[i] >> 8; raw[2 * i + 1] = q[i] & 0xff; }
   return encodePng({ width: w, height: h, colorType: 0, bitDepth: 16, raw }, deflate, { filter });

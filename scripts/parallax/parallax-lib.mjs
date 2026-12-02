@@ -1,10 +1,13 @@
 // 2026-12-02 (hover-portrait proposal §4.1, map-parallax §8.1): `api.parallaxLib`, a small VERSIONED public API over
-// the shared parallax implementation, so other modules (Moinen's Hover Portraits first; Talking Heads and Map Parallax
-// can move to it) stop importing ai-gen's internal files by path. Nothing here is new code: it re-exports the renderer,
+// the shared parallax implementation, so other modules (Moinen's Hover Portraits first, Map Parallax since v2; Talking
+// Heads can move to it) stop importing ai-gen's internal files by path. Nothing here is new code: it re-exports the renderer,
 // the loaders and the motion / FX helpers the sheet portraits use, behind one lazy `load()`.
 //
 //   const lib = await game.modules.get("moinens-ai-gen").api.parallaxLib.load();
-//   lib.version                       // PARALLAX_LIB_VERSION (bumped on an incompatible change of anything below)
+//   lib.version                       // PARALLAX_LIB_VERSION: bumped on ANY change of the API below (a name added, too)
+//   lib.compat                        // PARALLAX_LIB_COMPAT: the oldest version whose callers still work on this one;
+//                                     // bumped ONLY on a breaking change (a name removed / changed). A caller written for
+//                                     // version N works when compat <= N <= version (api.parallaxLib carries both, unloaded)
 //   lib.ParallaxRenderer.create(canvas, attrs)   // WebGL2 renderer (null without WebGL2): setImage / setDepth / draw / destroy
 //   lib.loadPortrait(path, {maxSide, colorManaged, rev, crop})            -> {bitmap, w, h, natural}
 //   lib.loadDepthConditioned({path, format, sidecar, rev}, {maxSide, condition, half}) -> {cond, w, h, ...} (worker)
@@ -22,15 +25,24 @@
 //   lib.fx()                          // the GM's portrait extras (breathing / light / dust) after reduced-motion and the
 //                                     // per-device "off" switch: ONE source of truth for sheets, tokens and hovers
 //   lib.gpuHeld()                     // a local GPU step (depth / cutout model) runs: pause drawing (hook moinensAiGen.gpuHold)
+// Version 2 (2026-12-02, Map Parallax dedup; every v1 name unchanged, so a v1 caller works on v2):
+//   lib.marchGlsl({name, params, at, height, maxSteps, bisect})   // GLSL of THE ray search (first surface from the top down
+//                                     // + bisections), the one the portrait window and the token filter compile; a renderer of
+//                                     // its own (Map Parallax's PIXI filter) inserts it into its shader (parallax-march.mjs)
+//   lib.firstSurface(heightAt, top, bottom, n, bisect)            // its CPU twin -> {h, hit, hitH}
+//   lib.warmProgram(renderer, program, live, {label, noExt})      // link a PIXI 7 program in the background (gl-warm.mjs)
+//   lib.warmReady(status)             // a warmProgram status that leaves the program usable now
 // The import is lazy: nothing of the renderer loads until a caller asks for it.
-export const PARALLAX_LIB_VERSION = 1;
+export const PARALLAX_LIB_VERSION = 2;
+export const PARALLAX_LIB_COMPAT = 1;  // oldest version whose callers still work
 
 /** The names `load()` resolves with (checked by dev/test-parallax-lib.mjs). */
 export const PARALLAX_LIB_NAMES = Object.freeze([
-  "version", "ParallaxRenderer", "loadPortrait", "loadDepthConditioned", "imagePathKey", "portraitCondition", "portraitView",
+  "version", "compat", "ParallaxRenderer", "loadPortrait", "loadDepthConditioned", "imagePathKey", "portraitCondition", "portraitView",
   "createMotion", "stepMotion", "pointerTarget", "MOTION", "MOVE_FRAME_MS", "IDLE_DRAW_MS", "createCostGuard",
   "offsetFor", "overscanFor", "stepsFor", "cropForLook", "effectAmount", "backingSize", "containRect", "panelPixels",
-  "portraitTextureSide", "DEPTH_SIDE", "breathLook", "LIGHT", "fx", "gpuHeld", "portraitDrawOptions", "portraitMotionInput", "loadPortraitAsset"
+  "portraitTextureSide", "DEPTH_SIDE", "breathLook", "LIGHT", "fx", "gpuHeld", "portraitDrawOptions", "portraitMotionInput", "loadPortraitAsset",
+  "marchGlsl", "firstSurface", "warmProgram", "warmReady"
 ]);
 
 let libPromise = null;
@@ -39,9 +51,11 @@ let libPromise = null;
 export function loadParallaxLib() {
   libPromise ??= Promise.all([
     import("./parallax-gl.mjs"), import("./parallax-load.mjs"), import("./portrait-core.mjs"), import("./parallax-core.mjs"),
-    import("./parallax-fx.mjs"), import("./portrait.mjs"), import("../gpu-hold.mjs"), import("./portrait-asset.mjs")
-  ]).then(([GL, L, PC, CORE, FX, P, G, A]) => Object.freeze({
+    import("./parallax-fx.mjs"), import("./portrait.mjs"), import("../gpu-hold.mjs"), import("./portrait-asset.mjs"),
+    import("./parallax-march.mjs"), import("./gl-warm.mjs")
+  ]).then(([GL, L, PC, CORE, FX, P, G, A, M, W]) => Object.freeze({
     version: PARALLAX_LIB_VERSION,
+    compat: PARALLAX_LIB_COMPAT,
     ParallaxRenderer: GL.ParallaxRenderer,
     loadPortrait: L.loadPortrait,
     loadDepthConditioned: L.loadDepthConditioned,
@@ -71,7 +85,11 @@ export function loadParallaxLib() {
     breathLook: FX.breathLook,
     LIGHT: FX.LIGHT,
     fx: () => ({ ...P.portraitFx() }),
-    gpuHeld: G.gpuHeld
+    gpuHeld: G.gpuHeld,
+    marchGlsl: M.marchGlsl,
+    firstSurface: M.firstSurface,
+    warmProgram: W.warmProgram,
+    warmReady: W.warmReady
   })).catch((e) => { libPromise = null; throw e; });
   return libPromise;
 }

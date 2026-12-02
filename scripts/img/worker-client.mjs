@@ -1,7 +1,7 @@
 // One Worker client for the module's off-thread jobs (cleanup AIG-11, 2026-12-02). Before, three copies of the same plumbing
 // (parallax/parallax-load.mjs depth decode, parallax/token-depth.mjs token conditioning, upscale/upscale-flow.mjs tiles/stitch)
-// each kept a worker, a job id counter and a pending map; map-parallax keeps a fourth (MPX-2: it vendors this file through its
-// dev/sync-aigen-img.mjs, so this file stays free of Foundry: only the Worker global and timers).
+// each kept a worker, a job id counter and a pending map; Map Parallax uses it too, through api.imgLib (img-lib.mjs), so this
+// file stays free of Foundry: only the Worker global and timers.
 //
 //   const c = workerClient(url, {name, guard, sticky, idleMs, answer, onCrash, onCreateError})
 //     url            the worker module's URL (new URL("./x-worker.mjs", import.meta.url)); always {type: "module"}

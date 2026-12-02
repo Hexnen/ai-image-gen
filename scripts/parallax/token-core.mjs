@@ -7,6 +7,7 @@
 // GLSL_FX, included verbatim), gated by their amounts (all 0 = the W6-O output) and applied before the input alpha.
 import { clampLook, MAX_SHIFT, conditionDepth, downscaleMap } from "./parallax-core.mjs";
 import { GLSL_FX } from "./parallax-fx.mjs";
+import { marchGlsl } from "./parallax-march.mjs";
 import { halfToFloat } from "../img/half.mjs";
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -437,11 +438,14 @@ void main(void){
 }`;
 
 /**
- * Fragment: ray search from the near plane down (linear steps + 6 bisections, as parallax-gl.mjs FS / parallax-core
- * marchRay), then the colour is read from the filter's INPUT (the token as Foundry drew it: tint, alpha, other effects)
+ * Fragment: ray search from the near plane down (linear steps + 6 bisections: parallax-march.mjs, the same function as
+ * parallax-gl.mjs FS), then the colour is read from the filter's INPUT (the token as Foundry drew it: tint, alpha, other effects)
  * at the found position, plus the far-side hole fill. The output alpha is ALWAYS the input's own alpha at this pixel:
  * the silhouette, transparent areas, borders and hit areas stay exactly as they were; only colours inside move.
  */
+/** The ray search of the token filter: the window's (parallax-march.mjs), 64 steps at most, 6 bisections. */
+const TOKEN_MARCH = marchGlsl({ params: "vec2 uv", at: (h) => `at(uv, ${h})`, maxSteps: 64, bisect: 6 });
+
 export const TOKEN_FS = `precision highp float;
 varying vec2 vTextureCoord;
 varying vec2 vTokUv;
@@ -501,27 +505,15 @@ vec4 pick(vec2 t, vec4 fb){ return underFrame(t, inpOr(t, fb)); }
 vec4 pick(vec2 t, vec4 fb){ return inpOr(t, fb); }
 #endif
 ${GLSL_FX}
+${TOKEN_MARCH}
 
 void main(void){
   vec4 orig = texture2D(uSampler, vTextureCoord);
   vec2 uv = vTokUv;
   if (orig.a <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { gl_FragColor = orig; return; }
 
-  float n = max(uSteps, 1.0), hPrev = 1.0, hit = -1.0;
-  for (int i = 0; i <= 64; i++) {
-    float fi = float(i);
-    if (fi > n) break;
-    float hh = 1.0 - fi / n;
-    if (H(at(uv, hh)) >= hh) { hit = hh; break; }
-    hPrev = hh;
-  }
-  float h = 0.0;
-  if (hit >= 1.0) h = 1.0;
-  else if (hit >= 0.0) {
-    float lo = hit, hi = hPrev;
-    for (int k = 0; k < 6; k++) { float m = 0.5 * (lo + hi); if (H(at(uv, m)) >= m) lo = m; else hi = m; }
-    h = 0.5 * (lo + hi);
-  }
+  float hit, hitH;
+  float h = march(uv, 1.0, 0.0, max(uSteps, 1.0), hit, hitH);
   vec2 s = clamp(at(uv, h), 0.0, 1.0);
   vec4 c = inpOr(s, orig);
 #ifdef FRAMED

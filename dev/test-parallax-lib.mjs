@@ -18,12 +18,16 @@ const test = async (name, fn) => {
 };
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
-const { loadParallaxLib, PARALLAX_LIB_VERSION, PARALLAX_LIB_NAMES } = await import("../scripts/parallax/parallax-lib.mjs");
+const { loadParallaxLib, PARALLAX_LIB_VERSION, PARALLAX_LIB_COMPAT, PARALLAX_LIB_NAMES } = await import("../scripts/parallax/parallax-lib.mjs");
 
 await test("load() resolves every documented name, frozen, with the version", async () => {
   const lib = await loadParallaxLib();
   assert.ok(Object.isFrozen(lib));
   assert.equal(lib.version, PARALLAX_LIB_VERSION);
+  // compat (2026-12-02): the oldest version whose callers still work; v2 only added names, so v1 callers work
+  assert.equal(lib.compat, PARALLAX_LIB_COMPAT);
+  assert.equal(PARALLAX_LIB_COMPAT, 1);
+  assert.ok(PARALLAX_LIB_COMPAT <= PARALLAX_LIB_VERSION);
   assert.ok(Number.isInteger(PARALLAX_LIB_VERSION) && PARALLAX_LIB_VERSION >= 1);
   assert.deepEqual(Object.keys(lib).sort(), [...PARALLAX_LIB_NAMES].sort());
   for (const k of PARALLAX_LIB_NAMES) assert.notEqual(lib[k], undefined, k);
@@ -49,6 +53,21 @@ await test("members are ai-gen's own functions (one implementation, no drift)", 
   assert.equal(lib.loadPortraitAsset, A.loadPortraitAsset);
   assert.equal(lib.DEPTH_SIDE, A.DEPTH_SIDE);
   assert.equal(lib.portraitDrawOptions, PC.portraitDrawOptions);
+  // v2 (2026-12-02, Map Parallax): the shared ray search and the background program link
+  const M = await import("../scripts/parallax/parallax-march.mjs"), W = await import("../scripts/parallax/gl-warm.mjs");
+  assert.equal(lib.marchGlsl, M.marchGlsl);
+  assert.equal(lib.firstSurface, M.firstSurface);
+  assert.equal(lib.warmProgram, W.warmProgram);
+  assert.equal(lib.warmReady, W.warmReady);
+  assert.equal(PARALLAX_LIB_VERSION, 2, "v2 = v1 + marchGlsl / firstSurface / warmProgram / warmReady (every v1 name unchanged)");
+  for (const k of ["ParallaxRenderer", "loadPortrait", "loadDepthConditioned", "imagePathKey", "portraitCondition", "portraitView", "createMotion", "stepMotion",
+    "pointerTarget", "MOTION", "MOVE_FRAME_MS", "IDLE_DRAW_MS", "createCostGuard", "offsetFor", "overscanFor", "stepsFor", "cropForLook", "effectAmount",
+    "backingSize", "containRect", "panelPixels", "portraitTextureSide", "DEPTH_SIDE", "breathLook", "LIGHT", "fx", "gpuHeld", "portraitDrawOptions",
+    "portraitMotionInput", "loadPortraitAsset"]) assert.ok(PARALLAX_LIB_NAMES.includes(k), `v1 name kept: ${k}`);
+  // the thick tokens link their program through the same function (no second copy)
+  const coin = read("scripts/parallax/token-coin.mjs");
+  assert.match(coin, /import \{ warmProgram \} from "\.\/gl-warm\.mjs";/);
+  assert.doesNotMatch(coin, /COMPLETION_STATUS_KHR/);
 });
 
 await test("the promise is cached; fx() returns a fresh copy", async () => {
@@ -94,11 +113,11 @@ await test("portraitDrawOptions / portraitMotionInput: the sheet portrait's fram
   assert.match(read("scripts/parallax/portrait.mjs"), /portraitDrawOptions\(\{ view: v, motion: M, tw, th, clock, rect: p\.panel \}\)/);
 });
 
-await test("wiring: api.parallaxLib on every client in parallax/entry.mjs, apiVersion 4", () => {
+await test("wiring: api.parallaxLib on every client in parallax/entry.mjs, apiVersion 5 (4 + imgLib / parallaxLib v2)", () => {
   const entry = read("scripts/parallax/entry.mjs");
-  assert.match(entry, /import \{ PARALLAX_LIB_VERSION, loadParallaxLib \} from "\.\/parallax-lib\.mjs";/);
-  assert.match(entry, /api\.parallaxLib = \{ version: PARALLAX_LIB_VERSION, load: \(\) => loadParallaxLib\(\) \};/);
-  assert.match(read("scripts/module.mjs"), /apiVersion: 4,/);
+  assert.match(entry, /import \{ PARALLAX_LIB_VERSION, PARALLAX_LIB_COMPAT, loadParallaxLib \} from "\.\/parallax-lib\.mjs";/);
+  assert.match(entry, /api\.parallaxLib = \{ version: PARALLAX_LIB_VERSION, compat: PARALLAX_LIB_COMPAT, load: \(\) => loadParallaxLib\(\) \};/);
+  assert.match(read("scripts/module.mjs"), /apiVersion: 5,/);
   // lazy: the library file imports nothing statically (the renderer loads on first use)
   assert.doesNotMatch(read("scripts/parallax/parallax-lib.mjs"), /^import /m);
 });

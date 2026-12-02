@@ -1,8 +1,7 @@
 // Shared PNG code of ai-gen (cleanup AIG-12, 2026-11-30): the lossless writer (was in depth/post.mjs) and the decoder
 // with its size limits (was in parallax/parallax-core.mjs), moved here unchanged; both old files re-export these names,
 // so every importer (Talking Heads included) keeps working. Pure, no imports, no Foundry, no DOM: node tests run it.
-// moinens-map-parallax vendors this file byte-identical (its scripts/vendor/aigen-img/; `node dev/sync-aigen-img.mjs --check`
-// there): edit it HERE only, then run `node dev/sync-aigen-img.mjs` in map-parallax.
+// Other modules use it through api.imgLib (img-lib.mjs; Map Parallax, which vendored a copy until 2026-12-02).
 
 // ---------- lossless PNG encoding ----------
 

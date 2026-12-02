@@ -532,9 +532,10 @@ await test("W6-T wiring: loaders go through the worker with limits; the window k
   assert.ok(worker.includes('import { prepareDepth } from "./parallax-core.mjs";'));
   assert.doesNotMatch(worker, /fetch\(|foundry\.|game\./);
   // the worker's import graph stays free of Foundry / DOM modules (cleanup AIG-12: + the pure ../img/png.mjs, ../img/half.mjs)
-  for (const f of ["../scripts/parallax/parallax-core.mjs", "../scripts/depth/post.mjs", "../scripts/constants.mjs", "../scripts/img/png.mjs", "../scripts/img/half.mjs"]) {
+  // (2026-12-02: + the pure ./parallax-march.mjs, the shared ray search)
+  for (const f of ["../scripts/parallax/parallax-core.mjs", "../scripts/depth/post.mjs", "../scripts/constants.mjs", "../scripts/img/png.mjs", "../scripts/img/half.mjs", "../scripts/parallax/parallax-march.mjs"]) {
     const src = readFileSync(new URL(f, import.meta.url), "utf8");
-    for (const m of src.matchAll(/^import .* from "(.+)";/gm)) assert.ok(["../depth/post.mjs", "../constants.mjs", "../img/png.mjs", "../img/half.mjs"].includes(m[1]), `${f} imports ${m[1]}`);
+    for (const m of src.matchAll(/^import .* from "(.+)";/gm)) assert.ok(["../depth/post.mjs", "../constants.mjs", "../img/png.mjs", "../img/half.mjs", "./parallax-march.mjs"].includes(m[1]), `${f} imports ${m[1]}`);
   }
 });
 

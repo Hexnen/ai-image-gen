@@ -11,6 +11,7 @@ import {
   sceneFieldPlace, sceneOnShown, sceneNowKey
 } from "../scripts/parallax/token-core.mjs";
 import { offsetFor, MAX_SHIFT, marchRay } from "../scripts/parallax/parallax-core.mjs";
+import { marchGlsl } from "../scripts/parallax/parallax-march.mjs";
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -208,14 +209,18 @@ await test("GLSL: legacy PIXI filter (SpriteMaskFilter vertex), GLSL ES 1.0, sam
   for (const piece of [
     "float cond(float d){ float g = pow(clamp(d, 0.0, 1.0), uGamma); return clamp((g - 0.5) * uContrast + 0.5, 0.0, 1.0); }",
     "vec2 at(vec2 uv, float h){ return uv - uOff * (h - uFocus); }",
-    "if (H(at(uv, hh)) >= hh) { hit = hh; break; }",
-    "for (int k = 0; k < 6; k++) { float m = 0.5 * (lo + hi); if (H(at(uv, m)) >= m) lo = m; else hi = m; }",
     "float hole = smoothstep(1.6, 3.5, stretch) * uHoleFill;",
     "for (int k = 0; k < 12; k++) { p += dir * stepL; if (H(p) <= target) break; }"
   ]) {
     assert.ok(gl.includes(piece), `window shader has: ${piece}`);
     assert.ok(TOKEN_FS.includes(piece), `token shader has: ${piece}`);
   }
+  // 2026-12-02: the ray search itself is ONE function (parallax-march.mjs marchGlsl), the same text in both shaders
+  const march = marchGlsl({ params: "vec2 uv", at: (h) => `at(uv, ${h})`, maxSteps: 64, bisect: 6 });
+  assert.equal(TOKEN_FS.split(march).length, 2, "the token shader carries the shared march once");
+  assert.match(gl, /const MARCH = marchGlsl\(\{ params: "vec2 uv", at: \(h\) => `at\(uv, \$\{h\}\)`, maxSteps: 64, bisect: 6 \}\);/, "the window builds the same one");
+  assert.match(TOKEN_FS, /float h = march\(uv, 1\.0, 0\.0, max\(uSteps, 1\.0\), hit, hitH\);/);
+  assert.match(gl, /float h = march\(uv, 1\.0, 0\.0, float\(uSteps\), hit, hitH\);/);
   assert.match(TOKEN_FS, /for \(int i = 0; i <= 64; i\+\+\)/, "same max steps as the window (64)");
 });
 

@@ -5,6 +5,7 @@
 import { normalizeRobust, boxMean, guidedFilter } from "../depth/post.mjs";
 import { PNG_SIGNATURE, isPng, inflateZlib, tooLarge, DEPTH_LIMITS, pngInfo, pngRawSize, imageSize, decodePng, sampleMax, checkPngHeader, MiB } from "../img/png.mjs";
 import { halfToFloat } from "../img/half.mjs";
+import { firstSurface } from "./parallax-march.mjs";
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -459,21 +460,9 @@ export function marchRay(H, u, off, focus, steps, refine = 6) {
     return H[i] * (1 - t) + H[Math.min(n - 1, i + 1)] * t;
   };
   const at = (hh) => u - off * (hh - focus);
-  let hPrev = 1, hit = -1;
-  for (let i = 0; i <= steps; i++) {
-    const hh = 1 - i / steps;
-    if (sample(at(hh)) >= hh) { hit = hh; break; }
-    hPrev = hh;
-  }
-  if (hit < 0) return { s: at(0), h: 0 };
-  if (hit === 1) return { s: at(1), h: 1 };
-  let lo = hit, hi = hPrev; // H(at(lo)) >= lo (inside), H(at(hi)) < hi (above)
-  for (let k = 0; k < refine; k++) {
-    const mid = (lo + hi) / 2;
-    if (sample(at(mid)) >= mid) lo = mid; else hi = mid;
-  }
-  const hh = (lo + hi) / 2;
-  return { s: at(hh), h: hh };
+  // (the search itself: parallax-march.mjs firstSurface, the twin of the GLSL every renderer builds with marchGlsl)
+  const { h } = firstSurface((hh) => sample(at(hh)), 1, 0, steps, refine);
+  return { s: at(h), h };
 }
 
 /** Frame-rate independent exponential approach: after `halfLife` seconds half of the distance is covered. */

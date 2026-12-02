@@ -33,6 +33,7 @@ import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs"
 import { registerPipeline, registerSceneDefault } from "./pipeline/entry.mjs";
 import { syncLib, page as syncPage, role as syncRole } from "./sync/lib.mjs";
 import { mountWorldStores } from "./sync/world-store.mjs";
+import { IMG_LIB_VERSION } from "./img/img-lib.mjs";
 
 /**
  * The old module (id "ai-image-gen") is enabled at the same time: this one stays dormant (no API, no poller, no buttons,
@@ -79,12 +80,15 @@ Hooks.once("ready", async () => {
   }
   // Every client: only what is needed to register image types (harmless; the registry lives in memory).
   const api = {
-    apiVersion: 4, // 4: api.parallaxLib (2026-12-02, parallax/parallax-lib.mjs); 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM); + api.plans (phase 4.2)
+    apiVersion: 5, // 5: api.imgLib + api.parallaxLib v2 (2026-12-02, map-parallax dedup: img/img-lib.mjs, parallax/parallax-lib.mjs); 4: api.parallaxLib (2026-12-02, parallax/parallax-lib.mjs); 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM); + api.plans (phase 4.2)
     // UX phase 3 (I-13/I-6): the shared gen kit on every client; wallet(order) = the money meter's live numbers, GM only
     // (R-13: a player gets the builders but no spend/limit figures through the API)
     ui: buildUiApi(game.user?.isGM ? { wallet: (order, overrides) => liveWallet(order, overrides) } : {}),
     registerImageType: imageTypes.registerImageType,
     unregisterImageType: imageTypes.unregisterImageType,
+    // 2026-12-02: ai-gen's pure image code (PNG, worker client, D230 depth rounding) as a versioned library for other modules
+    // (Map Parallax); `url` is for module workers, which cannot reach the api. Every client.
+    imgLib: { version: IMG_LIB_VERSION, url: new URL("./img/img-lib.mjs", import.meta.url).href, load: () => import("./img/img-lib.mjs") },
     // stage 5: which page of this user does the jobs (batch poll / ingest) and writes the world migrations (diagnostics)
     syncStatus: () => ({ page: syncPage.id, acting: syncPage.actingNow(), stale: syncPage.stale(), jobs: syncRole.mineNow("jobs"), activeGM: syncRole.mineNow("activeGM") })
   };

@@ -5,7 +5,7 @@ import { portraitApi } from "./portrait.mjs";
 import { tokenApi } from "./token-parallax.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
-import { PARALLAX_LIB_VERSION, loadParallaxLib } from "./parallax-lib.mjs";
+import { PARALLAX_LIB_VERSION, PARALLAX_LIB_COMPAT, loadParallaxLib } from "./parallax-lib.mjs";
 import { suggestColors, sampleAt } from "./color-sample.mjs";
 
 export const openParallax = (o) => import("./parallax-app.mjs").then((m) => m.ParallaxApp.open(o));
@@ -66,9 +66,9 @@ export function registerParallax() {
     };
     /**
      * 2026-12-02: the shared renderer / loaders / motion as a versioned public library (parallax-lib.mjs) for other
-     * modules (Hover Portraits; TH and Map Parallax can move to it from their by-path imports). Every client.
+     * modules (Hover Portraits, Map Parallax; TH can move to it from its by-path imports). Every client.
      */
-    api.parallaxLib = { version: PARALLAX_LIB_VERSION, load: () => loadParallaxLib() };
+    api.parallaxLib = { version: PARALLAX_LIB_VERSION, compat: PARALLAX_LIB_COMPAT, load: () => loadParallaxLib() };
     /**
      * 2026-12-02: the colour sampler (color-sample.mjs, Talking Heads' sampler kept byte-identical here) for other modules,
      * the same shape as Talking Heads' api.colors, so a caller works with either module: suggest(rgba, w, h, {count}) ->

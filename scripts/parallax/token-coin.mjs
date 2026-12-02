@@ -20,6 +20,7 @@
 //   hidden / not rendered meshes, tokens smaller than MIN_T_PX of thickness on screen, quads off screen.
 import { MODULE_ID } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
+import { warmProgram } from "./gl-warm.mjs";
 import {
   COIN_TEXTURES, THICKNESS, THICKNESS_DEFAULT, EXTRA_FLOATS, VERTEX_FLOATS, COIN_VS, coinFragment, coinGeometry, quadOnScreen,
   thicknessOf, fadeIn, cameraVector, SIDE_COLORS, SIDE_COLOR_DEFAULT, SIDE_HEX_DEFAULT, SIDE_SHAPES, SIDE_SHAPE_DEFAULT,
@@ -128,33 +129,14 @@ function classes() {
   return Classes;
 }
 
-const nextFrame = () => new Promise((res) => {
-  let t = 0; const id = requestAnimationFrame(() => { clearTimeout(t); res(); });
-  t = setTimeout(() => { cancelAnimationFrame(id); res(); }, 50);
-});
-
-/** Link the program in the background (the moinens-map-parallax gl-warm pattern), then let PIXI compile it (a cache hit). */
+/** Link the program in the background (gl-warm.mjs, shared with Map Parallax), then let PIXI compile it (a cache hit). */
 async function warm(renderer, p) {
-  const t0 = performance.now(), gl = renderer.gl, uid = renderer.CONTEXT_UID;
+  const t0 = performance.now();
   const live = () => plugin && pluginRenderer === renderer && !renderer.destroyed;
-  const ext = gl?.getExtension?.("KHR_parallel_shader_compile");
-  if (ext && !p.glPrograms?.[uid]) {
-    counters.parallelLink = true;
-    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
-    const vs = sh(gl.VERTEX_SHADER, p.vertexSrc), fs = sh(gl.FRAGMENT_SHADER, p.fragmentSrc), prog = gl.createProgram();
-    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    try {
-      while (live() && !gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR)) await nextFrame();
-      if (live() && !gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-        console.warn(`${MODULE_ID} | thick tokens: program link failed`, gl.getProgramInfoLog(prog), gl.getShaderInfoLog(fs));
-        throw new Error("link");
-      }
-    } finally { gl.deleteProgram(prog); gl.deleteShader(vs); gl.deleteShader(fs); }
-    await nextFrame();
-  }
-  if (!live()) return false;
-  if (!p.glPrograms?.[uid]) { renderer.shader.bind(new PIXI.Shader(p, {}), true); renderer.shader.reset(); }
+  counters.parallelLink = !!renderer.gl?.getExtension?.("KHR_parallel_shader_compile") && !p.glPrograms?.[renderer.CONTEXT_UID];
+  const st = await warmProgram(renderer, p, live, { label: `${MODULE_ID} | thick tokens`, noExt: "compile" });
+  if (st === "failed") throw new Error("link");
+  if (st === "gone") return false;
   counters.linkMs = performance.now() - t0;
   counters.linked = true;
   return true;
