@@ -809,11 +809,12 @@
    "version": "2026.12.02",
    "kind": "browser-model",
    "title": "Steppe 1-step upscaler + FLUX.2 VAE (ONNX, fp16, free spatial axes)",
-   "licence": "see the Steppe repo (github.com/tensorforger/STDev) and the FLUX.2 VAE licence (black-forest-labs); local private use",
+   "licence": "MIT (Steppe weights + ComfyUI-Steppe code, TensorForger) / Apache-2.0 (FLUX.2 VAE, Black Forest Labs); see the HF repo's NOTICE",
    "source": {
-    "type": "server",
-    "path": "ai-image-gen/_models/steppe",
-    "note": "our own export from the ComfyUI weights already on this PC (dev/upscale/steppe-browser/export_onnx.py --dynamic); no HF copy yet"
+    "type": "url",
+    "url": "https://huggingface.co/moinen/steppe-flux2-onnx-web/resolve/{revision}/{name}",
+    "revision": "e185bfa149457f68070dcbc28ee8111a67313ca5",
+    "note": "our own export (dev/upscale/steppe-browser/export_onnx.py --dynamic), public HF repo (D280-D282); hashes from the local export, checked against the HF tree at this commit; the same files stay in Data/ai-image-gen/_models/steppe (not used by the loader: one source per asset)"
    },
    "files": [
     {

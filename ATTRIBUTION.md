@@ -24,14 +24,15 @@ and keeps them in its cache (Cache Storage `transformers-cache`).
 Licence sources: the model cards (cardData.license on the Hugging Face API, checked 2026-11-18) and
 `dev/depth-model-research.md`.
 
-## Models made locally and served by the Foundry server (cutout, upscale)
+## Our own exports (cutout, upscale), loaded from our public Hugging Face repos
 
-Not shipped with the module and never downloaded from the internet at run time. The owner exports them once
-(`tools/export-toonout-onnx.py` + `tools/split-onnx.py`); the GM's browser loads them from the Foundry server through the
-moinen-assets loader (manifest `assets.json`, sha256 per file and chunk).
+Not shipped with the module. The owner exported them once (`tools/export-toonout-onnx.py` + `tools/split-onnx.py`;
+`dev/upscale/steppe-browser/export_onnx.py --dynamic`) and published them unchanged on Hugging Face; the GM's browser
+downloads them from there on first use, after a confirmation with the size, pinned to a commit, through the moinen-assets
+loader (manifest `assets.json`, sha256 per file and chunk), and keeps them in its Cache Storage.
 
 | Model | Source | Licence | Note |
 |---|---|---|---|
-| ToonOut (BiRefNet Swin-L fine-tuned on anime / comic art) | weights `joelseytre/toonout` (Hugging Face); BiRefNet code `ZhengPeng7/BiRefNet` | MIT (weights and code); the fine-tune data set is CC BY 4.0 | split ONNX export, asset `toonout` in `assets.json` |
-| Steppe (FLUX.2 VAE encoder + `steppe_flux_2_200M_1step` + VAE decoder; upscale engine "steppe", P21) | our own split fp16 ONNX export (`dev/upscale/steppe-browser/export_onnx.py --dynamic`) of the owner's local `steppe_flux_2_200M_1step.safetensors` and `flux2-vae.safetensors`, architecture code from ComfyUI-Steppe (github.com/TensorForger/ComfyUI-Steppe, commit `0267ec1`, MIT) | Steppe weights: **not recorded** (TensorForger, Hugging Face; the weights' own licence was not checked); `flux2-vae`: Apache-2.0 (per the Steppe NOTICE) | asset `steppe` in `assets.json`, served from `Data/ai-image-gen/_models/steppe`; nothing downloaded |
+| ToonOut (BiRefNet Swin-L fine-tuned on anime / comic art) | weights `joelseytre/toonout` (Hugging Face); BiRefNet code `ZhengPeng7/BiRefNet` | MIT (weights and code); the fine-tune data set is CC BY 4.0 | split ONNX export, asset `toonout` in `assets.json`, from the public repo `moinen/toonout-onnx` |
+| Steppe (FLUX.2 VAE encoder + `steppe_flux_2_200M_1step` + VAE decoder; upscale engine "steppe", P21) | our own split fp16 ONNX export (`dev/upscale/steppe-browser/export_onnx.py --dynamic`) of the owner's local `steppe_flux_2_200M_1step.safetensors` and `flux2-vae.safetensors`, architecture code from ComfyUI-Steppe (github.com/TensorForger/ComfyUI-Steppe, commit `0267ec1`, MIT) | Steppe weights (`TensorForger/Steppe-Flux.2`, file sha256 equal to the HF original): MIT, Copyright (c) 2026 TensorForger; FLUX.2 VAE: Apache-2.0, Copyright (c) 2025 Black Forest Labs (github.com/black-forest-labs/flux2, section "FLUX.2 autoencoder"; separate from the FLUX.2 [dev] non-commercial licence); checked 2026-12-02 (D280) | asset `steppe` in `assets.json`, from the public repo `moinen/steppe-flux2-onnx-web` (commit `e185bfa1`; README, NOTICE, LICENSE-MIT-Steppe, LICENSE-APACHE-2.0 there); the same files stay in `Data/ai-image-gen/_models/steppe` |
 

@@ -10,7 +10,7 @@ transformers.js 4.3.2, WebGPU, fp16) jako jedyny silnik; wszystko o ComfyUI niż
 `comfyUrl`, silnik głębi „comfyui”, `fake-comfy.mjs`, `steppe-e2e.mjs` usunięte).
 
 - Model: własny eksport ONNX (`steppe-browser/export_onnx.py --dynamic`) z wag już na tym PC; zasób `steppe` w
-  `assets.json` (źródło „server”: `Data/ai-image-gen/_models/steppe`, 530 MB, sha256), nic nie pobierane.
+  `assets.json` (od 2026-12-02 źródło „url”: publiczne repo HF `moinen/steppe-flux2-onnx-web`, przypięty commit e185bfa1, 555 MB, sha256; MG potwierdza pobranie, gracze nigdy). Kopia w `Data/ai-image-gen/_models/steppe` zostaje na dysku, loader jej nie używa (D282).
 - Kafel modelu 512 px wyjścia: ×2 = 256 px źródła (1 przejście), ×3/×4 = 128 px (2 przejścia, ten sam seed).
   Kafle planu dopełniane do kafla modelu powtórzeniem krawędzi (worker `tile` z `pad`), przycinane przy sklejaniu.
 - Bieg: `withGpu` (blokada między kartami) + `withGpuHold` (pauza paralaksy), sesje otwierane raz na bieg, zwalniane na

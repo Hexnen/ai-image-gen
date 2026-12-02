@@ -8,7 +8,7 @@
 
 ## Model
 - One export with dynamic axes, about 530 MB fp16 (VAE encoder + Steppe + VAE decoder).
-- Served from `ai-image-gen/_models/steppe` and cached in the browser.
+- Served from the public HF repo `moinen/steppe-flux2-onnx-web` (pinned commit e185bfa1, MIT + Apache-2.0, D280-D282) and cached in the browser. The copy in `ai-image-gen/_models/steppe` is no longer used by the loader.
 - The shift mask is an input computed in JS.
 
 ## Tile
