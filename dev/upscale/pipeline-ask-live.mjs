@@ -1,7 +1,8 @@
 // Live check of D220-D226 (the character pipeline asks before it replaces an unfinished upscale job with PAID tiles)
 // on a LANE server only (world 'invincible', never port 30000). No provider is called: the "paid" old job is an OpenAI
 // job whose tiles are the worker's own input tiles (an identity model, as in tile-cleanup-live.mjs), the pipeline's
-// Steppe runs in this page on WebGPU (P21; the model must be in the lane's Data/ai-image-gen/_models/steppe)
+// Steppe runs in this page on WebGPU (P21; the model is asset "steppe" from the pinned public HF repo, P30: in this browser's
+// cache, or downloaded after the GM's yes)
 // In the GM page:  const m = await import("/modules/moinens-ai-gen/dev/upscale/pipeline-ask-live.mjs?v=1");
 //   await m.run()   -> report of cases A-I;  await m.cleanup()
 const MID = "moinens-ai-gen";

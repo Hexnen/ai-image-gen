@@ -122,7 +122,8 @@ export async function cleanup() {
 }
 
 // ---------- D210-D216 (2026-12-01): abandoned UNFINISHED jobs are emptied too ----------
-// U8 runs Steppe in the page (P21: WebGPU, the model in the lane's Data/ai-image-gen/_models/steppe)
+// U8 runs Steppe in the page (P21: WebGPU; the model is asset "steppe" from the pinned public HF repo, P30: in this browser's
+// cache, or downloaded after the GM's yes)
 //   await m.phase3()                                     -> U1 discard, U2 replace, U3 duplicate record, U8 run dropped mid-way;
 //                                                          leaves U3/U4/U5/U6/U7/E for the sweep
 //   (reload the page)

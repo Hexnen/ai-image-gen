@@ -1,7 +1,9 @@
 // Runs dev/upscale/pipeline-ask-live.mjs (D220-D226) in one private headless browser as GM "claude" on a LANE (never 30000).
 //   node dev/upscale/pipeline-ask-run.mjs <out.json> [--port 30001]
 // The lane must be up and held (lane-prep.ps1 up -agent <n> -lane 1 -aigen <live tree>);
-// Steppe runs in the page (WebGPU, model in the lane's Data/ai-image-gen/_models/steppe). OFFLINE for providers: the same fetch / XHR guard as steppe-live.mjs.
+// Steppe runs in the page (WebGPU; the model is asset "steppe": the pinned public HF repo moinen/steppe-flux2-onnx-web, P30;
+// a fresh browser profile downloads it after the GM's yes). OFFLINE for providers: the guard of net-guard.mjs (as steppe-live.mjs:
+// paid providers and every Hugging Face URL except the pinned Steppe files are refused).
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -17,15 +19,7 @@ const opt = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const port = Number(opt("--port", 30001));
 if (!out || port === 30000) { console.error("usage: node dev/upscale/pipeline-ask-run.mjs <out.json> [--port 30001] (never 30000)"); process.exit(2); }
 const ORIGIN = `http://127.0.0.21:${port}`;
-const GUARD = `(() => {
-  const bad = /(^|\\.)(openai\\.com|googleapis\\.com|openrouter\\.ai|anthropic\\.com)$/i;
-  globalThis.__guardHits = [];
-  const host = (u) => { try { return new URL(u, location.href).hostname; } catch { return ""; } };
-  const f = globalThis.fetch;
-  globalThis.fetch = function (u, o) { const h = host(typeof u === "string" ? u : u?.url); if (bad.test(h)) { __guardHits.push(h); return Promise.reject(new TypeError("guard: " + h)); } return f.call(this, u, o); };
-  const op = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function (m, u, ...r) { const h = host(u); if (bad.test(h)) { __guardHits.push(h); throw new TypeError("guard: " + h); } return op.call(this, m, u, ...r); };
-})();`;
+const { GUARD } = await import(fileUrl(path.join(HERE, "net-guard.mjs")));
 
 const CHROME = path.join(DATA, "modules/moinen-maps/dev/tools/chrome.mjs");
 const ch = spawn(process.execPath, [CHROME, "--port", "0", "--chrome", "chrome", "--w", "1600", "--h", "900",

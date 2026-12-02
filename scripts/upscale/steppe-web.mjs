@@ -4,8 +4,8 @@
 // dev/upscale/steppe-browser/ (REPORT.md, export_onnx.py --dynamic).
 //
 // Model files: asset "steppe" of assets.json (moinen-assets loader: page memory -> this browser's hash-checked Cache
-// Storage -> the source; today the export lies on the Foundry server, so no confirmation is asked; a remote source would
-// ask the GM with the size, and an automatic run - the pipeline - never downloads).
+// Storage -> the source; the source is the public HF repo moinen/steppe-flux2-onnx-web at a pinned commit (P30), so the GM
+// is asked with the size before the download, a player never downloads, and an automatic run - the pipeline - never downloads).
 //
 // Sessions: every segment of the three chains is one ORT session, made once per RUN (open() .. close()), all alive
 // together, outputs kept on the GPU between segments (preferredOutputLocation "gpu-buffer"); only the tile in and the tile

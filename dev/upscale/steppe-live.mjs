@@ -1,13 +1,17 @@
 // Steppe IN THE BROWSER (P21) live check on a lane (never port 30000): GM "claude" in one private headless Chrome with WebGPU
 // on the real GPU, plus a VRAM trace (nvidia-smi every 200 ms).
 //   STEPPE_IN=<folder with map1080.png> node dev/upscale/steppe-live.mjs <outDir> [--port 30020]
-// The lane must be up and held (dev-shared/harness/lane-prep.ps1 up -agent <name> -lane 20 -aigen <live tree>) and the model
-// export must be in the LANE's Data/ai-image-gen/_models/steppe (assets.json source; e.g. a junction to the main Data copy).
-// OFFLINE for providers: a fetch / XHR guard refuses OpenAI / Google / OpenRouter / Anthropic / Hugging Face before any page
-// script. Nothing talks to ComfyUI any more. The lane world is test-only; the checks create their own actors / scene.
-//   L0  readiness (WebGPU, model in the asset store) and the Upscale tab of the type editor (no ComfyUI address any more)
-//   L1  Upscale window on an actor portrait: engine "Steppe", start, tiles, stitch, "Użyj tego obrazu", "Przywróć oryginał"
-//       (+ page frame rate and the card's VRAM during the run; the first run reads the model from the server into the cache)
+// The lane must be up and held (dev-shared/harness/lane-prep.ps1 up -agent <name> -lane 20 -aigen <live tree>). The model comes
+// from assets.json "steppe": the public HF repo moinen/steppe-flux2-onnx-web at the pinned commit (P30), ~555 MB; the browser
+// profile is a fresh temp one, so its Cache Storage starts EMPTY and the first Steppe run asks the GM and downloads.
+// OFFLINE for providers: the fetch / XHR guard of net-guard.mjs (before any page script) refuses OpenAI / Google / OpenRouter /
+// Anthropic and every Hugging Face URL except the pinned Steppe files. Nothing talks to ComfyUI any more. The lane world is
+// test-only; the checks create their own actors / scene. Fixtures: the portrait is read from the MAIN Data's world folder
+// (STEPPE_PORTRAIT overrides), the map from STEPPE_IN/map1080.png (default dev/upscale/steppe-browser/results/in).
+//   L0  readiness (WebGPU, model available: "remote" with an empty cache) and the Upscale tab of the type editor
+//   L1  Upscale window on an actor portrait: engine "Steppe", start, the GM's download confirmation (text + size recorded,
+//       answered yes), download from HF into the hash-checked cache, tiles, stitch, "Użyj tego obrazu", "Przywróć oryginał"
+//       (+ page frame rate, the card's VRAM and the browser's RAM during the run)
 //   L2  a scene map 1080x1920 ×2 through the flow functions: use, then restore; scene size and grid unchanged
 //   L3  cancel mid-run (×4 map): run stops, the job keeps its finished tiles, a resume finishes only the rest, stitch
 //   L4  character pipeline: upscale + token: the portrait becomes the upscale, the token is cut from it
@@ -29,15 +33,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const ORIGIN = `http://127.0.0.21:${port}`;
 const M = "/modules/moinens-ai-gen/scripts";
 
-const GUARD = `(() => {
-  const bad = /(^|\\.)(openai\\.com|googleapis\\.com|openrouter\\.ai|anthropic\\.com|huggingface\\.co|hf\\.co)$/i;
-  globalThis.__guardHits = [];
-  const host = (u) => { try { return new URL(u, location.href).hostname; } catch { return ""; } };
-  const f = globalThis.fetch;
-  globalThis.fetch = function (u, o) { const h = host(typeof u === "string" ? u : u?.url); if (bad.test(h)) { __guardHits.push(h); return Promise.reject(new TypeError("guard: " + h)); } return f.call(this, u, o); };
-  const op = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function (m, u, ...r) { const h = host(u); if (bad.test(h)) { __guardHits.push(h); throw new TypeError("guard: " + h); } return op.call(this, m, u, ...r); };
-})();`;
+const { GUARD, STEPPE_HF_PREFIX } = await import(fileUrl(path.join(HERE, "net-guard.mjs")));
 
 // VRAM of the whole card, every 200 ms
 const vram = [];
@@ -49,7 +45,18 @@ const vramAt = () => vram.at(-1)?.m ?? 0;
 const CHROME = path.join(DATA, "modules/moinen-maps/dev/tools/chrome.mjs");
 const ch = spawn(process.execPath, [CHROME, "--port", "0", "--chrome", "chrome", "--w", "1600", "--h", "900",
   "--flags", "--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-gpu --use-angle=d3d11"], { stdio: ["ignore", "pipe", "inherit"] });
-const cport = await new Promise((res, rej) => { let buf = ""; ch.stdout.on("data", (d) => { buf += d; const m = buf.match(/\{[^}]*"port":(\d+)/); if (m) res(Number(m[1])); }); setTimeout(() => rej(new Error("browser start timeout")), 60000); });
+let chromePid = 0;
+const cport = await new Promise((res, rej) => { let buf = ""; ch.stdout.on("data", (d) => { buf += d; const m = buf.match(/\{[^}]*"port":(\d+)[^}]*\}/); if (m) { try { chromePid = JSON.parse(m[0]).pid; } catch { /* no pid */ } res(Number(m[1])); } }); setTimeout(() => rej(new Error("browser start timeout")), 60000); });
+// RAM of this browser (its process and every descendant: working set and private bytes), every ~1 s
+const ram = [];
+const RAM_PS = `$root = ${chromePid}; while ($true) { $all = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,PrivatePageCount;
+  $kids = @{}; foreach ($p in $all) { $kids[[int]$p.ParentProcessId] += ,$p }; $ws = 0; $pv = 0; $q = New-Object System.Collections.Queue; $q.Enqueue($root); $seen = @{};
+  while ($q.Count) { $id = $q.Dequeue(); if ($seen[$id]) { continue }; $seen[$id] = 1; $me = $all | Where-Object { $_.ProcessId -eq $id }; if ($me) { $ws += $me.WorkingSetSize; $pv += $me.PrivatePageCount };
+    foreach ($c in $kids[$id]) { $q.Enqueue([int]$c.ProcessId) } }
+  [Console]::Out.WriteLine("RAM " + [int]($ws / 1MB) + " " + [int]($pv / 1MB) + " " + $seen.Count); Start-Sleep -Milliseconds 700 }`;
+const ramPs = chromePid ? spawn("powershell", ["-NoProfile", "-Command", RAM_PS], { stdio: ["ignore", "pipe", "ignore"] }) : null;
+ramPs?.stdout.on("data", (d) => { for (const l of String(d).split(/\r?\n/)) { const m = l.match(/^RAM (\d+) (\d+) (\d+)/); if (m) ram.push({ t: Date.now(), ws: +m[1], priv: +m[2], procs: +m[3] }); } });
+const ramPeak = (t0, t1 = Date.now()) => { const w = ram.filter((x) => x.t >= t0 && x.t <= t1); return { wsMB: Math.max(0, ...w.map((x) => x.ws)), privMB: Math.max(0, ...w.map((x) => x.priv)), samples: w.length }; };
 const b = await connectBrowser(cport);
 // the default browser context (a new one cannot open a tab in this Chrome's headless mode; the profile is a temp one anyway)
 const probe = new Page(b, undefined, "probe"); await probe.open(`${ORIGIN}/join`);
@@ -57,7 +64,8 @@ let users = [];
 for (let i = 0; i < 40 && !users.length; i++) { await sleep(500); users = await probe.ev("return [...document.querySelectorAll('select[name=userid] option')].map((o) => [o.value, o.textContent.trim()])").catch(() => []); }
 await probe.close();
 const gmId = users.find(([, n]) => n === "claude")?.[0];
-const gm = new Page(b, undefined, "gm"); gm.preloadSrc = GUARD; await gm.open(); await gm.join(ORIGIN, gmId);
+const gm = new Page(b, undefined, "gm"); gm.preloadSrc = `${GUARD}\nperformance.setResourceTimingBufferSize?.(20000);`;   // Foundry alone fills the default 250 entries
+await gm.open(); await gm.join(ORIGIN, gmId);
 for (let i = 0; i < 60 && !(await gm.ev("return !!game.modules.get('moinens-ai-gen')?.api", 5000).catch(() => false)); i++) await sleep(250);
 await gm.s("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
 
@@ -70,19 +78,21 @@ const step = async (id, fn) => {
   try { report.checks[id] = { ok: true, ...(await fn()), s: Math.round((Date.now() - t0) / 100) / 10 }; }
   catch (e) { report.checks[id] = { ok: false, error: String(e?.message ?? e).slice(0, 600), s: Math.round((Date.now() - t0) / 100) / 10 }; }
   report.checks[id].vramPeakMB = vramPeak(t0);
+  report.checks[id].ramPeak = ramPeak(t0);
   console.log(id, JSON.stringify(report.checks[id]));
 };
 
 // fixtures in the LANE's Data: a portrait and a 1080x1920 map
 const FIX = "ai-image-gen/_steppe-live";
+const portraitB64 = fs.readFileSync(process.env.STEPPE_PORTRAIT || path.join(DATA, "worlds/invincible/portraits/szara-wampirzyca.png")).toString("base64");
 const PORTRAIT = await gm.ev(`
   const FP = foundry.applications.apps.FilePicker.implementation;
   try { await FP.createDirectory("data", "ai-image-gen"); } catch {}
   try { await FP.createDirectory("data", "${FIX}"); } catch {}
-  const blob = await (await fetch("/worlds/invincible/portraits/szara-wampirzyca.png")).blob();
-  const up = await FP.upload("data", "${FIX}", new File([blob], "portrait.png", { type: "image/png" }), {}, { notify: false });
+  const bin = Uint8Array.from(atob(${JSON.stringify(portraitB64)}), (c) => c.charCodeAt(0));
+  const up = await FP.upload("data", "${FIX}", new File([bin], "portrait.png", { type: "image/png" }), {}, { notify: false });
   return up?.path ?? "${FIX}/portrait.png";`, 120000);
-const mapB64 = fs.readFileSync(path.join(process.env.STEPPE_IN ?? "", "map1080.png")).toString("base64");
+const mapB64 = fs.readFileSync(path.join(process.env.STEPPE_IN || path.join(HERE, "steppe-browser/results/in"), "map1080.png")).toString("base64");
 const MAP = await gm.ev(`const bin = Uint8Array.from(atob(${JSON.stringify(mapB64)}), (c) => c.charCodeAt(0));
   const up = await foundry.applications.apps.FilePicker.implementation.upload("data", "${FIX}", new File([bin], "map1080.png", { type: "image/png" }), {}, { notify: false });
   return up?.path ?? "${FIX}/map1080.png";`, 120000);
@@ -130,15 +140,50 @@ await step("L1-window-portrait", async () => {
   const fps0 = await gm.ev("return __fps.slice(-5).map((x) => x.fps)");
   const t0 = Date.now();
   await gm.ev(`window.__L1app.element.querySelector("button[type=submit]").click(); return 1;`);
-  let done = null, shots = 0;
+  let done = null, shots = 0, tYes = 0;
+  const confirms = [];
+  const cacheBefore = await gm.ev(`const m = await import("${M}/upscale/steppe-web.mjs"); return m.steppeAvailable();`);
   for (let i = 0; i < 600; i++) {
     await sleep(1000);
     if (i === 2 || i === 8) await gm.shot(path.join(outDir, `L1-window-running-${++shots}.png`));
+    // the GM's download confirmation (empty cache, remote source): record it, screenshot, answer yes
+    const dlg = await gm.ev(`const d = [...foundry.applications.instances.values()].find((a) => a instanceof foundry.applications.api.DialogV2 && a.rendered);
+      return d ? { title: d.title, text: d.element.querySelector(".window-content, .dialog-content")?.textContent?.replace(/\\s+/g, " ").trim() ?? "", buttons: [...d.element.querySelectorAll("button[data-action]")].map((b) => b.dataset.action) } : null;`).catch(() => null);
+    if (dlg) {
+      confirms.push({ ...dlg, atS: Math.round((Date.now() - t0) / 100) / 10 });
+      await gm.shot(path.join(outDir, `L1-download-confirm-${confirms.length}.png`));
+      await gm.ev(`const d = [...foundry.applications.instances.values()].find((a) => a instanceof foundry.applications.api.DialogV2 && a.rendered); d?.element.querySelector("button[data-action=yes]")?.click(); return 1;`);
+      tYes = Date.now();
+      continue;
+    }
     done = await gm.ev(`const st = window.__L0.getFlag("moinens-ai-gen", "upscale"); return st?.result ? { result: st.result, status: st.status, busy: window.__L1app.busy, error: window.__L1app.error } : { busy: window.__L1app.busy, error: window.__L1app.error };`);
     if (done?.result && !done.busy) break;
     if (!done?.busy && done?.error) break;
   }
   const runS = Math.round((Date.now() - t0) / 100) / 10;
+  const ramRun = ramPeak(t0);
+  // the download: HF requests seen by the page (resource timing; names are the original resolve URLs) + the cache afterwards
+  const download = await gm.ev(`const P = ${JSON.stringify(STEPPE_HF_PREFIX)};
+    const e = performance.getEntriesByType("resource").filter((x) => x.name.startsWith("https://huggingface.co/"));
+    const pin = e.filter((x) => x.name.startsWith(P));
+    const t0 = Math.min(...pin.map((x) => x.startTime)), t1 = Math.max(...pin.map((x) => x.responseEnd));
+    const m = await import("${M}/upscale/steppe-web.mjs");
+    const after = await m.steppeAvailable();
+    const keys = await caches.keys(); let entries = 0; for (const k of keys) entries += (await (await caches.open(k)).keys()).length;
+    // independent check: drop the page copy, read every file back from the cache only (no source) and hash it here
+    const { assets } = await import("${M}/shared/assets/index.mjs");
+    const X = assets("moinens-ai-gen"), a = await X.asset("steppe");
+    await X.forget("steppe");
+    const fromAfterForget = (await X.available("steppe")).from;
+    const netBefore = (globalThis.__hfAllowed ?? []).length;
+    const files = await X.load("steppe", { allowSource: false, keepMs: 0 });
+    const hex = async (b) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    let hashOk = 0; const hashBad = [];
+    for (const f of a.files) { const b = files.get(f.name); if (b && b.byteLength === f.bytes && (await hex(b)) === f.sha256) hashOk++; else hashBad.push(f.name); }
+    const reread = { fromAfterForget, files: a.files.length, hashOk, hashBad, netDuringReread: (globalThis.__hfAllowed ?? []).length - netBefore };
+    return { reread, hfRequests: e.length, pinnedRequests: pin.length, files: [...new Set(pin.map((x) => x.name.slice(P.length)))].length,
+      spanS: pin.length ? Math.round((t1 - t0) / 100) / 10 : null, after, cacheNames: keys, cacheEntries: entries,
+      allowed: (globalThis.__hfAllowed ?? []).length, guardHits: globalThis.__guardHits ?? [] };`, 60000).catch((e) => ({ error: String(e) }));
   const fpsRun = await gm.ev(`return __fps.filter((x) => x.at >= ${t0}).map((x) => x.fps)`);
   await gm.shot(path.join(outDir, "L1-window-done.png"));
   const used = await gm.ev(`const app = window.__L1app; app.element.querySelector("[data-action=useResult]")?.click();
@@ -152,7 +197,7 @@ await step("L1-window-portrait", async () => {
     for (let i = 0; i < 40 && window.__L0.getFlag("moinens-ai-gen", "upscale")?.applied; i++) await new Promise((r) => setTimeout(r, 250));
     await window.__L1app.close(); return window.__L0.img;`, 60000);
   const vramAfter = vramAt();
-  return { ...r, runS, result: done?.result, error: done?.error, tileStatus: done?.status?.join(""), used, restored, fpsBefore: fps0, fpsDuringRun: fpsRun, vramAfterRunMB: vramAfter };
+  return { ...r, cacheBefore, confirms, downloadAndRunAfterYesS: tYes ? Math.round((Date.now() - tYes) / 100) / 10 : null, download, ramRun, runS, result: done?.result, error: done?.error, tileStatus: done?.status?.join(""), used, restored, fpsBefore: fps0, fpsDuringRun: fpsRun, vramAfterRunMB: vramAfter };
 });
 
 await step("L2-scene-map-x2", async () => gm.ev(`
@@ -217,10 +262,12 @@ await gm.ev(`const P = await import("${M}/pipeline/pipeline-run.mjs"); const run
 await gm.shot(path.join(outDir, "L4-pipeline-window.png"));
 
 report.vramEndMB = vramAt();
+report.ramPeakWhole = ramPeak(0);
 report.guardHits = await gm.ev("return globalThis.__guardHits ?? []").catch(() => null);
 report.errors = gm.console.filter((c) => c.level === "exception" || c.level === "error").slice(0, 15);
 fs.writeFileSync(path.join(outDir, "live-report.json"), JSON.stringify(report, null, 1));
 smi.kill();
+ramPs?.kill();
 try { ch.kill("SIGINT"); } catch { /* gone */ }
 await sleep(2500);
 process.exit(0);
