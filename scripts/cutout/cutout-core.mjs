@@ -45,7 +45,18 @@ export function segmentProblem(man) {
 export const segmentBytes = (man) => (Number(man?.weights?.bytes) || 0) + (man?.segments ?? []).reduce((a, s) => a + (Number(s.bytes) || 0), 0);
 
 /** Tensors no later segment needs once segment i has run (free them at once). */
-export const freeAfter = (man, i) => Object.entries(man?.lastUse ?? {}).filter(([k, last]) => last === i && k !== man.output).map(([k]) => k);
+export const freeAfter = (man, i) => freePlan(man).get(i) ?? [];
+/** freeAfter of every segment in one pass: Map(segment index -> names) (2026-12-02: asked per segment it walked the whole
+ * lastUse table 151 times, ~0.8 s of main thread per cutout). */
+export function freePlan(man) {
+  const m = new Map();
+  for (const [k, last] of Object.entries(man?.lastUse ?? {})) {
+    if (k === man.output) continue;
+    if (!m.has(last)) m.set(last, []);
+    m.get(last).push(k);
+  }
+  return m;
+}
 /**
  * ToonOut: is a WebGPU `lost` a real device loss? ONNX Runtime destroys its device on purpose when the last session on it
  * is released (reason "destroyed"); that is not a loss when we had released the device's session ourselves. A destroy
@@ -133,22 +144,25 @@ export function resizeMap(src, sw, sh, dw, dh) {
 /**
  * Clear small isolated islands of the mask (background specks): 8-connected components of alpha > `thr` smaller than
  * `frac` of the picture. Returns a new array.
+ * 2026-12-02 (owner: the cutout chokes the PC / Foundry ran out of memory): the members of every component were kept in a
+ * plain JS array (millions of entries for the figure); now the component sizes are counted and the small ones cleared in a
+ * second pass over the labels. The same result.
  */
 export function dropSpecks(A, w, h, { thr = 0.05, frac = 0.0002 } = {}) {
+  const N = w * h;
   const out = Float32Array.from(A);
-  const lab = new Int32Array(w * h);
-  const min = frac * w * h;
-  const stack = new Int32Array(w * h);
-  let id = 0;
-  for (let s = 0; s < w * h; s++) {
+  const lab = new Int32Array(N);
+  const min = frac * N;
+  const stack = new Int32Array(N);
+  const sizes = [0];
+  for (let s = 0; s < N; s++) {
     if (lab[s] || out[s] <= thr) continue;
-    id++;
+    const id = sizes.length;
     let top = 0, n = 0;
     stack[top++] = s; lab[s] = id;
-    const members = [];
     while (top) {
       const p = stack[--top];
-      members.push(p); n++;
+      n++;
       const px = p % w, py = (p - px) / w;
       for (let dy = -1; dy <= 1; dy++) {
         const yy = py + dy;
@@ -161,8 +175,9 @@ export function dropSpecks(A, w, h, { thr = 0.05, frac = 0.0002 } = {}) {
         }
       }
     }
-    if (n < min) for (const p of members) out[p] = 0;
+    sizes.push(n);
   }
+  if (sizes.some((n, i) => i && n < min)) for (let p = 0; p < N; p++) if (lab[p] && sizes[lab[p]] < min) out[p] = 0;
   return out;
 }
 
@@ -170,33 +185,35 @@ export function dropSpecks(A, w, h, { thr = 0.05, frac = 0.0002 } = {}) {
  * Foreground colour in the soft edge without the old background (blur-fusion estimate, Germer et al. 2020; the same
  * maths as tools/cutout.py). rgb: Float32 0..1 interleaved RGB (w*h*3), A: alpha 0..1. Opaque pixels (a >= .98 ramp)
  * keep their exact colour. Returns Float32 RGB.
+ * 2026-12-02 (memory): one channel at a time IN PLACE (a channel's new F / B depend only on that channel's old ones),
+ * the box means into reused buffers, no B after the last radius. Before, every radius and channel made ~10 new w*h
+ * arrays: ~1 GB at a 6 MP portrait (an upscaled one), now ~13 w*h floats in all. The same numbers.
  */
 export function decontaminate(rgb, A, w, h, radii = [90, 6]) {
   const N = w * h;
-  let F = Float32Array.from(rgb), B = Float32Array.from(rgb);
-  const ch = (arr, c) => { const o = new Float32Array(N); for (let i = 0; i < N; i++) o[i] = arr[i * 3 + c]; return o; };
-  for (const r of radii) {
-    const ba = boxMean(A, w, h, r);
-    const nf = new Float32Array(N * 3), nb = new Float32Array(N * 3);
+  const F = Float32Array.from(rgb);
+  let B = rgb;   // read only until the first radius writes its own
+  const ba = new Float32Array(N), fa = new Float32Array(N), bb = new Float32Array(N), tmp = new Float32Array(N);
+  for (const [ri, r] of radii.entries()) {
+    const lastR = ri === radii.length - 1;
+    const nB = lastR ? null : B === rgb ? new Float32Array(N * 3) : B;   // in place from the second radius on
+    boxMean(A, w, h, r, ba, tmp);
     for (let c = 0; c < 3; c++) {
-      const Fc = ch(F, c), Bc = ch(B, c), Ic = ch(rgb, c);
-      const fa = new Float32Array(N), bb = new Float32Array(N);
-      for (let i = 0; i < N; i++) { fa[i] = Fc[i] * A[i]; bb[i] = Bc[i] * (1 - A[i]); }
-      const bF = boxMean(fa, w, h, r), bB = boxMean(bb, w, h, r);
+      for (let i = 0; i < N; i++) { fa[i] = F[i * 3 + c] * A[i]; bb[i] = B[i * 3 + c] * (1 - A[i]); }
+      const bF = boxMean(fa, w, h, r, fa, tmp), bB = boxMean(bb, w, h, r, bb, tmp);
       for (let i = 0; i < N; i++) {
         const f = bF[i] / (ba[i] + 1e-5), b = bB[i] / ((1 - ba[i]) + 1e-5), a = A[i];
-        nf[i * 3 + c] = Math.min(1, Math.max(0, f + a * (Ic[i] - a * f - (1 - a) * b)));
-        nb[i * 3 + c] = b;
+        F[i * 3 + c] = Math.min(1, Math.max(0, f + a * (rgb[i * 3 + c] - a * f - (1 - a) * b)));
+        if (nB) nB[i * 3 + c] = b;
       }
     }
-    F = nf; B = nb;
+    if (nB) B = nB;
   }
-  const out = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
     const k = Math.min(1, Math.max(0, (A[i] - 0.98) / 0.02));
-    for (let c = 0; c < 3; c++) out[i * 3 + c] = F[i * 3 + c] * (1 - k) + rgb[i * 3 + c] * k;
+    for (let c = 0; c < 3; c++) F[i * 3 + c] = F[i * 3 + c] * (1 - k) + rgb[i * 3 + c] * k;
   }
-  return out;
+  return F;
 }
 
 /**
@@ -217,6 +234,28 @@ export function composeCutout(rgba, A, w, h, { clean = true } = {}) {
     out[i * 4 + 3] = Math.round(Math.min(1, Math.max(0, a[i])) * 255);
   }
   return out;
+}
+
+/**
+ * The end of every cutout (2026-12-02: in the cutout worker, cutout-worker.mjs; on the page only when there is no worker):
+ * the mask (aw×ah, e.g. ToonOut's 1024²) stretched onto the portrait's w×h, checked, then composed with the portrait's
+ * `rgba`. -> {problem} (maskProblem's code: nothing composed) | {rgba}.
+ */
+export function finishCutout({ rgba, w, h, A, aw = w, ah = h, clean = true }) {
+  const M = aw === w && ah === h ? A : resizeMap(A, aw, ah, w, h);
+  const problem = maskProblem(M);
+  if (problem) return { problem };
+  return { rgba: composeCutout(rgba, M, w, h, { clean }) };
+}
+
+/** Draw `img` (an HTMLImageElement / ImageBitmap / canvas) to w×h and return its RGBA bytes (page or worker). */
+export function pixelsOf(img, w, h) {
+  const c = new OffscreenCanvas(w, h);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, 0, 0, w, h);
+  return g.getImageData(0, 0, w, h).data;
 }
 
 /** Alpha channel (0..1) of RGBA bytes. */

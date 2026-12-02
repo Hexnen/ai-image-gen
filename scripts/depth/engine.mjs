@@ -22,22 +22,15 @@ import { HF_HOST, assetIdOf, assetIdOfRepo, RUNTIME_ASSET } from "./plan.mjs";
 import { da3Input, da3Output, snapDa3Size } from "./da3.mjs";
 import { holdGpu } from "../gpu-hold.mjs";
 import { assets } from "../shared/assets/index.mjs";
+import { importRuntime, configureRuntime } from "./runtime.mjs";
 
 /** transformers.js's own Cache Storage before downloads-audit step 3 (read once per model file, then emptied). */
 export const LEGACY_CACHE = "transformers-cache";
-const RUNTIME_JS = "transformers.min.js";
-const RUNTIME_MJS = "ort-wasm-simd-threaded.asyncify.mjs";
-const RUNTIME_WASM = "ort-wasm-simd-threaded.asyncify.wasm";
 
 /** Seams (tests pass fakes): the module's moinen-assets handle, the runtime import, the old Cache Storage. */
 const D = {
   assets: () => assets(MODULE_ID),
-  importRuntime: async (files) => {
-    const url = (name, type) => URL.createObjectURL(new Blob([files.get(name)], { type }));
-    const T = await import(url(RUNTIME_JS, "text/javascript"));
-    // the ORT factory is imported by ORT itself when the first session is made: its blob URL stays for the page's life
-    return { T, mjs: url(RUNTIME_MJS, "text/javascript") };
-  },
+  importRuntime,   // depth/runtime.mjs (shared with the ToonOut worker)
   legacyCaches: () => (globalThis.isSecureContext && globalThis.caches ? globalThis.caches : null),
   log: (m) => console.log(`${MODULE_ID} | ${m}`)
 };
@@ -70,18 +63,8 @@ export function loadLib() {
   libPromise ??= (async () => {
     const files = await D.assets().load(RUNTIME_ASSET, { keepMs: 0 });
     const { T, mjs } = await D.importRuntime(files);
+    configureRuntime(T, files, mjs, { remoteHost: HF_HOST });
     const env = T.env;
-    env.allowLocalModels = false;
-    env.allowRemoteModels = true;
-    env.remoteHost = HF_HOST;
-    env.useBrowserCache = false;
-    env.useFSCache = false;
-    env.useWasmCache = false;
-    const wasm = env.backends.onnx.wasm;
-    const bin = files.get(RUNTIME_WASM);
-    wasm.wasmBinary = bin.buffer.byteLength === bin.byteLength ? bin.buffer : bin.slice().buffer;
-    wasm.wasmPaths = { mjs };
-    wasm.proxy = false;
     env.fetch = servingFetch(env.fetch);   // the library's own fetch (4.3.2: env.fetch) stays for everything that is not huggingface.co
     dropLegacyRuntime();
     return T;

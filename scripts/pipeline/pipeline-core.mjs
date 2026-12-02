@@ -238,5 +238,25 @@ export function runState(steps) {
   return "done";
 }
 
+/**
+ * 2026-12-02 (owner: Foundry reset itself, out of memory, while cutting out): every finished run kept its pixel arrays
+ * (run.ctx A / rgba / D: the figure's alpha, its pixels and the depth map, tens of MB each at an upscaled portrait) for
+ * the rest of the session, so a batch of portraits only grew. Which runs keep them: every run not finished yet, and the
+ * newest `keep` finished runs that may still be retried (a step stopped at "fail" / "approve"); the rest drop them (a
+ * retry reads them back from the saved files). runs = [{id, at, finished, steps}] -> Set of ids.
+ */
+export const PIXEL_KEEP_RUNS = 2;
+export function pixelKeepers(runs, keep = PIXEL_KEEP_RUNS) {
+  const ids = new Set();
+  const retryable = [];
+  for (const r of runs ?? []) {
+    if (!r?.finished) ids.add(r?.id);
+    else if ((r.steps ?? []).some((s) => s.state === "fail" || s.state === "approve")) retryable.push(r);
+  }
+  retryable.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+  for (const r of retryable.slice(0, Math.max(0, keep))) ids.add(r.id);
+  return ids;
+}
+
 /** Can the free step be retried after this failure? (A lost device needs a page reload first.) */
 export const freeRetryNeedsReload = (e) => e?.code === "gpuLost" || e?.code === "runtimeBroken" || e?.code === "reload";

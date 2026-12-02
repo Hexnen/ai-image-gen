@@ -357,18 +357,20 @@ await test("depth code: the only absolute URL is huggingface.co; fetch only for 
 });
 
 await test("engine: runtime from the hash-checked asset, remote host huggingface.co, library caches off, our fetch", () => {
-  const eng = strip(read("scripts/depth/engine.mjs"));
+  // 2026-12-02: the pinning itself lives in depth/runtime.mjs (shared with the ToonOut worker); loadLib calls it first
+  const eng = strip(read("scripts/depth/engine.mjs")), rt = strip(read("scripts/depth/runtime.mjs"));
   assert.match(eng, /load\(RUNTIME_ASSET/);
-  assert.match(eng, /wasm\.wasmBinary = /);
-  assert.match(eng, /wasm\.wasmPaths = \{ mjs \}/);
-  assert.match(eng, /env\.remoteHost = HF_HOST/);
-  assert.match(eng, /env\.allowLocalModels = false/);
-  assert.match(eng, /env\.useBrowserCache = false/);
-  assert.match(eng, /env\.useWasmCache = false/);
+  assert.match(eng, /configureRuntime\(T, files, mjs, \{ remoteHost: HF_HOST \}\)/);
+  assert.match(rt, /wasm\.wasmBinary = /);
+  assert.match(rt, /wasm\.wasmPaths = \{ mjs \}/);
+  assert.match(rt, /env\.remoteHost = remoteHost/);
+  assert.match(rt, /env\.allowLocalModels = false/);
+  assert.match(rt, /env\.useBrowserCache = false/);
+  assert.match(rt, /env\.useWasmCache = false/);
   assert.match(eng, /env\.fetch = servingFetch\(/);
-  assert.ok(!/import\s*\(\s*["'`]https?:/.test(eng), "no CDN import");
+  for (const x of [eng, rt]) assert.ok(!/import\s*\(\s*["'`]https?:/.test(x), "no CDN import");
   // everything is set inside loadLib, before any pipeline() can run
-  const i = eng.indexOf("wasmPaths"), j = eng.indexOf("T.pipeline(");
+  const i = eng.indexOf("configureRuntime(T"), j = eng.indexOf("T.pipeline(");
   assert.ok(i > 0 && j > i);
 });
 

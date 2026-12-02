@@ -2,6 +2,7 @@
 // Settings, which steps run and why not, the chain price and approval, the token crop and its depth map, failure
 // kinds, run states. No Foundry, no network. Run from the module folder: node dev/test-pipeline.mjs
 import assert from "node:assert/strict";
+import fs from "node:fs";
 const P = await import("../scripts/pipeline/pipeline-core.mjs");
 const { artUsesCutout } = await import("../scripts/cutout/cutout-core.mjs");
 
@@ -128,6 +129,28 @@ t("artUsesCutout v1/v2", () => {
   assert.equal(artUsesCutout({ v: 2, sets: { base: { default: "x", items: { x: { img: "a.webp" } } } } }, "a.webp"), true);
   assert.equal(artUsesCutout({ v: 2, sets: { base: { default: "x", items: { x: { img: "c.webp" } } } } }, "a.webp"), false);
   assert.equal(artUsesCutout(null, "a.webp"), false);
+});
+
+t("pixelKeepers (2026-12-02 memory): unfinished runs and the newest retryable finished ones keep their pixels; the rest drop them", () => {
+  const st = (...x) => x.map((state) => ({ state }));
+  const runs = [
+    { id: "a", at: 1, finished: true, steps: st("done", "done") },
+    { id: "b", at: 2, finished: true, steps: st("done", "fail") },
+    { id: "c", at: 3, finished: true, steps: st("approve", "skip") },
+    { id: "d", at: 4, finished: true, steps: st("done", "fail") },
+    { id: "e", at: 5, finished: false, steps: st("done", "run") },
+    { id: "f", at: 0, finished: false, steps: st("wait") }
+  ];
+  assert.deepEqual([...P.pixelKeepers(runs)].sort(), ["c", "d", "e", "f"], "two newest retryable (d, c) + every unfinished");
+  assert.deepEqual([...P.pixelKeepers(runs, 0)].sort(), ["e", "f"]);
+  assert.equal(P.PIXEL_KEEP_RUNS, 2);
+  assert.equal(P.pixelKeepers([]).size, 0);
+  // a whole batch of finished runs keeps nothing: memory no longer grows with the batch
+  const batch = Array.from({ length: 30 }, (_, i) => ({ id: `r${i}`, at: i, finished: true, steps: st("done", "done", "skip") }));
+  assert.equal(P.pixelKeepers(batch).size, 0);
+  const src = fs.readFileSync(new URL("../scripts/pipeline/pipeline-run.mjs", import.meta.url), "utf8");
+  assert.match(src, /emit\(run\);\n  lighten\(\);\n\}/, "lighten after every finished execute");
+  assert.match(src, /if \(run\.ctx\.light\) await rehydrate\(run\);/, "a retry reads the pixels back first");
 });
 
 console.log(`test-pipeline: ${n} passed`);

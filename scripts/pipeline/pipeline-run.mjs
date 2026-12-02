@@ -22,7 +22,7 @@ import { getKey } from "../settings.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
 import {
   STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
-  freeRetryNeedsReload, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
+  freeRetryNeedsReload, pixelKeepers, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
 } from "./pipeline-core.mjs";
 import { STEPPE } from "../upscale/steppe-core.mjs";
 import { outputSize, MIN_GAIN, normalizeUpscaleSettings, jobProgress, paidTilesOf } from "../upscale/upscale-core.mjs";
@@ -204,6 +204,7 @@ const step = (run, id) => run.steps.find((s) => s.id === id);
 const set = (run, s, patch) => { Object.assign(s, patch); emit(run); };
 
 async function execute(run, only = null) {
+  if (run.ctx.light) await rehydrate(run);
   for (const id of STEPS) {
     const s = step(run, id);
     if (!s || s.state !== "wait" || (only && !only.includes(id))) continue;
@@ -225,6 +226,51 @@ async function execute(run, only = null) {
   }
   run.finished = !run.steps.some((x) => x.state === "wait" || x.state === "run");
   emit(run);
+  lighten();
+}
+
+// 2026-12-02 (owner: Foundry ran out of memory while cutting out): a finished run's pixel arrays go (pipeline-core.mjs
+// pixelKeepers: only unfinished runs and the newest retryable ones keep them); a retry of a run that dropped them reads
+// the figure's alpha and the depth map back from the files this run saved (the figure's pixels: the background step loads them).
+const HEAVY = ["A", "rgba", "D"];
+function lighten() {
+  const keep = pixelKeepers([...runs.values()]);
+  for (const r of runs.values()) {
+    if (keep.has(r.id) || r.ctx.light || !HEAVY.some((k) => r.ctx[k])) continue;
+    for (const k of HEAVY) r.ctx[k] = null;
+    r.ctx.light = true;
+  }
+}
+
+async function rehydrate(run) {
+  const c = run.ctx;
+  c.light = false;
+  if (c.cutoutPath && c.portrait) {
+    try {
+      const p = await figurePixels({ cutout: c.cutoutPath, original: c.portrait });
+      Object.assign(c, { A: alphaFloat(p.rgba, p.w * p.h), w: p.w, h: p.h });
+    } catch (e) { console.warn(`${MODULE_ID} | pipeline: figure alpha of ${c.cutoutPath}`, e); }
+  }
+  if (c.depthPath && c.depthOf) {
+    const { loadDepthMap } = await import("../background/background-flow.mjs");
+    const m = await loadDepthMap(c.depthPath).catch(() => null);
+    if (m) Object.assign(c, { D: m.D, Dw: m.w, Dh: m.h });
+  }
+}
+
+/** A saved figure's pixels on its original's frame (the cutout file drawn at the original's size). -> {rgba, w, h} */
+async function figurePixels(f) {
+  const { loadBitmap } = await import("../background/background-flow.mjs");
+  const cut = await loadBitmap(f.cutout);
+  const orig = f.original === f.cutout ? null : await loadBitmap(f.original).catch(() => null);
+  try {
+    const w = orig?.width ?? cut.width, h = orig?.height ?? cut.height;
+    const cv = new OffscreenCanvas(w, h);
+    const g = cv.getContext("2d", { willReadFrequently: true });
+    g.imageSmoothingQuality = "high";
+    g.drawImage(cut, 0, 0, w, h);
+    return { rgba: g.getImageData(0, 0, w, h).data, w, h };
+  } finally { orig?.close?.(); cut.close?.(); }
 }
 
 function handleFailure(run, s, e, t0) {
@@ -438,18 +484,10 @@ const RUNNERS = {
     if (s.mode === "reuse" && run.cur?.figure && !run.ctx.method?.cutout) {
       const f = run.cur.figure;
       set(run, s, { detail: L("AIIMG.Pipe.ReuseStage") });
-      const { loadBitmap } = await import("../background/background-flow.mjs");
-      let cut;
-      try { cut = await loadBitmap(f.cutout); }
+      let px;
+      try { px = await figurePixels(f); }
       catch (e) { throw Object.assign(new Error(F("AIIMG.Pipe.Err.noFigureFile", { path: f.cutout })), { cause: e }); }
-      const orig = f.original === f.cutout ? null : await loadBitmap(f.original).catch(() => null);
-      const w = orig?.width ?? cut.width, h = orig?.height ?? cut.height;
-      const cv = new OffscreenCanvas(w, h);
-      const g = cv.getContext("2d", { willReadFrequently: true });
-      g.imageSmoothingQuality = "high";
-      g.drawImage(cut, 0, 0, w, h);
-      const rgba = g.getImageData(0, 0, w, h).data;
-      orig?.close?.(); cut.close?.();
+      const { rgba, w, h } = px;
       const rec = C.cutoutOf(doc);
       Object.assign(run.ctx, { A: alphaFloat(rgba, w * h), rgba, w, h, cutoutPath: f.cutout, portrait: f.original, cutoutHistory: [rec?.path, ...(rec?.history ?? [])].filter((p) => p && p !== f.cutout), cutMethod: "reuse" });
       s.note = L("AIIMG.Pipe.Note.reuseCut");

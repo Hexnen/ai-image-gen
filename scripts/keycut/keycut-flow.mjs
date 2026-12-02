@@ -3,7 +3,7 @@
 // the actor's list of keys found ON its figure (the next generation picks another key). The pipeline's cutout step
 // (pipeline-run.mjs) decides the fallback (ToonOut) from the result.
 import { MODULE_ID } from "../constants.mjs";
-import { pixelsOf } from "../cutout/toonout.mjs";
+import { pixelsOf } from "../cutout/cutout-core.mjs";
 import { keyCutout, alphaCut, avoidList } from "./keycut-core.mjs";
 
 export const AVOID_FLAG = "keyAvoid";

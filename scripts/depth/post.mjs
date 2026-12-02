@@ -100,10 +100,16 @@ export function fillFlyingPixels(D, w, h, { threshold = 0.06 } = {}) {
   return { out, count };
 }
 
-/** Box mean with radius r (window clipped at the borders, divided by the real pixel count). Separable, O(N). */
-export function boxMean(src, w, h, r) {
-  if (r <= 0) return Float32Array.from(src);
-  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+/**
+ * Box mean with radius r (window clipped at the borders, divided by the real pixel count). Separable, O(N).
+ * `out` / `tmp` (optional, Float32Array of w*h): buffers to reuse instead of two new ones (cutout's colour clean, 2026-12-02:
+ * a 6 MP portrait made ~20 of them). `out` may be `src` itself (the first pass reads src into tmp, the second writes out);
+ * `tmp` must be neither. The same numbers either way.
+ */
+export function boxMean(src, w, h, r, out = null, tmp = null) {
+  if (r <= 0) { if (!out) return Float32Array.from(src); if (out !== src) out.set(src); return out; }
+  tmp ??= new Float32Array(w * h);
+  out ??= new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
     const row = y * w;
     let s = 0;

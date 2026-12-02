@@ -10,11 +10,12 @@ import { saveImageBlobEx } from "../save-image.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { encodePng } from "../depth/post.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
-import { toonoutMask, pixelsOf } from "./toonout.mjs";
+import { toonoutMask } from "./toonout.mjs";
 import {
-  normalizeCutoutSettings, transparentModels, openaiSize, resizeMap, composeCutout, alphaOf, maskProblem, cutoutTarget,
-  talkingHeadsArt, artUsesCutout, cutoutWebp
+  normalizeCutoutSettings, transparentModels, openaiSize, alphaOf, cutoutTarget, talkingHeadsArt, artUsesCutout, cutoutWebp,
+  finishCutout, pixelsOf
 } from "./cutout-core.mjs";
+import { workerClient } from "../img/worker-client.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
 
 export const CUTOUT_FLAG = "cutout";
@@ -77,8 +78,7 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
   const t0 = performance.now();
   const img = await loadPicture(src);
   const w = img.naturalWidth, h = img.naturalHeight;
-  const rgba = pixelsOf(img, w, h);
-  let A, cost = 0, own = null;
+  let A, aw = w, ah = h, cost = 0, own = null;
   if (m === "toonout") {
     let r;
     try { r = await toonoutMask(img, { onStage, onProgress, signal, noDownload }); }
@@ -91,7 +91,7 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
       throw e;
     }
     if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
-    A = resizeMap(r.A, r.size, r.size, w, h);
+    A = r.A; aw = ah = r.size;   // stretched onto the portrait by finishCutout
   } else {
     if (!hasOpenaiKey()) throw problemError("noKey");
     onStage?.("send");
@@ -108,15 +108,40 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     onStage?.("mask");
     const back = await createImageBitmap(c.blob);
     const got = pixelsOf(back, w, h);   // the result stretched back onto the portrait's frame
+    back.close?.();
     A = alphaOf(got, w * h);
     if (!s.keepPixels) own = got;
   }
-  const bad = A ? maskProblem(A) : "noResult";
-  if (bad) throw Object.assign(problemError(bad), { cost });
+  if (!A) throw Object.assign(problemError("noResult"), { cost });
   onStage?.("clean");
   // the soft edge's old background colour is cleaned from the portrait's own pixels; a repainted OpenAI picture is kept as sent
-  const out = own ? composeCutout(own, A, w, h, { clean: false }) : composeCutout(rgba, A, w, h);
-  return { rgba: out, w, h, method: m, cost, src, model: m === "openai" ? s.model : "toonout", ms: performance.now() - t0 };
+  const fin = await finishOffPage({ img, rgba: own, w, h, A, aw, ah, clean: !own });
+  if (fin.problem) throw Object.assign(problemError(fin.problem), { cost });
+  return { rgba: fin.rgba, w, h, method: m, cost, src, model: m === "openai" ? s.model : "toonout", ms: performance.now() - t0 };
+}
+
+// 2026-12-02 (owner: the cutout chokes the PC and Foundry): the CPU end of a cutout runs in a worker. Its arrays (hundreds of
+// MB at an upscaled portrait) live there and go with it: ended 20 s after its last job (a batch keeps it); a crashed worker
+// is started again by the next call. No worker in this browser: the same function on the page, as before.
+const CUTOUT_WORKER_IDLE_MS = 20_000;
+const cutWorker = workerClient(new URL("./cutout-worker.mjs", import.meta.url), {
+  name: "aiimg-cutout", guard: true, sticky: false, idleMs: CUTOUT_WORKER_IDLE_MS,
+  onCrash: (ev) => { ev?.preventDefault?.(); return new Error(ev?.message || "Cutout worker failed."); }
+});
+
+/**
+ * finishCutout of cutout-core.mjs in the worker: the portrait's pixels come from `img` there (an ImageBitmap is handed
+ * over, not copied) unless `rgba` is given. -> {problem} | {rgba: Uint8ClampedArray}. `A` is handed over (unusable after).
+ */
+async function finishOffPage({ img, rgba = null, w, h, A, aw, ah, clean }) {
+  if (cutWorker.worker()) {
+    const bitmap = rgba ? null : await createImageBitmap(img);
+    const msg = { op: "finish", w, h, aw, ah, clean, A: A.buffer, ...(bitmap ? { bitmap } : { rgba: rgba.buffer }) };
+    // a crash (e.g. out of memory) fails this cutout: never retried on the page, whose memory it would need as well
+    const r = await cutWorker.call(msg, [A.buffer, bitmap ?? rgba.buffer]);
+    return r.problem ? { problem: r.problem } : { rgba: new Uint8ClampedArray(r.rgba) };
+  }
+  return finishCutout({ rgba: rgba ?? pixelsOf(img, w, h), w, h, A, aw, ah, clean });
 }
 
 /** Lossless PNG (RGBA, straight alpha) of a result. */

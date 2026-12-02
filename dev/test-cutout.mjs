@@ -7,9 +7,9 @@ import zlib from "node:zlib";
 import {
   normalizeCutoutSettings, transparentModels, openaiSize, toonoutInput, resizeMap, dropSpecks, decontaminate, composeCutout,
   alphaOf, clearShare, maskProblem, cutoutTarget, talkingHeadsArt, DEFAULT_CUTOUT_PROMPT, CUTOUT_METHODS,
-  segmentProblem, segmentBytes, freeAfter, progressParts, realLoss
+  segmentProblem, segmentBytes, freeAfter, progressParts, realLoss, finishCutout
 } from "../scripts/cutout/cutout-core.mjs";
-import { encodePng } from "../scripts/depth/post.mjs";
+import { encodePng, boxMean } from "../scripts/depth/post.mjs";
 import { menuEntries, BUILTIN } from "../scripts/portrait-menu-core.mjs";
 import { MODELS } from "../scripts/providers/models.mjs";
 
@@ -149,9 +149,10 @@ await test("source: the OpenAI method goes through executeGeneration (limits, lo
   assert.match(flow, /executeGeneration\(\{/);
   assert.doesNotMatch(flow, /api\.openai\.com|fetch\([^)]*openai/);
   assert.match(flow, /transparent: true/);
-  const t = src("scripts/cutout/toonout.mjs");
-  assert.doesNotMatch(t, /huggingface|https?:\/\//, "ToonOut never goes to the internet");
-  assert.match(t, /local_files_only: true/);
+  for (const f of ["toonout.mjs", "toonout-run.mjs", "toonout-worker.mjs"]) {
+    assert.doesNotMatch(src(`scripts/cutout/${f}`), /huggingface|https?:\/\//, `ToonOut never goes to the internet (${f})`);
+  }
+  assert.match(src("scripts/cutout/toonout-run.mjs"), /local_files_only: true/);
 });
 await test("source: tab Wycinanie right after Karta postaci, en + pl strings complete", () => {
   const app = src("scripts/config-app.mjs");
@@ -202,7 +203,7 @@ await test("errors: shown as plain text escaped once by the template; a lost GPU
   assert.match(src("templates/cutout.hbs"), /\{\{error\}\}/);
   const t = src("scripts/cutout/toonout.mjs");
   assert.match(t, /deviceDead = true/);
-  assert.match(t, /model\?\.dispose/);
+  assert.match(src("scripts/cutout/toonout-run.mjs"), /model\?\.dispose/, "2026-12-02: the chain lives in toonout-run.mjs");
 });
 await test("device loss (D26): ORT's own destroy after our release is not a loss; anything else is", () => {
   assert.equal(realLoss("destroyed", true), false, "planned: ORT destroys the device when its last session is released");
@@ -210,7 +211,7 @@ await test("device loss (D26): ORT's own destroy after our release is not a loss
   assert.equal(realLoss("unknown", true), true, "OOM / driver reset after release");
   assert.equal(realLoss("unknown", false), true);
   assert.equal(realLoss(undefined, false), true);
-  const t = src("scripts/cutout/toonout.mjs");
+  const t = src("scripts/cutout/toonout-run.mjs");   // 2026-12-02: the chain moved here (ToonOut worker or page)
   assert.match(t, /released\.add\(s\.device\);\s*await s\.model\?\.dispose/, "the device is marked released before dispose (ORT destroys it inside)");
   assert.match(t, /realLoss\(info\?\.reason, released\.has\(dev\)\)/);
   assert.equal((t.match(/if \(deviceDead\) throw gpuLostError\(\)/g) ?? []).length, 2, "checked at the start and before each segment");
@@ -218,6 +219,116 @@ await test("device loss (D26): ORT's own destroy after our release is not a loss
     "after each segment: a device already lost before our release is a real loss");
   const en = JSON.parse(src("lang/en.json")), pl = JSON.parse(src("lang/pl.json"));
   for (const k of ["gpuLost", "runtimeBroken", "reload", "noModel"]) assert.ok(en[`AIIMG.Cutout.Problem.${k}`] && pl[`AIIMG.Cutout.Problem.${k}`], k);
+});
+
+// ---- 2026-12-02 (owner: the cutout chokes the PC, Foundry ran out of memory): lighter post, same bytes ----
+// The implementations before that day, frozen here as the oracle: the lighter ones must give exactly the same numbers.
+const ref = {
+  boxMean(src, w, h, r) {
+    if (r <= 0) return Float32Array.from(src);
+    const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) { const row = y * w; let s = 0; for (let x = 0; x <= Math.min(r, w - 1); x++) s += src[row + x];
+      for (let x = 0; x < w; x++) { const a = x - r, b = x + r; tmp[row + x] = s / (Math.min(w - 1, b) - Math.max(0, a) + 1); if (b + 1 < w) s += src[row + b + 1]; if (a >= 0) s -= src[row + a]; } }
+    for (let x = 0; x < w; x++) { let s = 0; for (let y = 0; y <= Math.min(r, h - 1); y++) s += tmp[y * w + x];
+      for (let y = 0; y < h; y++) { const a = y - r, b = y + r; out[y * w + x] = s / (Math.min(h - 1, b) - Math.max(0, a) + 1); if (b + 1 < h) s += tmp[(b + 1) * w + x]; if (a >= 0) s -= tmp[a * w + x]; } }
+    return out;
+  },
+  dropSpecks(A, w, h, { thr = 0.05, frac = 0.0002 } = {}) {
+    const out = Float32Array.from(A), lab = new Int32Array(w * h), min = frac * w * h, stack = new Int32Array(w * h);
+    let id = 0;
+    for (let s = 0; s < w * h; s++) {
+      if (lab[s] || out[s] <= thr) continue;
+      id++; let top = 0, n = 0; stack[top++] = s; lab[s] = id; const members = [];
+      while (top) { const p = stack[--top]; members.push(p); n++; const px = p % w, py = (p - px) / w;
+        for (let dy = -1; dy <= 1; dy++) { const yy = py + dy; if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) { const xx = px + dx; if ((!dx && !dy) || xx < 0 || xx >= w) continue; const q = yy * w + xx; if (!lab[q] && out[q] > thr) { lab[q] = id; stack[top++] = q; } } } }
+      if (n < min) for (const p of members) out[p] = 0;
+    }
+    return out;
+  },
+  decontaminate(rgb, A, w, h, radii = [90, 6]) {
+    const N = w * h; let F = Float32Array.from(rgb), B = Float32Array.from(rgb);
+    const ch = (arr, c) => { const o = new Float32Array(N); for (let i = 0; i < N; i++) o[i] = arr[i * 3 + c]; return o; };
+    for (const r of radii) {
+      const ba = ref.boxMean(A, w, h, r), nf = new Float32Array(N * 3), nb = new Float32Array(N * 3);
+      for (let c = 0; c < 3; c++) {
+        const Fc = ch(F, c), Bc = ch(B, c), Ic = ch(rgb, c), fa = new Float32Array(N), bb = new Float32Array(N);
+        for (let i = 0; i < N; i++) { fa[i] = Fc[i] * A[i]; bb[i] = Bc[i] * (1 - A[i]); }
+        const bF = ref.boxMean(fa, w, h, r), bB = ref.boxMean(bb, w, h, r);
+        for (let i = 0; i < N; i++) { const f = bF[i] / (ba[i] + 1e-5), b = bB[i] / ((1 - ba[i]) + 1e-5), a = A[i];
+          nf[i * 3 + c] = Math.min(1, Math.max(0, f + a * (Ic[i] - a * f - (1 - a) * b))); nb[i * 3 + c] = b; }
+      }
+      F = nf; B = nb;
+    }
+    const out = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) { const k = Math.min(1, Math.max(0, (A[i] - 0.98) / 0.02)); for (let c = 0; c < 3; c++) out[i * 3 + c] = F[i * 3 + c] * (1 - k) + rgb[i * 3 + c] * k; }
+    return out;
+  }
+};
+// a figure (soft-edged ellipse), specks of several sizes, a noisy background; deterministic
+function scene(w, h, seed = 7) {
+  let x = seed >>> 0; const rnd = () => ((x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const A = new Float32Array(w * h), rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let i = 0; i < w; i++) {
+    const d = Math.hypot((i - w * 0.5) / (w * 0.3), (y - h * 0.55) / (h * 0.4));
+    let a = Math.min(1, Math.max(0, (1.08 - d) * 6));
+    if (rnd() < 0.004) a = rnd();   // single-pixel specks
+    A[y * w + i] = a;
+    const p = (y * w + i) * 4; rgba[p] = rnd() * 255; rgba[p + 1] = (i * 3) & 255; rgba[p + 2] = (y * 5) & 255; rgba[p + 3] = 255;
+  }
+  for (let k = 0; k < 6; k++) { const cx = Math.floor(rnd() * (w - 6)), cy = Math.floor(rnd() * (h - 6)), s = 1 + k; for (let y = cy; y < cy + s; y++) for (let i = cx; i < cx + s; i++) A[y * w + i] = 0.9; }
+  return { A, rgba };
+}
+const same = (a, b, what) => { assert.equal(a.length, b.length, `${what}: length`); for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) assert.fail(`${what}: differs at ${i}: ${a[i]} vs ${b[i]}`); };
+
+await test("boxMean (memory): reused buffers and out = src give the same numbers as fresh arrays", () => {
+  const w = 53, h = 37, { A } = scene(w, h, 3);
+  for (const r of [0, 1, 6, 90]) {
+    const want = ref.boxMean(A, w, h, r);
+    same(boxMean(A, w, h, r), want, `r ${r} fresh`);
+    same(boxMean(A, w, h, r, new Float32Array(w * h), new Float32Array(w * h)), want, `r ${r} buffers`);
+    const inPlace = Float32Array.from(A);
+    same(boxMean(inPlace, w, h, r, inPlace, new Float32Array(w * h)), want, `r ${r} out = src`);
+  }
+});
+await test("dropSpecks (memory): component sizes instead of member lists, the same mask", () => {
+  for (const [w, h, frac] of [[64, 48, 0.0002], [64, 48, 0.003], [31, 77, 0.01], [5, 5, 0.5]]) {
+    const { A } = scene(w, h, w + h);
+    same(dropSpecks(A, w, h, { frac }), ref.dropSpecks(A, w, h, { frac }), `${w}x${h} frac ${frac}`);
+  }
+});
+await test("decontaminate (memory): in place, reused buffers, the same colours (radii 90/6, 6/2, one, three)", () => {
+  const w = 71, h = 53, { A, rgba } = scene(w, h, 11);
+  const rgb = new Float32Array(w * h * 3);
+  for (let i = 0; i < w * h; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = rgba[i * 4 + c] / 255;
+  const keep = Float32Array.from(rgb), keepA = Float32Array.from(A);
+  for (const radii of [[90, 6], [6, 2], [4], [9, 5, 2]]) same(decontaminate(rgb, A, w, h, radii), ref.decontaminate(rgb, A, w, h, radii), `radii ${radii}`);
+  same(rgb, keep, "the input colours are not touched"); same(A, keepA, "the mask is not touched");
+});
+await test("composeCutout + finishCutout: the same bytes as before; the mask is stretched and checked first", () => {
+  const w = 90, h = 120, { A, rgba } = scene(w, h, 5);
+  const N = w * h, a = ref.dropSpecks(A, w, h), rgb = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = rgba[i * 4 + c] / 255;
+  const F = ref.decontaminate(rgb, a, w, h), want = new Uint8ClampedArray(N * 4);
+  for (let i = 0; i < N; i++) { for (let c = 0; c < 3; c++) want[i * 4 + c] = Math.round(F[i * 3 + c] * 255); want[i * 4 + 3] = Math.round(Math.min(1, Math.max(0, a[i])) * 255); }
+  same(composeCutout(rgba, A, w, h), want, "composeCutout");
+  // the ToonOut way: a square mask stretched onto the portrait
+  const sq = 64, M = resizeMap(A, w, h, sq, sq);
+  const fin = finishCutout({ rgba, w, h, A: M, aw: sq, ah: sq });
+  same(fin.rgba, composeCutout(rgba, resizeMap(M, sq, sq, w, h), w, h), "finishCutout = resize + compose");
+  assert.equal(finishCutout({ rgba, w, h, A: new Float32Array(N).fill(1) }).problem, "noTransparency");
+  assert.equal(finishCutout({ rgba, w, h, A: new Float32Array(N) }).problem, "empty");
+  same(finishCutout({ rgba, w, h, A, clean: false }).rgba, composeCutout(rgba, A, w, h, { clean: false }), "clean: false");
+});
+await test("cutout post off the page: a worker with finishCutout, ended when idle; the page only without a worker", () => {
+  const f = src("scripts/cutout/cutout-flow.mjs"), wk = src("scripts/cutout/cutout-worker.mjs");
+  assert.match(f, /workerClient\(new URL\("\.\/cutout-worker\.mjs", import\.meta\.url\)/);
+  assert.match(f, /idleMs: CUTOUT_WORKER_IDLE_MS/);
+  assert.match(f, /if \(cutWorker\.worker\(\)\)/, "worker first");
+  assert.match(f, /return finishCutout\(/, "the page only as the fallback");
+  assert.doesNotMatch(f, /composeCutout\(/, "no compose on the page any more");
+  assert.match(wk, /import \{ finishCutout, pixelsOf \} from "\.\/cutout-core\.mjs"/);
+  assert.match(wk, /\[r\.rgba\.buffer\]/, "the result is handed back, not copied");
 });
 
 console.log(`\n${passed} passed${failed ? `, ${failed} FAILED` : ""}`);
