@@ -13,6 +13,7 @@
 // więcej pikseli). Mały obraz = jeden kafel. Ustawienia każdego typu: zakładka „Upscale” w oknie typów (cfg.upscale).
 
 import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF } from "./steppe-core.mjs";
+import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
 /** Id obsługi wyników batcha (api.registerBatchApply). */
@@ -491,14 +492,83 @@ export function jobProgress(st) {
 export const todoTiles = (st, { includeBatch = false } = {}) =>
   (st?.status ?? []).map((v, i) => (v === "p" || v === "f" || (includeBatch && v === "b") ? i : -1)).filter((i) => i >= 0);
 
-/** Zmiana stanu jednego kafla (nowy obiekt; tablice kopiowane, bo update sceny zastępuje tablice w całości). */
+/**
+ * Zmiana stanu jednego kafla (nowy obiekt; tablice kopiowane). AIG-7: koszt kafla idzie też do `costs[idx]` (zapis
+ * kluczowany trzyma koszt przy kaflu, `spent` = baza + suma kosztów kafli, więc dwie strony księgujące naraz nie gubią kosztu).
+ */
 export function withTile(st, idx, status, { path, error, cost } = {}) {
-  const next = { ...st, status: [...st.status], paths: [...st.paths], errors: [...st.errors] };
+  const n = st.status.length;
+  const next = { ...st, status: [...st.status], paths: [...st.paths], errors: [...st.errors], costs: Array.from({ length: n }, (_, i) => Number(st.costs?.[i]) || 0) };
   next.status[idx] = status;
   if (path !== undefined) next.paths[idx] = path;
   next.errors[idx] = status === "f" ? String(error ?? "").slice(0, 300) : "";
-  if (cost) next.spent = Math.round(((next.spent ?? 0) + Number(cost)) * 1e6) / 1e6;
+  if (cost) {
+    next.spent = round6((next.spent ?? 0) + Number(cost));
+    next.costs[idx] = round6(next.costs[idx] + Number(cost));
+  }
   return next;
+}
+
+const round6 = (v) => Math.round((Number(v) || 0) * 1e6) / 1e6;
+
+// ---------- AIG-7: stan zadania zapisywany per kafel (moinen-sync S5, zapisy kluczowane) ----------
+//
+// Dawniej flaga zadania była jednym obiektem z tablicami `status` / `paths` / `errors`, zapisywanym w całości: dwie strony
+// kończące kafle naraz (kafle Teraz w jednej karcie, wynik batcha w innej) gubiły kafel tej, która zapisała pierwsza.
+// Teraz (decyzja właściciela 2026-12-02): `tiles.t<idx>` = {s, p, e, c} (status, ścieżka, błąd, koszt kafla), pola
+// zadania osobno; zapis wysyła tylko zmienione klucze (diffPaths biblioteki). `spent` w dokumencie = baza (koszt
+// zapisany przed migracją), koszt kafli dodawany przy odczycie. Stare tablice są czytane, gdy kafel nie ma jeszcze
+// klucza, i znikają, gdy zadanie jest zastąpione albo usunięte (zapisanie wszystkich kafli z kopii tej strony mogłoby
+// nadpisać kafel innej strony).
+
+export const JOB_TILES = "tiles";
+const LEGACY_ARRAYS = ["status", "paths", "errors"];
+export const tileKey = (i) => `t${i}`;
+
+/** Stan z dokumentu (nowy albo stary kształt) jako obiekt z tablicami, jak w pamięci (`costs` = koszt każdego kafla). */
+export function fromStoredJob(raw) {
+  if (!plain(raw)) return raw ?? null;
+  const tiles = plain(raw[JOB_TILES]) ? raw[JOB_TILES] : {};
+  const n = Number.isInteger(raw.tileCount) ? raw.tileCount : Array.isArray(raw.status) ? raw.status.length : 0;
+  const status = [], paths = [], errors = [], costs = [];
+  for (let i = 0; i < n; i++) {
+    const e = plain(tiles[tileKey(i)]) ? tiles[tileKey(i)] : null;
+    status[i] = e ? String(e.s ?? TILE_STATUS.pending) : String(raw.status?.[i] ?? TILE_STATUS.pending);
+    paths[i] = e ? String(e.p ?? "") : String(raw.paths?.[i] ?? "");
+    errors[i] = e ? String(e.e ?? "") : String(raw.errors?.[i] ?? "");
+    costs[i] = e ? Number(e.c) || 0 : 0;
+  }
+  const { [JOB_TILES]: _t, tileCount: _n, status: _s, paths: _p, errors: _e, ...head } = raw;
+  return { ...head, status, paths, errors, costs, spent: round6((Number(raw.spent) || 0) + costs.reduce((a, c) => a + c, 0)) };
+}
+
+/** Stan z pamięci w kształcie dokumentu (bez starych tablic). */
+export function toStoredJob(st) {
+  const { status = [], paths = [], errors = [], costs = [], spent = 0, ...head } = st;
+  const tiles = {};
+  let sum = 0;
+  for (let i = 0; i < status.length; i++) {
+    const c = Number(costs[i]) || 0;
+    sum += c;
+    tiles[tileKey(i)] = { s: String(status[i] ?? TILE_STATUS.pending), p: String(paths[i] ?? ""), e: String(errors[i] ?? ""), c };
+  }
+  return { ...head, tileCount: status.length, spent: round6((Number(spent) || 0) - sum), [JOB_TILES]: tiles };
+}
+
+/**
+ * Zmiany (ścieżki z kropką), które zapisują `next` nad tym, co jest w dokumencie (`raw`), pod `prefix`
+ * (`flags.<moduł>.<flaga>`). To samo zadanie: tylko zmienione pola zadania i zmienione kafle (kafla innej strony, którego ta
+ * kopia jeszcze nie widzi, zapis nie dotyka); stare tablice zostają do zastąpienia zadania. Inne zadanie albo pusto: całość.
+ * @returns {object} {} = nic do zapisania
+ */
+export function jobChanges(prefix, raw, next, del) {
+  const stored = toStoredJob(next);
+  if (!plain(raw) || raw.jobId !== next.jobId) return diffPaths(prefix, plain(raw) ? raw : undefined, stored, del);
+  const viewTiles = toStoredJob(fromStoredJob(raw))[JOB_TILES];
+  const { [JOB_TILES]: nextTiles, ...nextHead } = stored;
+  const head = {};
+  for (const [k, v] of Object.entries(raw)) if (k !== JOB_TILES && !LEGACY_ARRAYS.includes(k)) head[k] = v;
+  return { ...diffPaths(prefix, head, nextHead, del), ...diffPaths(`${prefix}.${JOB_TILES}`, viewTiles, nextTiles, del) };
 }
 
 /** Nazwa pliku wyniku: <nazwa obrazu>-x<scale>-<id>. */

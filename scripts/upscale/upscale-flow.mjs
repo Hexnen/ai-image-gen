@@ -24,13 +24,14 @@ import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
   normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared,
-  tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE, JOB_MARKER, jobMarker, upscaleJobIdsOf, busyJobIds, sweepJobDirs
+  tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE, JOB_MARKER, jobMarker, upscaleJobIdsOf, busyJobIds, sweepJobDirs,
+  fromStoredJob, jobChanges
 } from "./upscale-core.mjs";
 import { STEPPE, STEPPE_MODEL, normalizeHff, steppeTile, jobPad, browserJob } from "./steppe-core.mjs";
 import { withGpuHold } from "../gpu-hold.mjs";
 import { withGpu } from "../shared/assets/index.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
-import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
+import { serial as makeSerial, timedWrite, deletion } from "../sync/doc-write.mjs";
 import { workerClient } from "../img/worker-client.mjs";
 
 /** Kafle Teraz naraz (limity zapytań dostawców; wynik i tak czeka na najwolniejszy). */
@@ -244,7 +245,8 @@ export function estimateRun(prep, mode = "fast") {
 
 // ---------- stan zadania (flaga dokumentu) ----------
 
-export const readState = (t) => t?.doc?.getFlag?.(MODULE_ID, t.flag) ?? null;
+/** AIG-7: the flag is stored per tile (upscale-core jobChanges); old whole-object data is read the same way. */
+export const readState = (t) => fromStoredJob(t?.doc?.getFlag?.(MODULE_ID, t.flag) ?? null);
 const serial = makeSerial();   // C6: sync/doc-write.mjs
 
 /** Zmiana stanu po kolei (kafle kończą się równolegle): fn(stan) -> nowy stan (undefined = bez zmiany, null = usuń). */
@@ -255,7 +257,12 @@ export function updateState(t, fn) {
     if (next === undefined || next === cur) return cur;
     // P20 D113: a lost answer (F18) never holds this queue for good
     if (next === null) await timedWrite(t.doc.unsetFlag(MODULE_ID, t.flag));
-    else await timedWrite(t.doc.update({ [`flags.${MODULE_ID}.${t.flag}`]: next }));
+    else {
+      // AIG-7 (S5 keyed writes): only the job fields and tiles this change touches travel, so a tile another page
+      // finishes meanwhile (a batch result, a Teraz run in another tab) is never written over with this page's copy
+      const upd = jobChanges(`flags.${MODULE_ID}.${t.flag}`, t.doc.getFlag(MODULE_ID, t.flag), next, deletion);
+      if (Object.keys(upd).length) await timedWrite(t.doc.update(upd));
+    }
     return readState(t);
   });
 }

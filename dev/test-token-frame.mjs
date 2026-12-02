@@ -250,7 +250,8 @@ test("apply: token targets get Tokenizer's framed file + flag, the portrait the 
   assert.equal(pf.image, IMG);
   assert.ok(frameFor(tok._source.flags["moinens-ai-gen"][FRAME_FLAG], framed), "placed token flag");
   assert.equal(actor._source.flags?.["moinens-ai-gen"]?.[FRAME_FLAG], undefined, "no flag on the actor itself");
-  assert.equal(actor._source.flags["moinens-ai-gen"].history.token[0].next, framed, "undo knows the framed file");
+  // AIG-7: history is stored keyed (historyById); read it the way the module does
+  assert.equal(H.historyOf({ flags: actor._source.flags }, "token")[0].next, framed, "undo knows the framed file");
   assert.equal(actor.updates.length, 2, "one update per target (texture + flag + history together)");
 });
 

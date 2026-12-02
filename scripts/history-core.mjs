@@ -6,8 +6,16 @@
 // An entry {path, at, source?, ref?, next?}: `path` = the image that was replaced, `next` = what replaced it (undo
 // checks that the document still shows `next`), `ref` = the batch id for a batch auto-apply (undo from the digest).
 
+import { diffPaths, plain } from "./shared/sync/doc-write.mjs";
+
 export const HISTORY_MAX = 5;
+/** The old storage: one ARRAY per slot, written whole (AIG-7: two pages writing at once lost one page's entry). Read only. */
 export const HISTORY_FLAG = "history";
+/**
+ * AIG-7 (owner 2026-12-02, moinen-sync S5 keyed writes): `historyById.<slot>.<entryId>` = entry. A write sends only the
+ * keys it adds or removes (library diffPaths), so two pages applying to the same document at once both keep their entry.
+ */
+export const HISTORY_KEYED = "historyById";
 export const SLOTS = Object.freeze(["portrait", "token"]);
 
 /** Fields per slot. A placed token (TokenDocument) keeps its picture in `texture.src`. */
@@ -194,4 +202,63 @@ export function deriveTokenConfig(cfg = {}) {
     promptTemplate: tpl.includes(TOKEN_PROMPT_HINT) ? tpl : `${tpl.trim()} ${TOKEN_PROMPT_HINT}`.trim(),
     derivedToken: true
   };
+}
+
+// ---------- AIG-7: keyed storage (S5) ----------
+
+const fnv = (t) => {
+  let h = 2166136261;
+  for (const ch of String(t ?? "")) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(36);
+};
+
+/**
+ * Id of an entry from the old array: the same on every page (from its content), so two pages migrating the same list at
+ * once write the same keys and nothing doubles.
+ */
+export const legacyEntryId = (e) => `l${fnv(`${e?.path ?? ""}|${e?.at ?? ""}|${e?.ref ?? ""}|${e?.next ?? ""}|${e?.source ?? ""}`)}`;
+
+const okEntry = (e) => !!e && typeof e === "object" && !!normPath(e.path);
+const byNewest = (a, b) => (Number(b.at) || 0) - (Number(a.at) || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * The slot's list as the UI sees it: keyed entries plus old-array entries not migrated yet, newest first, one per path,
+ * at most `max`. Every entry carries its `id` (the key it is stored under).
+ * @param {object[]|undefined} legacy  the old array of the slot
+ * @param {object|undefined} keyed     `historyById.<slot>`
+ */
+export function mergeHistory(legacy, keyed, max = HISTORY_MAX) {
+  const all = [];
+  if (plain(keyed)) for (const [id, e] of Object.entries(keyed)) if (okEntry(e)) all.push({ ...e, id });
+  const have = new Set(all.map((e) => e.id));
+  if (Array.isArray(legacy)) for (const e of legacy) if (okEntry(e) && !have.has(legacyEntryId(e))) all.push({ ...e, id: legacyEntryId(e) });
+  all.sort(byNewest);
+  const out = [];
+  for (const e of all) if (!out.some((x) => samePath(x.path, e.path))) out.push(e);
+  return out.slice(0, max);
+}
+
+/**
+ * The update that stores `next` (a list from pushHistory / restorePlan over mergeHistory's list) for one slot: only the
+ * entries that are new or gone travel (another page's new entry, absent from this page's copy, is left alone); old-array
+ * entries kept in `next` move to their keys and the old array is dropped in the same update. A new entry (no id) gets
+ * `newId()` and an `at` above every kept entry (the list order is the `at` order).
+ * @param {{prefix:string, legacyPath:string, legacy?:object[], keyed?:object, next:object[], del:Function, newId:Function}} o
+ *   prefix = `flags.<module>.historyById.<slot>`, legacyPath = `flags.<module>.history.<slot>`
+ * @returns {object} dotted-path changes ({} = nothing to write)
+ */
+export function historyChanges({ prefix, legacyPath, legacy, keyed, next, del, newId }) {
+  const list = Array.isArray(next) ? next.filter(okEntry) : [];
+  const top = Math.max(0, ...list.filter((e) => e.id).map((e) => Number(e.at) || 0));
+  const obj = {};
+  for (const e of list) {
+    const { id, ...v } = e;
+    if (id) { obj[id] = v; continue; }
+    obj[newId()] = { ...v, at: Math.max(Number(v.at) || 0, top + 1) };
+  }
+  const stored = {};
+  if (plain(keyed)) for (const [id, e] of Object.entries(keyed)) if (e != null) stored[id] = e;
+  const upd = diffPaths(prefix, stored, obj, del);
+  if (Array.isArray(legacy)) upd[legacyPath] = del();
+  return upd;
 }

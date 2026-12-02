@@ -40,3 +40,12 @@ export function dropKey(path) {
   const FD = globalThis.foundry?.data?.operators?.ForcedDeletion;
   return FD?.create ? [path, FD.create()] : [`${parent}.-=${key}`, null];
 }
+
+/**
+ * AIG-7: a deletion VALUE for a dotted-path update (the `del` of the library's diffPaths): ForcedDeletion on Foundry 14.
+ * Without it (node tests with a plain fake) null, which every reader treats as "not set".
+ */
+export function deletion() {
+  const FD = globalThis.foundry?.data?.operators?.ForcedDeletion;
+  return FD?.create ? FD.create() : null;
+}

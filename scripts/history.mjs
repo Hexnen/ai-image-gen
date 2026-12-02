@@ -3,8 +3,10 @@
 // Historia window (history-app.mjs) restores any kept version. Files are never deleted.
 import { MODULE_ID, expireToast } from "./constants.mjs";
 import {
-  HISTORY_FLAG, getProp, pushHistory, restorePlan, undoState, samePath, changedSince, inFolder
+  HISTORY_FLAG, HISTORY_KEYED, getProp, pushHistory, restorePlan, undoState, samePath, changedSince, inFolder, mergeHistory,
+  historyChanges
 } from "./history-core.mjs";
+import { deletion } from "./sync/doc-write.mjs";
 import { framedTokenImage } from "./parallax/token-frame.mjs";
 import { frameFlagKey } from "./parallax/token-frame-core.mjs";
 import { escapeHTML as esc } from "./ui-kit/util.mjs";
@@ -20,19 +22,34 @@ const tr = (key, data, fallback) => {
 /** The raw (stored) value of a field: `_source` when there is one (no derived data), else the document itself. */
 export const fieldValue = (doc, field) => String(getProp(doc?._source ?? doc, field) ?? getProp(doc, field) ?? "");
 
-/** Kept versions of one slot, newest first (a copy). */
+const flagOf = (doc, key) => doc?.getFlag?.(MODULE_ID, key) ?? getProp(doc?.flags?.[MODULE_ID], key);
+/** AIG-7: the slot's stored data, old array and keyed entries (the old array is read until the next write moves it). */
+const storedOf = (doc, slot) => ({ legacy: flagOf(doc, `${HISTORY_FLAG}.${slot}`), keyed: flagOf(doc, `${HISTORY_KEYED}.${slot}`) });
+
+/** Kept versions of one slot, newest first (copies; each with its storage `id`). */
 export function historyOf(doc, slot) {
-  const raw = doc?.getFlag?.(MODULE_ID, `${HISTORY_FLAG}.${slot}`) ?? doc?.flags?.[MODULE_ID]?.[HISTORY_FLAG]?.[slot];
-  return Array.isArray(raw) ? raw.map((e) => ({ ...e })) : [];
+  const { legacy, keyed } = storedOf(doc, slot);
+  return mergeHistory(legacy, keyed);
 }
 
 /** Has the document any kept version (any slot)? */
 export function hasHistory(doc) {
-  const h = doc?.getFlag?.(MODULE_ID, HISTORY_FLAG) ?? doc?.flags?.[MODULE_ID]?.[HISTORY_FLAG];
-  return !!h && Object.values(h).some((l) => Array.isArray(l) && l.length);
+  const slots = new Set([...Object.keys(flagOf(doc, HISTORY_FLAG) ?? {}), ...Object.keys(flagOf(doc, HISTORY_KEYED) ?? {})]);
+  return [...slots].some((slot) => historyOf(doc, slot).length > 0);
 }
 
-const flagKey = (slot) => `flags.${MODULE_ID}.${HISTORY_FLAG}.${slot}`;
+const entryId = () => globalThis.foundry?.utils?.randomID?.(16) ?? `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+/**
+ * AIG-7 (S5 keyed writes): the changes that store `next` as the slot's list: only the entries this write adds or removes,
+ * never the whole list, so another page's entry written meanwhile survives. Old-array data moves to keys here.
+ */
+function historyUpdate(doc, slot, next) {
+  const { legacy, keyed } = storedOf(doc, slot);
+  return historyChanges({
+    prefix: `flags.${MODULE_ID}.${HISTORY_KEYED}.${slot}`, legacyPath: `flags.${MODULE_ID}.${HISTORY_FLAG}.${slot}`,
+    legacy, keyed, next, del: deletion, newId: entryId
+  });
+}
 
 /**
  * Write `path` into `field` and keep the old value in the slot's history (one update). @returns {{uuid, field, slot,
@@ -46,7 +63,7 @@ export async function applyWithHistory({ uuid, field = "img", slot = "portrait" 
   // Tokenizer frame (parallax/token-frame.mjs): the framed token carries what the token parallax needs
   const fk = frame ? frameFlagKey(field, MODULE_ID) : null;
   if (fk) upd[fk] = frame;
-  if (!samePath(prev, path)) upd[flagKey(slot)] = pushHistory(historyOf(doc, slot), { path: prev, next: path, at: Date.now(), source, ref });
+  if (!samePath(prev, path)) Object.assign(upd, historyUpdate(doc, slot, pushHistory(historyOf(doc, slot), { path: prev, next: path, at: Date.now(), source, ref })));
   await doc.update(upd);
   return { uuid, field, slot, prev, path, name: doc.name ?? "" };
 }
@@ -121,7 +138,7 @@ export async function undoApplied(applied, { ref } = {}) {
     const st = undoState(list, cur, { ref, next: a.path });
     if (!st.ok) { if (st.why === "changed") r.changed++; else r.missing++; continue; }
     const plan = restorePlan(list, st.index, cur, { source: "undo" });
-    await doc.update({ [a.field]: plan.path, [flagKey(a.slot)]: plan.list });
+    await doc.update({ [a.field]: plan.path, ...historyUpdate(doc, a.slot, plan.list) });
     r.restored++;
   }
   return r;
@@ -133,7 +150,7 @@ export async function restoreVersion({ uuid, field, slot }, index) {
   if (!doc) throw new Error(`Document not found: ${uuid}`);
   const plan = restorePlan(historyOf(doc, slot), index, fieldValue(doc, field), { source: "restore" });
   if (!plan) return null;
-  await doc.update({ [field]: plan.path, [flagKey(slot)]: plan.list });
+  await doc.update({ [field]: plan.path, ...historyUpdate(doc, slot, plan.list) });
   return plan.path;
 }
 
