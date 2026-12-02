@@ -208,13 +208,15 @@ await test("GLSL: legacy PIXI filter (SpriteMaskFilter vertex), GLSL ES 1.0, sam
   // the pieces that must stay identical to the window's shader
   for (const piece of [
     "float cond(float d){ float g = pow(clamp(d, 0.0, 1.0), uGamma); return clamp((g - 0.5) * uContrast + 0.5, 0.0, 1.0); }",
-    "vec2 at(vec2 uv, float h){ return uv - uOff * (h - uFocus); }",
     "float hole = smoothstep(1.6, 3.5, stretch) * uHoleFill;",
     "for (int k = 0; k < 12; k++) { p += dir * stepL; if (H(p) <= target) break; }"
   ]) {
     assert.ok(gl.includes(piece), `window shader has: ${piece}`);
     assert.ok(TOKEN_FS.includes(piece), `token shader has: ${piece}`);
   }
+  // the ray's sample point: the window's, but with this pixel's shift (hover split 2026-12-02: camera on the rim band)
+  assert.ok(gl.includes("vec2 at(vec2 uv, float h){ return uv - uOff * (h - uFocus); }"), "window: one shift");
+  assert.ok(TOKEN_FS.includes("vec2 at(vec2 uv, float h){ return uv - gOff * (h - uFocus); }"), "token: the pixel's shift");
   // 2026-12-02: the ray search itself is ONE function (parallax-march.mjs marchGlsl), the same text in both shaders
   const march = marchGlsl({ params: "vec2 uv", at: (h) => `at(uv, ${h})`, maxSteps: 64, bisect: 6 });
   assert.equal(TOKEN_FS.split(march).length, 2, "the token shader carries the shared march once");

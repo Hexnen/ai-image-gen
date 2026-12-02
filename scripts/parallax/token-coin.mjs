@@ -9,7 +9,8 @@
 // - Everything is read during the render from the token mesh's world matrix (map-parallax's rigid shift, moinen-maps'
 //   lift, rotation, mirror and texture scale included).
 // - The camera vector: moinens-map-parallax `api.tokenLean(token)` when that module runs (soft link, either may be off),
-//   else ai-gen's own eased tilt of that token (token-parallax `lookFor`), else rest.
+//   else ai-gen's own camera look of that token (token-parallax `lookFor`: camera drive only; the mouse and the breathing move
+//   the picture inside, never the walls: the hover split, token-core cameraOnlyLook), else rest.
 // - The program is linked in the background (KHR_parallel_shader_compile) before the first coin draws; coins then fade in.
 // - Settings: world `tokenThickness` (off / thin / medium / thick, default medium), client `tokenThicknessOff`; the side's
 //   colour and shape (2026-12-02): world `tokenCoinColor` (default primary), `tokenCoinHex`, `tokenCoinShape` (default rim);
@@ -385,7 +386,7 @@ export function registerCoinSettings() {
 }
 
 let registered = false;
-/** Hooks (from token-parallax registerTokenParallax). `look(token)` -> ai-gen's own look of that token or null. */
+/** Hooks (from token-parallax registerTokenParallax). `look(token)` -> ai-gen's own camera look of that token or null. */
 export function registerTokenCoins({ look } = {}) {
   if (registered) return;
   registered = true;

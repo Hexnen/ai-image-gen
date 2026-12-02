@@ -13,7 +13,7 @@
 // D = T · (REST − GAIN · V): T = thickness × the token's shorter side on screen; REST = a slight constant view from the
 // south (the side shows at the bottom at rest, like a photo of a token on a table); V (unit disc) = where the camera looks
 // from: moinens-map-parallax's lean at the token (its camera: the side shows towards the screen centre, like the map's
-// walls), or, without it, ai-gen's own tilt of that token (pointer / camera drive). The top face is the token as drawn
+// walls), or, without it, ai-gen's own camera look of that token (camera drive; never the mouse: token-core cameraOnlyLook). The top face is the token as drawn
 // (map-parallax's rigid shift included), so the coin sits where the token sits.
 
 import { suggestColors } from "./color-sample.mjs";
@@ -282,7 +282,7 @@ export function fadeIn(ms, total = FADE_MS) {
 
 /**
  * The camera vector V for a token, by priority: map-parallax's lean (its camera is THE camera when it runs), else ai-gen's
- * own look for that token (its eased tilt), else none. Each source is a unit-disc vector in screen space or null.
+ * own camera look for that token (no mouse: the hover split), else none. Each source is a unit-disc vector in screen space or null.
  */
 export function cameraVector(mapLean, ownLook) {
   if (mapLean) return unitDisc(mapLean);

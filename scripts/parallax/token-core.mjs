@@ -203,6 +203,40 @@ export function cameraEffLook(camLook, ampC, breath, combine) {
   return l;
 }
 
+// ------------------------------------------------------------------ hover split (owner, 2026-12-02)
+// "Rant ma zależeć od kamery, a paralaksa w środku od myszki." The token's rim (the band along its outline: a painted ring, a
+// Tokenizer frame's edge), its frame and the coin's side walls follow the CAMERA only; the mouse (pointer drive) and the
+// breathing move only the picture inside the rim. The filter gets the camera's own uv shift next to the whole one (uCam) and
+// the shader mixes them per pixel by the rim weight (TOKEN_FS rimW); the coins take the camera look (token-coin cameraVector).
+
+/**
+ * A view's camera look (no mouse, no breathing): camera drive = its screen-place look × its camera amount (cameraEffLook
+ * without the breathing); pointer drive = none: the rest state, the same as when nothing is hovered.
+ */
+export const cameraOnlyLook = (drive, camLook, ampC) => (drive === "camera" ? cameraEffLook(camLook, ampC, null) : { x: 0, y: 0 });
+
+/**
+ * The rim band as shares of the token's shorter side: fully camera up to `inner` from the outline (the ring of the
+ * invincible tokens is ~9 %), fully camera + mouse from `outer` on. The shader reads the token's alpha at `taps` points on a
+ * circle of radius `outer`.
+ */
+export const RIM_BAND = Object.freeze({ inner: 0.09, outer: 0.13, taps: 16 });
+
+/** The shader's ramp of the taps' mean alpha [lo, hi]: a straight outline at distance d leaves acos(d / outer) / π of the
+ *  circle outside, so lo = the mean at `inner`; hi = just below "all taps inside". */
+export const rimRamp = (b = RIM_BAND) => [1 - Math.acos(b.inner / b.outer) / Math.PI, 1 - 0.5 / b.taps];
+
+/**
+ * The filter's motion uniforms of one frame: `off` = the uv shift of the whole look (camera + mouse + breathing: the picture
+ * inside the rim), `cam` = the uv shift of the camera's own look (the rim band), `camLight` = the camera's share of the light
+ * amount (effectAmount grows with |look|) on the rim band. Mouse input changes `off` only.
+ */
+export function motionUniforms(look, camLook, strength, wt, origW, origH) {
+  const off = uvOffset(look, strength, wt, origW, origH), cam = uvOffset(camLook, strength, wt, origW, origH);
+  const l = Math.min(1, Math.hypot(look?.x || 0, look?.y || 0)), c = Math.min(1, Math.hypot(camLook?.x || 0, camLook?.y || 0));
+  return { off, cam, camLight: l > 1e-6 ? clamp01(c / l) : 1 };
+}
+
 // ------------------------------------------------------------------ W6-U: depth texture identity (W6-R `rev`)
 
 /** Cache key of a depth texture: the map file plus its revision (a new revision = a new texture; 0 / none = old entry). */
@@ -468,6 +502,7 @@ uniform float uRelief;       // W6-V: height of depth 1 as a fraction of the sho
 uniform float uDust;
 uniform float uDustScale;
 uniform float uTime;
+uniform vec3 uCam;            // hover split: xy = the uv shift of the camera's own look (no mouse, no breathing), z = its share of the light
 #ifdef FRAMED
 uniform float uHasFrame;      // Tokenizer frame (token-frame-core.mjs): 1 = the frame is drawn back over the moved picture
 uniform sampler2D uInner;     // the unframed picture (what lies under the frame)
@@ -482,13 +517,27 @@ vec2 dUv(vec2 p){ return p; }
 float cond(float d){ float g = pow(clamp(d, 0.0, 1.0), uGamma); return clamp((g - 0.5) * uContrast + 0.5, 0.0, 1.0); }
 float H(vec2 p){ return cond(texture2D(uDepth, dUv(p)).r); }
 float G(vec2 p){ return cond(texture2D(uDepth, dUv(p)).g); }
-vec2 at(vec2 uv, float h){ return uv - uOff * (h - uFocus); }
+vec2 gOff;                    // this pixel's uv shift: the camera's (uCam.xy) on the rim band, the whole look's (uOff) inside
+vec2 at(vec2 uv, float h){ return uv - gOff * (h - uFocus); }
 // W6-U: PIXI's autoFit cuts the input to the screen; a shifted read that falls outside the input (token partly off
 // screen) takes the fallback (the unshifted colour) instead of a clamped, stretched border pixel
 vec4 inpOr(vec2 t, vec4 fb){
   vec2 q = (uTokToIn * vec3(t, 1.0)).xy, hp = inputPixel.zw * 0.5;
   if (q.x < inputClamp.x - hp.x || q.y < inputClamp.y - hp.y || q.x > inputClamp.z + hp.x || q.y > inputClamp.w + hp.y) return fb;
   return texture2D(uSampler, clamp(q, inputClamp.xy, inputClamp.zw));
+}
+// hover split: 0 on the rim band (within RIM_BAND of the token's outline), 1 inside: the mean alpha of the token at taps on a
+// circle around the pixel (outside the token = clear, off the screen-cut input = opaque). No taps while camera = whole look.
+float rimW(vec2 uv){
+  if (uOff == uCam.xy) return 1.0;
+  vec2 r = uDTexel / max(uDTexel.x, uDTexel.y) * ${RIM_BAND.outer.toFixed(4)};
+  float s = 0.0;
+  for (int k = 0; k < ${RIM_BAND.taps}; k++) {
+    float an = float(k) * ${((2 * Math.PI) / RIM_BAND.taps).toFixed(8)};
+    vec2 t = uv + vec2(cos(an), sin(an)) * r;
+    if (t.x >= 0.0 && t.y >= 0.0 && t.x <= 1.0 && t.y <= 1.0) s += inpOr(t, vec4(1.0)).a;
+  }
+  return smoothstep(${rimRamp()[0].toFixed(4)}, ${rimRamp()[1].toFixed(4)}, s / ${RIM_BAND.taps.toFixed(1)});
 }
 #ifdef FRAMED
 bool in01(vec2 q){ return q.x >= 0.0 && q.y >= 0.0 && q.x <= 1.0 && q.y <= 1.0; }
@@ -512,6 +561,8 @@ void main(void){
   vec2 uv = vTokUv;
   if (orig.a <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { gl_FragColor = orig; return; }
 
+  float rw = rimW(uv);
+  gOff = mix(uCam.xy, uOff, rw);
   float hit, hitH;
   float h = march(uv, 1.0, 0.0, max(uSteps, 1.0), hit, hitH);
   vec2 s = clamp(at(uv, h), 0.0, 1.0);
@@ -525,13 +576,13 @@ void main(void){
     float d = cond(dep.r);
     vec2 e = uDTexel * 1.5;
     vec2 grad = vec2(H(s + vec2(e.x, 0.0)) - H(s - vec2(e.x, 0.0)), H(s + vec2(0.0, e.y)) - H(s - vec2(0.0, e.y))) / (2.0 * e);
-    float stretch = 1.0 + dot(uOff, grad);
+    float stretch = 1.0 + dot(gOff, grad);
     float hole = smoothstep(1.6, 3.5, stretch) * uHoleFill;
     if (hole > 0.002) {
       vec2 gt = grad * uDTexel;
       vec2 dir = -gt / max(length(gt), 1e-6) * uDTexel;
       float bgL = cond(dep.a);
-      float travel = length(uOff / uDTexel) * max(d - bgL, 0.0) + 3.0;
+      float travel = length(gOff / uDTexel) * max(d - bgL, 0.0) + 3.0;
       float stepL = max(1.0, travel / 10.0);
       vec2 p = s;
       float target = mix(bgL, d, 0.25);
@@ -554,7 +605,8 @@ void main(void){
       vec2 e2 = uDTexel * nk;
       float dx = G(s + vec2(e2.x, 0.0)) - G(s - vec2(e2.x, 0.0));
       float dy = G(s + vec2(0.0, e2.y)) - G(s - vec2(0.0, e2.y));
-      rgb = fxLightRim(rgb, dx, dy, dep2.b * smoothstep(0.1, 0.3, d2) * fxOnSurface(d2, cond(dep2.g)), uLook, uLight, uRim, uRelief / (2.0 * nk * max(uDTexel.x, uDTexel.y)));
+      float lk = mix(uCam.z, 1.0, rw);
+      rgb = fxLightRim(rgb, dx, dy, dep2.b * smoothstep(0.1, 0.3, d2) * fxOnSurface(d2, cond(dep2.g)), uLook, uLight * lk, uRim * lk, uRelief / (2.0 * nk * max(uDTexel.x, uDTexel.y)));
     }
     if (uDust > 0.001) rgb += fxDustColor() * fxDust(uv, uOff, uFocus, d2, uTime, uDustScale) * uDust;
     rgb = clamp(rgb, 0.0, 1.0);

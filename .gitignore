@@ -31,3 +31,6 @@ dev/depth-format/out/
 dev/upscale/steppe-browser/models/
 dev/upscale/steppe-browser/results/randn/
 dev/upscale/**/*.onnx
+
+# coin-side review shots stay local
+dev/coin-sides/

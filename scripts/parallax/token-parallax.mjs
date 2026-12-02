@@ -48,7 +48,7 @@ import {
   MAX_ANIMATED_TOKENS, LIGHT
 } from "./parallax-fx.mjs";
 import {
-  tokenWanted, unsupportedReason, pointerLook, cameraLook, uvOffset, cleanStrength, lookIsRest, gmOnListAfter,
+  tokenWanted, unsupportedReason, pointerLook, cameraLook, motionUniforms, cameraOnlyLook, cleanStrength, lookIsRest, gmOnListAfter,
   stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame,
   DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
   pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown
@@ -218,6 +218,7 @@ function filterClass() {
         uOff: new Float32Array(2), uDTexel: new Float32Array([1 / dw, 1 / dh]),
         uFocus: FOCUS, uGamma: 1, uContrast: 1, uHoleFill: 1, uSteps: 8,
         uLook: new Float32Array(2), uLight: 0, uRim: 0, uRelief: TOKEN_RELIEF, uDust: 0, uDustScale: 1, uTime: 0,
+        uCam: new Float32Array([0, 0, 1]),   // hover split (token-core motionUniforms): the camera's own shift, its light share
         // Tokenizer frame: only the framed program has these (tokens without a frame keep the plain program)
         ...(framed ? {
           uHasFrame: 0, uInner: PIXI.Texture.WHITE, uFrame: PIXI.Texture.WHITE,
@@ -249,7 +250,7 @@ function filterClass() {
     apply(filterManager, input, output, clearMode) {
       const t0 = performance.now();
       const v = this.view, mesh = v?.mesh, u = this.uniforms;
-      let off = { x: 0, y: 0 }, light = 0, rim = 0, dust = 0;
+      let off = { x: 0, y: 0 }, cam = off, camLight = 1, light = 0, rim = 0, dust = 0;
       // W6-U (Z3): Foundry pads the mesh during its image-change transition (Token.#updatePadding, ~0.4 s); the sprite
       // matrix ignores the padding, so the map would sit off: pass the picture through untouched meanwhile
       const padded = !!(mesh?._paddingX || mesh?._paddingY);
@@ -259,7 +260,8 @@ function filterClass() {
         u.uTokToIn = this._inv.copyFrom(m).invert();
         const look = v.effLook();
         const o = mesh._texture.orig, wt = mesh.worldTransform;
-        off = uvOffset(look, v.strength, wt, o.width, o.height);
+        // hover split: the picture inside moves by the whole look, the rim band by the camera's own look only
+        ({ off, cam, camLight } = motionUniforms(look, v.camLook(), v.strength, wt, o.width, o.height));
         // W6-P extras (W6-U: light / dust amounts eased by the view's fades)
         const fx = tokenFx();
         const lightK = v.ampL, dustK = v.ampD;
@@ -281,8 +283,9 @@ function filterClass() {
         u.uTokToIn = this._inv.identity();
       }
       u.uOff[0] = off.x; u.uOff[1] = off.y;
+      u.uCam[0] = cam.x; u.uCam[1] = cam.y; u.uCam[2] = camLight;
       u.uLight = light; u.uRim = rim; u.uDust = dust;
-      u.uSteps = stepsFor(off, this.dw, this.dh);
+      u.uSteps = stepsFor(Math.hypot(cam.x, cam.y) > Math.hypot(off.x, off.y) ? cam : off, this.dw, this.dh);
       if (v) v.applied++;
       counters.applies++;
       filterManager.applyFilter(this, input, output, clearMode);
@@ -458,6 +461,11 @@ class TokenView {
     return this.drive === "camera" ? cameraEffLook(this.cameraLook(), this.ampC, this.breath, withBreath) : this.look;
   }
 
+  /** Hover split (2026-12-02): the camera's own look (no mouse, no breathing): the rim band, the frame, the coin walls. */
+  camLook() {
+    return cameraOnlyLook(this.drive, this.drive === "camera" ? this.cameraLook() : null, this.ampC);
+  }
+
   /** Enabled only when it changes the picture (W6-U: and only once settled at rest; camera: only on screen;
    *  W6-X camera: and only while its eased camera / breathing / dust amount is above zero, i.e. in the capped set or
    *  fading out of it). */
@@ -546,7 +554,7 @@ class TokenView {
   report() {
     return {
       token: this.token?.document?.uuid, image: this.src, depth: this.info.depth, framed: !!this.frame, frame: this.frame?.frame ?? "", rev: this.info.rev ?? null, status: this.status, error: this.error,
-      enabled: !!this.filter?.enabled, onMesh: !!this.mesh?.filters?.includes?.(this.filter), look: { ...this.effLook() }, animated: this.animated,
+      enabled: !!this.filter?.enabled, onMesh: !!this.mesh?.filters?.includes?.(this.filter), look: { ...this.effLook() }, camLook: { ...this.camLook() }, animated: this.animated,
       amp: { breath: this.ampB, dust: this.ampD, light: this.ampL, camera: this.ampC }, camSel: this.camSel, settled: this.settled, onScreen: this.onScreen,
       depthOk: !!this.filter?.uniforms?.uDepth?.baseTexture && !this.entry?.dead,
       drive: this.drive, strength: this.strength, applied: this.applied
@@ -841,8 +849,9 @@ export function registerTokenParallax() {
   registered = true;
   // B4: after a local GPU step the guard starts fresh (its frames were the model's, not ours)
   Hooks.on("moinensAiGen.gpuHold", (held) => { if (!held) { guard?.reset(); cpuHist.length = 0; } });
-  // thick tokens (token-coin.mjs): the coin side follows this module's own eased tilt of a token with a depth view
-  registerTokenCoins({ look: (t) => { const v = views.get(t); return v?.status === "ready" && v.filter ? v.effLook() : null; } });
+  // thick tokens (token-coin.mjs): the coin side follows this module's camera look of a token with a depth view (hover
+  // split: the camera only, never the mouse / breathing)
+  registerTokenCoins({ look: (t) => { const v = views.get(t); return v?.status === "ready" && v.filter ? v.camLook() : null; } });
   Hooks.on("canvasReady", () => refreshTokens());
   Hooks.on("canvasTearDown", () => { detachAll({ dropDepth: true }); pointer = null; });
   Hooks.on("drawToken", (token) => { if (canvas?.ready) attach(token).catch((e) => console.warn(`${MODULE_ID} | token parallax`, e)); });
