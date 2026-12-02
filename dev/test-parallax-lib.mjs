@@ -103,4 +103,15 @@ await test("wiring: api.parallaxLib on every client in parallax/entry.mjs, apiVe
   assert.doesNotMatch(read("scripts/parallax/parallax-lib.mjs"), /^import /m);
 });
 
+await test("wiring: api.colors (the sampler copy, no third copy) and api.depth v2 (document / engine / progress)", () => {
+  const entry = read("scripts/parallax/entry.mjs");
+  assert.match(entry, /import \{ suggestColors, sampleAt \} from "\.\/color-sample\.mjs";/);
+  assert.match(entry, /api\.colors = \{ version: 1, suggest: suggestColors, sampleAt \};/);
+  const depth = read("scripts/depth/entry.mjs");
+  assert.match(depth, /version: 2,/);
+  assert.match(depth, /normalizeDepth\(engine \? \{ \.\.\.raw, engine \} : raw/);
+  assert.match(depth, /if \(!typeKey && document\) typeKey = resolveTypeKey\(document\)/);
+  assert.match(depth, /noDownload: !!noDownload/);
+});
+
 console.log(`\n${passed} passed`);

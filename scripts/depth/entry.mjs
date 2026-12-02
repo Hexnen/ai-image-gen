@@ -37,21 +37,31 @@ export function registerDepth() {
   Hooks.on("aiImageGen.ready", (api) => {
     if (!game.user.isGM || !api) return;
     api.depth = {
+      /** 2: run() takes `document`, `engine`, `onStatus`, `onProgress`, `noDownload` (2026-12-02, Hover Portraits' "Compute
+       *  depth for scene"). A caller that must never pay checks version >= 2 and passes engine: "browser". */
+      version: 2,
       /** Open the window, optionally on an image path and with a type's depth settings. */
       open: ({ path = "", typeKey = "" } = {}) => openApp({ path, typeKey }),
       /**
        * Run without the window; `depth` = cfg.depth (defaults when omitted). Paid / download confirmations are still asked.
        * W6-R: `signal` cancels before the paid call; `recover` = the `e.recover` of a failed generative run (or
        * {candidatePath}) saves that paid picture again without a new call.
+       * v2: `document` = the image's document (its type's depth settings when `typeKey` is empty); `engine` = "browser"
+       * forces the free local engine over the type's choice (never a paid call); onStatus(code, detail) / onProgress(p)
+       * follow the run; `noDownload` stops with code "needsDownload" instead of asking for a model download.
        */
-      run: async ({ path, typeKey = "", depth, signal = null, recover = null } = {}) => {
+      run: async ({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false } = {}) => {
         const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
-        const d = normalizeDepth(depth ?? (typeKey ? getConfig(typeKey).depth : {}), { webgpu: !!navigator.gpu });
+        if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
+        const raw = depth ?? (typeKey ? getConfig(typeKey).depth : {});
+        const d = normalizeDepth(engine ? { ...raw, engine } : raw, { webgpu: !!navigator.gpu });
         const { DialogV2 } = foundry.applications.api;
         const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
         return runDepth({
-          path, depth: d, typeKey, signal, recover,
+          path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
           ui: {
+            ...(typeof onStatus === "function" ? { status: onStatus } : {}),
+            ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
             confirmDownload: (items) => ask(game.i18n.localize("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
             confirmPaid: (est) => ask(game.i18n.localize("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~$${(est.usd ?? 0).toFixed(3)}`)
           }

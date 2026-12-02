@@ -6,6 +6,7 @@ import { tokenApi } from "./token-parallax.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { PARALLAX_LIB_VERSION, loadParallaxLib } from "./parallax-lib.mjs";
+import { suggestColors, sampleAt } from "./color-sample.mjs";
 
 export const openParallax = (o) => import("./parallax-app.mjs").then((m) => m.ParallaxApp.open(o));
 
@@ -68,6 +69,12 @@ export function registerParallax() {
      * modules (Hover Portraits; TH and Map Parallax can move to it from their by-path imports). Every client.
      */
     api.parallaxLib = { version: PARALLAX_LIB_VERSION, load: () => loadParallaxLib() };
+    /**
+     * 2026-12-02: the colour sampler (color-sample.mjs, Talking Heads' sampler kept byte-identical here) for other modules,
+     * the same shape as Talking Heads' api.colors, so a caller works with either module: suggest(rgba, w, h, {count}) ->
+     * ["#rrggbb"...], sampleAt(rgba, w, h, x, y, r). Every client.
+     */
+    api.colors = { version: 1, suggest: suggestColors, sampleAt };
     /**
      * W6-N: the shared image -> depth map lookup (every client; writes are GM only). For the sheet portraits and the
      * canvas tokens. See depth/depth-index.mjs.
