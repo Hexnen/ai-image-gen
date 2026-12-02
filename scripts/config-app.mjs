@@ -3,11 +3,11 @@ import { MAX_EDGES, FORMATS, OPTIMIZER_ID, optimizeEnabled, optimizerApi, output
 import { safeMessage } from "./redact.mjs";
 import { detectImageTypes, virtualGroups } from "./image-types.mjs";
 import { getConfig, setConfig, resetConfig, isConfigured, sizePresetsFor, fitConfig, clampCount, depthEnv } from "./config-store.mjs";
-import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT, cleanComfyUrl } from "./depth-settings.mjs";
+import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getUsage } from "./limits.mjs";
 import { saveRefFile, saveTestExampleEx } from "./save-image.mjs";
-import { getKey, comfyUrl } from "./settings.mjs";
+import { getKey } from "./settings.mjs";
 import { buildTestPrompt, fitTestConfig, estimateTest, estimateTestInfo, generateTest, estimateInfo } from "./generate-flow.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { TestDrawerApp } from "./test-drawer-app.mjs";
@@ -379,7 +379,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const caps = eff && !steppe ? providers.modelCaps(eff.provider, eff.model) : null;
     const same = (lbl) => F("AIIMG.Upscale.Cfg.Same", { v: lbl });
     const provLabel = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : providers.PROVIDERS[id]?.label ?? id);
-    // 2026-12-01 Steppe (local ComfyUI): no model / quality / prompt; sharpness (hff) and whether ComfyUI answers
+    // Steppe (local, in this browser since P21): no model / quality / prompt; sharpness (hff) and whether this browser can run it
     if (steppe) {
       const st = steppeReadyNow(() => { if (this.activeTab === "upscale") rerender(this); });   // D200: the probe can answer while this render builds
       return {
@@ -394,9 +394,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
           name: `upscale.${k}`, checked: !!up[k], label: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}`), hint: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}Hint`)
         })),
         hffDefault: DEFAULT_HFF,
-        comfyUrl: comfyUrl(),
         estimate: F("AIIMG.Steppe.CfgEstimate", { R }),
-        steppeStatus: st == null ? L("AIIMG.Steppe.Checking") : st.ok ? F("AIIMG.Steppe.Ready", { url: st.url }) : steppeProblemText(st),
+        steppeStatus: st == null ? L("AIIMG.Steppe.Checking") : st.ok ? L("AIIMG.Steppe.Ready") : steppeProblemText(st),
         steppeOk: !!st?.ok,
         hasKey: true
       };
@@ -686,11 +685,6 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (c) u[k] = c.checked;
       }
       d.upscale = normalizeUpscaleSettings(u, normalizeUpscaleSettings(d.upscale));
-    }
-    // Steppe: this browser's ComfyUI address (a client setting, loopback only; not part of the type)
-    if (fd["steppe.comfyUrl"] !== undefined) {
-      const url = cleanComfyUrl(fd["steppe.comfyUrl"]);
-      if (url !== comfyUrl()) game.settings.set(MODULE_ID, "comfyUrl", url).catch((e) => console.warn(`${MODULE_ID} | comfyUrl`, e));
     }
     // Karta postaci tab: fields named charRef.<key> (the checkbox read from the form)
     if (form.querySelector("[name='charRef.prompt']")) {

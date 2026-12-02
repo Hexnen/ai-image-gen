@@ -1,0 +1,29 @@
+{
+ "mode": "probe",
+ "args": [
+  "dec64_fp16",
+  "dec32_fp16",
+  "enc128_fp16",
+  "steppe16_fp16"
+ ],
+ "at": "2026-12-02T02:12:13.303Z",
+ "vramBase": 1211,
+ "ramFreeStart": 3911,
+ "limits": {
+  "webgpu": true,
+  "vendor": "nvidia",
+  "architecture": "ampere",
+  "device": "",
+  "description": "",
+  "f16": true,
+  "maxBufferSize": 2147483648,
+  "maxStorageBufferBindingSize": 2147483644,
+  "maxStorageBuffersPerShaderStage": 16,
+  "maxComputeWorkgroupStorageSize": 32768,
+  "maxComputeInvocationsPerWorkgroup": 1024,
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+ },
+ "probes": {},
+ "error": "steppe: Error: Can't create a session. ERROR_CODE: 1, ERROR_MESSAGE: /mnt/azure_nvme_temp/_work/1/s/onnxruntime/core/optimizer/transformer_memcpy.cc:254 bool onnxruntime::TransformerMemcpyImpl::IsNodeCompatibleWithProvider(const onnxruntime::Node &) const !node_provider_type.empty() was false. Provider type for Cast node with name '/Cast_1' is not set.\n\n    at ze (http://127.0.0.1:34378/vendor/transformers/transformers.min.js:15:31333)\n    at pm (http://127.0.0.1:34378/vendor/transformers/transformers.min.js:16:22185)\n    at async uS.loadModel (http://127.0.0.1:34378/vendor/transformers/transformers.min.js:16:35074)\n    at async Jd.createInferenceSessionHandler (http://127.0.0.1:34378/vendor/transformers/transformers.min.js:16:36795)\n    at async RT.create (http://127.0.0.1:34378/vendor/transformers/transformers.min.js:11:49080)\n    at async Module.load (http://127.0.0.1:34378/dev/upscale/steppe-browser/bench-page.mjs:73:17)\n    at async <anonymous>:1:19",
+ "ramFreeEnd": 3321
+}

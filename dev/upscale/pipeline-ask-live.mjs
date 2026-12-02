@@ -1,9 +1,9 @@
 // Live check of D220-D226 (the character pipeline asks before it replaces an unfinished upscale job with PAID tiles)
 // on a LANE server only (world 'invincible', never port 30000). No provider is called: the "paid" old job is an OpenAI
 // job whose tiles are the worker's own input tiles (an identity model, as in tile-cleanup-live.mjs), the pipeline's
-// Steppe goes to the stand-in ComfyUI:  node dev/upscale/fake-comfy.mjs 8199 500
+// Steppe runs in this page on WebGPU (P21; the model must be in the lane's Data/ai-image-gen/_models/steppe)
 // In the GM page:  const m = await import("/modules/moinens-ai-gen/dev/upscale/pipeline-ask-live.mjs?v=1");
-//   await m.run({ comfy: "http://127.0.0.1:8199" })   -> report of cases A-I;  await m.cleanup()
+//   await m.run()   -> report of cases A-I;  await m.cleanup()
 const MID = "moinens-ai-gen";
 const NAME = "AIGEN Pipe Ask";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,12 +50,10 @@ const ROW = { upscale: true, cutout: false, depth: false, background: false, tok
 const brief = (run) => !run ? "dropped from the list" : Object.fromEntries(run.steps.filter((s) => s.want).map((s) => [s.id, `${s.state}${s.reason ? `:${s.reason}` : ""}`]));
 async function until(fn, ms = 30_000) { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (fn()) return true; await wait(150); } return false; }
 
-export async function run({ comfy = "http://127.0.0.1:8199" } = {}) {
+export async function run() {
   const U = await import("../../scripts/upscale/upscale-flow.mjs");
   const R = await import("../../scripts/pipeline/pipeline-run.mjs");
   const { runState } = await import("../../scripts/pipeline/pipeline-core.mjs");
-  const prevUrl = game.settings.get(MID, "comfyUrl");
-  await game.settings.set(MID, "comfyUrl", comfy);
   U.forgetSteppeProbe();
   const notes = [];
   const hook = Hooks.on("renderNotifications", () => {});
@@ -148,7 +146,6 @@ export async function run({ comfy = "http://127.0.0.1:8199" } = {}) {
   } finally {
     ui.notifications.info = origInfo;
     Hooks.off("renderNotifications", hook);
-    await game.settings.set(MID, "comfyUrl", prevUrl);
     U.forgetSteppeProbe();
   }
   return out;

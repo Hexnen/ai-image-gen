@@ -195,7 +195,7 @@ async function runDepthFor(path, typeKey, approvedCost) {
   });
 }
 
-/** Price of one depth map of a type: generative = one picture of its depth model; browser / ComfyUI = free. */
+/** Price of one depth map of a type: generative = one picture of its depth model; browser = free. */
 function depthPrice(typeKey) {
   const d = getConfig(typeKey).depth ?? {};
   if (d.engine !== "generative") return { count: 0, est: { cost: 0, low: 0, source: "table", n: 0 } };

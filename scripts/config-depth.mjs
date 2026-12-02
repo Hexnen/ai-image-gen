@@ -43,12 +43,11 @@ export function depthContext(cfg) {
     ...dp,
     ranges: RANGES,
     isBrowser: dp.engine === "browser",
-    isComfy: dp.engine === "comfyui",
     isGenerative: dp.engine === "generative",
     gen: genContext(dp),
     webgpu: env.webgpu,
     webgpuText: L(env.webgpu ? "AIIMG.Depth.WebGPUYes" : "AIIMG.Depth.WebGPUNo"),
-    engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: id === dp.engine, soon: id === "comfyui", experimental: id === "generative" })),
+    engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: id === dp.engine, experimental: id === "generative" })),
     models: modelsFor(dp.engine === "generative" ? "browser" : dp.engine).map((m) => ({
       key: m.key, id: m.id, file: m.file ?? "", label: m.label, selected: m.key === dp.model,
       isDefault: m.key === defaultModelKey(dp.engine === "generative" ? "browser" : dp.engine, env), experimental: !!m.experimental,

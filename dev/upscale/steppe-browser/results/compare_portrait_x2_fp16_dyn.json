@@ -1,0 +1,27 @@
+{
+ "case": "portrait_x2",
+ "prec": "fp16_dyn",
+ "out": [
+  1882,
+  3344
+ ],
+ "browser_vs_lanczos": {
+  "psnr": 34.34,
+  "ssim": 0.9089
+ },
+ "browser_vs_comfy": {
+  "psnr": 49.14,
+  "ssim": 0.9965
+ },
+ "comfy_vs_lanczos": {
+  "psnr": 34.46,
+  "ssim": 0.9117
+ },
+ "per_tile_psnr": {
+  "min": 47.16,
+  "mean": 49.06,
+  "max": 51.1
+ },
+ "abs_diff_p99": 2.0,
+ "crops": "crops_portrait_x2_fp16_dyn.png (columns: Lanczos | ComfyUI | browser)"
+}

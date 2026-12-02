@@ -33,8 +33,8 @@ t("planSteps: reasons", () => {
   let s = by(P.planSteps(ALL, { cutoutMethod: "toonout", cutoutProblem: "noWebGPU", depthEngine: "browser", depthReady: false, thActive: true }));
   assert.equal(s.cutout.reason, "noWebGPU"); assert.equal(s.depth.reason, "needsDownload");
   assert.equal(s.bust.reason, "needsCutout"); assert.equal(s.token.on, true);
-  s = by(P.planSteps(ALL, { depthEngine: "comfyui", thActive: false }));
-  assert.equal(s.depth.reason, "comfy"); assert.equal(s.bust.reason, "noTalkingHeads");
+  s = by(P.planSteps(ALL, { depthEngine: "browser", thActive: false }));
+  assert.equal(s.depth.reason, ""); assert.equal(s.bust.reason, "noTalkingHeads");
   s = by(P.planSteps(ALL, { isActor: false }));
   assert.equal(s.cutout.reason, "notActor"); assert.equal(s.token.reason, "notActor");
   s = by(P.planSteps({ cutout: false, depth: true, token: false, bust: true }, { thActive: true, depthReady: null }));

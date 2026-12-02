@@ -1,0 +1,197 @@
+{
+ "origin": "http://127.0.0.21:30020",
+ "vramBaseMB": 1215,
+ "checks": {
+  "L0-readiness-and-tab": {
+   "ok": true,
+   "ready": {
+    "ok": true,
+    "reason": "",
+    "bytes": 554687142,
+    "from": "server"
+   },
+   "pipeReady": {
+    "ok": true,
+    "reason": "",
+    "bytes": 554687142,
+    "from": "server"
+   },
+   "hasComfySetting": false,
+   "hff": true,
+   "comfyField": false,
+   "status": "Steppe ready in ComfyUI ({url}).",
+   "depthEngines": [
+    "browser",
+    "generative"
+   ],
+   "providers": [
+    "Like the Image tab (OpenAI)",
+    "OpenAI",
+    "Google Gemini",
+    "OpenRouter",
+    "Steppe (local, ComfyUI)"
+   ],
+   "s": 4.6,
+   "vramPeakMB": 2714
+  },
+  "L1-window-portrait": {
+   "ok": true,
+   "options": [
+    "=As in the Upscale tab (OpenAI)",
+    "steppe=Steppe: local, free"
+   ],
+   "provider": "steppe",
+   "tiles": 40,
+   "T": 256,
+   "passes": 1,
+   "steppe": {
+    "ok": true,
+    "reason": "",
+    "bytes": 554687142,
+    "from": "server"
+   },
+   "estimate": "Local in ComfyUI, free: 40 tiles, each ×2 (1 Steppe pass(es)).",
+   "startDisabled": false,
+   "runS": 45.4,
+   "result": "ai-image-gen/upscale/actor-steppe-l0/portrait-4-x2-0xpt4peu-mx5k4y99ws9.webp",
+   "error": "",
+   "tileStatus": "dddddddddddddddddddddddddddddddddddddddd",
+   "used": {
+    "img": "ai-image-gen/upscale/actor-steppe-l0/portrait-4-x2-0xpt4peu-mx5k4y99ws9.webp",
+    "size": "1882x3344"
+   },
+   "restored": "ai-image-gen/_steppe-live/portrait-4.webp",
+   "fpsBefore": [
+    18,
+    14,
+    1,
+    1,
+    1
+   ],
+   "fpsDuringRun": [
+    5,
+    1,
+    1,
+    1,
+    1,
+    3,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    5,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "vramAfterRunMB": 1950,
+   "s": 61.2,
+   "vramPeakMB": 3594
+  },
+  "L2-scene-map-x2": {
+   "ok": true,
+   "before": "ai-image-gen/_steppe-live/map1080-4.webp",
+   "grid": "5x9",
+   "tiles": 45,
+   "passes": 1,
+   "stopped": null,
+   "stages": [
+    [
+     "init",
+     17
+    ],
+    [
+     "infer",
+     1907
+    ]
+   ],
+   "tileMsMean": 798,
+   "tileMsFirst": 2859,
+   "tilesS": 39.4,
+   "out": "2160x3840",
+   "stitchMs": 2380,
+   "after": "ai-image-gen/upscale/scene-steppe-l2/map1080-4-x2-mp6e5fbi-mx5k632nezw.webp",
+   "restored": "ai-image-gen/_steppe-live/map1080-4.webp",
+   "sceneUnchanged": true,
+   "jobMarker": true,
+   "tilesCleared": true,
+   "s": 42,
+   "vramPeakMB": 3607
+  },
+  "L3-cancel-and-resume-x4": {
+   "ok": true,
+   "tiles": 170,
+   "T": 128,
+   "passes": 2,
+   "cancelled": true,
+   "doneAfterCancel": 3,
+   "resumable": true,
+   "resumedTiles": 167,
+   "complete": true,
+   "stopped2": null,
+   "out": "2304x4096",
+   "s": 150.7,
+   "vramPeakMB": 3644
+  },
+  "L4-pipeline-upscale-token": {
+   "ok": true,
+   "started": true,
+   "finished": true,
+   "steps": [
+    {
+     "id": "upscale",
+     "state": "done",
+     "reason": "",
+     "note": "Upscaled locally to 1882×3344 (×2) in 33.8 s. The original comes back in the Upscale window.",
+     "ms": 38793,
+     "tech": "steppe · 40 tile(s) · 1 pass(es) · ai-image-gen/_steppe-live/portrait-4.webp → ai-image-gen/upscale/actor-steppe-l4/portrait-4-x2-qiou2dib-mx5ka5bgm7x.webp"
+    },
+    {
+     "id": "token",
+     "state": "done",
+     "reason": "",
+     "note": "Cut from the portrait, without depth (the depth step did not run).",
+     "ms": 2633,
+     "tech": "1882×1882 @ 0,0 · ai-image-gen/invincible/actor-superhero/steppe-l4-token-mx5ka76l2o6.webp"
+    }
+   ],
+   "img": "ai-image-gen/upscale/actor-steppe-l4/portrait-4-x2-qiou2dib-mx5ka5bgm7x.webp",
+   "imgSize": "1882x3344",
+   "token": "ai-image-gen/invincible/actor-superhero/steppe_l4.Token.mx5ka76s.webp",
+   "tokenSize": "400x400",
+   "upscaleFlag": true,
+   "s": 41.7,
+   "vramPeakMB": 3786
+  }
+ },
+ "vramEndMB": 1990,
+ "guardHits": [],
+ "errors": []
+}

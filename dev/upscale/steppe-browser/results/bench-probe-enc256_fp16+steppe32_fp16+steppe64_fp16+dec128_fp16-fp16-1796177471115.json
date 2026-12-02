@@ -1,0 +1,93 @@
+{
+ "mode": "probe",
+ "args": [
+  "enc256_fp16",
+  "steppe32_fp16",
+  "steppe64_fp16",
+  "dec128_fp16"
+ ],
+ "at": "2026-12-02T02:10:39.622Z",
+ "vramBase": 1269,
+ "ramFreeStart": 3771,
+ "limits": {
+  "webgpu": true,
+  "vendor": "nvidia",
+  "architecture": "ampere",
+  "device": "",
+  "description": "",
+  "f16": true,
+  "maxBufferSize": 2147483648,
+  "maxStorageBufferBindingSize": 2147483644,
+  "maxStorageBuffersPerShaderStage": 16,
+  "maxComputeWorkgroupStorageSize": 32768,
+  "maxComputeInvocationsPerWorkgroup": 1024,
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+ },
+ "probes": {
+  "enc256_fp16": {
+   "load": {
+    "fetchMs": 127,
+    "createMs": 171,
+    "MB": 66
+   },
+   "runMs": [
+    682,
+    51,
+    52
+   ],
+   "bad": 0,
+   "vramAfterLoadMB": 157,
+   "peakMB": 333,
+   "afterReleaseMB": 36
+  },
+  "steppe32_fp16": {
+   "load": {
+    "fetchMs": 612,
+    "createMs": 750,
+    "MB": 371
+   },
+   "runMs": [
+    1471,
+    236,
+    237
+   ],
+   "bad": 0,
+   "vramAfterLoadMB": 435,
+   "peakMB": 635,
+   "afterReleaseMB": -4
+  },
+  "steppe64_fp16": {
+   "load": {
+    "fetchMs": 514,
+    "createMs": 688,
+    "MB": 377
+   },
+   "runMs": [
+    1753,
+    922,
+    935
+   ],
+   "bad": 0,
+   "vramAfterLoadMB": 444,
+   "peakMB": 1267,
+   "afterReleaseMB": -12
+  },
+  "dec128_fp16": {
+   "load": {
+    "fetchMs": 174,
+    "createMs": 236,
+    "MB": 95
+   },
+   "runMs": [
+    4504,
+    2486,
+    2486
+   ],
+   "bad": 0,
+   "vramAfterLoadMB": 118,
+   "peakMB": 6479,
+   "afterReleaseMB": -201
+  }
+ },
+ "ramFreeEnd": 3549
+}

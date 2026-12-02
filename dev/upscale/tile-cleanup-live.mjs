@@ -122,8 +122,8 @@ export async function cleanup() {
 }
 
 // ---------- D210-D216 (2026-12-01): abandoned UNFINISHED jobs are emptied too ----------
-// Needs the stand-in ComfyUI for U8 (no GPU, no model):  node dev/upscale/fake-comfy.mjs 8199 2500
-//   await m.phase3({ comfy: "http://127.0.0.1:8199" })   -> U1 discard, U2 replace, U3 duplicate record, U8 run dropped mid-way;
+// U8 runs Steppe in the page (P21: WebGPU, the model in the lane's Data/ai-image-gen/_models/steppe)
+//   await m.phase3()                                     -> U1 discard, U2 replace, U3 duplicate record, U8 run dropped mid-way;
 //                                                          leaves U3/U4/U5/U6/U7/E for the sweep
 //   (reload the page)
 //   await m.phase4()                                      -> the sweep empties U3 (record gone now) and U6, keeps U4 (another
@@ -161,7 +161,7 @@ async function oneTile(U, t, { record = true } = {}) {
 const marker = async (dir) => { try { const r = await fetch(foundry.utils.getRoute(`${dir}/job.json`), { cache: "no-store" }); return r.ok ? r.json() : `HTTP ${r.status}`; } catch (e) { return String(e); } };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function phase3({ comfy = "http://127.0.0.1:8199" } = {}) {
+export async function phase3() {
   const U = await F();
   const src = await testImage();
   let scene = game.scenes.getName(SCENE3);
@@ -225,11 +225,9 @@ export async function phase3({ comfy = "http://127.0.0.1:8199" } = {}) {
   await scene.unsetFlag(MID, "upscale");
   out.U7 = { jobId: st.jobId, dir: st.dir, files: await sizesIn(st.dir), seen: U.worldJobIds().has(st.jobId) };
 
-  // U8 (D215): a Steppe run (stand-in ComfyUI, 2.5 s per tile) dropped while it runs -> the run stops with "abandoned",
+  // U8 (D215): a Steppe run (in the page, about 0.8 s per tile) dropped while it runs -> the run stops with "abandoned",
   // writes nothing into the next record, and every tile it saved ends up emptied
-  const prevUrl = game.settings.get(MID, "comfyUrl");
-  await game.settings.set(MID, "comfyUrl", comfy);
-  try {
+  {
     U.forgetSteppeProbe();
     st = await job3(U, t, { provider: "steppe", scale: 4 });
     out.U8 = { jobId: st.jobId, dir: st.dir, tiles: st.status.length, provider: st.provider };
@@ -245,8 +243,6 @@ export async function phase3({ comfy = "http://127.0.0.1:8199" } = {}) {
     const cur = U.readState(t);
     out.U8.nextRecord = { isNext: cur?.jobId === next.jobId, status: cur?.status, paths: cur?.paths };
     await U.discardJob(t);
-  } finally {
-    await game.settings.set(MID, "comfyUrl", prevUrl);
   }
 
   // E: the current job, unfinished, with its record -> kept

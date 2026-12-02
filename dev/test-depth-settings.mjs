@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  DEPTH_SCHEMA, DEPTH_MODELS, MASK_MODELS, ENGINES, PRECISIONS, OUTPUT_FORMATS, SPEEDS, RANGES, COMFY_URL_DEFAULT,
+  DEPTH_SCHEMA, DEPTH_MODELS, MASK_MODELS, ENGINES, PRECISIONS, OUTPUT_FORMATS, SPEEDS, RANGES,
   depthDefaults, normalizeDepth, depthFromForm, defaultModelKey, modelsFor, modelByKey, precisionsOf,
-  cleanComfyUrl, fmtMB, sizeLine
+  fmtMB, sizeLine
 } from "../scripts/depth-settings.mjs";
 
 let passed = 0;
@@ -31,8 +31,8 @@ test("catalogue ids, licences and sizes are the ones in dev/depth-model-research
   assert.deepEqual([D3.sizes.fp16, D3.sizes.q4f16], [688, 352]);
   assert.deepEqual(D3.resolutions.map((r) => r.px), [252, 364, 518, 728, 1036], "only the sizes that do not give NaN");
   assert.equal(D3.experimental, true);
-  assert.equal(modelByKey("da3-mono-large").file, "depth_anything_3_mono_large.safetensors");
-  assert.equal(modelByKey("da3-mono-large").sizesEstimated, true);
+  assert.equal(modelByKey("da3-mono-large"), null, "P21: the ComfyUI depth placeholder is gone");
+  assert.deepEqual(ENGINES, ["browser", "generative"]);
   assert.deepEqual(MASK_MODELS.find((m) => m.key === "birefnet-lite").sizes, { fp16: 115, fp32: 224 });
 });
 test("every model is well formed (engine, speed class, defaults inside its own lists)", () => {
@@ -66,7 +66,7 @@ test("v1 saves normalise to the current schema with generative defaults; generat
   assert.equal(g.gen.prompt, "depth please");
   assert.deepEqual(normalizeDepth(g), g, "idempotent");
   const bad = normalizeDepth({ engine: "generative", model: "da3-mono-large", gen: { provider: "evil", model: "x y <script>", prompt: "" } });
-  assert.equal(bad.model, "da2-large", "a ComfyUI model is not a browser model");
+  assert.equal(bad.model, "da2-large", "an unknown model falls back to the browser default");
   assert.equal(bad.gen.provider, "openai");
   assert.equal(bad.gen.model, "gpt-image-2.5-sunburst");
   assert.ok(bad.gen.prompt.includes("Pure white: closest objects."));
@@ -91,8 +91,8 @@ test("defaults: off, browser engine, V2 Large with WebGPU, V2 Small without, los
   assert.equal(d.post.gamma, 0.8);
   assert.ok(d.post.gamma >= RANGES.gamma[0] && d.post.gamma <= RANGES.gamma[1]);
   assert.equal(d.mask.model, "birefnet-lite");
-  assert.equal(d.comfyUrl, COMFY_URL_DEFAULT);
-  assert.equal(defaultModelKey("comfyui"), "da3-mono-large");
+  assert.equal("comfyUrl" in d, false);
+  assert.equal(defaultModelKey("browser"), "da2-large");
 });
 test("defaults are fresh objects (no shared nested state between types)", () => {
   const a = depthDefaults(), b = depthDefaults();
@@ -115,9 +115,9 @@ test("normalisation is idempotent and drops unknown keys", () => {
   assert.equal(n.post.gamma, 0.85);
 });
 test("model must belong to the engine; precision and resolution must exist on the model", () => {
-  const a = normalizeDepth({ engine: "comfyui", model: "da2-large" });
-  assert.equal(a.model, "da3-mono-large");
-  assert.equal(a.resolution, 1036);
+  // a type saved with the removed ComfyUI engine (P21) loads as the browser engine; its stored address is dropped
+  const a = normalizeDepth({ engine: "comfyui", model: "da3-mono-large", comfyUrl: "http://127.0.0.1:8188" });
+  assert.equal(a.engine, "browser"); assert.equal(a.model, "da2-large"); assert.equal("comfyUrl" in a, false);
   const b = normalizeDepth({ engine: "browser", model: "da3-mono-large-onnx", precision: "fp32", resolution: 600 });
   assert.equal(b.precision, "q4f16", "DA3 ONNX has no fp32");
   assert.equal(b.resolution, 518, "600 would give NaN");
@@ -153,15 +153,6 @@ test("booleans accept form values and keep defaults when absent", () => {
   assert.equal(n.parallax.rim, true);
   assert.equal(normalizeDepth({ mask: { model: "rmbg-2" } }).mask.model, "birefnet-lite");
 });
-test("ComfyUI address: loopback only", () => {
-  assert.equal(cleanComfyUrl("http://127.0.0.1:8188/"), "http://127.0.0.1:8188");
-  assert.equal(cleanComfyUrl("http://localhost:9000"), "http://localhost:9000");
-  assert.equal(cleanComfyUrl("http://[::1]:8188"), "http://[::1]:8188");
-  for (const bad of ["http://evil.com:8188", "http://127.0.0.1.evil.com", "file:///C:/x", "javascript:alert(1)", "http://127.0.0.1:8188/prompt", ""]) {
-    assert.equal(cleanComfyUrl(bad), COMFY_URL_DEFAULT, bad);
-  }
-});
-
 // ---------- form ----------
 test("depthFromForm merges the flat depth.* fields over the previous value", () => {
   const prev = normalizeDepth({ enabled: true, post: { gamma: 0.75 } });
@@ -185,7 +176,7 @@ test("size formatting", () => {
   assert.equal(fmtMB(1400), "1.4 GB");
   assert.equal(fmtMB(null), "");
   assert.equal(sizeLine(modelByKey("da2-large")), "fp16 669 MB · q4f16 235 MB · fp32 1.34 GB");
-  assert.equal(sizeLine(modelByKey("da3-mono-large")), "fp16 ~700 MB · fp32 ~1.4 GB");
+  assert.equal(sizeLine({ sizes: { fp16: 700, fp32: 1400 }, sizesEstimated: true }), "fp16 ~700 MB · fp32 ~1.4 GB");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

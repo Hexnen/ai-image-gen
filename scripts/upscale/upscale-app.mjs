@@ -197,7 +197,9 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       progress: prog ? {
         ...prog, pct: Math.round((prog.done / Math.max(1, prog.total)) * 100), spent: money(job.spent),
         text: F("AIIMG.Upscale.Progress", { done: prog.done, total: prog.total }),
-        extra: [prog.failed ? F("AIIMG.Upscale.Failed", { n: prog.failed }) : "", prog.batch ? F("AIIMG.Upscale.InBatch", { n: prog.batch }) : ""].filter(Boolean).join(" · ")
+        extra: [prog.failed ? F("AIIMG.Upscale.Failed", { n: prog.failed }) : "", prog.batch ? F("AIIMG.Upscale.InBatch", { n: prog.batch }) : "",
+          // P21: Steppe loads its model in this browser first (cache / download / sessions), or waits for another tab's GPU run
+          steppe && this.busy === "run" && this.stage && this.stage !== "infer" ? L(`AIIMG.Steppe.Stage.${this.stage}`) : ""].filter(Boolean).join(" · ")
       } : null,
       failedErrors,
       stitchText: this.stitchProgress ? F("AIIMG.Upscale.Stitching", { done: this.stitchProgress.done, total: this.stitchProgress.total }) : "",
@@ -282,7 +284,8 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
         if (rec) ui.notifications.info(F("AIIMG.Upscale.BatchSent", { n: Object.keys(rec.items ?? {}).length || "" }));
       } else {
         this.busy = "run"; this.error = ""; this.abort = new AbortController(); this.render();
-        const r = await runTiles(t, { signal: this.abort.signal, onProgress: () => this.render() });
+        this.stage = "";
+        const r = await runTiles(t, { signal: this.abort.signal, onProgress: () => this.render(), onStage: (x) => { this.stage = x; this.render(); } });
         if (r.stopped) this.error = safeMessage(r.stopped.message);
         this.busy = "";
         if (!r.cancelled && !r.stopped && jobProgress(r.state).complete) await this.#stitch();
@@ -357,7 +360,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     });
   }
 
-  /** Steppe: ComfyUI was started / fixed: ask again. */
+  /** Steppe: ask again whether this browser can run it (e.g. after the model was installed). */
   static async #onRecheck() {
     forgetSteppeProbe();
     await this.#prepare();

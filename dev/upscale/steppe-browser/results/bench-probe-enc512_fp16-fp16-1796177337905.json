@@ -1,0 +1,15 @@
+{
+ "mode": "probe",
+ "args": [
+  "enc512_fp16"
+ ],
+ "at": "2026-12-02T02:08:57.021Z",
+ "vramBase": 1013,
+ "ramFreeStart": 4745,
+ "limits": {
+  "webgpu": false
+ },
+ "probes": {},
+ "error": "steppe: Error: no available backend found. ERR: [webgpu] Error: Failed to get GPU adapter. You may need to enable flag \"--enable-unsafe-webgpu\" if you are using Chrome.\n    at yT (http://127.0.0.1:48385/vendor/transformers/transformers.min.js:11:31033)\n    at async RT.create (http://127.0.0.1:48385/vendor/transformers/transformers.min.js:11:49066)\n    at async iu (http://127.0.0.1:48385/vendor/transformers/transformers.min.js:16:53598)\n    at async http://127.0.0.1:48385/vendor/transformers/transformers.min.js:40:18082\n    at async Promise.all (index 0)\n    at async cM (http://127.0.0.1:48385/vendor/transformers/transformers.min.js:40:17939)\n    at async Promise.all (index 0)\n    at async y.from_pretrained (http://127.0.0.1:48385/vendor/transformers/transformers.min.js:40:39578)\n    at async Or.from_pretrained (http://127.0.0.1:48385/vendor/transformers/transformers.min.js:40:148859)\n    at async sessionClass (http://127.0.0.1:48385/dev/upscale/steppe-browser/bench-page.mjs:34:15)",
+ "ramFreeEnd": 4586
+}

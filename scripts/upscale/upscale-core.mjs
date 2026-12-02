@@ -111,7 +111,7 @@ export function upscaleDescription(opts) {
  * OpenRouter = 1024 (rozmiar nieznany, wynik i tak skalowany).
  */
 export function requestEdge(provider, imageSize) {
-  if (provider === STEPPE) return STEPPE_EDGE;   // 2026-12-01: longest output side of one Steppe tile (local)
+  if (provider === STEPPE) return STEPPE_EDGE;   // output side of one Steppe model tile (in this browser, P21)
   if (provider === "openai") return OPENAI_EDGE;
   if (provider === "gemini") return GEMINI_PX[imageSize] ?? GEMINI_PX[GEMINI_DEFAULT_SIZE];
   return 1024;
@@ -129,7 +129,7 @@ export function normalizeUpscaleSettings(saved = {}, defaults = {}) {
   return {
     ...normalizeUpscaleOptions(s, normalizeUpscaleOptions(d)),
     enabled: bool(s.enabled, d.enabled),
-    // 2026-12-01: "steppe" = the local Steppe upscaler in ComfyUI (free; steppe-core.mjs)
+    // "steppe" = the local Steppe upscaler, run in this browser on WebGPU (free; steppe-core.mjs, steppe-web.mjs)
     provider: ["", "openai", "gemini", "openrouter", STEPPE].includes(s.provider) ? s.provider : d.provider,
     model: str(s.model, d.model),
     quality: str(s.quality, d.quality, 16),
@@ -235,8 +235,8 @@ export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
   const out = outputSize(W, H, o.scale, o.maxEdge);
   const edge = Math.max(64, Math.round(num(R, 1024)));
   // bok kafla w px źródła: wynik kafla ≈ R (model rysuje w pełnej rozdzielczości), najwyżej krótszy bok mapy.
-  // Steppe (2026-12-01): kafel idzie w swojej rozdzielczości i wraca ×2 / ×4 (passes), więc bok = R / 2^passes; kafel
-  // nie musi być kwadratem (krótsza oś obrazu = jeden kafel na całą jej długość).
+  // Steppe (P21, w przeglądarce): kafel modelu ma stały bok R / 2^passes (256 px źródła przy ×2, 128 przy ×3/×4) i wraca
+  // ×2 / ×4; kafel planu mniejszy od niego (obraz mniejszy niż kafel) jest dopełniany do kafla modelu (jobPad).
   const steppe = engine === STEPPE;
   const passes = steppe ? passesFor(out.scale) : 0;
   const T = steppe ? Math.max(1, Math.min(Math.max(W, H), steppeTile(out.scale, edge)))

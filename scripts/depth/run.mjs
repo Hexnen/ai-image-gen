@@ -133,7 +133,7 @@ export function freeRunPaths(key, engine, runId, listed) {
 const MIME_EXT = { "image/png": "png", "image/webp": "webp", "image/jpeg": "jpg" };
 
 /**
- * Newest map of the same image made by a local engine (browser / ComfyUI: geometry follows the picture), from a folder
+ * Newest map of the same image made by a local engine (browser: geometry follows the picture), from a folder
  * listing. Generative maps are never a reference. @returns {string|null}
  */
 export function referenceMapPath(key, listed) {
@@ -221,7 +221,6 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const img = await load(key);
   t.readMs = now() - t0;
   const engine = recover ? "generative" : depth.engine;
-  if (engine === "comfyui") throw Object.assign(new Error("ComfyUI engine is not built yet."), { code: "comfyNotBuilt" });
   const runAt = clock();
   const runId = runAt.toString(36);
   const E = deps.engine ?? (await import("./engine.mjs"));

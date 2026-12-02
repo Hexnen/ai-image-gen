@@ -3,7 +3,30 @@
 2026-11-29. Wszystko poniżej to decyzje **tymczasowe** (do potwierdzenia przez właściciela). Żadne płatne zapytanie
 nie poszło: jakość prawdziwego modelu nie jest sprawdzona.
 
-## Steppe: lokalny, darmowy upscale (2026-12-01, decyzje tymczasowe)
+## P21 (2026-12-02): Steppe w przeglądarce, ComfyUI usunięty
+
+Właściciel 2026-12-01: „Zapomnij o Comfy. Ma działać bez”. Steppe działa teraz w przeglądarce MG (ONNX Runtime Web z
+transformers.js 4.3.2, WebGPU, fp16) jako jedyny silnik; wszystko o ComfyUI niżej to **historia** (silnik, ustawienie
+`comfyUrl`, silnik głębi „comfyui”, `fake-comfy.mjs`, `steppe-e2e.mjs` usunięte).
+
+- Model: własny eksport ONNX (`steppe-browser/export_onnx.py --dynamic`) z wag już na tym PC; zasób `steppe` w
+  `assets.json` (źródło „server”: `Data/ai-image-gen/_models/steppe`, 530 MB, sha256), nic nie pobierane.
+- Kafel modelu 512 px wyjścia: ×2 = 256 px źródła (1 przejście), ×3/×4 = 128 px (2 przejścia, ten sam seed).
+  Kafle planu dopełniane do kafla modelu powtórzeniem krawędzi (worker `tile` z `pad`), przycinane przy sklejaniu.
+- Bieg: `withGpu` (blokada między kartami) + `withGpuHold` (pauza paralaksy), sesje otwierane raz na bieg, zwalniane na
+  końcu; utrata urządzenia / zepsuty runtime / zły model zatrzymują bieg; potok nigdy nie pobiera (`noDownload`).
+- Stare zadania ComfyUI (R 2048) nie są wznawiane (okno zaczyna nowe), ale ich wynik nadal skleja się z dopełnieniem 16.
+- Pomiary, jakość względem ComfyUI (PSNR 47-49 dB na tych samych kaflach) i kadry: `steppe-browser/` (wyniki w `results/`).
+- Żywy test (tor 20, `steppe-live.mjs`): wyniki w `steppe-live-p21/live-report.json` i zrzutach obok.
+  L0 gotowość (model z serwera, 554 687 142 B), brak pola ComfyUI i ustawienia `comfyUrl`, silniki głębi browser/generative;
+  L1 okno, portret 941×1672 ×2: 40 kafli, 45 s z pierwszym wczytaniem modelu, „Użyj” i „Przywróć” działają;
+  L2 mapa 1080×1920 ×2: 45 kafli w 39,4 s (0,80 s/kafel, pierwszy 2,9 s), sklejanie 2,4 s, scena bez zmian, job.json jest;
+  L3 ×4 (170 kafli, 2 przejścia): przerwane po 3, wznowione 167, komplet; L4 potok upscale + token: 39 s + 2,6 s.
+  Szczyt VRAM całej karty 3,6-3,8 GB (baza 1,2 GB; strona Foundry sama ~1,5 GB). Strażnik dostawców: 0 trafień.
+- Poprawka z testu: PNG kafla koduje worker (op „png”); w stronie `convertToBlob` czekał na klatkę (1-4 s na kafel,
+  headless rysuje ~1 kl./s), w workerze 11 ms.
+
+## Steppe: lokalny, darmowy upscale (2026-12-01, decyzje tymczasowe) — HISTORIA (silnik ComfyUI, usunięty w P21)
 
 Zlecenie właściciela: „dodaj upscale steppe do pipelinu”. Steppe (ComfyUI-Steppe, model `steppe_flux_2_200M_1step`,
 VAE `flux2-vae`) działa w ComfyUI na komputerze MG. Wszystko poniżej oznaczone **[T]** to decyzja tymczasowa do potwierdzenia.

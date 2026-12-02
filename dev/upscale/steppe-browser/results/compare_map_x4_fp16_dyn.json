@@ -1,0 +1,27 @@
+{
+ "case": "map_x4",
+ "prec": "fp16_dyn",
+ "out": [
+  4320,
+  7680
+ ],
+ "browser_vs_lanczos": {
+  "psnr": 27.37,
+  "ssim": 0.6743
+ },
+ "browser_vs_comfy": {
+  "psnr": 47.34,
+  "ssim": 0.997
+ },
+ "comfy_vs_lanczos": {
+  "psnr": 27.39,
+  "ssim": 0.6778
+ },
+ "per_tile_psnr": {
+  "min": 42.33,
+  "mean": 47.46,
+  "max": 50.8
+ },
+ "abs_diff_p99": 3.0,
+ "crops": "crops_map_x4_fp16_dyn.png (columns: Lanczos | ComfyUI | browser)"
+}

@@ -5,7 +5,7 @@
 // typu (cfg.upscale).
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { getConfig, fitConfig, renderPrompt } from "../config-store.mjs";
-import { getKey, comfyUrl } from "../settings.mjs";
+import { getKey } from "../settings.mjs";
 import * as providers from "../providers/index.mjs";
 import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
 import { submitBatch } from "../batch/index.mjs";
@@ -26,8 +26,9 @@ import {
   normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared,
   tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE, JOB_MARKER, jobMarker, upscaleJobIdsOf, busyJobIds, sweepJobDirs
 } from "./upscale-core.mjs";
-import { STEPPE, STEPPE_MODEL, STEPPE_PAD, normalizeHff } from "./steppe-core.mjs";
+import { STEPPE, STEPPE_MODEL, normalizeHff, steppeTile, jobPad, browserJob } from "./steppe-core.mjs";
 import { withGpuHold } from "../gpu-hold.mjs";
+import { withGpu } from "../shared/assets/index.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
 
@@ -153,7 +154,7 @@ export function fileUrl(path) {
  */
 export function requestConfig(typeKey, up = normalizeUpscaleSettings({}), over = {}, base = getConfig(typeKey)) {
   const provider = over.provider || up.provider || base.provider;
-  // 2026-12-01 Steppe: local ComfyUI, no key, no price, no prompt; R = longest output side of one tile
+  // Steppe (in this browser, P21): no key, no price, no prompt; R = output side of one model tile
   if (provider === STEPPE) {
     const R = requestEdge(STEPPE);
     return { cfg: { provider: STEPPE, model: STEPPE_MODEL, quality: "", imageSize: "", hff: normalizeHff(over.hff ?? up.hff), promptTemplate: "", refs: [], width: R, height: R }, R };
@@ -189,41 +190,50 @@ export function readinessFor(cfg) {
 
 const promptOf = (cfg, opts) => (cfg.provider === STEPPE ? "" : renderPrompt(cfg.promptTemplate, { description: upscaleDescription(opts) }).trim());
 
-// ---------- Steppe (lokalny ComfyUI) ----------
+// ---------- Steppe (w tej przeglądarce, WebGPU) ----------
 
-let probe = { at: 0, url: "", value: null, pending: null };
-/** Zapomnij ostatnie sprawdzenie ComfyUI (zmiana adresu, „Sprawdź ponownie”). */
-export function forgetSteppeProbe() { probe = { at: 0, url: "", value: null, pending: null }; }
+let probe = { at: 0, value: null, pending: null };
+/** Zapomnij ostatnie sprawdzenie (np. „Sprawdź ponownie”). */
+export function forgetSteppeProbe() { probe = { at: 0, value: null, pending: null }; }
 
 /**
- * Czy Steppe jest gotowy w ComfyUI tej przeglądarki: {ok, reason, url}. Wynik pamiętany 20 s (okno i potok pytają
- * często). `fresh` = zapytaj od nowa. Nic nie pobiera, nic nie uruchamia.
+ * Czy Steppe ruszy w tej przeglądarce: {ok, reason} (reason: reload | noWebGPU | noF16 | noModel | download). Wynik
+ * pamiętany 20 s (okno i potok pytają często). `fresh` = zapytaj od nowa. Nic nie pobiera. `noDownload` (potok): model,
+ * którego jeszcze nie ma w tej przeglądarce, a musiałby przyjść z internetu = "download".
  */
-export async function steppeReady({ fresh = false } = {}) {
-  const url = comfyUrl();
-  if (!fresh && probe.url === url && probe.value && Date.now() - probe.at < 20_000) return probe.value;
-  if (!fresh && probe.url === url && probe.pending) return probe.pending;
-  const { probeSteppe } = await import("./steppe.mjs");
-  const pending = probeSteppe(url).then((v) => ({ ...v, url })).catch((e) => ({ ok: false, reason: "down", detail: String(e?.message ?? e), url }));
-  probe = { at: probe.at, url, value: probe.value, pending };
-  const value = await pending;
-  probe = { at: Date.now(), url, value, pending: null };
+export async function steppeReady({ fresh = false, noDownload = false } = {}) {
+  const ask = async () => {
+    const { probeSteppeWeb } = await import("./steppe-web.mjs");
+    return probeSteppeWeb().catch((e) => ({ ok: false, reason: "noWebGPU", detail: String(e?.message ?? e) }));
+  };
+  let value;
+  if (!fresh && probe.value && Date.now() - probe.at < 20_000) value = probe.value;
+  else if (!fresh && probe.pending) value = await probe.pending;
+  else {
+    const pending = ask();
+    probe = { ...probe, pending };
+    value = await pending;
+    probe = { at: Date.now(), value, pending: null };
+  }
+  if (noDownload && value.ok) {
+    const { probeSteppeWeb } = await import("./steppe-web.mjs");
+    return probeSteppeWeb({ noDownload: true });
+  }
   return value;
 }
 
 /** Ostatnia znana odpowiedź (bez czekania; null = jeszcze nie wiadomo). Odświeża w tle, `onChange` gdy inna. */
 export function steppeReadyNow(onChange) {
-  const url = comfyUrl();
-  const v = probe.url === url ? probe.value : null;
-  if ((!v || Date.now() - probe.at > 20_000) && !(probe.url === url && probe.pending)) {
+  const v = probe.value;
+  if ((!v || Date.now() - probe.at > 20_000) && !probe.pending) {
     const was = v?.reason ?? null;
     steppeReady().then((n) => { if ((n?.reason ?? null) !== was) onChange?.(n); }).catch(() => {});
   }
   return v;
 }
 
-/** Tekst dla MG, czemu Steppe nie ruszy (adres w treści). */
-export const steppeProblemText = (r) => (r?.ok ? "" : F(`AIIMG.Steppe.Why.${r?.reason || "down"}`, { url: r?.url ?? comfyUrl() }));
+/** Tekst dla MG, czemu Steppe nie ruszy. */
+export const steppeProblemText = (r) => (r?.ok ? "" : L(`AIIMG.Steppe.Why.${r?.reason || "noWebGPU"}`));
 
 /**
  * Przygotowanie okna: wymiary obrazu (worker), plan kafli, koszt, ewentualny zapisany stan do wznowienia.
@@ -245,7 +255,7 @@ export async function prepareUpscale(target, { opts, mode = "fast", provider = "
   const prompt = promptOf(cfg, o);
   const resumable = !!state && sameJob(state, { src, plan, cfg, opts: o, field: t.field, prompt });
   sweepTiles(t);   // D192: tiles of finished jobs of this target (in the background, once per folder per page load)
-  // Steppe: is this browser's ComfyUI ready (the window says why not; the pipeline skips the step)
+  // Steppe: can this browser run it (the window says why not; the pipeline skips the step)
   const steppe = cfg.provider === STEPPE ? await steppeReady() : null;
   return { target: t, src, current, srcW: dims.w, srcH: dims.h, alpha: !!dims.alpha, up, cfg, plan, opts: o, prompt, perTile: perTileEstimate(cfg, o, mode), state, resumable, steppe };
 }
@@ -363,7 +373,7 @@ async function finishRun(t, st, res) {
 }
 
 /** Błąd, po którym nie ma sensu wysyłać dalszych kafli (brak klucza, limit, pusty prompt). */
-const stopsRun = (e) => !!(e?.aiimgLimit || ["no-key", "empty-prompt", "bad-refs", "versions", "comfyDown", "comfyTimeout"].includes(e?.code));
+const stopsRun = (e) => !!(e?.aiimgLimit || ["no-key", "empty-prompt", "bad-refs", "versions", "steppeDown", "gpuLost", "runtimeBroken", "badModel", "needsDownload"].includes(e?.code));
 
 /**
  * Wyślij kafle do zrobienia (Teraz). Każdy kafel = jedno executeGeneration (rezerwacja budżetu, limity, log z
@@ -371,7 +381,7 @@ const stopsRun = (e) => !!(e?.aiimgLimit || ["no-key", "empty-prompt", "bad-refs
  * przeładowaniu nie płaci drugi raz).
  * @returns {Promise<{state, stopped:Error|null, cancelled:boolean}>}
  */
-export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCURRENCY } = {}) {
+export async function runTiles(t, { signal, onProgress, onStage, noDownload = false, concurrency = TILE_CONCURRENCY } = {}) {
   let st = readState(t);
   if (!st) throw new Error(L("AIIMG.Upscale.ErrNoJob"));
   const plan = planOf(st);
@@ -387,7 +397,7 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
   }
   const todo = todoTiles(st, { includeBatch: batchFinished(st) });
   const cfg = jobConfig(t, st);
-  if (cfg.provider === STEPPE) return runSteppeTiles(t, st, plan, todo, cfg, { signal, onProgress });
+  if (cfg.provider === STEPPE) return runSteppeTiles(t, st, plan, todo, cfg, { signal, onProgress, onStage, noDownload });
   const prompt = promptOf(cfg, st.opts);
   const run = { stopped: null };
   onProgress?.(st, null);
@@ -427,43 +437,60 @@ export async function runTiles(t, { signal, onProgress, concurrency = TILE_CONCU
 }
 
 /**
- * Steppe: kafle po kolei (jedna karta graficzna), każdy w swojej rozdzielczości dopełnionej do 16 px, do ComfyUI tej
- * przeglądarki i z powrotem ×2 / ×4. Darmowe: bez budżetu, limitów i dziennika wywołań. Plik kafla zapisany od razu
- * (wznawianie). ComfyUI niedostępny = cały bieg staje (`stopped`, kod comfyDown); błąd jednego kafla = kafel „błąd”.
- * Paralaksa strony pauzuje na czas biegu (gpu-hold: ten sam GPU), na końcu ComfyUI zwalnia modele (VRAM dla Foundry).
+ * Steppe (P21: w tej przeglądarce, WebGPU): modele ładowane raz na bieg (openSteppe), potem kafle po kolei: każdy kafel
+ * planu dopełniony do kafla modelu (256 px źródła przy ×2, 128 przy ×3/×4; powtórzenie ostatniego wiersza / kolumny),
+ * ×2 / ×4, PNG zapisany od razu (wznawianie). Darmowe: bez budżetu, limitów i dziennika wywołań. Przeglądarka bez WebGPU /
+ * bez modelu = cały bieg staje (`stopped`, kod steppeDown); błąd jednego kafla = kafel „błąd”; utrata urządzenia GPU
+ * zatrzymuje bieg. Paralaksa strony pauzuje (gpu-hold), inne karty czekają (blokada „moinen-gpu”); na końcu sesje są
+ * zwalniane (pamięć GPU wraca do Foundry). `noDownload`: potok nigdy nie pobiera modelu z internetu.
  */
-async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress } = {}) {
+async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onStage, noDownload = false } = {}) {
   const st = st0;   // this job (src, dir, jobId); the record may move on to another job meanwhile (D215)
-  const url = comfyUrl();
   const run = { stopped: null, ms: [] };
+  const stop = (msg, code) => ({ state: st, stopped: Object.assign(new Error(msg), { code }), cancelled: false, ms: [] });
+  // a job planned for the old ComfyUI engine (2048 px tiles) cannot be finished here: start again
+  if (!browserJob(st)) return stop(L("AIIMG.Steppe.Why.oldJob"), "steppeDown");
   onProgress?.(st, null);
-  const ready = await steppeReady({ fresh: true });
-  if (!ready.ok) return { state: st, stopped: Object.assign(new Error(steppeProblemText(ready)), { code: "comfyDown" }), cancelled: false, ms: [] };
-  const { steppeUpscale, freeComfy } = await import("./steppe.mjs");
-  const clientId = `moinens-ai-gen-${game.user?.id ?? "gm"}`;
+  const ready = await steppeReady({ fresh: true, noDownload });
+  if (!ready.ok) return stop(steppeProblemText(ready), "steppeDown");
+  const W = await import("./steppe-web.mjs");
+  const S = steppeTile(st.opts?.scale ?? st.scale);
   try {
-    await withGpuHold(async () => {
-      for (const idx of todo) {
-        if (signal?.aborted || run.stopped || abandoned(t, st0)) break;
-        const tile = plan.tiles[idx];
-        try {
-          const { send } = await rpc("tile", { url: fileUrl(st.src), rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, pad: STEPPE_PAD });
-          const r = await steppeUpscale(send, { url, passes: plan.passes, hff: cfg.hff, seed: idx + 1, name: `${clientId}.png`, clientId, signal });
-          run.ms.push(r.ms);
-          const { path } = await saveImageBlobEx(r.blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
-          await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.done, { path })));
-        } catch (e) {
-          if (e?.name === "AbortError" || signal?.aborted) break;
-          if (stopsRun(e)) { run.stopped = e; break; }
-          await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) })));
-        }
-        onProgress?.(readState(t), idx);
+    await withGpu(() => withGpuHold(async () => {
+      let eng;
+      try { eng = await W.openSteppe({ signal, noDownload, onStage }); }
+      catch (e) {
+        if (e?.name === "AbortError" || signal?.aborted) return;
+        run.stopped = Object.assign(e, { code: e?.code === "needsDownload" ? "needsDownload" : e?.code ?? "steppeDown" });
+        return;
       }
-    });
-  } finally {
-    await freeComfy(url);
+      onStage?.("infer");
+      try {
+        for (const idx of todo) {
+          if (signal?.aborted || run.stopped || abandoned(t, st0)) break;
+          const tile = plan.tiles[idx];
+          try {
+            const { send } = await rpc("tile", { url: fileUrl(st.src), rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, pad: S });
+            const px = await W.blobToRgba(send);
+            if (px.w !== S || px.h !== S) throw new Error(`tile ${idx + 1}: ${px.w}x${px.h}, expected ${S}x${S}`);
+            const r = await eng.tile({ rgba: px.rgba, size: S }, { passes: plan.passes, hff: cfg.hff, seed: idx + 1, signal });
+            run.ms.push(Math.round(r.ms));
+            const blob = await rpc("png", { rgba: r.rgba, w: r.w, h: r.h });
+            const { path } = await saveImageBlobEx(blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
+            await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.done, { path })));
+          } catch (e) {
+            if (e?.name === "AbortError" || signal?.aborted) break;
+            if (stopsRun(e)) { run.stopped = e; break; }
+            await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) })));
+          }
+          onProgress?.(readState(t), idx);
+        }
+      } finally { await eng.close(); }
+    }), { signal, onWait: () => onStage?.("waitGpu") });
+  } catch (e) {
+    if (!(e?.name === "AbortError" || signal?.aborted)) run.stopped = e;
   }
-  if (run.ms.length) console.info(`${MODULE_ID} | steppe tiles`, { n: run.ms.length, ms: run.ms, passes: plan.passes });
+  if (run.ms.length) console.info(`${MODULE_ID} | steppe tiles`, { n: run.ms.length, ms: run.ms, passes: plan.passes, tile: S });
   return finishRun(t, st0, { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted, ms: run.ms });
 }
 
@@ -539,7 +566,7 @@ export async function stitchJob(t, { onProgress, opts: over } = {}) {
   const slim = { tiles: plan.tiles, colSpans: plan.colSpans, rowSpans: plan.rowSpans, out: plan.out, gx: plan.gx };
   const r = await rpc("stitch", {
     url: fileUrl(st.src), plan: slim, urls: st.paths.map(fileUrl),
-    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92, pad: engineOf(st) === STEPPE ? STEPPE_PAD : 0 }
+    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92, pad: engineOf(st) === STEPPE ? jobPad(st) : 0 }
   }, { onProgress });
   const { path } = await saveImageBlobEx(r.blob, { dir: upscaleDir(t), name: resultName(st.src, st.scale, st.jobId), passthrough: true });
   await updateState(t, (s) => (s?.jobId === st.jobId ? { ...s, result: path, stitched: { ms: r.ms.total, w: r.width, h: r.height, bytes: r.blob.size } } : undefined));

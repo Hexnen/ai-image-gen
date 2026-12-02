@@ -17,7 +17,7 @@
 export const DEPTH_SCHEMA = 4;
 
 /** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call). */
-export const ENGINES = Object.freeze(["browser", "comfyui", "generative"]);
+export const ENGINES = Object.freeze(["browser", "generative"]);
 export const GEN_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter"]);
 /** Default prompt of the generative engine (W6-M): the owner's prompt, verbatim. Best in the owner's tests on GPT Image 2.6
  *  Sunburst low (correlation with a ground-truth map 0.91-0.96, almost no light leaking in from the portrait). */
@@ -53,7 +53,6 @@ export const PRECISIONS = Object.freeze(["fp16", "q4f16", "fp32"]);
 /** Lossless only: 16-bit grayscale PNG, or 16 bit packed into R (high) + G (low) of an 8-bit PNG (mask in B). */
 export const OUTPUT_FORMATS = Object.freeze(["png16", "png-rg16"]);
 export const SPEEDS = Object.freeze(["fast", "medium", "slow"]);
-export const COMFY_URL_DEFAULT = "http://127.0.0.1:8188";
 
 /**
  * Depth models. `sizes` = download size in MB per precision (research §3.1, §3.2, §5.3); `resolutions` = processing
@@ -86,15 +85,6 @@ export const DEPTH_MODELS = Object.freeze([
     // only these square sizes work (other sizes give NaN, research §3.2)
     resolutions: Object.freeze([{ px: 252, tier: "draft" }, { px: 364, tier: "fast" }, { px: 518, tier: "standard" }, { px: 728, tier: "high" }, { px: 1036, tier: "max" }]),
     defaultResolution: 518, speed: "medium", output: "disparity", note: "da3OnnxExp"
-  }),
-  Object.freeze({
-    key: "da3-mono-large", id: "depth-anything/DA3MONO-LARGE", label: "Depth Anything 3 Mono-Large (ComfyUI)",
-    engine: "comfyui", runtime: "comfyui", licence: "Apache-2.0", file: "depth_anything_3_mono_large.safetensors",
-    source: "https://huggingface.co/depth-anything/DA3MONO-LARGE",
-    // ~0.35B params: ~0.7 GB fp16 / ~1.4 GB fp32 is our estimate (research §5.3 [W])
-    sizes: Object.freeze({ fp16: 700, fp32: 1400 }), sizesEstimated: true, defaultPrecision: "fp16",
-    resolutions: Object.freeze([{ px: 504, tier: "standard" }, { px: 1036, tier: "high" }, { px: 1260, tier: "max" }]), defaultResolution: 1036,
-    speed: "fast", output: "depth", note: "da3Comfy"
   })
 ]);
 
@@ -130,7 +120,6 @@ export const modelsFor = (engine) => DEPTH_MODELS.filter((m) => m.engine === eng
 
 /** Default model of an engine: in the browser V2 Large with WebGPU, V2 Small without it (research §1). */
 export function defaultModelKey(engine, { webgpu = true } = {}) {
-  if (engine === "comfyui") return "da3-mono-large";
   // generative: `model` keeps the local browser model (used for the side-by-side compare); the image model is in `gen`
   return webgpu ? "da2-large" : "da2-small";
 }
@@ -146,7 +135,6 @@ export function depthDefaults({ webgpu = true } = {}) {
     precision: model.defaultPrecision,
     resolution: model.defaultResolution,
     fallback: true,              // browser: no WebGPU / out of memory -> V2 Small
-    comfyUrl: COMFY_URL_DEFAULT, // loopback only (normalizeDepth)
     mask: { enabled: true, model: "birefnet-lite" },
     post: { normalize: true, lowPct: 1, highPct: 99, flyingPixels: true, guided: true, edgeSnap: 1, dilatePx: 3, smoothPx: 3, gamma: 0.8 },
     output: { format: "png16", maskChannel: true },
@@ -163,12 +151,6 @@ function num(v, [min, max, step], d) {
   if (v === null || v === undefined || v === "" || !Number.isFinite(n)) return d;
   const snapped = Math.round((Math.min(max, Math.max(min, n)) - min) / step) * step + min;
   return Math.round(Math.min(max, snapped) * 1000) / 1000;
-}
-
-/** Only a loopback ComfyUI address is stored (the config is readable by every client of the world). */
-export function cleanComfyUrl(v) {
-  const s = String(v ?? "").trim().replace(/\/+$/, "");
-  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(s) ? s : COMFY_URL_DEFAULT;
 }
 
 /**
@@ -238,7 +220,6 @@ export function normalizeDepth(raw, env = {}) {
     precision: precs.includes(r.precision) ? r.precision : model.defaultPrecision,
     resolution: res.includes(Number(r.resolution)) ? Number(r.resolution) : model.defaultResolution,
     fallback: bool(r.fallback, d.fallback),
-    comfyUrl: cleanComfyUrl(r.comfyUrl ?? d.comfyUrl),
     mask: { enabled: bool(m.enabled, d.mask.enabled), model: maskByKey(m.model) ? m.model : d.mask.model },
     post,
     output: { format: pick(o.format, OUTPUT_FORMATS, d.output.format), maskChannel: bool(o.maskChannel, d.output.maskChannel) },

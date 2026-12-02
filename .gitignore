@@ -27,3 +27,7 @@ dev/depth-da3/*.png
 # depth-format measurement inputs/outputs (copies of the owner portraits, demo media)
 dev/depth-format/in/
 dev/depth-format/out/
+# P21 Steppe browser export: the ONNX models (~2 GB, the shipped copy lives in Data/ai-image-gen/_models/steppe) and noise dumps
+dev/upscale/steppe-browser/models/
+dev/upscale/steppe-browser/results/randn/
+dev/upscale/**/*.onnx

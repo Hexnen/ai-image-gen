@@ -24,7 +24,7 @@ and keeps them in its cache (Cache Storage `transformers-cache`).
 Licence sources: the model cards (cardData.license on the Hugging Face API, checked 2026-11-18) and
 `dev/depth-model-research.md`.
 
-## Models made locally and served by the Foundry server (cutout)
+## Models made locally and served by the Foundry server (cutout, upscale)
 
 Not shipped with the module and never downloaded from the internet at run time. The owner exports them once
 (`tools/export-toonout-onnx.py` + `tools/split-onnx.py`); the GM's browser loads them from the Foundry server through the
@@ -33,12 +33,5 @@ moinen-assets loader (manifest `assets.json`, sha256 per file and chunk).
 | Model | Source | Licence | Note |
 |---|---|---|---|
 | ToonOut (BiRefNet Swin-L fine-tuned on anime / comic art) | weights `joelseytre/toonout` (Hugging Face); BiRefNet code `ZhengPeng7/BiRefNet` | MIT (weights and code); the fine-tune data set is CC BY 4.0 | split ONNX export, asset `toonout` in `assets.json` |
+| Steppe (FLUX.2 VAE encoder + `steppe_flux_2_200M_1step` + VAE decoder; upscale engine "steppe", P21) | our own split fp16 ONNX export (`dev/upscale/steppe-browser/export_onnx.py --dynamic`) of the owner's local `steppe_flux_2_200M_1step.safetensors` and `flux2-vae.safetensors`, architecture code from ComfyUI-Steppe (github.com/TensorForger/ComfyUI-Steppe, commit `0267ec1`, MIT) | Steppe weights: **not recorded** (TensorForger, Hugging Face; the weights' own licence was not checked); `flux2-vae`: Apache-2.0 (per the Steppe NOTICE) | asset `steppe` in `assets.json`, served from `Data/ai-image-gen/_models/steppe`; nothing downloaded |
 
-## Local services (owner's PC, installed by hand, never downloaded by this module)
-
-| What | Source | Licence | Note |
-|---|---|---|---|
-| ComfyUI-Steppe (custom node) | github.com/TensorForger/ComfyUI-Steppe, commit `0267ec1` | MIT (code) | upscale engine "steppe"; the node itself may fetch missing models from Hugging Face |
-| `steppe_flux_2_200M_1step.safetensors` | Hugging Face, TensorForger | **not recorded** (the node's code is MIT; the weights' own licence was not checked) | `ComfyUI/models/latent_upscale_models` |
-| `flux2-vae.safetensors` | Hugging Face, Black Forest Labs | Apache-2.0 (per the Steppe NOTICE) | `ComfyUI/models/vae` |
-| `depth_anything_3_mono_large.safetensors` | `depth-anything/DA3MONO-LARGE` | Apache-2.0 | `ComfyUI/models/geometry_estimation`; depth engine "comfyui" (not built yet) |

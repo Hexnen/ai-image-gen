@@ -805,6 +805,205 @@
    ]
   },
   {
+   "id": "steppe",
+   "version": "2026.12.02",
+   "kind": "browser-model",
+   "title": "Steppe 1-step upscaler + FLUX.2 VAE (ONNX, fp16, free spatial axes)",
+   "licence": "see the Steppe repo (github.com/tensorforger/STDev) and the FLUX.2 VAE licence (black-forest-labs); local private use",
+   "source": {
+    "type": "server",
+    "path": "ai-image-gen/_models/steppe",
+    "note": "our own export from the ComfyUI weights already on this PC (dev/upscale/steppe-browser/export_onnx.py --dynamic); no HF copy yet"
+   },
+   "files": [
+    {
+     "name": "dec_fp16.json",
+     "bytes": 2111,
+     "sha256": "222ad78684080c060aa100c44815fabab5546d834aaea01d0771bf4a10fa0f6a"
+    },
+    {
+     "name": "enc_fp16.json",
+     "bytes": 1237,
+     "sha256": "ad6b81f4bf110eb797ef4467f6ca1916b5dafe51a5dcdb5563fe5aa24cbe183b"
+    },
+    {
+     "name": "steppe_fp16.json",
+     "bytes": 5190,
+     "sha256": "93f891f493cc6b770ccb69f3618998d8419be3682c38ebfa8c9344202bd4f1eb"
+    },
+    {
+     "name": "dec_fp16.s00.onnx",
+     "bytes": 21311034,
+     "sha256": "9e353f85eb0d686d6b4f8d4ae34e7ed15391153011c5b2b94193ed6c7223c222"
+    },
+    {
+     "name": "dec_fp16.s01.onnx",
+     "bytes": 33061912,
+     "sha256": "b67f408676dec5e82ddd80d96f4d6d71d72b8446da9e430b2a8f631878788f65"
+    },
+    {
+     "name": "dec_fp16.s02.onnx",
+     "bytes": 33061918,
+     "sha256": "4ea6e3dd124e966fc11423f19fadf3b63b6baa7e921c5896ecacd688146c87c5"
+    },
+    {
+     "name": "dec_fp16.s03.onnx",
+     "bytes": 3809980,
+     "sha256": "7a4a47a23160c01b238187b282f4cb6e3b2d908377e0db36c1be142e20894bb0"
+    },
+    {
+     "name": "dec_fp16.s04.onnx",
+     "bytes": 2366274,
+     "sha256": "2d0a37aaca665e69132dbb355e30bed5c931b158355f71e76c858c0d4d34d2a8"
+    },
+    {
+     "name": "dec_fp16.s05.onnx",
+     "bytes": 3547078,
+     "sha256": "cd1430eff9649bf19a89cf3f29b3d9cc8cd9af422bac107844ce78e009c8c51e"
+    },
+    {
+     "name": "dec_fp16.s06.onnx",
+     "bytes": 956857,
+     "sha256": "6fbd9db45aba2d4aaefb6ca1573e6db7ba88892a64819aa7e10bda66324ee636"
+    },
+    {
+     "name": "dec_fp16.s07.onnx",
+     "bytes": 595265,
+     "sha256": "0b647e9da8bbbfcab3fb700b4a762be5cc77a678650892d6cc0183121f0f4362"
+    },
+    {
+     "name": "dec_fp16.s08.onnx",
+     "bytes": 604789,
+     "sha256": "f789d9bda87b3ed81a27a2649cf602cb1e0e724156443acbb7f38bb0ddb7f43d"
+    },
+    {
+     "name": "enc_fp16.s00.onnx",
+     "bytes": 1495854,
+     "sha256": "d5305418d06192846198b079202ff63a3f11ff671b96db6455e4466f9e65af77"
+    },
+    {
+     "name": "enc_fp16.s01.onnx",
+     "bytes": 5391166,
+     "sha256": "a73735e9e1f6e19059293b1166942887a1a32e09d7794746d1412b46a523c7c2"
+    },
+    {
+     "name": "enc_fp16.s02.onnx",
+     "bytes": 21519688,
+     "sha256": "04ba8e542b1f1112e9858e52a083f5b2019f249804c5cefe2665638078719643"
+    },
+    {
+     "name": "enc_fp16.s03.onnx",
+     "bytes": 18894435,
+     "sha256": "a10c04f3a5ca285fb386f70a1ee683de85c01689ac5583585f46bf239d118a05"
+    },
+    {
+     "name": "enc_fp16.s04.onnx",
+     "bytes": 21615073,
+     "sha256": "6ac8e23b6bc34499a6b7a7c09301678e5ba999c2a2148e985f9625271b993d85"
+    },
+    {
+     "name": "steppe_fp16.s00.onnx",
+     "bytes": 42131678,
+     "sha256": "60a61cd73efc9a9860b2633f07ebe9682349bf61070e09f4c714095c7fabb7c9"
+    },
+    {
+     "name": "steppe_fp16.s01.onnx",
+     "bytes": 19033909,
+     "sha256": "7a090a9e5c096f17c0dddd5ab2932b0388da8a1d9e252cb86ccd031566296c97"
+    },
+    {
+     "name": "steppe_fp16.s02.onnx",
+     "bytes": 19042010,
+     "sha256": "fb97216a52f8f4cb685de3001c4fc56719d80018175662656139543be319e9e7"
+    },
+    {
+     "name": "steppe_fp16.s03.onnx",
+     "bytes": 19033909,
+     "sha256": "50ddd29ccc6f591d6d4473bb57fd27ce41c44b7cd0edf25292850a638d25774a"
+    },
+    {
+     "name": "steppe_fp16.s04.onnx",
+     "bytes": 19042010,
+     "sha256": "3882555906b84d3dddbcc2aff6021672e8007933bc9cc36563001a19285ce63c"
+    },
+    {
+     "name": "steppe_fp16.s05.onnx",
+     "bytes": 19033909,
+     "sha256": "d98973dabbe708145c207396e0a0ed314856e0ef88ec233714166c001b214bf4"
+    },
+    {
+     "name": "steppe_fp16.s06.onnx",
+     "bytes": 19042010,
+     "sha256": "f16cc969f7ad00e49b82bdc4a71a648d3ad83030ed5f6b02224b45fc294138ef"
+    },
+    {
+     "name": "steppe_fp16.s07.onnx",
+     "bytes": 19033909,
+     "sha256": "3b174ceb002fdd3fc687f8f0f124d082049e1e604a6aa1000aeb0c6593ff023b"
+    },
+    {
+     "name": "steppe_fp16.s08.onnx",
+     "bytes": 19042010,
+     "sha256": "b40eb446fb1cdc6032d58c310988f0bfd64579e3269ffc13e34963050f634db0"
+    },
+    {
+     "name": "steppe_fp16.s09.onnx",
+     "bytes": 19033909,
+     "sha256": "ff40047701a9207b019d541edf0b50f30d149d008930eca252ff9a13875c200c"
+    },
+    {
+     "name": "steppe_fp16.s10.onnx",
+     "bytes": 19042014,
+     "sha256": "d05ea2285ddc29089a063b9c8442e0b2f1f9b664cba96a7e24582b884b1aede9"
+    },
+    {
+     "name": "steppe_fp16.s11.onnx",
+     "bytes": 19033918,
+     "sha256": "437db9db020917372ced75c5c173b8d8c144333386b6cb91ab119673faa3fd22"
+    },
+    {
+     "name": "steppe_fp16.s12.onnx",
+     "bytes": 19042019,
+     "sha256": "59dedca8f66299fefa47e814c3f17c71c28cf1e9ec92bfc3fe64325b3f8eeb57"
+    },
+    {
+     "name": "steppe_fp16.s13.onnx",
+     "bytes": 19033918,
+     "sha256": "677e59e943c325889f05981f3bc267af8cf30888dc197529ba7f92005fe9a27a"
+    },
+    {
+     "name": "steppe_fp16.s14.onnx",
+     "bytes": 19042019,
+     "sha256": "fda6b3a0c3154649bd9e7d9b20980d0af4d4f11407ce5f0aea8ba901077c07e3"
+    },
+    {
+     "name": "steppe_fp16.s15.onnx",
+     "bytes": 19033918,
+     "sha256": "bf8d7246086e839f63ace43df53c4e7c4473206f1b9fb97f24f9f96ed8353a78"
+    },
+    {
+     "name": "steppe_fp16.s16.onnx",
+     "bytes": 19042019,
+     "sha256": "ccd4876a6228bd2bbdd361410c0517b9b854a13e3e1af686d623e6055c0aa0e9"
+    },
+    {
+     "name": "steppe_fp16.s17.onnx",
+     "bytes": 19033918,
+     "sha256": "6ff52b6c45c66a101d4494a1796d89d4ffe069e030ac8bc81a30a0fc715be0ce"
+    },
+    {
+     "name": "steppe_fp16.s18.onnx",
+     "bytes": 19042019,
+     "sha256": "1fd0803a598cbd2edf2808819c30e6e5111b141c6ea384cb9c9d6a837d2d88f4"
+    },
+    {
+     "name": "steppe_fp16.s19.onnx",
+     "bytes": 1632256,
+     "sha256": "4d58d2e1bd414ee840cf285a9db374ea764bb1653f266d87d748013993acb127"
+    }
+   ]
+  },
+  {
    "id": "da2-large-fp16",
    "version": "2026.04.14-1fa1591c",
    "kind": "browser-model",

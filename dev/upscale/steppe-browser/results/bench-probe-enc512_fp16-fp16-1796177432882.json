@@ -1,0 +1,42 @@
+{
+ "mode": "probe",
+ "args": [
+  "enc512_fp16"
+ ],
+ "at": "2026-12-02T02:10:27.397Z",
+ "vramBase": 1271,
+ "ramFreeStart": 3795,
+ "limits": {
+  "webgpu": true,
+  "vendor": "nvidia",
+  "architecture": "ampere",
+  "device": "",
+  "description": "",
+  "f16": true,
+  "maxBufferSize": 2147483648,
+  "maxStorageBufferBindingSize": 2147483644,
+  "maxStorageBuffersPerShaderStage": 16,
+  "maxComputeWorkgroupStorageSize": 32768,
+  "maxComputeInvocationsPerWorkgroup": 1024,
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+ },
+ "probes": {
+  "enc512_fp16": {
+   "load": {
+    "fetchMs": 126,
+    "createMs": 195,
+    "MB": 66
+   },
+   "runMs": [
+    693,
+    175,
+    175
+   ],
+   "bad": 0,
+   "vramAfterLoadMB": 143,
+   "peakMB": 823,
+   "afterReleaseMB": 48
+  }
+ },
+ "ramFreeEnd": 3356
+}

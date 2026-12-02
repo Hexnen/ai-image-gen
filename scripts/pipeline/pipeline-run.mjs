@@ -105,7 +105,7 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
   const d = normalizeDepth(cfg.depth ?? {}, { webgpu: !!navigator.gpu });
   const depthEngine = overrides.depthEngine ?? d.engine;
   const w = size?.w ?? cfg.width ?? 1024, h = size?.h ?? cfg.height ?? 1024;
-  // 2026-12-01 upscale step: Steppe readiness from a cache refreshed in the background (null = not known yet: the step
+  // 2026-12-01 upscale step: Steppe readiness (this browser, P21) from a cache refreshed in the background (null = not known yet: the step
   // checks again when it runs); a picture that cannot grow ×1.25 within the type's longest side is "bigEnough"
   let upscaleProblem = "";
   try {
@@ -357,14 +357,15 @@ export async function showBust(id) {
 // ------------------------------------------------------------------ the steps
 
 const RUNNERS = {
-  // 2026-12-01: Steppe in this GM's own ComfyUI (free, local GPU): the portrait becomes the upscaled picture through the
-  // Upscale feature's own job (tiles, colour lock, alignment, stitching; "Przywróć oryginał" in the Upscale window undoes
-  // it). Never a paid engine here, whatever the Upscale tab says. ComfyUI not answering = skipped, the chain goes on.
+  // 2026-12-01: Steppe, free and local (P21: in this GM's browser on WebGPU): the portrait becomes the upscaled picture
+  // through the Upscale feature's own job (tiles, colour lock, alignment, stitching; "Przywróć oryginał" in the Upscale
+  // window undoes it). Never a paid engine here, whatever the Upscale tab says; never a model download (D14). This browser
+  // unable to run it = skipped, the chain goes on.
   async upscale(run, s) {
     const doc = await fromUuid(run.uuid);
     if (!doc) throw new Error(L("AIIMG.Pipe.Err.noActor"));
     const U = await import("../upscale/upscale-flow.mjs");
-    const ready = await U.steppeReady({ fresh: true });
+    const ready = await U.steppeReady({ fresh: true, noDownload: true });
     if (!ready.ok) { set(run, s, { state: "skip", reason: UPSCALE_REASONS[ready.reason] ?? "steppeDown", note: U.steppeProblemText(ready) }); return; }
     const t = U.targetFor(doc, { field: "img" });
     set(run, s, { detail: L("AIIMG.Pipe.UpscaleStage") });
@@ -400,12 +401,13 @@ const RUNNERS = {
       const total = job0?.status?.length ?? prep.plan.tiles.length;
       const spent0 = Number(job0?.spent) || 0;
       const r = await U.runTiles(t, {
-        signal: run.abort.signal,
+        signal: run.abort.signal, noDownload: true,
+        onStage: (x) => { if (x !== "infer") set(run, s, { detail: L(`AIIMG.Steppe.Stage.${x}`) }); },
         onProgress: (st) => set(run, s, { detail: F(resumed ? "AIIMG.Pipe.UpResumeTiles" : "AIIMG.Pipe.UpscaleTiles", { done: jobProgress(st).done, total }) })
       });
       if (resumed) s.cost = Math.max(0, (Number(r.state?.spent) || 0) - spent0);
       if (r.cancelled) throw Object.assign(new Error("Aborted"), { name: "AbortError" });
-      if (r.stopped?.code === "comfyDown") { set(run, s, { state: "skip", reason: "steppeDown", note: String(r.stopped.message ?? "") }); return; }
+      if (["steppeDown", "needsDownload"].includes(r.stopped?.code)) { set(run, s, { state: "skip", reason: "steppeDown", note: String(r.stopped.message ?? "") }); return; }
       if (r.stopped) throw r.stopped;
       const pr = jobProgress(r.state);
       if (!pr.complete) throw new Error(F("AIIMG.Pipe.Err.upscaleTiles", { n: pr.failed, err: (r.state?.errors ?? []).find(Boolean) ?? "" }));

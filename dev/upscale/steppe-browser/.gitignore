@@ -1,0 +1,11 @@
+# exported models and large run outputs (regenerate with export_onnx.py / run-bench.mjs)
+models/
+*.onnx
+*.bin
+results/in/
+results/*_fp16/
+results/*_fp32/
+results/*_q8/
+results/*_comfy/
+results/randn/
+__pycache__/

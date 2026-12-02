@@ -55,8 +55,8 @@ async function load({ url }) {
 }
 
 /**
- * Steppe (2026-12-01): kafel w SWOJEJ rozdzielczości, dopełniony do wielokrotności `pad` px (siatka VAE FLUX.2; ComfyUI
- * inaczej przycina) powtórzeniem ostatniej kolumny / wiersza; składanie odcina dopełnienie (padCrop).
+ * Steppe: kafel w SWOJEJ rozdzielczości, dopełniony do wielokrotności `pad` px (kafel modelu w przeglądarce, P21: 256 / 128
+ * px; stare zadania ComfyUI: 16 px) powtórzeniem ostatniej kolumny / wiersza; składanie odcina dopełnienie (padCrop).
  */
 async function nativeTile({ rect, pad }) {
   const p = padSize(rect.w, rect.h, pad);
@@ -123,7 +123,7 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
     decodeMs += performance.now() - d0;
     const m0 = performance.now();
     // wynik modelu może mieć inne proporcje: środek przycięty do kwadratu kafla (jak resultCrop w AI Tile);
-    // Steppe: kafel był dopełniony do siatki `pad` px, jego część to lewy górny róg wyniku
+    // Steppe: kafel był dopełniony do wielokrotności `pad` px, jego część to lewy górny róg wyniku
     const want = t.w / t.h, have = bmp.width / bmp.height;
     let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
     if (opts.pad) ({ sx, sy, sw, sh } = padCrop(t.w, t.h, bmp.width, bmp.height, opts.pad));
@@ -195,6 +195,8 @@ async function handle(ev) {
     if (op === "ping") r = true;
     else if (op === "load") r = await load(arg);
     else if (op === "tile") r = await tile(arg);
+    // P21: a Steppe tile's RGBA -> PNG here (in the page, convertToBlob waits for a frame: 1-4 s per tile on a busy page)
+    else if (op === "png") { const c = new OffscreenCanvas(arg.w, arg.h); c.getContext("2d").putImageData(new ImageData(arg.rgba, arg.w, arg.h), 0, 0); r = await c.convertToBlob({ type: "image/png" }); }
     else if (op === "stitch") r = await stitch(arg, (p) => self.postMessage({ id, progress: p }));
     else if (op === "release") { src?.close?.(); alphaSrc?.close?.(); src = null; alphaSrc = null; srcUrl = ""; thumb = null; r = true; }
     else throw new Error(`Unknown op ${op}`);

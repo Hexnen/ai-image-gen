@@ -412,7 +412,6 @@ button.link:focus-visible { outline: 2px solid var(--color-warm-2, #c9593f); out
 .aiimg-tab:focus-visible { outline: 2px solid var(--color-warm-2, #ff6400); outline-offset: -2px; }
 .aiimg-tab i { margin: 0; }
 .aiimg-tabpanel[hidden] { display: none; }
-.aiimg-soon { border: 1px dashed currentColor; background: none; text-transform: lowercase; vertical-align: middle; font-weight: 400; opacity: .7; }
 .aiimg-depth-banner { display: flex; gap: 8px; align-items: baseline; margin: 0 0 12px; padding: 8px 10px; border: 1px dashed var(--color-level-warning, #b37400); border-radius: 6px; font-size: var(--font-size-12, 12px); line-height: 1.4; }
 .aiimg-depth-banner i { color: var(--color-level-warning, #b37400); flex: 0 0 auto; }
 .aiimg-depth-models { display: flex; flex-direction: column; gap: 6px; }
