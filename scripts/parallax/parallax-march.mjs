@@ -6,6 +6,10 @@
 // The search: a view ray crosses the heights from `top` down to `bottom` in n linear steps; the first step height hh whose
 // surface reaches it (height(pos(hh)) >= hh) is the hit, then `bisect` bisections between it and the step above refine it.
 // The first surface met wins, so a near edge occludes the far side. No hit = `bottom`; a hit at the first step = `top`.
+// The last step is `bottom` exactly and "hit or not" is a flag, never the sign of the hit height (2026-12-02, Map Parallax
+// "circle at the viewport centre"): with bottom 0 a GPU computing top - (top - bottom) * n / n through a rounded 1 / n put the
+// last step a hair below 0, and the old test `hit < 0` took that hit for "no hit" - a floor met only at the last step (few
+// steps: the pixels near the camera axis) read the bottom instead, in rings of the step counts that are not powers of two.
 
 /**
  * CPU twin of the GLSL march. `heightAt(hh)` = the surface height read where the ray is at height hh.
@@ -13,14 +17,14 @@
  *   hitH = the height read there
  */
 export function firstSurface(heightAt, top, bottom, n, bisect = 6) {
-  let hPrev = top, hit = -1, hitH = 0;
+  let hPrev = top, hit = -1, hitH = 0, found = false;
   for (let i = 0; i <= n; i++) {
-    const hh = top - ((top - bottom) * i) / n;
+    const hh = i >= n ? bottom : top - ((top - bottom) * i) / n;
     const hv = heightAt(hh);
-    if (hv >= hh) { hit = hh; hitH = hv; break; }
+    if (hv >= hh) { hit = hh; hitH = hv; found = true; break; }
     hPrev = hh;
   }
-  if (hit < 0) return { h: bottom, hit, hitH };
+  if (!found) return { h: bottom, hit, hitH };
   if (hit >= top) return { h: top, hit, hitH };
   let lo = hit, hi = hPrev; // heightAt(lo) >= lo (inside), heightAt(hi) < hi (above)
   for (let k = 0; k < bisect; k++) {
@@ -61,15 +65,16 @@ export function marchGlsl({ name = "march", params = "", at, height = "H", maxSt
   return `float ${fn}(${lead ? `${lead}, ` : ""}float top, float bottom, float n, out float hit, out float hitH){
   float hPrev = top;
   hit = -1.0; hitH = 0.0;
+  bool found = false;
   for (int i = 0; i <= ${max}; i++) {
     float fi = float(i);
     if (fi > n) break;
-    float hh = top - (top - bottom) * fi / n;
+    float hh = fi >= n ? bottom : top - (top - bottom) * fi / n;
     float hv = ${H}(${at("hh")});
-    if (hv >= hh) { hit = hh; hitH = hv; break; }
+    if (hv >= hh) { hit = hh; hitH = hv; found = true; break; }
     hPrev = hh;
   }
-  if (hit < 0.0) return bottom;
+  if (!found) return bottom;
   if (hit >= top) return top;
   float lo = hit, hi = hPrev;
   for (int k = 0; k < ${bi}; k++) { float m = 0.5 * (lo + hi); if (${H}(${at("m")}) >= m) lo = m; else hi = m; }

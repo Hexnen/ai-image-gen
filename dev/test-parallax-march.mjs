@@ -15,18 +15,19 @@ const test = async (name, fn) => {
 };
 
 // The loop as every copy had it before 2026-12-02 (ai-gen's window / token shaders and marchRay with top 1, bottom 0; Map
-// Parallax's shader and marchHeight with its own range), verbatim in JS: the reference the shared function must equal.
+// Parallax's shader and marchHeight with its own range), verbatim in JS, with the one fix of 2026-12-02 (the last step is hMin
+// exactly and a hit is a flag, not `hit >= 0`: the next test): the reference the shared function must equal.
 function oldLoop(at, hMax, hMin, n, bisect) {
-  let hPrev = hMax, hit = -1, hitTop = 0;
+  let hPrev = hMax, hit = -1, hitTop = 0, found = false;
   for (let i = 0; i <= n; i++) {
-    const hh = hMax - ((hMax - hMin) * i) / n;
+    const hh = i >= n ? hMin : hMax - ((hMax - hMin) * i) / n;
     const hv = at(hh);
-    if (hv >= hh) { hit = hh; hitTop = hv; break; }
+    if (hv >= hh) { hit = hh; hitTop = hv; found = true; break; }
     hPrev = hh;
   }
   let h = hMin;
-  if (hit >= hMax) h = hMax;
-  else if (hit >= 0) {
+  if (found && hit >= hMax) h = hMax;
+  else if (found) {
     let lo = hit, hi = hPrev;
     for (let k = 0; k < bisect; k++) { const m = 0.5 * (lo + hi); if (at(m) >= m) lo = m; else hi = m; }
     h = 0.5 * (lo + hi);
@@ -37,7 +38,7 @@ function oldLoop(at, hMax, hMin, n, bisect) {
 let seed = 12345;
 const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
 
-await test("firstSurface = the old loops exactly (random height fields, ranges, step counts, bisections)", () => {
+await test("firstSurface = the old loops (+ the last-step fix) exactly (random height fields, ranges, step counts, bisections)", () => {
   for (let trial = 0; trial < 3000; trial++) {
     const N = 4 + Math.floor(rnd() * 60), prof = Array.from({ length: N }, () => rnd());
     const sample = (u) => { const f = Math.min(1, Math.max(0, u)) * (N - 1), i = Math.floor(f), t = f - i; return prof[i] * (1 - t) + prof[Math.min(N - 1, i + 1)] * t; };
@@ -76,6 +77,23 @@ await test("marchGlsl: one function, constant bounds, no texture reads or versio
   assert.throws(() => marchGlsl({ at: String, name: "a b" }), /bad name/);
   assert.throws(() => marchGlsl({ at: String, maxSteps: 1.5 }), /maxSteps/);
   assert.throws(() => marchGlsl({ at: String, bisect: -1 }), /bisect/);
+});
+
+await test("a surface met only at the last step is a hit, whatever the rounding of top - range * n / n (bottom 0)", () => {
+  // 2026-12-02, Map Parallax "circle at the viewport centre": the last step rounded a hair below a bottom of 0 (the GPU's
+  // rounded 1 / n; here top 0.9: (0.9 * 13) / 13 > 0.9 in doubles) and `hit < 0` read the hit as "no hit" -> height 0 under
+  // the floor. The last step is the bottom exactly and the hit is a flag: the floor is found for every step count.
+  const floor = 9 / 255;
+  for (const top of [0.9, 1]) for (let n = 1; n <= 64; n++) {
+    const r = firstSurface(() => floor, top, 0, n, 6);
+    assert.ok(r.hit >= 0, `top ${top}, n ${n}: a hit (${r.hit})`);
+    assert.ok(Math.abs(r.h - floor) <= top / n / 2 ** 6, `top ${top}, n ${n}: h ${r.h} = the floor ${floor}`);
+  }
+  // the GLSL: the same last step and flag (the sign of the hit height decides nothing)
+  const s = marchGlsl({ at: (h) => `p(${h})`, maxSteps: 64, bisect: 6 });
+  assert.match(s, /float hh = fi >= n \? bottom : top - \(top - bottom\) \* fi \/ n;/);
+  assert.match(s, /if \(!found\) return bottom;/);
+  assert.doesNotMatch(s, /hit < 0\.0/);
 });
 
 // ---------------------------------------------------------------- warmProgram on a fake context
