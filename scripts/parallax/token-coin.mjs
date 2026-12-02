@@ -11,18 +11,26 @@
 // - The camera vector: moinens-map-parallax `api.tokenLean(token)` when that module runs (soft link, either may be off),
 //   else ai-gen's own eased tilt of that token (token-parallax `lookFor`), else rest.
 // - The program is linked in the background (KHR_parallel_shader_compile) before the first coin draws; coins then fade in.
-// - Settings: world `tokenThickness` (off / thin / medium / thick, default medium), client `tokenThicknessOff`.
+// - Settings: world `tokenThickness` (off / thin / medium / thick, default medium), client `tokenThicknessOff`; the side's
+//   colour and shape (2026-12-02): world `tokenCoinColor` (default primary), `tokenCoinHex`, `tokenCoinShape` (default straight);
+//   each token may override them with its own flags (COIN_FLAGS, keyed: one flag path each, written by the Token Config form).
+// - The picture's colours (the edge band's primary / average, the whole picture's average) are read once per base texture
+//   (a SAMPLE_PX copy on a 2D canvas) and cached; never per frame.
 // - Skipped: dynamic token ring (the silhouette is not the texture's), invisible tokens (Foundry's invisibility filter),
 //   hidden / not rendered meshes, tokens smaller than MIN_T_PX of thickness on screen, quads off screen.
 import { MODULE_ID } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
 import {
   COIN_TEXTURES, THICKNESS, THICKNESS_DEFAULT, EXTRA_FLOATS, VERTEX_FLOATS, COIN_VS, coinFragment, coinGeometry, quadOnScreen,
-  thicknessOf, fadeIn, cameraVector
+  thicknessOf, fadeIn, cameraVector, SIDE_COLORS, SIDE_COLOR_DEFAULT, SIDE_HEX_DEFAULT, SIDE_SHAPES, SIDE_SHAPE_DEFAULT,
+  COIN_FLAGS, SAMPLE_PX, resolveSide, sideRgb, pictureColors, sideColorOf, sideShapeOf
 } from "./token-coin-core.mjs";
 
 export const COIN_SETTING = "tokenThickness";
 export const COIN_OFF_SETTING = "tokenThicknessOff";
+export const COIN_COLOR_SETTING = "tokenCoinColor";
+export const COIN_HEX_SETTING = "tokenCoinHex";
+export const COIN_SHAPE_SETTING = "tokenCoinShape";
 const MAP_ID = "moinens-map-parallax";
 const SORT_BELOW = -1e15;
 const IDX = new Uint16Array([0, 1, 2, 0, 2, 3]);
@@ -38,10 +46,16 @@ let hold = false;               // checks: draw nothing (A/B of the cost)
 let override = null;           // checks: force the camera vector {x, y}
 const layers = new Map();       // elevation -> CoinLayer
 const elements = new WeakMap(); // token -> batch element (reused)
-const counters = { frames: 0, coins: 0, skipped: 0, layersMade: 0, linkMs: 0, linked: false, parallelLink: false };
+let world = { color: SIDE_COLOR_DEFAULT, hex: SIDE_HEX_DEFAULT, shape: SIDE_SHAPE_DEFAULT };   // the side's world settings now
+const colorCache = new WeakMap();  // base texture -> pictureColors(...) | null (cannot be read)
+const counters = { frames: 0, coins: 0, skipped: 0, layersMade: 0, linkMs: 0, linked: false, parallelLink: false, colorFail: 0 };
 let lastCoins = 0, cpuSum = 0, cpuN = 0, lastCpu = 0;
 
 const get = (k, d) => settingGet(k, d);
+const readWorld = () => ({
+  color: sideColorOf(get(COIN_COLOR_SETTING, SIDE_COLOR_DEFAULT)), hex: String(get(COIN_HEX_SETTING, SIDE_HEX_DEFAULT) ?? SIDE_HEX_DEFAULT),
+  shape: sideShapeOf(get(COIN_SHAPE_SETTING, SIDE_SHAPE_DEFAULT))
+});
 const readShare = () => (get(COIN_OFF_SETTING, false) === true ? 0 : thicknessOf(get(COIN_SETTING, THICKNESS_DEFAULT)));
 
 /** Map-parallax's api when it is active and new enough to give the lean, else null (checked per frame: cheap). */
@@ -69,6 +83,8 @@ function classes() {
         .addAttribute("aRad", this._buffer, 2, false, F)
         .addAttribute("aFrame", this._buffer, 4, false, F)
         .addAttribute("aMisc", this._buffer, 4, false, F)
+        .addAttribute("aSide", this._buffer, 4, false, F)
+        .addAttribute("aIns", this._buffer, 2, false, F)
         .addIndex(this._indexBuffer);
     }
   }
@@ -258,6 +274,39 @@ function elementFor(token) {
   return el;
 }
 
+/** The picture's colours (pictureColors), read once per base texture; undefined = not readable yet (a video not loaded). */
+let sampleCtx = null;
+function colorsOf(tex) {
+  const base = tex.baseTexture;
+  if (colorCache.has(base)) return colorCache.get(base);
+  const src = base.resource?.source;
+  if (!src) { colorCache.set(base, null); return null; }
+  if (typeof HTMLVideoElement === "function" && src instanceof HTMLVideoElement && src.readyState < 2) return undefined;
+  let out = null;
+  try {
+    const fr = tex.frame, res = base.resolution || 1;
+    const k = SAMPLE_PX / Math.max(fr.width, fr.height, 1);
+    const w = Math.max(2, Math.round(fr.width * k)), h = Math.max(2, Math.round(fr.height * k));
+    if (!sampleCtx) {
+      const c = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(SAMPLE_PX, SAMPLE_PX) : Object.assign(document.createElement("canvas"), { width: SAMPLE_PX, height: SAMPLE_PX });
+      sampleCtx = c.getContext("2d", { willReadFrequently: true });
+    }
+    sampleCtx.clearRect(0, 0, SAMPLE_PX, SAMPLE_PX);
+    sampleCtx.drawImage(src, fr.x * res, fr.y * res, fr.width * res, fr.height * res, 0, 0, w, h);
+    out = pictureColors(sampleCtx.getImageData(0, 0, w, h).data, w, h);
+    out.w = w; out.h = h;
+  } catch { counters.colorFail++; out = null; }   // tainted / closed source: the stretched edge pixels
+  colorCache.set(base, out);
+  return out;
+}
+
+/** The side of a token now: {shape, rgb | null} (null rgb = the stretched edge pixels). Cached work only. */
+function sideOf(token, tex) {
+  const side = resolveSide(token.document?.flags?.[MODULE_ID], world);
+  const rgb = side.color === "edge" ? null : sideRgb(side, side.color === "custom" ? null : colorsOf(tex));
+  return { shape: side.shape, color: side.color, rgb };
+}
+
 function drawLayer(layer, renderer) {
   const t0 = performance.now();
   const amount = fadeIn(t0 - readyT);
@@ -274,7 +323,8 @@ function drawLayer(layer, renderer) {
     if (override) lean = override;
     else if (api) { try { lean = api.tokenLean(token); } catch { lean = null; } }
     const V = cameraVector(lean, lean ? null : lookFor(token));
-    const g = coinGeometry(wt, o.width, o.height, mesh.anchor?.x ?? 0.5, mesh.anchor?.y ?? 0.5, share, V);
+    const side = sideOf(token, tex);
+    const g = coinGeometry(wt, o.width, o.height, mesh.anchor?.x ?? 0.5, mesh.anchor?.y ?? 0.5, share, V, side.shape);
     if (!g || !quadOnScreen(g.verts, sw, sh)) continue;
     const el = elementFor(token);
     el._texture = tex;
@@ -285,7 +335,10 @@ function drawLayer(layer, renderer) {
     const x = el.extra, fr = tex.frame, bw = base.width || 1, bh = base.height || 1;
     x[0] = g.edge.x; x[1] = g.edge.y; x[2] = g.shadow.x; x[3] = g.shadow.y; x[4] = g.rad.x; x[5] = g.rad.y;
     x[6] = fr.x / bw; x[7] = fr.y / bh; x[8] = fr.width / bw; x[9] = fr.height / bh;
-    x[10] = Math.min(1, mesh.worldAlpha) * amount; x[11] = base.alphaMode > 0 ? 1 : 0; x[12] = g.steps; x[13] = 0;
+    x[10] = Math.min(1, mesh.worldAlpha) * amount; x[11] = base.alphaMode > 0 ? 1 : 0; x[12] = g.steps; x[13] = g.shapeId;
+    const c = side.rgb;
+    if (c) { x[14] = c[0]; x[15] = c[1]; x[16] = c[2]; x[17] = 1; } else { x[14] = x[15] = x[16] = x[17] = 0; }
+    x[18] = g.ins.x; x[19] = g.ins.y;
     if (!n) renderer.batch.setObjectRenderer(plugin);
     plugin.render(el);
     n++;
@@ -300,6 +353,7 @@ function drawLayer(layer, renderer) {
 
 function apply() {
   share = readShare();
+  world = readWorld();
   if (!(share > 0)) clearLayers();
 }
 
@@ -312,6 +366,31 @@ export function registerCoinSettings() {
     hint: "AIIMG.TokenCoin.Setting.Hint",
     scope: "world", config: true, restricted: true,
     type: new foundry.data.fields.StringField({ initial: THICKNESS_DEFAULT, required: true, blank: false, choices }),
+    onChange: apply
+  });
+  const cap = (k) => `${k[0].toUpperCase()}${k.slice(1)}`;
+  game.settings.register(MODULE_ID, COIN_COLOR_SETTING, {
+    name: "AIIMG.TokenCoin.Color.Name",
+    hint: "AIIMG.TokenCoin.Color.Hint",
+    scope: "world", config: true, restricted: true,
+    type: new foundry.data.fields.StringField({ initial: SIDE_COLOR_DEFAULT, required: true, blank: false, choices: Object.fromEntries(SIDE_COLORS.map((k) => [k, `AIIMG.TokenCoin.Color.${cap(k)}`])) }),
+    onChange: apply
+  });
+  game.settings.register(MODULE_ID, COIN_HEX_SETTING, {
+    name: "AIIMG.TokenCoin.Hex.Name",
+    hint: "AIIMG.TokenCoin.Hex.Hint",
+    scope: "world", config: true, restricted: true,
+    // a colour picker in the settings window (ColorField; a plain string where it is missing, e.g. the node test fakes)
+    type: typeof foundry.data.fields.ColorField === "function"
+      ? new foundry.data.fields.ColorField({ initial: SIDE_HEX_DEFAULT, required: true, nullable: false })
+      : new foundry.data.fields.StringField({ initial: SIDE_HEX_DEFAULT, required: true, blank: false }),
+    onChange: apply
+  });
+  game.settings.register(MODULE_ID, COIN_SHAPE_SETTING, {
+    name: "AIIMG.TokenCoin.Shape.Name",
+    hint: "AIIMG.TokenCoin.Shape.Hint",
+    scope: "world", config: true, restricted: true,
+    type: new foundry.data.fields.StringField({ initial: SIDE_SHAPE_DEFAULT, required: true, blank: false, choices: Object.fromEntries(Object.keys(SIDE_SHAPES).map((k) => [k, `AIIMG.TokenCoin.Shape.${cap(k)}`])) }),
     onChange: apply
   });
   game.settings.register(MODULE_ID, COIN_OFF_SETTING, {
@@ -341,7 +420,7 @@ export function registerTokenCoins({ look } = {}) {
 /** For macros / checks: `api.parallax.tokens.coins`. */
 export const coinApi = {
   status: () => ({
-    share, setting: get(COIN_SETTING, THICKNESS_DEFAULT), clientOff: get(COIN_OFF_SETTING, false) === true,
+    share, setting: get(COIN_SETTING, THICKNESS_DEFAULT), side: { ...world }, clientOff: get(COIN_OFF_SETTING, false) === true,
     ready, readyAt: readyT, warming: !!warming, hold, override, maxTextures: plugin?.maxTextures ?? 0, mapLean: !!mapApi(),
     layers: [...layers.values()].map((l) => ({ elevation: l.elevation, tokens: l.tokens.length })),
     coinsLastFrame: lastCoins, cpuLastMs: lastCpu, cpuMeanMs: cpuN ? cpuSum / cpuN : 0, counters: { ...counters }
@@ -350,5 +429,55 @@ export const coinApi = {
   setHold: (on) => { hold = !!on; return hold; },
   /** Checks / videos: force the camera vector of every coin ({x, y} unit disc), null = the real sources. */
   setOverride: (v) => { override = v ? { x: Number(v.x) || 0, y: Number(v.y) || 0 } : null; return override; },
+  /** Checks: the side a token gets now ({shape, color, rgb}). */
+  sideOf: (token) => { const t = token?.mesh?.texture; return t?.valid ? sideOf(token, t) : null; },
+  /** Checks: the edge band the primary colour is read from, as a PNG data URL (band pixels as they are, the rest dim). */
+  bandPreview: (token) => {
+    const t = token?.mesh?.texture, c = t?.valid ? colorsOf(t) : null;
+    if (!c?.band) return null;
+    const cv = Object.assign(document.createElement("canvas"), { width: c.w, height: c.h }), x = cv.getContext("2d");
+    const img = x.createImageData(c.w, c.h);
+    img.data.set(c.band);
+    x.putImageData(img, 0, 0);
+    return { url: cv.toDataURL("image/png"), primary: c.primary, edgeAverage: c.edgeAverage, average: c.average };
+  },
   resetStats: () => { cpuSum = 0; cpuN = 0; counters.coins = 0; counters.frames = 0; counters.skipped = 0; return true; }
 };
+
+/**
+ * Token Config (GM, appearance tab, next to the depth parallax select): the side's colour, chosen colour and shape of this
+ * token, each its own flag path (keyed writes by the window's Save). "" = like the world settings. The colour input is enabled
+ * only while "chosen" is picked (a disabled input is not submitted: no hex stored for nothing).
+ * formGroup(label, hint, input) -> the form-group element (token-parallax-config's helper).
+ */
+export function coinTokenFields(doc, formGroup) {
+  const L = (k) => game.i18n.localize(`AIIMG.TokenCoin.${k}`);
+  const f = doc?.flags?.[MODULE_ID] ?? {};
+  const cap = (k) => `${k[0].toUpperCase()}${k.slice(1)}`;
+  const select = (flag, keys, prefix, cur) => {
+    const sel = document.createElement("select");
+    sel.name = `flags.${MODULE_ID}.${flag}`;
+    for (const [v, label] of [["", L("Token.Inherit")], ...keys.map((k) => [k, L(`${prefix}.${cap(k)}`)])]) {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = label;
+      if (v === cur) o.selected = true;
+      sel.append(o);
+    }
+    return sel;
+  };
+  const isHex = (v) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
+  const curColor = SIDE_COLORS.includes(f[COIN_FLAGS.color]) ? f[COIN_FLAGS.color] : "";
+  const colorSel = select(COIN_FLAGS.color, SIDE_COLORS, "Color", curColor);
+  const hex = document.createElement("input");
+  hex.type = "color";
+  hex.name = `flags.${MODULE_ID}.${COIN_FLAGS.hex}`;
+  hex.value = isHex(f[COIN_FLAGS.hex]) ? f[COIN_FLAGS.hex] : isHex(world.hex) ? world.hex : SIDE_HEX_DEFAULT;
+  const sync = () => { hex.disabled = colorSel.value !== "custom"; };
+  colorSel.addEventListener("change", sync);
+  sync();
+  const curShape = typeof f[COIN_FLAGS.shape] === "string" && Object.hasOwn(SIDE_SHAPES, f[COIN_FLAGS.shape]) ? f[COIN_FLAGS.shape] : "";
+  const shapeSel = select(COIN_FLAGS.shape, Object.keys(SIDE_SHAPES), "Shape", curShape);
+  const colorGroup = formGroup(L("Color.Name"), L("Token.ColorHint"), colorSel);
+  colorGroup.querySelector(".form-fields")?.append(hex);
+  return [colorGroup, formGroup(L("Shape.Name"), "", shapeSel)];
+}

@@ -16,6 +16,8 @@
 // walls), or, without it, ai-gen's own tilt of that token (pointer / camera drive). The top face is the token as drawn
 // (map-parallax's rigid shift included), so the coin sits where the token sits.
 
+import { suggestColors } from "./color-sample.mjs";
+
 export const COIN_TEXTURES = 4;
 /** Thickness (share of the token's shorter side on screen) per setting value. */
 export const THICKNESS = Object.freeze({ off: 0, thin: 0.045, medium: 0.07, thick: 0.1 });
@@ -32,7 +34,167 @@ export const MIN_STEPS = 4, MAX_STEPS = 24;
 /** Fade-in of all coins once the program is linked (no pop on scene load), ms. */
 export const FADE_MS = 400;
 /** Per-vertex floats: position 2, uv 2, texture id 1, then the per-coin constants (EXTRA_FLOATS). */
-export const EXTRA_FLOATS = 14;
+export const EXTRA_FLOATS = 20;
+
+// ------------------------------------------------------------------ the side's colour and shape (owner request 2026-12-02)
+// "Chcę, żeby grube tokeny dostały opcję jednolitego koloru: z primary, wybranego albo uśrednionego. [...] Oraz opcję ładniejszego
+// kształtu boków, bo teraz są proste."
+// Colour modes: "edge" = the token's own rim pixels stretched down the side (the first look; stripes on busy pictures);
+// "primary" = solid, the first colour of suggestColors (color-sample.mjs, a copy of the Talking Heads intro's sampler: share ×
+// chroma, so a frame's or costume's colour beats grey) taken from the token's EDGE only (owner, 2026-12-02): the band of opaque
+// pixels along the picture's outline that the side walls grow from (EDGE_BAND of the shorter side wide; a square picture's
+// border counts as outline); nothing there = the edge band's average colour; "custom" = solid, a colour picked by hand (the
+// token's own pick, else the world's); "average" = solid, the alpha-weighted mean colour of the whole picture. Solid walls keep
+// the cylinder shading (not a flat sticker). Read once per picture (a SAMPLE_PX copy), never per frame.
+// Default (owner, 2026-12-02): "primary", also for tokens that never stored a mode.
+export const SIDE_COLORS = Object.freeze(["edge", "primary", "custom", "average"]);
+export const SIDE_COLOR_DEFAULT = "primary";
+export const SIDE_HEX_DEFAULT = "#7a5a3a";
+/**
+ * Side profiles: id (the shader's), depth = how far the profile goes in at its deepest (share of T). The wall's outline at height
+ * s (0 = top face, 1 = bottom face) is the silhouette shrunk by profileW(s) × depth × T.
+ * straight: a plain wall (the first look). rounded: a half-round edge (a pebble / poker-chip edge), bevel: 45° chamfers top and
+ * bottom with a straight band between, rim: a coin's edge, small round-overs and a reeded (milled) band.
+ */
+export const SIDE_SHAPES = Object.freeze({
+  straight: Object.freeze({ id: 0, depth: 0 }),
+  rounded: Object.freeze({ id: 1, depth: 0.5 }),
+  bevel: Object.freeze({ id: 2, depth: 0.3 }),
+  rim: Object.freeze({ id: 3, depth: 0.14 })
+});
+export const SIDE_SHAPE_DEFAULT = "straight";
+/** Bevel facet height and rim round-over height (share of the wall), reeds around a full turn of the rim. */
+export const BEVEL_C = 0.3, RIM_C = 0.25, RIM_REEDS = 90;
+/** Token flags (keyed: each its own flag path) and the world settings they inherit from. */
+export const COIN_FLAGS = Object.freeze({ color: "coinSideColor", hex: "coinSideHex", shape: "coinSideShape" });
+
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+/** A colour mode / shape from a stored value (junk = the default). */
+export const sideColorOf = (k) => (SIDE_COLORS.includes(k) ? k : SIDE_COLOR_DEFAULT);
+export const sideShapeOf = (k) => (typeof k === "string" && has(SIDE_SHAPES, k) ? k : SIDE_SHAPE_DEFAULT);
+
+/** "#rgb" / "#rrggbb" (also without #) -> [r, g, b] 0..1, else null. */
+export function parseHex(s) {
+  if (typeof s !== "string") return null;
+  let h = s.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(h)) h = h.replace(/./g, (c) => c + c);
+  if (!/^[0-9a-f]{6}$/i.test(h)) return null;
+  const n = parseInt(h, 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+/**
+ * The side of one token: its own flags first ("" / missing / junk = inherit), then the world's.
+ * flags = the token's flags of this module (or null), world = {color, hex, shape}. -> {color, hex, shape}
+ * The chosen colour is the token's own hex only when the token itself picked "custom"; inheriting "custom" takes the world's hex.
+ */
+export function resolveSide(flags, world = {}) {
+  const f = flags && typeof flags === "object" ? flags : {};
+  const own = SIDE_COLORS.includes(f[COIN_FLAGS.color]) ? f[COIN_FLAGS.color] : "";
+  const color = own || sideColorOf(world.color);
+  const ownShape = typeof f[COIN_FLAGS.shape] === "string" && has(SIDE_SHAPES, f[COIN_FLAGS.shape]) ? f[COIN_FLAGS.shape] : "";
+  const shape = ownShape || sideShapeOf(world.shape);
+  const worldHex = parseHex(world.hex) ? world.hex : SIDE_HEX_DEFAULT;
+  const hex = own === "custom" && parseHex(f[COIN_FLAGS.hex]) ? f[COIN_FLAGS.hex] : worldHex;
+  return { color, hex, shape };
+}
+
+/** The edge band's width (share of the picture's shorter side) and the size of the picture copy the colours are read from. */
+export const EDGE_BAND = 0.06, SAMPLE_PX = 96;
+
+/**
+ * The edge band of a picture: a copy of its RGBA bytes where every opaque pixel (alpha >= 128) farther than `band` px from the
+ * outline (a clear pixel or the picture's border) is made clear. Chamfer distance (3-4), two passes.
+ */
+export function edgeBand(rgba, w, h, band) {
+  const n = w * h, d = new Float32Array(n), out = new Uint8ClampedArray(rgba.length);
+  out.set(rgba.subarray ? rgba.subarray(0, n * 4) : rgba.slice(0, n * 4));
+  const BIG = 1e9;
+  for (let i = 0; i < n; i++) d[i] = rgba[i * 4 + 3] >= 128 ? BIG : 0;
+  // outside the picture is clear: a border pixel is 1 px (3 units) from it
+  const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? -3 : d[y * w + x]);
+  const relax = (i, x, y, dx, dy, c) => { const v = at(x + dx, y + dy) + c; if (v < d[i]) d[i] = v; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (!d[i]) continue;
+    relax(i, x, y, -1, 0, 3); relax(i, x, y, 0, -1, 3); relax(i, x, y, -1, -1, 4); relax(i, x, y, 1, -1, 4);
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const i = y * w + x;
+    if (!d[i]) continue;
+    relax(i, x, y, 1, 0, 3); relax(i, x, y, 0, 1, 3); relax(i, x, y, 1, 1, 4); relax(i, x, y, -1, 1, 4);
+  }
+  const lim = Math.max(1, band) * 3;
+  for (let i = 0; i < n; i++) if (d[i] > lim) out[i * 4 + 3] = 0;
+  return out;
+}
+
+/** The alpha-weighted mean colour [r, g, b] 0..1 of the opaque-enough pixels (alpha >= 128), null when none. */
+export function meanColor(rgba, w, h) {
+  const n = Math.min(rgba?.length ?? 0, w * h * 4);
+  let ar = 0, ag = 0, ab = 0, aw = 0;
+  for (let i = 0; i + 3 < n; i += 4) {
+    const a = rgba[i + 3] / 255;
+    if (a < 0.5) continue;
+    ar += rgba[i] * a; ag += rgba[i + 1] * a; ab += rgba[i + 2] * a; aw += a;
+  }
+  return aw > 0 ? [ar / aw / 255, ag / aw / 255, ab / aw / 255] : null;
+}
+
+/**
+ * The picture's colours from its RGBA bytes (unpremultiplied, as getImageData gives them), w × h:
+ * primary = suggestColors' first colour of the edge band ("" = none), edgeAverage = the band's mean, average = the whole
+ * picture's mean ([r, g, b] 0..1 or null), band = the edge band bytes (for checks).
+ */
+export function pictureColors(rgba, w, h, band = EDGE_BAND * Math.min(w, h)) {
+  const edge = edgeBand(rgba, w, h, band);
+  return {
+    primary: suggestColors(edge, w, h, { count: 1 })[0] ?? "",
+    edgeAverage: meanColor(edge, w, h),
+    average: meanColor(rgba, w, h),
+    band: edge
+  };
+}
+
+/**
+ * The solid colour [r, g, b] 0..1 of a side, or null = the stretched edge pixels ("edge", or a picture that cannot be read).
+ * side = resolveSide(...); colors = pictureColors(...) or null. primary: the edge's primary > the edge's average.
+ */
+export function sideRgb(side, colors) {
+  switch (side?.color) {
+    case "custom": return parseHex(side.hex) ?? parseHex(SIDE_HEX_DEFAULT);
+    case "primary": return parseHex(colors?.primary) ?? colors?.edgeAverage ?? colors?.average ?? null;
+    case "average": return colors?.average ?? null;
+    default: return null;
+  }
+}
+
+/** The profile at wall height s (0 top face .. 1 bottom face): w = how far in (0..1 of the depth), nz = the surface normal's up part. */
+export function profileAt(shape, s) {
+  const t = Math.min(1, Math.max(0, Number(s) || 0));
+  switch (sideShapeOf(shape)) {
+    case "rounded": { const y = 2 * t - 1; return { w: 1 - Math.sqrt(Math.max(0, 1 - y * y)), nz: -y }; }
+    case "bevel": {
+      const a = Math.max(0, 1 - t / BEVEL_C), b = Math.max(0, (t - (1 - BEVEL_C)) / BEVEL_C);
+      return { w: a + b, nz: a > 0 ? Math.SQRT1_2 : b > 0 ? -Math.SQRT1_2 : 0 };
+    }
+    case "rim": {
+      const a = Math.max(0, 1 - t / RIM_C), b = Math.max(0, (t - (1 - RIM_C)) / RIM_C);
+      return { w: 2 - Math.sqrt(Math.max(0, 1 - a * a)) - Math.sqrt(Math.max(0, 1 - b * b)), nz: a - b };
+    }
+    default: return { w: 0, nz: 0 };
+  }
+}
+
+/**
+ * The profile's deepest inset in token uv per axis, as a share of the half size (the shader samples the silhouette at
+ * 0.5 + (q − 0.5) / (1 − w(s) × ins): the outline shrinks by w × depth × T px). sz = the token's screen size, T px.
+ */
+export function profileInset(shape, T, sz) {
+  const d = SIDE_SHAPES[sideShapeOf(shape)].depth;
+  if (!(d > 0) || !(T > 0) || !(sz?.w > 0 && sz?.h > 0)) return { x: 0, y: 0 };
+  return { x: Math.min(0.5, (d * T) / (0.5 * sz.w)), y: Math.min(0.5, (d * T) / (0.5 * sz.h)) };
+}
 export const VERTEX_FLOATS = 5 + EXTRA_FLOATS;
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -74,9 +236,10 @@ export const stepsFor = (len) => clamp(Math.ceil((Number(len) || 0) / 2), MIN_ST
  * - `uv`: the quad's corners in token uv [u0, v0, u1, v1] (the token plus the side and the shadow around it);
  * - `verts`: those corners in screen px (TL, TR, BR, BL, the batch's vertex order);
  * - `edge`, `shadow`, `rad`: the side's bottom-face shift, the shadow centre's shift and the blur radius, in token uv;
- * - `steps`, `T`, `D` (screen px).
+ * - `steps`, `T`, `D` (screen px);
+ * - `ins` (profileInset of `shape`, token uv share of the half size) and `shapeId` (the shader's profile id).
  */
-export function coinGeometry(wt, ow, oh, ax, ay, share, V) {
+export function coinGeometry(wt, ow, oh, ax, ay, share, V, shape = SIDE_SHAPE_DEFAULT) {
   if (!wt || !(ow > 0 && oh > 0) || !(share > 0)) return null;
   const sz = screenSize(wt, ow, oh);
   const T = share * Math.min(sz.w, sz.h);
@@ -98,7 +261,7 @@ export function coinGeometry(wt, ow, oh, ax, ay, share, V) {
     verts[i + 1] = wt.b * lx + wt.d * ly + wt.ty;
   };
   corner(0, u0, v0); corner(2, u1, v0); corner(4, u1, v1); corner(6, u0, v1);
-  return { uv: [u0, v0, u1, v1], verts, edge, shadow, rad, steps: stepsFor(Math.hypot(D.x, D.y)), T, D };
+  return { uv: [u0, v0, u1, v1], verts, edge, shadow, rad, steps: stepsFor(Math.hypot(D.x, D.y)), T, D, ins: profileInset(shape, T, sz), shapeId: SIDE_SHAPES[sideShapeOf(shape)].id };
 }
 
 /** Is any part of the quad (screen px corners) on the screen (w × h)? */
@@ -139,6 +302,8 @@ in vec2 aShadow;
 in vec2 aRad;
 in vec4 aFrame;
 in vec4 aMisc;
+in vec4 aSide;
+in vec2 aIns;
 uniform mat3 projectionMatrix;
 uniform mat3 translationMatrix;
 out vec2 vUv;
@@ -148,17 +313,20 @@ flat out vec2 vShadow;
 flat out vec2 vRad;
 flat out vec4 vFrame;
 flat out vec4 vMisc;
+flat out vec4 vSide;
+flat out vec2 vIns;
 void main(void){
   gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);
   vUv = aTextureCoord;
   vTextureId = aTextureId;
-  vEdge = aEdge; vShadow = aShadow; vRad = aRad; vFrame = aFrame; vMisc = aMisc;
+  vEdge = aEdge; vShadow = aShadow; vRad = aRad; vFrame = aFrame; vMisc = aMisc; vSide = aSide; vIns = aIns;
 }`;
 
 /** One sampler's functions (GLSL ES 3.0 indexes sampler arrays only with constants: one copy per texture unit). */
 const COIN_FN = `
 vec4 T#(vec2 p){ return textureLod(uSamplers[#], vFrame.xy + clamp(p, 0.0, 1.0) * vFrame.zw, gLod); }
 float A#(vec2 p){ return T#(p).a * edgeSoft(p); }
+float C#(vec2 p, float s){ return A#(profUv(p, s)); }
 vec4 coin#(){
   vec2 ts = vec2(textureSize(uSamplers[#], 0)) * vFrame.zw;
   gLod = max(0.0, log2(max(gPx.x * ts.x, gPx.y * ts.y)));
@@ -171,7 +339,7 @@ vec4 coin#(){
     for (int k = 1; k <= ${MAX_STEPS}; k++) {
       if (float(k) > n) break;
       float s = float(k) / n;
-      float a = A#(uv - vEdge * s);
+      float a = C#(uv - vEdge * s, s);
       maxA = max(maxA, a);
       if (a > 0.5) { hit = s; break; }
       prev = s;
@@ -181,17 +349,19 @@ vec4 coin#(){
   vec3 col = vec3(0.0);
   if (hit >= 0.0 || maxA > 0.25) {
     float lo = prev, hi = hit >= 0.0 ? hit : prev;
-    if (hit >= 0.0) for (int j = 0; j < 4; j++) { float m = 0.5 * (lo + hi); if (A#(uv - vEdge * m) > 0.5) hi = m; else lo = m; }
+    if (hit >= 0.0) for (int j = 0; j < 6; j++) { float m = 0.5 * (lo + hi); if (C#(uv - vEdge * m, m) > 0.5) hi = m; else lo = m; }
     float s = hi;
-    vec2 q = uv - vEdge * s;
-    vec2 e = gPx * 1.5;
+    vec2 q = profUv(uv - vEdge * s, s);
+    vec2 e = gPx * (vSide.w > 0.5 ? 3.0 : 1.5);
     vec2 g = vec2(A#(q + vec2(e.x, 0.0)) - A#(q - vec2(e.x, 0.0)), A#(q + vec2(0.0, e.y)) - A#(q - vec2(0.0, e.y)));
     vec2 nrm = -g / max(length(g), 1e-5);
-    vec4 c = T#(q - nrm * gPx * 2.5);
-    col = vMisc.y > 0.5 ? c.rgb / max(c.a, 1e-3) : c.rgb;
+    if (vSide.w > 0.5) col = vSide.rgb;
+    else { vec4 c = T#(q - nrm * gPx * 2.5); col = vMisc.y > 0.5 ? c.rgb / max(c.a, 1e-3) : c.rgb; }
     float facing = clamp(dot(nrm, vEdge / max(elen, 1e-6)), 0.0, 1.0);
-    float shade = (0.42 + 0.38 * facing) * (1.0 - 0.35 * s);
-    col = clamp(col * shade + 0.22 * (1.0 - clamp(s / 0.18, 0.0, 1.0)) * facing, 0.0, 1.0);
+    if (vMisc.w < 0.5) {
+      float shade = (0.42 + 0.38 * facing) * (1.0 - 0.35 * s);
+      col = clamp(col * shade + 0.22 * (1.0 - clamp(s / 0.18, 0.0, 1.0)) * facing, 0.0, 1.0);
+    } else col = profShade(col, s, facing, q);
     cov = smoothstep(0.25, 0.75, maxA);
   }
   vec2 sc = uv - vShadow;
@@ -202,6 +372,41 @@ vec4 coin#(){
   }
   float sa = ${SHADOW.alpha.toFixed(3)} * sh;
   return vec4(col * cov, cov + sa * (1.0 - cov));
+}`;
+
+/** The side profiles in GLSL (mirror of profileAt; vMisc.w = the profile id, vIns = profileInset). */
+const PROFILE_GLSL = `
+vec2 profWN(float s){
+  float id = vMisc.w;
+  if (id < 1.5) { float y = 2.0 * s - 1.0; return vec2(1.0 - sqrt(max(0.0, 1.0 - y * y)), -y); }
+  if (id < 2.5) {
+    float a = max(0.0, 1.0 - s / ${BEVEL_C.toFixed(3)}), b = max(0.0, (s - ${(1 - BEVEL_C).toFixed(3)}) / ${BEVEL_C.toFixed(3)});
+    return vec2(a + b, a > 0.0 ? 0.7071 : (b > 0.0 ? -0.7071 : 0.0));
+  }
+  float a = max(0.0, 1.0 - s / ${RIM_C.toFixed(3)}), b = max(0.0, (s - ${(1 - RIM_C).toFixed(3)}) / ${RIM_C.toFixed(3)});
+  return vec2(2.0 - sqrt(max(0.0, 1.0 - a * a)) - sqrt(max(0.0, 1.0 - b * b)), a - b);
+}
+vec2 profUv(vec2 q, float s){
+  if (vMisc.w < 0.5) return q;
+  return 0.5 + (q - 0.5) / (1.0 - profWN(s).x * vIns);
+}
+vec3 profShade(vec3 base, float s, float facing, vec2 q){
+  float id = vMisc.w;
+  float nz = profWN(s).y;
+  float wall = 0.42 + 0.38 * facing;
+  float lit = nz >= 0.0 ? mix(wall, 0.98 + 0.1 * facing, nz) : mix(wall, 0.2 + 0.08 * facing, -nz);
+  lit *= 1.0 - 0.2 * s;
+  float spec = 0.0;
+  if (id < 1.5) spec = 0.2 * facing * exp(-pow((s - 0.32) / 0.1, 2.0));
+  else if (id < 2.5) spec = 0.22 * facing * (1.0 - smoothstep(0.0, 0.035, abs(s - ${BEVEL_C.toFixed(3)})));
+  else {
+    vec2 d = (q - 0.5) / gPx;
+    float per = 6.2831853 * length(d) / ${RIM_REEDS.toFixed(1)};
+    float band = 1.0 - smoothstep(0.0, 0.06, abs(s - 0.5) - ${(0.5 - RIM_C).toFixed(3)});
+    lit *= 1.0 + 0.2 * cos(atan(d.y, d.x) * ${RIM_REEDS.toFixed(1)}) * smoothstep(2.5, 5.0, per) * band;
+    spec = 0.16 * facing * exp(-pow((s - ${(RIM_C * 0.55).toFixed(3)}) / 0.07, 2.0));
+  }
+  return clamp(base * lit + spec, 0.0, 1.0);
 }`;
 
 /** The fragment program for `n` texture units (a coin function per unit, chosen by the vertex's texture id). */
@@ -221,17 +426,22 @@ flat in vec2 vShadow;
 flat in vec2 vRad;
 flat in vec4 vFrame;
 flat in vec4 vMisc;
+flat in vec4 vSide;
+flat in vec2 vIns;
 uniform sampler2D uSamplers[${k}];
 out vec4 fragColor;
 vec2 gPx;
 float gLod;
 float edgeSoft(vec2 p){ vec2 d = min(p, 1.0 - p) / gPx + 0.5; return clamp(min(d.x, d.y), 0.0, 1.0); }
+${PROFILE_GLSL}
 ${fns}
 void main(void){
   gPx = max(fwidth(vUv), vec2(1e-6));
   vec4 c = vec4(0.0);
   ${pick}
   c *= vMisc.x;
+  // half a level of dither: a solid wall's smooth shade shows no 8-bit bands
+  c.rgb += (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0 * c.a;
   if (vMisc.y < 0.5) c = vec4(c.a > 0.0 ? c.rgb / c.a : vec3(0.0), c.a);
   fragColor = c;
 }`;

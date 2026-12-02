@@ -4,6 +4,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { sceneFieldPlace, sceneNowKey } from "./token-core.mjs";
 import { FLAG, tokenMode, mirrorGmOn } from "./token-flags.mjs";
+import { coinTokenFields } from "./token-coin.mjs";
 
 /**
  * deps = { sceneOn(scene), worldOn(), slow(), reducedMotion(), refreshTokens() } from token-parallax.mjs.
@@ -142,6 +143,8 @@ export function createConfigForms({ sceneOn, worldOn, slow, reducedMotion, refre
       sel.append(o);
     }
     tab.append(formGroup(game.i18n.localize("AIIMG.TokenParallax.Token.Label"), game.i18n.localize("AIIMG.TokenParallax.Token.Hint"), sel));
+    // thick tokens: the side's colour and shape of this token (token-coin.mjs, own flag paths)
+    try { tab.append(...coinTokenFields(doc, formGroup)); } catch (e) { console.warn(`${MODULE_ID} | thick tokens: token config`, e); }
     // W6-U: saving the form as a GM confirms "on" in the scene's GM-only list (also for an unchanged, older plain "on")
     const form = root.tagName === "FORM" ? root : root.querySelector("form");
     // The AppV2 <form> survives re-renders: one listener per form, reading the select that is in the form at submit time
