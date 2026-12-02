@@ -27,6 +27,7 @@ import { stableStringify } from "./config-ui-model.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { fmt as F, loc as L } from "./ui-kit/util.mjs";
 import { settingGet, watchSettings } from "./sync/settings.mjs";
+import { worldOp } from "./sync/world-store.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const APP_ID = `${MODULE_ID}-hub`;
@@ -581,7 +582,8 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       rejectClose: false
     });
     if (!ok) return;
-    await game.settings.set(MODULE_ID, TIER_SETTING, {});
+    // cleanup AIG-4: the tier overrides are written by the one writer page (sync/world-store.mjs)
+    await worldOp(TIER_SETTING, "clear", {}, { local: () => game.settings.set(MODULE_ID, TIER_SETTING, {}) });
     this.tiersOpen = true;
     this.render();
   }
@@ -622,7 +624,13 @@ export class HubApp extends HandlebarsApplicationMixin(ApplicationV2) {
       // bughunt r4: only the tier fields changed here go over the stored overrides (not the whole, maybe stale, table)
       const next = normalizeTierOverrides(this.#shownForm ? tierEditsOnto(before, this.#shownForm, data) : tierOverridesFromForm(data));
       if (stableStringify(next) !== stableStringify(before)) {
-        await game.settings.set(MODULE_ID, TIER_SETTING, next); changed++;
+        // cleanup AIG-4: the same edits applied by the one writer page to the overrides stored THEN (sync/world-store.mjs): another
+        // GM's tier save that landed after this page's copy is kept (before: this page's whole table won)
+        const tierOnly = (o) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => k.startsWith("tier.")));
+        const local = () => game.settings.set(MODULE_ID, TIER_SETTING, next);
+        if (this.#shownForm) await worldOp(TIER_SETTING, "edits", { shown: tierOnly(this.#shownForm), now: tierOnly(data) }, { local });
+        else await worldOp(TIER_SETTING, "replace", { value: next }, { local });
+        changed++;
         if (this.#shownForm) for (const [k, v] of Object.entries(data)) if (k.startsWith("tier.")) this.#shownForm[k] = v;
       }
     }

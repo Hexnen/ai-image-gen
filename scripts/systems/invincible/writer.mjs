@@ -364,6 +364,9 @@ export function selectOps(ops, keep) {
  *   randomID(): string, now(): number, sleep(ms): Promise
  *   createWorldItem(data): Promise<doc>, fromUuid(uuid): Promise<doc|null>   (target "newItem")
  *   log: console-like
+ *   lockSettle: ms (300)                            wait after claiming the lock, then a re-check (writer-exec withLock)
+ *   lease?: (doc, path, opts) => S7 lease           the lock's lease maker (default write-lock.mjs lockLeases(); tests)
+ *   puNow?: () => number                            plus-ultra's lock clock (default puClock: game.time.serverTime)
  * }
  */
 export function createWriter(deps = {}) {

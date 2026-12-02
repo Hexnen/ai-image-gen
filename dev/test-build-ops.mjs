@@ -255,7 +255,7 @@ await test("apply: in place, untouched and edited items keep ids, links and leve
   const j = getPath(a._source, JOURNAL_PATH);
   assert.equal(j.runs.length, 1); assert.equal(j.runs[0].runId, r.runId);
   assert.ok(j.runs[0].ops.every((e) => e.kind === "remove" || e.kind === "actor" || typeof e.after === "string"));
-  assert.equal(getPath(a._source, LOCK_PATH), undefined, "lock released");
+  assert.equal(getPath(a._source, LOCK_PATH) ?? null, null, "lock released");
   // the journal never holds conversation text, only game data
   assert.ok(!JSON.stringify(j).includes("rationale"));
 });
@@ -1589,7 +1589,7 @@ await test("bughunt r5: plus-ultra's lock landing during our settle wait -> busy
   const r = await Wr.apply(a, prop);
   assert.equal(r.busy, true);
   assert.notEqual(a._source.system.resources, 5, "nothing written");
-  assert.equal(getPath(a._source, LOCK_PATH), undefined, "our lock released");
+  assert.equal(getPath(a._source, LOCK_PATH) ?? null, null, "our lock released");
   // the bridge: a fresh writer lock blocks plus-ultra's apply / undo; a stale one does not
   const calls = [];
   const chargen = { apply: { plan: async (ac) => (ac.type !== "superhero" ? { ok: false, errors: [{ code: "WrongType" }] } : { ok: true }), apply: async () => { calls.push("apply"); return { ok: true }; }, undo: async () => { calls.push("undo"); return { ok: true }; }, undoStatus: () => ({ available: true }) } };
@@ -1603,6 +1603,48 @@ await test("bughunt r5: plus-ultra's lock landing during our settle wait -> busy
   assert.deepEqual(calls, []);
   actor._source.flags["moinens-ai-gen"].lock.at = Date.now() - 100_000;
   assert.equal((await b.fullRebuild.undo(actor)).ok, true, "a stale writer lock is ignored");
+});
+
+await test("cleanup AIG-2: the writer's lock is an S7 lease; a live sibling lease blocks, a dead one does not; plus-ultra's lock read in both shapes on its own clock; the bridge reads the lease", async () => {
+  const { leaseFactory } = await import("../scripts/sync/lib.mjs");
+  const { lockHolder, puClock } = await import("../scripts/systems/invincible/write-lock.mjs");
+  const prop = { ops: [{ opId: "x", kind: "updateActor", set: { "system.resources": 5 } }] };
+  // the lease shape while the run holds it
+  const a = hero();
+  let seen = null;
+  const Wa = mkWriter({ lockSettle: 1, sleep: async () => { seen = clone(getPath(a._source, LOCK_PATH)); } });
+  const r = await Wa.apply(a, prop);
+  assert.equal(r.ok, true, r.message);
+  assert.equal(typeof seen?.page, "string"); assert.ok("user" in seen, "S7 record (node: no user)"); assert.ok(seen.until > 0 && seen.gen >= 1, JSON.stringify(seen));
+  assert.equal(getPath(a._source, LOCK_PATH) ?? null, null, "released");
+  // another page holds the hero: busy; that page gone -> free
+  const other = leaseFactory();
+  const b = hero();
+  assert.equal(await other(b, LOCK_PATH, { ttl: 60_000, settleMs: 0 }).claim(), true);
+  const r2 = await mkWriter().apply(b, prop);
+  assert.equal(r2.busy, true); assert.notEqual(b._source.system.resources, 5);
+  assert.ok(lockHolder(b, LOCK_PATH, { ttl: 60_000 }), "the bridge's reader sees the live lease");
+  other.kill();
+  assert.equal(lockHolder(b, LOCK_PATH, { ttl: 60_000 }), null, "a dead page's lease is free");
+  const r3 = await mkWriter().apply(b, prop);
+  assert.equal(r3.ok, true, r3.message);
+  // plus-ultra in the S7 shape: live blocks, expired does not
+  const pu = leaseFactory();
+  const c = hero();
+  await pu(c, "flags.invincible-plus-ultra.chargenLock", { ttl: 60_000, settleMs: 0 }).claim();
+  assert.equal((await mkWriter().apply(c, prop)).busy, true);
+  c._source.flags["invincible-plus-ultra"].chargenLock.until = Date.now() - 1;
+  assert.equal((await mkWriter().apply(c, prop)).ok, true, "an expired plus-ultra lease does not block");
+  pu.kill();
+  // plus-ultra's old shape is judged on ITS clock (world uptime), not ours (the bug: Date.now() - uptime never < ttl)
+  const old = globalThis.game;
+  globalThis.game = { time: { serverTime: 5000 } };
+  try {
+    assert.equal(puClock(), 5000);
+    const d = hero();
+    d._source.flags["invincible-plus-ultra"] = { chargenLock: { runId: "pu", userId: "u2", at: 4000 } };
+    assert.equal((await mkWriter({ now: () => Date.now() }).apply(d, prop)).busy, true, "a fresh plus-ultra lock blocks");
+  } finally { globalThis.game = old; }
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

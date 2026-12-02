@@ -247,7 +247,8 @@ await test("perf a: prepareDepthTexture (worker / inline) = the old inline pipel
   assert.match(wsrc, /self\.postMessage\(\{ id, half: r\.half, w: r\.w, h: r\.h \}, \[r\.half\.buffer\]\)/, "transfers the result");
   assert.doesNotMatch(wsrc, /\bgame\.|\bPIXI\.|\bcanvas\.|\bfoundry\./, "worker is pure");
   const tp = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
-  assert.match(tp, /new Worker\(new URL\("\.\/token-depth-worker\.mjs", import\.meta\.url\), \{ type: "module" \}\)/);
+  // cleanup AIG-11: started by the shared client (img/worker-client.mjs), still a module worker
+  assert.match(tp, /workerClient\(new URL\("\.\/token-depth-worker\.mjs", import\.meta\.url\)/);
   assert.match(tp, /loadDepthConditioned/, "uses the loader's own worker when it has one");
 });
 

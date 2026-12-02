@@ -126,11 +126,36 @@ function infoOf(image, e, source) {
 
 const sigOf = (e) => (e ? `${e.d}|${e.f}|${e.m}|${e.s}|${e.r}` : "");
 
+/** Apply queued ops [[key, {e, soft?, ifD?}]] (e null = delete) to an index {v, maps} in place. -> changed? */
+function applyBatch(idx, batch) {
+  let changed = false;
+  for (const [k, op] of batch) {
+    if (typeof k !== "string" || !op || typeof op !== "object") continue;
+    const old = own(idx.maps, k);
+    if (op.e) {
+      if (op.soft && old) continue;              // a backfill never replaces an entry written meanwhile
+      if (sigOf(old) !== sigOf(op.e)) { setOwn(idx.maps, k, op.e); changed = true; }
+    } else if (old && (op.ifD === undefined || op.ifD === null || old.d === op.ifD)) { delete idx.maps[k]; changed = true; }
+  }
+  return changed;
+}
+
+/**
+ * Cleanup AIG-4: the writer's op (sync/world-store.mjs "depthIndex.apply"): a page's queued entries over the index stored NOW.
+ * -> the stored form to write, or `raw` itself when nothing changes (nothing written).
+ */
+export function mergeIndexBatch(raw, batch) {
+  const idx = cleanIndex(raw);
+  return applyBatch(idx, Array.isArray(batch) ? batch : []) ? toStored(idx) : raw;
+}
+
 /**
  * The index core.
  * @param {object} io
  * @param {() => object} io.read                 stored index (any shape; cleaned here)
  * @param {(index:object) => Promise<void>} [io.write]   store the whole index (only called when canWrite())
+ * @param {(batch:Array) => Promise<void>} [io.apply]   cleanup AIG-4: instead of io.write, hand the queued [key, op] entries to the
+ *                                                one writer (mergeIndexBatch over the index stored then)
  * @param {(dir:string) => Promise<string[]>} [io.listDir] file paths in a Data directory (throws / [] when missing)
  * @param {(path:string) => Promise<object|null>} [io.readJson] a Data JSON file (old sidecars); null / throw = unreadable
  * @param {() => boolean} [io.canBrowse]         may this user list directories?
@@ -226,17 +251,12 @@ export function createDepthIndex(io) {
     pending = new Map();
     // read AFTER the previous write finished (writes queue): a concurrent remember / another GM's entry is merged, not dropped
     const idx = stored();
-    let changed = false;
-    for (const [k, op] of batch) {
-      const old = own(idx.maps, k);
-      if (op.e) {
-        if (op.soft && old) continue;              // a backfill never replaces an entry written meanwhile
-        if (sigOf(old) !== sigOf(op.e)) { setOwn(idx.maps, k, op.e); changed = true; }
-      } else if (old && (op.ifD === undefined || old.d === op.ifD)) { delete idx.maps[k]; changed = true; }
-    }
+    const changed = applyBatch(idx, batch);
     if (!changed) return;                          // no-op: no write, so no client drops anything
     stats.writes++;
-    await io.write(toStored(idx));
+    // cleanup AIG-4: with io.apply the writer page merges these entries into the index stored THEN (one writer, S6)
+    if (io.apply) await io.apply([...batch]);
+    else await io.write(toStored(idx));
   }
 
   function flush() {
@@ -485,6 +505,14 @@ async function readDataJson(path) {
 export const depthIndex = createDepthIndex({
   read: () => game.settings.get(MODULE_ID, INDEX_SETTING),
   write: (idx) => timedWrite(game.settings.set(MODULE_ID, INDEX_SETTING, idx)),   // P20 D113: its queue never hangs (F18)
+  // cleanup AIG-4: through the active GM's page (sync/world-store.mjs, loaded on demand: TH imports this file). The local path
+  // (node, no writer elected yet) is the old one: the same merge over the fresh value, then a whole write.
+  apply: (batch) => timedWrite(import("../sync/world-store.mjs").then((m) => m.worldOp(INDEX_SETTING, "apply", { batch }, {
+    local: () => {
+      const cur = game.settings.get(MODULE_ID, INDEX_SETTING), next = m.OPS.depthIndex.apply(cur, { batch });
+      return next === cur ? cur : game.settings.set(MODULE_ID, INDEX_SETTING, next);
+    }
+  }))),
   listDir: listDataDir,
   readJson: readDataJson,
   canBrowse: () => !!game.user && (game.user.isGM || !!game.user.can?.("FILES_BROWSE")),

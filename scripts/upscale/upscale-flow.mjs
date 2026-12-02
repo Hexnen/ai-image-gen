@@ -31,6 +31,7 @@ import { withGpuHold } from "../gpu-hold.mjs";
 import { withGpu } from "../shared/assets/index.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
+import { workerClient } from "../img/worker-client.mjs";
 
 /** Kafle Teraz naraz (limity zapytań dostawców; wynik i tak czeka na najwolniejszy). */
 export const TILE_CONCURRENCY = 2;
@@ -90,52 +91,26 @@ export function settingsOf(t) {
 
 // ---------- worker ----------
 
-let worker = null, seq = 0;
-const waiting = new Map();
-// bughunt r5: every Upscale window shares this worker; a window closing while another one's call runs only asks for
-// the release, which happens once nothing is pending (each tile / stitch names its image, so a fresh worker reloads it)
-let releaseWanted = false;
-function stopWorker() {
-  releaseWanted = false;
-  worker?.terminate(); worker = null;
-}
-
-function getWorker() {
-  if (worker) return worker;
-  worker = new Worker(new URL("./upscale-worker.mjs", import.meta.url), { type: "module", name: "aiimg-upscale" });
-  worker.onmessage = (ev) => {
-    const { id, ok, r, error, progress, tile } = ev.data ?? {};
-    const w = waiting.get(id);
-    if (!w) return;
-    if (progress) { w.onProgress?.(progress); return; }
-    waiting.delete(id);
-    if (ok) w.resolve(r); else w.reject(Object.assign(new Error(error), { tile }));
-    if (releaseWanted && !waiting.size) stopWorker();
-  };
-  worker.onerror = (ev) => {
-    for (const w of waiting.values()) w.reject(new Error(ev?.message || "Upscale worker failed."));
-    waiting.clear();
-    worker?.terminate(); worker = null;
-  };
-  return worker;
-}
+// cleanup AIG-11: the plumbing is the shared img/worker-client.mjs: no guard (no main-thread fallback: a constructor error
+// fails the call), not sticky (a crashed worker is started again by the next call), progress messages, release when idle
+const upscaleWorker = workerClient(new URL("./upscale-worker.mjs", import.meta.url), {
+  name: "aiimg-upscale", guard: false, sticky: false,
+  answer: (d) => (d.progress ? { progress: d.progress }
+    : d.ok ? { ok: true, value: d.r } : { ok: false, error: Object.assign(new Error(d.error), { tile: d.tile }) }),
+  onCrash: (ev) => new Error(ev?.message || "Upscale worker failed.")
+});
 
 /** Wywołanie workera. */
 export function rpc(op, arg = {}, { onProgress } = {}) {
-  const id = ++seq;
-  releaseWanted = false;   // still in use: the window that issues this call releases it when it closes
-  return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject, onProgress });
-    getWorker().postMessage({ id, op, ...arg });
-  });
+  // still in use: the window that issues this call releases it when it closes (the client cancels a pending release)
+  return upscaleWorker.call({ op, ...arg }, null, { onProgress });
 }
 
 /** Zwolnij pamięć workera (obraz w ImageBitmap). */
 export function releaseWorker() {
-  if (!worker) return;
-  // bughunt r5: another window's run / stitch may still be waiting on it: stop only when idle
-  if (waiting.size) { releaseWanted = true; return; }
-  stopWorker();
+  // bughunt r5: every Upscale window shares this worker; another window's run / stitch may still be waiting on it: stop
+  // only when idle (each tile / stitch names its image, so a fresh worker reloads it)
+  upscaleWorker.release();
 }
 
 /** Adres pliku z Data dla workera (ten sam serwer; prefiks trasy Foundry). */

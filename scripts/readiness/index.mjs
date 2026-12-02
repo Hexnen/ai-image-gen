@@ -16,6 +16,7 @@ import { registerAigenColumns } from "./aigen-columns.mjs";
 import { recipeName } from "./recipe-name.mjs";
 import { registerPlanSetting, listPlans, getPlan, approveJob, retryJob, skipJob, cancelPlan, removePlan } from "./plan-engine.mjs";
 import { serial as makeSerial, timedWrite } from "../sync/doc-write.mjs";
+import { worldOp } from "../sync/world-store.mjs";
 
 export const readinessRegistry = createRegistry({ emit: () => Hooks.callAll("moinensAiGen.readinessUpdate") });
 
@@ -54,6 +55,17 @@ function write(fn) {
   });
 }
 
+/**
+ * Cleanup AIG-4: a recipe change is an op of the one writer (the active GM's acting page, moinen-sync S6 via sync/world-store.mjs),
+ * applied to the store as it is THEN; `fn` (the same change) is the old local path: write() with its re-read + re-apply (node, no
+ * writer elected yet).
+ */
+function recipeOp(name, args, fn) {
+  if (!game.user?.isGM) return Promise.reject(new Error("Only a GM can change recipes."));
+  let here = false;
+  return worldOp(RECIPE_SETTING, name, args, { local: () => { here = true; return write(fn); } }).then((s) => (here ? s : normalizeStore(s)));
+}
+
 export function buildReadinessApi() {
   registerAigenColumns(readinessRegistry);
   const reg = readinessRegistry;
@@ -75,11 +87,11 @@ export function buildReadinessApi() {
       list: () => recipeStore().list,
       get: (id) => getRecipe(recipeStore(), id),
       forActor: (actor) => recipeFor(recipeStore(), actor?.type),
-      save: (recipe) => write((s) => upsertRecipe(s, recipe)),
-      remove: (id) => write((s) => removeRecipe(s, id)),
-      setDefault: (type, id) => write((s) => setDefault(s, type, id)),
+      save: (recipe) => recipeOp("save", { recipe }, (s) => upsertRecipe(s, recipe)),
+      remove: (id) => recipeOp("remove", { id }, (s) => removeRecipe(s, id)),
+      setDefault: (type, id) => recipeOp("setDefault", { type, id }, (s) => setDefault(s, type, id)),
       /** Talking Heads' "Własny" (built from its workshop settings). */
-      saveCustom: (recipe) => write((s) => mergeCustom(s, recipe)),
+      saveCustom: (recipe) => recipeOp("saveCustom", { recipe }, (s) => mergeCustom(s, recipe)),
       open: (o) => import("./recipes-app.mjs").then((m) => m.RecipesApp.open(o)),
       name: recipeName, wants, tierOf, optionsOf
     }),

@@ -6,39 +6,51 @@ import { MODULE_ID, JOURNAL_PATH, LOCK_PATH, PU_LOCK_PATH, LOCK_TTL, CREATE_PHAS
 import { getPath, unsavedFrom } from "./reader.mjs";
 import { clone, fingerprint, readJournal, pruneJournal, findRun, selectEntries, driftOf, laterTouches, undoOrder, describeRun, restoreTarget, movePlan, UNDO_TTL } from "./undo.mjs";
 import { dropKey } from "../../sync/doc-write.mjs";
+import { lockHolder, lockLeases, puClock } from "./write-lock.mjs";
 
 /** -> { apply, undo, undoStatus } over the writer's deps `D` and planner (see createWriter). */
 export function createWriterExec(D, { planInternal, safeLive, listOf, srcOf, docName, msg, same, worldItemOfRun, ID_RE }) {
   const inflight = new Set();
 
-  /* -------------------------------------------------------------- lock (one write per actor, across clients; plus-ultra A1 pattern) */
+  /* -------------------------------------------------------------- lock (one write per actor, across clients)
+   * Cleanup AIG-2 (2026-12-02): the actor's lock is a moinen-sync S7 lease at LOCK_PATH ({page, user, until, gen, born}; before:
+   * {runId, userId, at} judged by this computer's Date.now, R4-32): a crashed tab of this GM frees it at once (S1), another user's
+   * lease lives until `until` (LOCK_TTL) or until that user leaves. An old-shape record (written before the update) still blocks
+   * for its TTL. Plus-ultra's chargen lock is read in both its shapes, its old one by ITS clock (puClock: it wrote world uptime,
+   * this side compared it with Date.now, so a fresh chargenLock never blocked here). */
+  const leases = () => D.lease ?? lockLeases();
+  const puNow = () => (D.puNow ? D.puNow() : puClock(() => D.now()));
+  const puHolder = (doc) => lockHolder(doc, PU_LOCK_PATH, { ttl: LOCK_TTL, now: puNow, lease: leases() });
   async function withLock(doc, fn) {
     const key = doc.uuid ?? doc.id;
     if (inflight.has(key)) return busy(doc, D.userName(D.userId()));
-    const now = D.now();
-    const src = srcOf(doc);
-    for (const path of [LOCK_PATH, PU_LOCK_PATH]) {
-      const cur = getPath(src, path);
-      if (cur?.runId && now - (Number(cur.at) || 0) < LOCK_TTL) return busy(doc, D.userName(cur.userId));
-    }
+    const mine = lockHolder(doc, LOCK_PATH, { ttl: LOCK_TTL, now: () => D.now(), lease: leases() });
+    if (mine) return busy(doc, D.userName(mine.user));
+    const pu = puHolder(doc);
+    if (pu) return busy(doc, D.userName(pu.user));
     inflight.add(key);
-    const lockId = D.randomID();
+    let lease = null;
     try {
       if (docName(doc) === "Actor") {
-        await doc.update({ [LOCK_PATH]: { runId: lockId, userId: D.userId(), at: now } });
-        if (D.lockSettle) await D.sleep(D.lockSettle);
-        const got = getPath(srcOf(doc), LOCK_PATH);
-        if (got?.runId !== lockId) return busy(doc, D.userName(got?.userId));
+        // settle 0 in the lease, then our own wait (D.sleep: the tests' seam) and a check on a current copy: the same rule as
+        // claim(settleMs) (the later of two claims wins on the server; both read the winner back), plus the re-check below
+        lease = leases()(doc, LOCK_PATH, { ttl: LOCK_TTL, settleMs: 0 });
+        let got = await lease.claim();
+        if (got && D.lockSettle) { await D.sleep(D.lockSettle); got = await lease.check(); }
+        if (!got) {
+          const cur = lease.current();
+          return busy(doc, D.userName(cur.live ? cur.rec?.user : D.userId()));
+        }
         // bughunt r5: plus-ultra's chargen apply checks only its own flag, so a chargenLock that landed during our settle
-        // wait means both runs passed their first check; we back off (the finally releases our flag)
-        const pu = getPath(srcOf(doc), PU_LOCK_PATH);
-        if (pu?.runId && D.now() - (Number(pu.at) || 0) < LOCK_TTL) return busy(doc, D.userName(pu.userId));
+        // wait means both runs passed their first check; we back off (the finally releases our lease)
+        const pu2 = puHolder(doc);
+        if (pu2) return busy(doc, D.userName(pu2.user));
       }
       return await fn();
     } finally {
       inflight.delete(key);
-      if (docName(doc) === "Actor") {
-        try { if (getPath(srcOf(doc), LOCK_PATH)?.runId === lockId) { const [k, v] = dropKey(LOCK_PATH); await doc.update({ [k]: v }); } }
+      if (lease) {
+        try { await lease.release(); }
         catch (e) { D.log?.warn?.("moinens-ai-gen | writer: could not release the lock", e); }
       }
     }

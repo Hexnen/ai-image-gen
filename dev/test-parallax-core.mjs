@@ -521,7 +521,8 @@ await test("W6-T half floats and cache-busting revisions", () => {
 
 await test("W6-T wiring: loaders go through the worker with limits; the window keeps bigger ones; rev + encoded paths", () => {
   const load = readFileSync(new URL("../scripts/parallax/parallax-load.mjs", import.meta.url), "utf8");
-  assert.ok(load.includes('new Worker(new URL("./parallax-worker.mjs", import.meta.url), { type: "module"'));
+  // cleanup AIG-11: the worker is started by the shared client (img/worker-client.mjs: new Worker(url, {type: "module", name}))
+  assert.ok(load.includes('workerClient(new URL("./parallax-worker.mjs", import.meta.url), {'));
   assert.ok(load.includes("return prepareDepth(bytes, opts);"), "main-thread fallback = the same pipeline");
   assert.ok(load.includes("depthIndexModule.encodeDataPath"));
   assert.ok(load.includes("withRev(p, rev)"));

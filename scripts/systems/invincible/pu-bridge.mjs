@@ -17,6 +17,7 @@
 import { createState } from "./vendor/chargen/state.mjs";
 import { LEVEL_WORDS } from "./reader.mjs";
 import { normRef, LOCK_PATH, LOCK_TTL } from "./writer.mjs";
+import { lockHolder } from "./write-lock.mjs";
 
 export const PU_MODULE = "invincible-plus-ultra";
 const WIZARD_PREFIX = "ipc-chargen-";
@@ -78,10 +79,11 @@ export function createBridge({ game = () => globalThis.game, getCatalog = null, 
   const whyNot = () => { const s = status(); return !s.active ? "not active" : !s.api ? "its API is incomplete" : `self-test failed (${s.selfTest?.error ?? "?"})`; };
   const stateOf = (proposal) => proposal?.proposal ?? proposal?.state ?? proposal;
   // bughunt r5: plus-ultra's lock does not see the in-place writer's flag; refuse while a fresh writer lock is on the hero
+  // (cleanup AIG-2: the writer's lock is an S7 lease now; an old-shape record still counts for its TTL)
   const writerBusy = (actor) => {
-    const cur = LOCK_PATH.split(".").reduce((o, k) => o?.[k], actor?._source);
-    if (!cur?.runId || Date.now() - (Number(cur.at) || 0) >= LOCK_TTL) return null;
-    const by = game()?.users?.get?.(cur.userId)?.name ?? "?";
+    const cur = lockHolder(actor, LOCK_PATH, { ttl: LOCK_TTL });
+    if (!cur) return null;
+    const by = game()?.users?.get?.(cur.user)?.name ?? "?";
     const message = `"${actor?.name}" is being written by ${by}; try again in a moment.`;
     return { ok: false, busy: true, errors: [{ code: "write.busy", message }], message };
   };

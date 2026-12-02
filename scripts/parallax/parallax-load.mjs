@@ -9,6 +9,7 @@
 // when that helper exists).
 import { isPng, prepareDepth, withRev, DEPTH_LIMITS, tooLarge, imageSize, resolveCrop } from "./parallax-core.mjs";
 import * as depthIndexModule from "../depth/depth-index.mjs";
+import { workerClient } from "../img/worker-client.mjs";
 
 /**
  * A path as documents and the FilePicker store it (`actor.img`: URL-encoded, `worlds/x/Bohater%20%C5%BC.webp`, maybe with
@@ -103,75 +104,29 @@ async function sidecarOf(path, rev) {
 
 // ------------------------------------------------------------------ the depth worker (one, shared, ended when idle)
 
-let worker = null;
-let workerState = "none";      // none | starting | ready | broken
-let workerSeq = 0;
-let workerIdle = 0;
-const pending = new Map();
+// cleanup AIG-11: the plumbing (worker, ids, pending jobs, idle end) is the shared img/worker-client.mjs
 const WORKER_IDLE_MS = 30000;
-export const workerStats = { jobs: 0, fallbacks: 0, lastMs: null, state: () => workerState };
-
-function failAll(err) {
-  for (const p of pending.values()) p.reject(err);
-  pending.clear();
-}
-
-function getWorker() {
-  if (workerState === "broken" || typeof Worker !== "function") return null;
-  if (worker) return worker;
-  try {
-    worker = new Worker(new URL("./parallax-worker.mjs", import.meta.url), { type: "module", name: "aiimg-depth" });
-  } catch (e) {
-    console.warn("moinens-ai-gen | depth worker unavailable, decoding on the main thread", e);
-    workerState = "broken";
-    return null;
-  }
-  workerState = "starting";
-  worker.onmessage = (ev) => {
-    const { id, ok, r, error, code } = ev.data ?? {};
-    workerState = "ready";
-    const p = pending.get(id);
-    if (!p) return;
-    pending.delete(id);
-    if (ok) p.resolve(r); else p.reject(Object.assign(new Error(error), code ? { code } : {}));
-    armIdle();
-  };
-  worker.onerror = (ev) => {
+const depthWorker = workerClient(new URL("./parallax-worker.mjs", import.meta.url), {
+  name: "aiimg-depth", guard: true, sticky: true, idleMs: WORKER_IDLE_MS,
+  answer: (d) => (d.ok ? { ok: true, value: d.r } : { ok: false, error: Object.assign(new Error(d.error), d.code ? { code: d.code } : {}) }),
+  onCreateError: (e) => console.warn("moinens-ai-gen | depth worker unavailable, decoding on the main thread", e),
+  onCrash: (ev) => {
     // a module that failed to load / a crash: every job in flight goes to the main-thread fallback
     console.warn("moinens-ai-gen | depth worker failed, decoding on the main thread", ev?.message ?? ev);
     ev?.preventDefault?.();
-    workerState = "broken";
-    try { worker.terminate(); } catch { /* gone */ }
-    worker = null;
-    failAll(Object.assign(new Error("worker failed"), { workerFailed: true }));
-  };
-  return worker;
-}
-
-function armIdle() {
-  clearTimeout(workerIdle);
-  workerIdle = setTimeout(() => {
-    if (pending.size || !worker) return;
-    worker.terminate();
-    worker = null;
-    if (workerState !== "broken") workerState = "none";
-  }, WORKER_IDLE_MS);
-}
+    return Object.assign(new Error("worker failed"), { workerFailed: true });
+  }
+});
+export const workerStats = { jobs: 0, fallbacks: 0, lastMs: null, state: () => depthWorker.state() };
 
 /** Run prepareDepth in the worker (bytes transferred once the worker is known to work), else here. */
 async function runPrepare(bytes, opts) {
   workerStats.jobs++;
-  const w = getWorker();
-  if (w) {
-    clearTimeout(workerIdle);
+  if (depthWorker.worker()) {
     // until the worker answered once, send a copy: if it fails to start, the bytes are still here for the fallback
-    const send = workerState === "ready" ? bytes : bytes.slice();
+    const send = depthWorker.state() === "ready" ? bytes : bytes.slice();
     try {
-      const r = await new Promise((resolve, reject) => {
-        const id = ++workerSeq;
-        pending.set(id, { resolve, reject });
-        w.postMessage({ id, bytes: send.buffer, opts }, [send.buffer]);
-      });
+      const r = await depthWorker.call({ bytes: send.buffer, opts }, [send.buffer]);
       workerStats.lastMs = r.ms ?? null;
       return r;
     } catch (e) {

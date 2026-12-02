@@ -24,7 +24,7 @@ import { registerBatchApply, registerBatchUi } from "./batch/external.mjs";
 import { startBatchNotify } from "./batch-notify.mjs";
 import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
-import { installTileFade } from "./tile/tile-fade.mjs";
+import { installTileFade, fadeState } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
 import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS } from "./upscale/upscale-core.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
@@ -32,6 +32,7 @@ import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
 import { registerPipeline, registerSceneDefault } from "./pipeline/entry.mjs";
 import { syncLib, page as syncPage, role as syncRole } from "./sync/lib.mjs";
+import { mountWorldStores } from "./sync/world-store.mjs";
 
 /**
  * The old module (id "ai-image-gen") is enabled at the same time: this one stays dormant (no API, no poller, no buttons,
@@ -55,6 +56,8 @@ Hooks.once("init", () => {
   registerSettings();   // always: the settings must exist for the later copy and for the config window
   registerKeysMenu();   // GM-only window for the API keys (they are config:false: client settings would show to players)
   registerRecipeSetting(); // UX phase 4 (I-4): recipes (world setting, no secrets)
+  // cleanup AIG-4: imageTypes / tiers / recipes / depthIndex are written by ONE page (moinen-sync S6); the rpc handlers on every client
+  try { mountWorldStores(); } catch (e) { console.error(`${MODULE_ID} | world stores`, e); }
   if (oldModuleActive()) return;
   registerSheetButtons();
   registerSceneDefault(); // D4: a new scene's token parallax follows the world setting
@@ -173,7 +176,15 @@ Hooks.once("ready", async () => {
     api.tile = {
       start: (o) => import("./tile/tile-app.mjs").then((m) => m.startAiTile(o)),
       prepare: (o) => import("./tile/tile-flow.mjs").then((m) => m.prepareJob(o)),
-      typeKey: TILE_TYPE_KEY
+      typeKey: TILE_TYPE_KEY,
+      // cleanup AIG-14: console / live-test handles (were bare exports nobody imported). The draw tool is loaded on demand,
+      // as before: asking about it loads the module (nothing is drawing then)
+      debug: {
+        fadeState,
+        isDrawing: () => import("./tile/tile-draw.mjs").then((m) => m.isDrawing()),
+        cancelDrawing: () => import("./tile/tile-draw.mjs").then((m) => m.cancelDrawing()),
+        activeTool: () => import("./tile/tile-draw.mjs").then((m) => m._activeTool())
+      }
     };
   }
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)

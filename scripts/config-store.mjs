@@ -168,8 +168,20 @@ export async function patchSavedConfig(key, fn) {
   if (!saved || typeof saved !== "object") return false;
   const patch = fn(saved);
   if (!patch) return false;
-  await game.settings.set(MODULE_ID, "imageTypes", { ...store, [sk(key)]: { ...saved, ...patch } });
+  // cleanup AIG-4: merged over the type as stored at the writer (one writer page, sync/world-store.mjs)
+  await typesOp("patch", { k: sk(key), patch }, () => game.settings.set(MODULE_ID, "imageTypes", { ...store, [sk(key)]: { ...saved, ...patch } }));
   return true;
+}
+
+/**
+ * Cleanup AIG-4: every write of the world setting `imageTypes` is an op of the one writer (the active GM's acting page, moinen-sync
+ * S6 via sync/world-store.mjs, loaded on demand: Talking Heads imports this file): a save of one type never puts back another type
+ * as this page saw it (two GM pages saving at once lost one save: last whole write won). `local` = the old whole write (node,
+ * no writer elected yet).
+ */
+async function typesOp(name, args, local) {
+  const { worldOp } = await import("./sync/world-store.mjs");
+  return worldOp("imageTypes", name, args, { local });
 }
 
 /** Has the user saved anything for this type? */
@@ -261,15 +273,17 @@ export async function setConfig(key, data) {
   };
   clean = fitConfig(clean);
   if (!providers.supportsBatchFor(clean.provider, clean.model)) clean.defaultMode = "fast";
-  await game.settings.set(MODULE_ID, "imageTypes", { ...all(), [sk(key)]: clean });
+  await typesOp("set", { k: sk(key), value: clean }, () => game.settings.set(MODULE_ID, "imageTypes", { ...all(), [sk(key)]: clean }));
   return clean;
 }
 
 export async function resetConfig(key) {
   assertGM();
-  const next = { ...all() };
-  delete next[sk(key)];
-  await game.settings.set(MODULE_ID, "imageTypes", next);
+  await typesOp("del", { k: sk(key) }, () => {
+    const next = { ...all() };
+    delete next[sk(key)];
+    return game.settings.set(MODULE_ID, "imageTypes", next);
+  });
 }
 
 /**

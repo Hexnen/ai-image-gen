@@ -2,6 +2,7 @@
 // a Worker (inline fallback), and one PIXI texture per map revision shared by every token view (token-core createDepthCache).
 import { MODULE_ID } from "../constants.mjs";
 import { createDepthCache, prepareDepthTexture, TOKEN_CONDITION } from "./token-core.mjs";
+import { workerClient } from "../img/worker-client.mjs";
 
 const DEPTH_MAX_SIDE = 512;
 const RELEASE_MS = 10_000;
@@ -13,44 +14,24 @@ const RELEASE_MS = 10_000;
  */
 export function createTokenDepth({ counters, loadDelayMs = () => 0 }) {
   // W6-U (perf a): the CPU work (downscale, conditioning, binary16) runs in a Worker; inline after a yield as a fallback
-  let worker = null, workerBroken = false, workerSeq = 0;
-  const workerJobs = new Map();
-  function getWorker() {
-    if (worker || workerBroken || typeof Worker !== "function") return worker;
-    try {
-      worker = new Worker(new URL("./token-depth-worker.mjs", import.meta.url), { type: "module" });
-      worker.onmessage = (ev) => {
-        const j = workerJobs.get(ev.data?.id);
-        if (!j) return;
-        workerJobs.delete(ev.data.id);
-        if (ev.data.error) j.reject(new Error(ev.data.error));
-        else j.resolve(ev.data);
-      };
-      worker.onerror = (ev) => {
-        console.warn(`${MODULE_ID} | token parallax: depth worker failed, conditioning on the page`, ev?.message ?? ev);
-        workerBroken = true;
-        try { worker.terminate(); } catch { /* gone */ }
-        worker = null;
-        for (const j of workerJobs.values()) j.reject(Object.assign(new Error("worker"), { retryInline: true }));
-        workerJobs.clear();
-      };
-    } catch { workerBroken = true; worker = null; }
-    return worker;
-  }
+  // cleanup AIG-11: the plumbing is the shared img/worker-client.mjs (no idle end; a crash breaks it for good)
+  const depthWorker = workerClient(new URL("./token-depth-worker.mjs", import.meta.url), {
+    guard: true, sticky: true,
+    answer: (d) => (d.error ? { ok: false, error: new Error(d.error) } : { ok: true, value: d }),
+    onCrash: (ev) => {
+      console.warn(`${MODULE_ID} | token parallax: depth worker failed, conditioning on the page`, ev?.message ?? ev);
+      return Object.assign(new Error("worker"), { retryInline: true });
+    }
+  });
 
   async function prepareOffThread(src) {
-    const w = getWorker();
-    if (w) {
+    if (depthWorker.worker()) {
       // copies: the source arrays stay usable for the inline fallback if the worker dies mid-job
       const D = Float32Array.from(src.D);
       const mask = src.mask ? Float32Array.from(src.mask) : null;
       try {
-        const id = ++workerSeq;
-        const msg = { id, maxSide: DEPTH_MAX_SIDE, src: { D, mask, w: src.w, h: src.h, bits: src.bits, format: src.format } };
-        const r = await new Promise((resolve, reject) => {
-          workerJobs.set(id, { resolve, reject });
-          w.postMessage(msg, [D.buffer, ...(mask ? [mask.buffer] : [])]);
-        });
+        const msg = { maxSide: DEPTH_MAX_SIDE, src: { D, mask, w: src.w, h: src.h, bits: src.bits, format: src.format } };
+        const r = await depthWorker.call(msg, [D.buffer, ...(mask ? [mask.buffer] : [])]);
         counters.workerMaps++;
         return r;
       } catch (e) {
@@ -100,6 +81,6 @@ export function createTokenDepth({ counters, loadDelayMs = () => 0 }) {
     release: (e, now = false) => depthCache.release(e, now),
     destroyAll: () => depthCache.destroyAll(),
     entries: () => depthCache.entries(),
-    workerState: () => (workerBroken ? "broken" : worker ? "on" : "idle")
+    workerState: () => (depthWorker.state() === "broken" ? "broken" : depthWorker.alive() ? "on" : "idle")
   };
 }
