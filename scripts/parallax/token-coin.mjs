@@ -12,7 +12,7 @@
 //   else ai-gen's own eased tilt of that token (token-parallax `lookFor`), else rest.
 // - The program is linked in the background (KHR_parallel_shader_compile) before the first coin draws; coins then fade in.
 // - Settings: world `tokenThickness` (off / thin / medium / thick, default medium), client `tokenThicknessOff`; the side's
-//   colour and shape (2026-12-02): world `tokenCoinColor` (default primary), `tokenCoinHex`, `tokenCoinShape` (default straight);
+//   colour and shape (2026-12-02): world `tokenCoinColor` (default primary), `tokenCoinHex`, `tokenCoinShape` (default rim);
 //   each token may override them with its own flags (COIN_FLAGS, keyed: one flag path each, written by the Token Config form).
 // - The picture's colours (the edge band's primary / average, the whole picture's average) are read once per base texture
 //   (a SAMPLE_PX copy on a 2D canvas) and cached; never per frame.

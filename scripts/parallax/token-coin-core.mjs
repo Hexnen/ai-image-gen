@@ -62,7 +62,7 @@ export const SIDE_SHAPES = Object.freeze({
   bevel: Object.freeze({ id: 2, depth: 0.3 }),
   rim: Object.freeze({ id: 3, depth: 0.14 })
 });
-export const SIDE_SHAPE_DEFAULT = "straight";
+export const SIDE_SHAPE_DEFAULT = "rim";   // owner 2026-12-02: rim (reeded) + primary by default
 /** Bevel facet height and rim round-over height (share of the wall), reeds around a full turn of the rim. */
 export const BEVEL_C = 0.3, RIM_C = 0.25, RIM_REEDS = 90;
 /** Token flags (keyed: each its own flag path) and the world settings they inherit from. */

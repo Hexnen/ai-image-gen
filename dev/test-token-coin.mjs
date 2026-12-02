@@ -162,11 +162,11 @@ function disc(w, h, r, ring, rim, fill) {
 }
 const hexOf = (c) => `#${c.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join("")}`;
 
-test("side: defaults (primary, straight), token flags over the world, junk = inherit, chosen hex only from the token's own pick", () => {
+test("side: defaults (primary, rim), token flags over the world, junk = inherit, chosen hex only from the token's own pick", () => {
   assert.equal(SIDE_COLOR_DEFAULT, "primary");
-  assert.equal(SIDE_SHAPE_DEFAULT, "straight");
-  assert.deepEqual(resolveSide(null, {}), { color: "primary", hex: SIDE_HEX_DEFAULT, shape: "straight" }, "a token with nothing stored gets primary");
-  assert.equal(sideColorOf("bogus"), "primary"); assert.equal(sideShapeOf("toString"), "straight"); assert.equal(sideShapeOf(undefined), "straight");
+  assert.equal(SIDE_SHAPE_DEFAULT, "rim");
+  assert.deepEqual(resolveSide(null, {}), { color: "primary", hex: SIDE_HEX_DEFAULT, shape: "rim" }, "a token with nothing stored gets primary");
+  assert.equal(sideColorOf("bogus"), "primary"); assert.equal(sideShapeOf("toString"), "rim"); assert.equal(sideShapeOf(undefined), "rim");
   const W = { color: "average", hex: "#112233", shape: "bevel" };
   assert.deepEqual(resolveSide({}, W), { color: "average", hex: "#112233", shape: "bevel" });
   assert.deepEqual(resolveSide({ [COIN_FLAGS.color]: "", [COIN_FLAGS.shape]: "" }, W), { color: "average", hex: "#112233", shape: "bevel" }, "'' = like the world");
@@ -244,8 +244,8 @@ test("profile inset: depth × T over the half size per axis, 0 for straight, cap
   near(r.x, (0.5 * 10) / 50); near(r.y, (0.5 * 10) / 100);
   assert.deepEqual(profileInset("rounded", 1000, { w: 10, h: 10 }), { x: 0.5, y: 0.5 });
   assert.deepEqual(profileInset("bevel", 0, { w: 10, h: 10 }), { x: 0, y: 0 });
-  const m = mat(0, 2, 2, 300, 300), g0 = coinGeometry(m, 100, 100, 0.5, 0.5, 0.07, { x: 0, y: 0 });
-  assert.equal(g0.shapeId, 0); assert.deepEqual(g0.ins, { x: 0, y: 0 }, "default shape = straight");
+  const m = mat(0, 2, 2, 300, 300), g0 = coinGeometry(m, 100, 100, 0.5, 0.5, 0.07, { x: 0, y: 0 }, "straight");
+  assert.equal(g0.shapeId, 0); assert.deepEqual(g0.ins, { x: 0, y: 0 }, "straight: no inset");
   const g = coinGeometry(m, 100, 100, 0.5, 0.5, 0.07, { x: 0, y: 0 }, "bevel");
   assert.equal(g.shapeId, SIDE_SHAPES.bevel.id);
   near(g.ins.x, (SIDE_SHAPES.bevel.depth * g.T) / 100, 1e-12);
