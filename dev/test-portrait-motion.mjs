@@ -252,7 +252,7 @@ await test("cost guard: an expensive effect trips (own CPU / GPU cost; or the pa
 
 await test("wiring: portrait.mjs uses the springs, the caps, the cost guard (with GPU timer + on/off probe) and per-window frames", () => {
   const src = readFileSync(new URL("../scripts/parallax/portrait.mjs", import.meta.url), "utf8");
-  assert.match(src, /const m = stepMotion\(M, dt, \{/);
+  assert.match(src, /const m = stepMotion\(M, dt, portraitMotionInput\(fx, clock, this\.inside \? this\.pointer : null\)\);/);
   assert.match(src, /pointerTarget\(ev\.clientX, ev\.clientY, this\.place\.drawn\)/);
   assert.match(src, /const minGap = m\.idle && !layout && !this\.dirty \? IDLE_DRAW_MS : MOVE_FRAME_MS;/);
   assert.match(src, /const guard = createCostGuard\(\);/);
@@ -266,9 +266,12 @@ await test("wiring: portrait.mjs uses the springs, the caps, the cost guard (wit
   assert.match(src, /visibility = op >= MOTION\.hideBelow \? "" : "hidden"/, "hidden only once faded");
   assert.doesNotMatch(src, /easeToward|overlayOpacity\(/, "no per-frame exponential / switch-style opacity left");
   assert.match(src, /LINGER_MS = 10000/);
-  assert.match(src, /DEPTH_SIDE = 1024/);
-  assert.match(src, /loadDepthConditioned\(/);
-  assert.doesNotMatch(src, /conditionDepth\(/, "no conditioning on the main thread");
+  // 2026-12-02: the picture + depth load lives in portrait-asset.mjs (shared via api.parallaxLib.loadPortraitAsset)
+  const asset = readFileSync(new URL("../scripts/parallax/portrait-asset.mjs", import.meta.url), "utf8");
+  assert.match(src, /await import\("\.\/portrait-asset\.mjs"\)/);
+  assert.match(asset, /DEPTH_SIDE = 1024/);
+  assert.match(asset, /loadDepthConditioned\(/);
+  assert.doesNotMatch(src + asset, /conditionDepth\(/, "no conditioning on the main thread");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

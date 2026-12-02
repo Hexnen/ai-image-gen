@@ -240,9 +240,12 @@ await test("W6-V light: relative to a flat surface, slope-limited, 41° from the
   assert.match(TOKEN_FS, /uRelief \/ \(2\.0 \* nk \* max\(uDTexel\.x, uDTexel\.y\)\)\);/);
   // portraits / tokens: strength = the light amount (no 0.6 / 0.5 base), rim gain 1, relief per short side, guided normals
   const portrait = read("scripts/parallax/portrait.mjs"), token = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */, tc = read("scripts/parallax/token-core.mjs");
-  assert.match(portrait, /light: v\.on\.light \? effectAmount\(M\.light, look\) : 0,/);
-  assert.match(portrait, /rim: v\.on\.rim \? effectAmount\(LIGHT\.rimGain \* M\.light, look\) : 0,/);
-  assert.match(portrait, /relief: LIGHT\.relief, view: 0/);
+  // 2026-12-02: the frame's draw options live in portrait-core.mjs (portraitDrawOptions, shared via api.parallaxLib)
+  const pcore = read("scripts/parallax/portrait-core.mjs");
+  assert.match(portrait, /portraitDrawOptions\(\{ view: v, motion: M, tw, th, clock, rect: p\.panel \}\)/);
+  assert.match(pcore, /light: view\.on\.light \? effectAmount\(motion\.light, look\) : 0,/);
+  assert.match(pcore, /rim: view\.on\.rim \? effectAmount\(LIGHT\.rimGain \* motion\.light, look\) : 0,/);
+  assert.match(pcore, /relief: LIGHT\.relief, view: 0/);
   assert.match(portrait, /condition: portraitCondition\(view\)/);
   assert.match(portrait, /normalBlurPx: 0, normals: "guided"/);
   assert.match(token, /const TOKEN_LIGHT = 1, TOKEN_RIM = LIGHT\.rimGain, TOKEN_RELIEF = LIGHT\.relief;/);

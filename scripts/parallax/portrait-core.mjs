@@ -2,7 +2,8 @@
 // (object-fit / object-position), clipping by scrolling / overflow-hidden ancestors, the look from the pointer, the
 // sheet's view settings, texture size and the frame-time guard. No DOM, no Foundry: tested in Node
 // (dev/test-portrait-parallax.mjs).
-import { clampLook, viewFromTypeParallax } from "./parallax-core.mjs";
+import { clampLook, viewFromTypeParallax, offsetFor, overscanFor, stepsFor } from "./parallax-core.mjs";
+import { LIGHT, breathLook } from "./parallax-fx.mjs";
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -369,4 +370,39 @@ export function createFrameGuard({ warmup = 20, window = 90, maxGapMs = 55, maxD
 export function sameImage(src, docImg, normalize) {
   const a = normalize(src), b = normalize(docImg);
   return !!a && a === b;
+}
+
+/**
+ * The ParallaxRenderer.draw() options of one portrait frame: the sheet portraits (portrait.mjs) and every other
+ * portrait drawn through api.parallaxLib (e.g. Moinen's Hover Portraits) build them here, so a look change lands
+ * everywhere. `view` = portraitView(), `motion` = createMotion() state (look, light, dust), `strength` defaults to
+ * the view's, `tw`/`th` = texture size, `clock` in ms, `rect` = the panel rect (0..1 of the canvas).
+ */
+export function portraitDrawOptions({ view, motion, strength = view.strength, tw, th, clock = 0, rect = { x: 0, y: 0, w: 1, h: 1 } }) {
+  const look = motion.look;
+  return {
+    off: offsetFor(look, strength, tw, th), crop: cropForLook(overscanFor(strength, view.focus, tw, th), look), look,
+    bg: [0, 0, 0], focus: view.focus, gamma: view.gamma, contrast: view.contrast,
+    // W6-T: light / rim / dust amounts are the eased motion values (no switching on / off between frames)
+    // W6-V: the strength setting IS the light amount (no hidden 0.6 / 0.5 base of the window's sliders), rim gain 1
+    light: view.on.light ? effectAmount(motion.light, look) : 0,
+    rim: view.on.rim ? effectAmount(LIGHT.rimGain * motion.light, look) : 0,
+    dust: motion.dust > 0.001 ? motion.dust : 0,
+    vignette: 0, holeFill: view.on.holeFill ? 1 : 0, time: clock / 1000, relief: LIGHT.relief, view: 0, alphaOut: 1,
+    rectFor: () => rect,
+    stepsFor: (d) => stepsFor(offsetFor({ x: 1, y: 0 }, strength, tw, th), d.w, d.h)
+  };
+}
+
+/** stepMotion()'s input for one portrait frame from the effective extras (`fx` = portraitFx()), the clock (ms) and
+ *  the pointer target (null = rest): shared by the sheet portraits and api.parallaxLib callers. */
+export function portraitMotionInput(fx, clock, pointer = null) {
+  return {
+    pointer,
+    breathLook: fx.breath ? breathLook(clock, 1) : null,
+    breath: fx.breath ? fx.breathStrength : 0,
+    light: fx.light ? fx.lightStrength : 0,
+    dust: fx.dust ? fx.dustStrength : 0,
+    animates: fx.animates
+  };
 }

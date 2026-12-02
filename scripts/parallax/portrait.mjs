@@ -33,11 +33,11 @@
 import { MODULE_ID } from "../constants.mjs";
 import { settingGet, UNSET } from "../sync/settings.mjs";
 import { gpuHeld } from "../gpu-hold.mjs";
-import { FX_DEFAULTS, FX_KEYS, FX_RANGES, FX_DEVICE_OFF_KEY, fxSettingKey, normalizeFx, effectiveFx, breathLook, LIGHT } from "./parallax-fx.mjs";
+import { FX_DEFAULTS, FX_KEYS, FX_RANGES, FX_DEVICE_OFF_KEY, fxSettingKey, normalizeFx, effectiveFx } from "./parallax-fx.mjs";
 import { depthIndex, normalizeImagePath } from "../depth/depth-index.mjs";
-import { offsetFor, overscanFor, stepsFor, backingSize, normalizeView } from "./parallax-core.mjs";
+import { backingSize, normalizeView } from "./parallax-core.mjs";
 import {
-  placementFor, panelPixels, portraitView, effectAmount, portraitTextureSide, sameImage, cssBoxFor, OVERLAY_STYLE, cropForLook,
+  placementFor, panelPixels, portraitView, portraitTextureSide, sameImage, cssBoxFor, OVERLAY_STYLE, portraitDrawOptions, portraitMotionInput,
   pointerTarget, createMotion, stepMotion, MOTION, MOVE_FRAME_MS, IDLE_DRAW_MS, createCostGuard
 } from "./portrait-core.mjs";
 
@@ -52,7 +52,6 @@ let host = null;            // {canvas, gl, raf, win, lastT, clock, prev, gpuMs,
 let hostPromise = null;
 const assets = new Map();   // W6-T: shared picture + map textures by image / map / revision / conditioning
 const LINGER_MS = 10000;    // W6-T: context + textures kept this long after the last view closed
-const DEPTH_SIDE = 1024;    // W6-T: longest side of the conditioned depth map (the depth is smooth)
 const counters = { contexts: 0, builds: 0 };
 let trace = null;           // W6-T: per-frame motion series for checks (api.parallax.portraits.trace)
 let debugDrawCostMs = 0;    // W6-T: simulated draw cost (api.parallax.portraits.debug, guard checks only)
@@ -217,30 +216,18 @@ function acquireAsset(info, view) {
 async function buildAsset(a, info, view) {
   const t0 = performance.now();
   try {
-    const L = await import("./parallax-load.mjs");
-    const rev = info.rev || null;
     // W6-Q: natural resolution (capped by MAX_TEXTURE_SIZE / 4096 only)
     const side = portraitTextureSide(0, 0, host?.gl?.maxTextureSize ?? 0);
-    const [pr, dr] = await Promise.allSettled([
-      L.loadPortrait(info.image, { maxSide: side, colorManaged: true, rev }),
-      // W6-T: decode + downscale (≤ DEPTH_SIDE) + condition in the depth worker: no main-thread long task
-      L.loadDepthConditioned({ path: info.depth, format: info.format, sidecar: info.sidecar, rev }, { maxSide: DEPTH_SIDE, condition: portraitCondition(view), half: true })
-    ]);
-    if (pr.status === "rejected" || dr.status === "rejected") {
-      if (pr.status === "fulfilled") pr.value.bitmap?.close?.();
-      const e = dr.status === "rejected" ? dr.reason : pr.reason;
-      if (dr.status === "rejected" && (dr.reason?.status === 404 || dr.reason?.status === 403)) depthIndex.reportMissing(info.image);
-      throw e;
-    }
-    const p = pr.value, d = dr.value;
+    const { loadPortraitAsset } = await import("./portrait-asset.mjs");   // lazy: the loaders come with the first portrait
+    const p = await loadPortraitAsset(info, { side, condition: portraitCondition(view) });
     if (a.dropped) { p.bitmap?.close?.(); return a; }
     a.bitmap = p.bitmap;
     a.tex = { w: p.w, h: p.h, natural: p.natural };
-    a.cond = d.cond;
-    a.depthSize = [d.w, d.h];
+    a.cond = p.cond;
+    a.depthSize = p.depthSize;
     const tU = performance.now();
     uploadAsset(a);
-    a.timing = { totalMs: Math.round(performance.now() - t0), uploadMs: Math.round((performance.now() - tU) * 10) / 10, depthFetchMs: d.fetchMs ?? null, workerMs: d.ms ?? null, depthBytes: d.bytes ?? null };
+    a.timing = { totalMs: Math.round(performance.now() - t0), uploadMs: Math.round((performance.now() - tU) * 10) / 10, depthFetchMs: p.depthFetchMs, workerMs: p.workerMs, depthBytes: p.depthBytes };
     a.status = "ready";
     counters.builds++;
   } catch (e) {
@@ -643,14 +630,7 @@ class PortraitView {
     if (!this.img?.isConnected || !this.app.rendered || this.app.minimized || !this.visible || this.win?.document?.hidden) return none;
     const fx = portraitFx();
     const M = this.motion;
-    const m = stepMotion(M, dt, {
-      pointer: this.inside ? this.pointer : null,
-      breathLook: fx.breath ? breathLook(clock, 1) : null,
-      breath: fx.breath ? fx.breathStrength : 0,
-      light: fx.light ? fx.lightStrength : 0,
-      dust: fx.dust ? fx.dustStrength : 0,
-      animates: fx.animates
-    });
+    const m = stepMotion(M, dt, portraitMotionInput(fx, clock, this.inside ? this.pointer : null));
     const layout = t < this.layoutUntil;
     const busy = !m.settled || layout || fx.animates;
     if (m.settled) {
@@ -682,23 +662,11 @@ class PortraitView {
     if (!b) { this.#hide(); return false; }
     const g = host.gl, hc = host.canvas;
     if (hc.width < b.w || hc.height < b.h) { hc.width = Math.max(hc.width, b.w); hc.height = Math.max(hc.height, b.h); }
-    const v = this.view, tw = a.tex.w, th = a.tex.h, M = this.motion, look = M.look;
+    const v = this.view, tw = a.tex.w, th = a.tex.h, M = this.motion;
     if (!host.timing) { g.timerBegin(); host.timing = true; }
-    // W6-T: light / rim / dust amounts are the eased motion values (no switching on / off between frames)
-    // W6-V: the strength setting IS the light amount (no hidden 0.6 / 0.5 base of the window's sliders), rim gain 1
-    const u = {
-      light: v.on.light ? effectAmount(M.light, look) : 0,
-      rim: v.on.rim ? effectAmount(LIGHT.rimGain * M.light, look) : 0,
-      dust: M.dust > 0.001 ? M.dust : 0
-    };
     // the panel sits at the top-left of the shared canvas (the renderer's panels are y-down from the top)
-    g.draw([{ key: a.depKey, image: a.imgKey, x: 0, y: 0, w: b.w, h: b.h }], {
-      off: offsetFor(look, v.strength, tw, th), crop: cropForLook(overscanFor(v.strength, v.focus, tw, th), look), look,
-      bg: [0, 0, 0], focus: v.focus, gamma: v.gamma, contrast: v.contrast,
-      light: u.light, rim: u.rim, dust: u.dust, vignette: 0, holeFill: v.on.holeFill ? 1 : 0, time: clock / 1000, relief: LIGHT.relief, view: 0, alphaOut: 1,
-      rectFor: () => p.panel,
-      stepsFor: (d) => stepsFor(offsetFor({ x: 1, y: 0 }, v.strength, tw, th), d.w, d.h)
-    });
+    const o = portraitDrawOptions({ view: v, motion: M, tw, th, clock, rect: p.panel });
+    g.draw([{ key: a.depKey, image: a.imgKey, x: 0, y: 0, w: b.w, h: b.h }], o);
     if (debugDrawCostMs > 0) { const e = performance.now() + debugDrawCostMs; while (performance.now() < e) { /* simulated cost (api) */ } }
     const px = panelPixels(p.panel, b.w, b.h);
     this.ctx.clearRect(0, 0, b.w, b.h);
@@ -707,7 +675,7 @@ class PortraitView {
     const op = M.opacity;
     this.canvas.style.setProperty("opacity", String(Math.round(op * 1000) / 1000), "important");
     this.canvas.style.visibility = op >= MOTION.hideBelow ? "" : "hidden";
-    this.lastU = u;
+    this.lastU = { light: o.light, rim: o.rim, dust: o.dust };
     this.dirty = false;
     this.draws++;
     return true;

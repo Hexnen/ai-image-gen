@@ -79,7 +79,7 @@ Hooks.once("ready", async () => {
   }
   // Every client: only what is needed to register image types (harmless; the registry lives in memory).
   const api = {
-    apiVersion: 3, // 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM); + api.plans (phase 4.2)
+    apiVersion: 4, // 4: api.parallaxLib (2026-12-02, parallax/parallax-lib.mjs); 2: api.ui (UX phase 3 gen kit, scripts/ui-kit/index.mjs; api.ui.version); 3: api.readiness + api.recipes + openReadiness (GM); + api.plans (phase 4.2)
     // UX phase 3 (I-13/I-6): the shared gen kit on every client; wallet(order) = the money meter's live numbers, GM only
     // (R-13: a player gets the builders but no spend/limit figures through the API)
     ui: buildUiApi(game.user?.isGM ? { wallet: (order, overrides) => liveWallet(order, overrides) } : {}),

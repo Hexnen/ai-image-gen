@@ -5,6 +5,7 @@ import { portraitApi } from "./portrait.mjs";
 import { tokenApi } from "./token-parallax.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
+import { PARALLAX_LIB_VERSION, loadParallaxLib } from "./parallax-lib.mjs";
 
 export const openParallax = (o) => import("./parallax-app.mjs").then((m) => m.ParallaxApp.open(o));
 
@@ -62,6 +63,11 @@ export function registerParallax() {
       /** W6-O: canvas tokens: status(), refresh(), resume(), setPointer(p), stepNow(n, dt), whyNot(token) */
       tokens: tokenApi
     };
+    /**
+     * 2026-12-02: the shared renderer / loaders / motion as a versioned public library (parallax-lib.mjs) for other
+     * modules (Hover Portraits; TH and Map Parallax can move to it from their by-path imports). Every client.
+     */
+    api.parallaxLib = { version: PARALLAX_LIB_VERSION, load: () => loadParallaxLib() };
     /**
      * W6-N: the shared image -> depth map lookup (every client; writes are GM only). For the sheet portraits and the
      * canvas tokens. See depth/depth-index.mjs.
