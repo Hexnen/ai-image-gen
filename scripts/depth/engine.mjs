@@ -193,8 +193,10 @@ async function feedStep(s, opts) {
   await host.feed({ key, load: async () => { const { a, files } = await modelFiles(s, opts); return { data: { revision: a.source.revision }, files }; } });
   return key;
 }
-/** The picture for the worker: copied (the page still needs it for the mask and the post's guide). */
-const imgArg = (img) => ({ rgba: img.rgba, w: img.w, h: img.h });
+/** A step's run of the picture in the worker: its pixels go as a run piece (model-host `pieces`: moved 8 MB slices; one
+    clone of the 25 MB of a 1882x3344 portrait was a 10-40 ms page task) and the worker keeps them, so the run's next step on
+    the same picture (the figure mask, the post's guide, a fallback step) does not send them again. The page keeps its own. */
+const runImg = (task, args, img, signal) => host.run(task, { ...args, img: { w: img.w, h: img.h } }, [], { signal, pieces: { rgba: img.rgba }, keep: ["rgba"] });
 
 /** ORT errors after which no other session of this page works until a reload (measured on lane 8, 2026-11-18). */
 export const runtimeBroken = (e) => /bad_alloc|Too many storage buffers|Device (is )?lost|out of memory/i.test(String(e?.message ?? e));
@@ -232,7 +234,7 @@ async function depthStepAnywhere(s, img, opts) {
   return inSlot(async () => {
     if (!inWorker()) return depthStep(await loadLib(), s, img, pageSource(s, opts));
     const key = await feedStep(s, opts);
-    return host.run("depth", { step: s, key, img: imgArg(img) }, [], { signal: opts.signal });
+    return runImg("depth", { step: s, key }, img, opts.signal);
   }, { signal: opts.signal, onWait: opts.onWait, onGo: () => opts.onStep?.(s) });
 }
 
@@ -285,7 +287,7 @@ async function figureMaskRun(step, img, { onProgress, onWait, onGo, allowDownloa
     return await inSlot(async () => {
       if (!inWorker()) return maskStep(await loadLib(), step, img, pageSource(step, opts));
       const key = await feedStep(step, opts);
-      return host.run("mask", { step, key, img: imgArg(img) }, [], { signal });
+      return runImg("mask", { step, key }, img, signal);
     }, { signal, onWait, onGo });
   } catch (e) {
     console.warn(`${MODULE_ID} | figure mask failed, continuing without it`, e);
@@ -297,7 +299,7 @@ async function figureMaskRun(step, img, { onProgress, onWait, onGo, allowDownloa
  * The map's post-processing + file bytes (infer.mjs postAndEncode), in the depth worker when there is one (seconds of CPU
  * and several full-size float arrays at a big picture: off the page), else here. The arrays are copied to the worker in
  * bounded slices (model-host run `pieces`: one clone of all three was a 68-96 ms page stall at 1882x3344); the page keeps D
- * as the run's raw map.
+ * as the run's raw map. The guide's picture is not sent again when the worker still has it from the depth / mask step (runImg).
  * @returns {Promise<{flat:boolean, depth?:Float32Array, steps?:object, bytes?:Uint8Array, maskBytes?:Uint8Array|null, postMs:number, encodeMs:number}>}
  */
 export const postDepth = inUse(async (a, { signal = null, onWait = null, onGo = null } = {}) => inSlot(async () => {

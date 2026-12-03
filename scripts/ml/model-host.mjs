@@ -32,6 +32,11 @@ export const buffersOf = (files) => [...new Set([...(files instanceof Map ? file
  */
 export const PUT_CHUNK = 8 * 2 ** 20;
 
+/** A typed array's tag for run's `keep` / reuse (by identity; the host holds no reference to the array). */
+const tags = new WeakMap();
+let tagSeq = 0;
+const tagOf = (a) => { let t = tags.get(a); if (!t) tags.set(a, (t = ++tagSeq)); return t; };
+
 /** Codes after which this engine's worker is ended at once (its device / heap cannot be trusted any more). */
 export const FATAL_CODES = Object.freeze(["gpuLost", "runtimeBroken", "workerCrash"]);
 
@@ -45,6 +50,7 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
     name: `aiimg-${engine}`, guard: true, sticky: false, idleMs: keepMs, answer: modelAnswer,
     onCrash: (ev) => { ev?.preventDefault?.(); return Object.assign(new Error(ev?.message || `${engine} worker failed (out of memory?)`), { code: "workerCrash" }); }
   });
+  let kept = { worker: null, tags: new Map() };   // what the worker keeps from the last run (run's `keep`): name -> tag
   const host = {
     engine,
     /** The worker (started when there is none), or null: no Worker here, run on the page. */
@@ -75,13 +81,19 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
      * One piece of the engine's work in the worker. -> its value. The signal aborts it at its next check.
      * `pieces` {name: typed array | null}: big arrays the page keeps, copied in slices of at most PUT_CHUNK bytes (each slice
      * moved, one page task each) and given to the task as args[name] - the same values as a plain clone in `args`.
+     * `keep` [name]: the worker keeps these pieces after the run (ml/pieces.mjs); the next run passing the SAME array object
+     * (the page must not change it meanwhile) to the same worker does not send it again. A run frees what it does not keep.
      */
-    async run(task, args = {}, transfer = [], { onProgress = null, signal = null, pieces = null } = {}) {
+    async run(task, args = {}, transfer = [], { onProgress = null, signal = null, pieces = null, keep = [] } = {}) {
       const onAbort = () => client.call({ op: "abort" }).catch(() => {});
       signal?.addEventListener?.("abort", onAbort);
-      try {
+      const send = async (have) => {
+        const reuse = {}, keepTags = {};
         for (const [name, a] of Object.entries(pieces ?? {})) {
           if (!a) continue;
+          const tag = tagOf(a);
+          if (keep.includes(name)) keepTags[name] = tag;
+          if (have.get(name) === tag) { reuse[name] = tag; continue; }
           const n = a.BYTES_PER_ELEMENT, parts = ioChunks(a.byteLength, PUT_CHUNK);
           for (const { off, len } of parts.length ? parts : [{ off: 0, len: 0 }]) {
             signal?.throwIfAborted?.();
@@ -89,7 +101,19 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
             await client.call({ op: "put", name, length: a.length, at: off / n, part }, [part.buffer]);
           }
         }
-        return await client.call({ op: "run", task, args }, transfer, { onProgress });
+        const value = await client.call({ op: "run", task, args, reuse, keep: keepTags }, transfer, { onProgress });
+        kept = { worker, tags: new Map(Object.entries(keepTags)) };
+        return value;
+      };
+      const worker = client.worker();
+      const have = worker && kept.worker === worker ? kept.tags : new Map();
+      kept = { worker: null, tags: new Map() };   // known again when this run answers
+      try {
+        try { return await send(have); }
+        catch (e) {   // a kept piece is gone after all (a run came between): sent again, once
+          if (e?.code !== "pieceGone" || transfer.length) throw e;
+          return await send(new Map());
+        }
       }
       catch (e) {
         // its memory and device go now (another job still running on it is answered first: never left hanging)

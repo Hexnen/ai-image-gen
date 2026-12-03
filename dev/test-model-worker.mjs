@@ -11,6 +11,7 @@ import { realLoss, deviceLost, deviceWatcher, gpuLostError } from "../scripts/ml
 import { modelHost, modelAnswer, buffersOf, FATAL_CODES, PUT_CHUNK } from "../scripts/ml/model-host.mjs";
 import { modelSlot } from "../scripts/gpu-hold.mjs";
 import { postAndEncode } from "../scripts/depth/infer.mjs";
+import { pieceStore } from "../scripts/ml/pieces.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8 } from "../scripts/depth/post.mjs";
 import { normalizeDepth } from "../scripts/depth-settings.mjs";
 import { keyCutout, alphaCut } from "../scripts/keycut/keycut-core.mjs";
@@ -68,22 +69,19 @@ const made = [];
 class FakeWorker {
   constructor(url, opts) { this.url = String(url); this.opts = opts; this.log = []; this.lib = false; this.models = []; this.terminated = false; this.hold = null; made.push(this); }
   postMessage(msg, transfer = []) {
-    this.log.push({ op: msg.op, task: msg.task, key: msg.key, transfer: transfer.length, ...(msg.op === "put" ? { name: msg.name, at: msg.at, bytes: msg.part.byteLength, moved: transfer[0] === msg.part.buffer } : {}) });
+    this.log.push({ op: msg.op, task: msg.task, key: msg.key, transfer: transfer.length, ...(msg.op === "put" ? { name: msg.name, at: msg.at, bytes: msg.part.byteLength, moved: transfer[0] === msg.part.buffer } : {}), ...(msg.op === "run" ? { reuse: Object.keys(msg.reuse ?? {}) } : {}) });
     const reply = (d) => queueMicrotask(() => { if (!this.terminated) this.onmessage?.({ data: { id: msg.id, ...d } }); });
     if (msg.op === "has") return reply({ ok: true, r: { lib: this.lib, models: [...this.models] } });
     if (msg.op === "lib") { this.lib = true; return reply({ ok: true, r: true }); }
     if (msg.op === "model") { this.models = [msg.key]; return reply({ ok: true, r: true }); }
-    if (msg.op === "abort") { this.aborted = true; return reply({ ok: true, r: true }); }
-    if (msg.op === "put") {   // what model-worker.mjs does with a slice (tested there on the real worker below)
-      this.put ??= {};
-      if (msg.at === 0) this.put[msg.name] = new msg.part.constructor(msg.length);
-      this.put[msg.name].set(msg.part, msg.at);
-      return reply({ ok: true, r: true });
-    }
+    this.pieces ??= pieceStore();   // what model-worker.mjs does with pieces (the same code; the real worker is tested below)
+    if (msg.op === "abort") { this.aborted = true; this.pieces.drop(); return reply({ ok: true, r: true }); }
+    if (msg.op === "put") { this.pieces.put(msg); return reply({ ok: true, r: true }); }
     if (msg.op === "run") {
       if (msg.task === "fail") return reply({ ok: false, error: "WebGPU device lost", code: msg.args.code });
       if (msg.task === "slow") { this.hold = () => reply({ ok: true, r: "late" }); reply({ progress: { loaded: 1, total: 2 } }); return; }
-      const args = { ...msg.args, ...this.put }; this.put = {};
+      let args;
+      try { args = this.pieces.args(msg); } catch (e) { return reply({ ok: false, error: e.message, code: e.code }); }
       return reply({ ok: true, r: { echo: args } });
     }
   }
@@ -177,6 +175,42 @@ await test("model-host: run `pieces` - big arrays copied in moved slices of at m
   h.stop();
 });
 
+await test("model-host: run `keep` - the same picture goes to the worker once for its steps, again after another array / worker / a lost piece", async () => {
+  made.length = 0;
+  const h = modelHost("depth", { keepMs: 60000, runtime });
+  const rgba = new Uint8ClampedArray(PUT_CHUNK + 100).map((_, i) => i * 7), D = new Float32Array(50).map((_, i) => i);
+  const puts = () => made.at(-1).log.filter((x) => x.op === "put").map((x) => x.name);
+  const runs = () => made.at(-1).log.filter((x) => x.op === "run").map((x) => x.reuse);
+  const keepImg = { pieces: { rgba }, keep: ["rgba"] };
+  let r = await h.run("depth", { w: 1 }, [], keepImg);
+  same(r.echo.rgba, rgba);
+  r = await h.run("mask", { w: 1 }, [], keepImg);
+  same(r.echo.rgba, rgba, "the kept pixels = the page's");
+  r = await h.run("post", {}, [], { pieces: { D, rgba } });
+  same(r.echo.rgba, rgba); same(r.echo.D, D);
+  assert.deepEqual(puts(), ["rgba", "rgba", "D"], "the picture sent once (two slices), then reused twice");
+  assert.deepEqual(runs(), [[], ["rgba"], ["rgba"]]);
+  r = await h.run("post", {}, [], { pieces: { rgba } });
+  assert.deepEqual(puts().slice(3), ["rgba", "rgba"], "the post kept nothing: sent again");
+  const other = Uint8ClampedArray.from(rgba);
+  await h.run("depth", {}, [], keepImg);
+  r = await h.run("mask", {}, [], { pieces: { rgba: other }, keep: ["rgba"] });
+  same(r.echo.rgba, other);
+  assert.deepEqual(puts().slice(5), ["rgba", "rgba", "rgba", "rgba"], "another array object: sent");
+  // the worker lost what it kept (here: another run in between that the host did not see): told, sent again, same result
+  made.at(-1).pieces.args({});
+  const n = made.at(-1).log.length;
+  r = await h.run("mask", {}, [], { pieces: { rgba: other }, keep: ["rgba"] });
+  same(r.echo.rgba, other);
+  assert.deepEqual(made.at(-1).log.slice(n).map((x) => x.op), ["run", "put", "put", "run"], "pieceGone -> put again, run again");
+  // a new worker: nothing reused
+  h.stop();
+  r = await h.run("mask", {}, [], { pieces: { rgba: other }, keep: ["rgba"] });
+  same(r.echo.rgba, other);
+  assert.deepEqual(runs(), [[]], "a fresh worker gets the picture");
+  h.stop();
+});
+
 await test("modelAnswer / buffersOf", () => {
   assert.deepEqual(modelAnswer({ progress: { loaded: 1 } }), { progress: { loaded: 1 } });
   assert.deepEqual(modelAnswer({ ok: true, r: 5 }), { ok: true, value: 5 });
@@ -253,6 +287,14 @@ await test("model-worker (engine depth): has / model / run post; the post's arra
   await send({ id: 43, op: "abort" });
   [m] = await send({ id: 44, op: "run", task: "post", args: { ...rest, D: Float32Array.from(pD) } });
   same(m.data.r.bytes, (await postAndEncode({ ...rest, D: Float32Array.from(pD) })).bytes, "an abort drops half-sent slices");
+  // run `keep` / `reuse` (ml/pieces.mjs): the guide's picture kept by one run, used by the next without being sent
+  await send({ id: 45, op: "put", name: "rgba", length: pRgba.length, at: 0, part: pRgba.slice() });
+  [m] = await send({ id: 46, op: "run", task: "post", args: { ...rest, D: Float32Array.from(pD), mask: pA }, keep: { rgba: 7 } });
+  same(m.data.r.bytes, want.bytes, "post with a kept picture");
+  [m] = await send({ id: 47, op: "run", task: "post", args: { ...rest, D: Float32Array.from(pD), mask: pA }, reuse: { rgba: 7 } });
+  same(m.data.r.bytes, want.bytes, "post with the reused picture = the page's file");
+  [m] = await send({ id: 48, op: "run", task: "post", args: { ...rest, D: Float32Array.from(pD), mask: pA }, reuse: { rgba: 7 } });
+  assert.equal(m.data.code, "pieceGone", "a run that did not keep it freed it");
   [m] = await send({ id: 5, op: "run", task: "depth", args: { key: "da2@1", step: { task: "depth-estimation", repo: "x", device: "webgpu", dtype: "fp16" }, img: {} } });
   assert.equal(m.data.ok, false); assert.equal(m.data.code, "noModel", "no runtime yet: a clear code");
   [m] = await send({ id: 6, op: "nope" });

@@ -15,7 +15,9 @@
 //           {id, op: "model", key, data, files}            a model asset (key = id@version), its bytes moved here; replaces the last one
 //           {id, op: "put", name, length, at, part}        a slice of a big array (model-host run's `pieces`), set at `at` into
 //                                                          args[name] of the next run (a new array when `at` is 0)
-//           {id, op: "run", task, args}                    the engine's work -> progress {id, progress}, then the value
+//           {id, op: "run", task, args, reuse, keep}       the engine's work -> progress {id, progress}, then the value; reuse /
+//                                                          keep {name: tag}: pieces kept from the last run / kept for the next
+//                                                          (ml/pieces.mjs; a kept piece is never moved or changed by a task)
 //           {id, op: "abort"}                              the running work stops at its next check
 // Answers: {id, ok: true, r} | {id, ok: false, error, code, name}.
 import { importRuntime, configureRuntime, servingFetch } from "../depth/runtime.mjs";
@@ -23,11 +25,12 @@ import { HF_HOST } from "../depth/plan.mjs";
 import * as toonout from "../cutout/toonout-run.mjs";
 import * as depth from "../depth/infer.mjs";
 import * as steppe from "../upscale/steppe-run.mjs";
+import { pieceStore } from "./pieces.mjs";
 
 const ENGINES = { toonout, depth, steppe };
 const eng = ENGINES[new URL(import.meta.url).searchParams.get("engine")] ?? null;
 /** The realm's state the engines share: T = the library, models = key -> {data, files: Map}. */
-const ctx = { T: null, models: new Map(), stop: false, put: new Map() };
+const ctx = { T: null, models: new Map(), stop: false, pieces: pieceStore() };
 
 const asMap = (o) => new Map(Object.entries(o ?? {}));
 const fail = (id, e) => self.postMessage({ id, ok: false, error: String(e?.message ?? e), code: e?.code ?? null, name: e?.name ?? null });
@@ -38,7 +41,7 @@ self.onmessage = async (ev) => {
   try {
     if (!eng) throw new Error("model worker: unknown engine");
     if (op === "has") return self.postMessage({ id, ok: true, r: { lib: !!ctx.T, models: eng.loaded?.(ctx) ?? [...ctx.models.keys()] } });
-    if (op === "abort") { ctx.stop = true; ctx.put.clear(); return self.postMessage({ id, ok: true, r: true }); }
+    if (op === "abort") { ctx.stop = true; ctx.pieces.drop(); return self.postMessage({ id, ok: true, r: true }); }
     if (op === "lib") {
       if (!ctx.T) {
         const files = asMap(d.files);
@@ -55,17 +58,11 @@ self.onmessage = async (ev) => {
       ctx.models.set(d.key, { data: d.data ?? null, files: asMap(d.files) });
       return self.postMessage({ id, ok: true, r: true });
     }
-    if (op === "put") {
-      let a = ctx.put.get(d.name);
-      if (!a || d.at === 0) ctx.put.set(d.name, (a = new d.part.constructor(d.length)));
-      a.set(d.part, d.at);
-      return self.postMessage({ id, ok: true, r: true });
-    }
+    if (op === "put") { ctx.pieces.put(d); return self.postMessage({ id, ok: true, r: true }); }
     if (op === "run") {
       ctx.stop = false;
       const io = { aborted: () => ctx.stop, progress: (p) => self.postMessage({ id, progress: p }) };
-      const args = { ...(d.args ?? {}), ...Object.fromEntries(ctx.put) };
-      ctx.put.clear();
+      const args = ctx.pieces.args(d);
       const { value, transfer = [] } = await eng.work(ctx, d.task, args, io);
       return self.postMessage({ id, ok: true, r: value }, transfer);
     }

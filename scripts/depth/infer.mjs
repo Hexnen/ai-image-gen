@@ -187,8 +187,9 @@ export const loaded = (ctx) => [...ctx.models].filter(([, m]) => m.files || (m.d
 /** A new model replaces the last one: its sessions go first. */
 export const forget = () => releasePipes();
 /**
- * tasks: "depth" {step, key, img} -> {D, loadMs, inferMs, reused} | "mask" {step, key, img} -> {A, loadMs, inferMs} |
- *        "post" (postAndEncode's arguments) -> its result. Buffers handed back, not copied.
+ * tasks: "depth" {step, key, img: {w, h}, rgba} -> {D, loadMs, inferMs, reused} | "mask" {step, key, img: {w, h}, rgba} ->
+ *        {A, loadMs, inferMs} | "post" (postAndEncode's arguments) -> its result. Buffers handed back, not copied (never
+ *        `rgba`: the worker may keep it for the next step, ml/pieces.mjs).
  */
 export async function work(ctx, task, a) {
   if (task === "post") {
@@ -199,9 +200,10 @@ export async function work(ctx, task, a) {
   const pace = gpuPacer();
   const m = ctx.models.get(a.key);
   if (m?.data) m.data.pipe = pipeKey(task === "mask" ? "background-removal" : a.step.task === "da3" ? "da3" : "depth-estimation", a.step);
+  const img = { ...a.img, rgba: a.rgba };
   try {
-    if (task === "depth") { const r = await depthStep(ctx.T, a.step, a.img, sourceOf(ctx, a.key)); return { value: r, transfer: [r.D.buffer] }; }
-    if (task === "mask") { const r = await maskStep(ctx.T, a.step, a.img, sourceOf(ctx, a.key)); return { value: r, transfer: [r.A.buffer] }; }
+    if (task === "depth") { const r = await depthStep(ctx.T, a.step, img, sourceOf(ctx, a.key)); return { value: r, transfer: [r.D.buffer] }; }
+    if (task === "mask") { const r = await maskStep(ctx.T, a.step, img, sourceOf(ctx, a.key)); return { value: r, transfer: [r.A.buffer] }; }
   } finally { await pace(); }   // a breath for Foundry's canvas between two model runs of a batch
   throw new Error(`depth worker: unknown task ${task}`);
 }
