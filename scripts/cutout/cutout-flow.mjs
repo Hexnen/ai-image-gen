@@ -151,7 +151,7 @@ const cutWorker = workerClient(new URL("./cutout-worker.mjs", import.meta.url), 
  * -> Float32Array | null (no worker: the caller makes it here).
  */
 export const BITMAP_INPUT_MAX_SIDE = 2 * TOONOUT_RES - 2;
-async function inputOffPage(img) {
+export async function inputOffPage(img) {
   if (!cutWorker.worker()) return null;
   if (Math.min(img.naturalWidth, img.naturalHeight) <= BITMAP_INPUT_MAX_SIDE) {
     const bitmap = await bitmapOf(img).catch(() => null);   // a file createImageBitmap cannot read (e.g. SVG): drawn here
