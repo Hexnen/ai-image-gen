@@ -5,8 +5,20 @@
 // Derived files (manifest.mjs) also keep a small JSON index entry per file (indexKey(file sha256) -> {bytes, chunks}),
 // written only after the whole file matched its sha256.
 import { cacheKey, shaOfKey, indexKey, shaOfIndexKey } from "./manifest.mjs";
+import { sha256hex } from "./bytes.mjs";
 
 export const CACHE_NAME = "moinen-assets";
+
+/**
+ * The loader's read of one cached blob: its bytes and, when `verify` and the byte count is `bytes`, their sha256 (hex; else
+ * null: a wrong size is rejected without hashing it). null = not cached. The same function runs on the page (loader.mjs) and
+ * in read-worker.mjs (reader.mjs: off the page's main thread).
+ */
+export async function readBlob(store, sha, { bytes, verify = true, digest = sha256hex } = {}) {
+  const b = await store.get(sha);
+  if ( !b ) return null;
+  return { bytes: b, hex: verify && b.byteLength === bytes ? await digest(b) : null };
+}
 
 /** A store over a CacheStorage (or null = no cache here: every read misses, every write is skipped). */
 export function createStore(cacheStorage, { name = CACHE_NAME, log = null } = {}) {

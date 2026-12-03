@@ -310,7 +310,8 @@ await test("cutout file name: WebP bytes get .webp under the same exact stem; ol
 
 await test("cutout flow source: saveCutout saves cutoutFile (WebP, else PNG); depth maps still 16-bit PNG, skipOptimize", () => {
   const f = src("scripts/cutout/cutout-flow.mjs");
-  assert.match(f, /export async function cutoutFile\(r\) \{\n  return \(await cutoutWebp\(r\)\) \?\? cutoutPng\(r\);/);
+  assert.match(f, /export async function cutoutFile\(r\) \{\n  return \(await webpOffPage\(r\)\) \?\? cutoutPng\(r\);/);   // cutoutWebp in the cutout worker, else here (2026-12-03)
+  assert.match(f, /return cutoutWebp\(r\);\n\}/);
   assert.match(f, /saveImageBlobEx\(await cutoutFile\(r\), \{ dir, name, passthrough: true, exactName: true \}\)/);
   assert.doesNotMatch(f, /saveImageBlobEx\(await cutoutPng/);
   assert.match(src("scripts/depth/post.mjs"), /encodePng\(\{ width: w, height: h, colorType: 0, bitDepth: 16, raw \}, deflate, \{ filter \}\)/);   // D230: 12 bits in the 16-bit container, filter Up

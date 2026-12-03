@@ -328,8 +328,22 @@ await test("cutout post off the page: a worker with finishCutout, ended when idl
   assert.match(f, /if \(cutWorker\.worker\(\)\)/, "worker first");
   assert.match(f, /return finishCutout\(/, "the page only as the fallback");
   assert.doesNotMatch(f, /composeCutout\(/, "no compose on the page any more");
-  assert.match(wk, /import \{ finishCutout, pixelsOf \} from "\.\/cutout-core\.mjs"/);
+  assert.match(wk, /import \{ finishCutout, pixelsOf, toonoutInput, cutoutWebp \} from "\.\/cutout-core\.mjs"/);
   assert.match(wk, /\[r\.rgba\.buffer\]/, "the result is handed back, not copied");
+});
+await test("ToonOut picture work off the page (2026-12-03 hitches): full-size bitmap decoded off-thread, input maths + WebP in the worker", () => {
+  const f = src("scripts/cutout/cutout-flow.mjs"), wk = src("scripts/cutout/cutout-worker.mjs"), t = src("scripts/cutout/toonout.mjs");
+  assert.match(f, /export async function bitmapOf\(img\) \{[\s\S]*?return createImageBitmap\(await res\.blob\(\)\);/, "decoded from the file's bytes, off the page");
+  assert.match(f, /const bitmap = rgba \? null : await bitmapOf\(img\);/, "no createImageBitmap(<img>) on the page");
+  assert.doesNotMatch(f, /await createImageBitmap\(img\)/, "keycut too");
+  assert.match(f, /toonoutMask\(img, \{ onStage, onProgress, signal, noDownload, input: \(\) => inputOffPage\(img\) \}\)/);
+  assert.match(f, /const px = pixelsOf\(img, TOONOUT_RES, TOONOUT_RES\);\n  return new Float32Array\(await cutWorker\.call\(\{ op: "input", rgba: px\.buffer \}, \[px\.buffer\]\)\);/,
+    "the input's pixels stay drawn from the <img> (a bitmap is scaled differently by Chromium)");
+  assert.match(f, /export async function cutoutFile\(r\) \{\n  return \(await webpOffPage\(r\)\) \?\? cutoutPng\(r\);/);
+  assert.match(f, /async function webpOffPage\(r\) \{[\s\S]*?cutWorker\.call\(\{ op: "webp"[\s\S]*?return cutoutWebp\(r\);/, "page encode without a worker or when it fails");
+  assert.match(wk, /const input = toonoutInput\(new Uint8ClampedArray\(rgba\)\);/, "the same maths as the page");
+  assert.match(wk, /cutoutWebp\(\{ rgba, w, h \}\)/);
+  assert.match(t, /\(await makeInput\?\.\(\)\) \?\? toonoutInput\(pixelsOf\(img, TOONOUT_RES, TOONOUT_RES\)\)/, "made here when there is no worker");
 });
 
 console.log(`\n${passed} passed${failed ? `, ${failed} FAILED` : ""}`);

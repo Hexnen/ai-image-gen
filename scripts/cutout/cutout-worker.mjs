@@ -8,13 +8,26 @@
 // Messages in: {id, op: "finish", bitmap?: ImageBitmap | rgba?: ArrayBuffer, w, h, A: ArrayBuffer (Float32), aw, ah, clean}
 //                -> {rgba: ArrayBuffer, ms} | {problem}
 //              {id, op: "keycut", bitmap: ImageBitmap, w, h, kind: "chroma" | "alpha", key} -> keyCutout / alphaCut's result
+//              {id, op: "input", rgba: ArrayBuffer (the picture at 1024², RGBA)} -> ArrayBuffer (Float32: ToonOut's model input)
+//              {id, op: "webp", rgba, w, h} -> {blob: WebP Blob | null} (cutoutWebp)
+// 2026-12-03 (owner: hitches between the portraits of a ToonOut batch; lane 20, harness suite aig-stall-prof): the model
+// input's normalisation (16-40 ms on the page) and the saved file's WebP encode (~50-120 ms) are made here too.
 // out: {id, ok: true, r} | {id, ok: false, error}. No network, no Foundry, no DOM.
-import { finishCutout, pixelsOf } from "./cutout-core.mjs";
+import { finishCutout, pixelsOf, toonoutInput, cutoutWebp } from "./cutout-core.mjs";
 import { keyCutout, alphaCut } from "../keycut/keycut-core.mjs";
 
-self.onmessage = (ev) => {
+self.onmessage = async (ev) => {
   const { id, op, bitmap, rgba, w, h, A, aw, ah, clean, kind, key } = ev.data ?? {};
   try {
+    if (op === "input") {
+      const input = toonoutInput(new Uint8ClampedArray(rgba));
+      self.postMessage({ id, ok: true, r: input.buffer }, [input.buffer]);
+      return;
+    }
+    if (op === "webp") {
+      self.postMessage({ id, ok: true, r: { blob: await cutoutWebp({ rgba, w, h }) } });
+      return;
+    }
     const t0 = performance.now();
     const px = bitmap ? pixelsOf(bitmap, w, h) : new Uint8ClampedArray(rgba);
     bitmap?.close?.();

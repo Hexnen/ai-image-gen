@@ -13,7 +13,7 @@ import { depthIndex } from "../depth/depth-index.mjs";
 import { toonoutMask } from "./toonout.mjs";
 import {
   normalizeCutoutSettings, transparentModels, openaiSize, alphaOf, cutoutTarget, talkingHeadsArt, artUsesCutout, cutoutWebp,
-  finishCutout, pixelsOf
+  finishCutout, pixelsOf, TOONOUT_RES
 } from "./cutout-core.mjs";
 import { workerClient } from "../img/worker-client.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
@@ -53,6 +53,18 @@ export function estimateOpenai(s, w = 1024, h = 1024) {
 
 export const hasOpenaiKey = () => !!getKey("openai");
 
+/**
+ * The full-size pixels of a decoded <img> as an ImageBitmap decoded OFF the page's main thread (createImageBitmap of the
+ * file's bytes; createImageBitmap(img) decodes on the page: ~70 ms of one task per upscaled portrait, lane 20 2026-12-03,
+ * harness suite aig-stall-prof). The same pixels at full size (checked byte for byte on portraits, maps, PNGs, lane 20).
+ * Not for a smaller draw: Chromium scales an <img> and an ImageBitmap differently (the model's input stays drawn from the <img>).
+ */
+export async function bitmapOf(img) {
+  const res = await fetch(img.currentSrc || img.src);
+  if (!res.ok) throw new Error(`${img.src}: HTTP ${res.status}`);
+  return createImageBitmap(await res.blob());
+}
+
 /** Decoded picture of a path. */
 export async function loadPicture(path) {
   const img = new Image();
@@ -81,7 +93,7 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
   let A, aw = w, ah = h, cost = 0, own = null;
   if (m === "toonout") {
     let r;
-    try { r = await toonoutMask(img, { onStage, onProgress, signal, noDownload }); }
+    try { r = await toonoutMask(img, { onStage, onProgress, signal, noDownload, input: () => inputOffPage(img) }); }
     catch (e) {
       // a lost GPU device / a broken runtime: say what happened in plain words (the raw ONNX Runtime text goes to the console)
       if (["gpuLost", "runtimeBroken", "noModel", "badModel", "needsDownload"].includes(e?.code)) {
@@ -130,12 +142,24 @@ const cutWorker = workerClient(new URL("./cutout-worker.mjs", import.meta.url), 
 });
 
 /**
- * finishCutout of cutout-core.mjs in the worker: the portrait's pixels come from `img` there (an ImageBitmap is handed
- * over, not copied) unless `rgba` is given. -> {problem} | {rgba: Uint8ClampedArray}. `A` is handed over (unusable after).
+ * ToonOut's model input: the <img> drawn at TOONOUT_RES² here (the reference pixels: a bitmap drawn in a worker is scaled
+ * differently by Chromium above ~2000 px, measured 2026-12-03), normalised (toonoutInput) in the worker.
+ * -> Float32Array | null (no worker: the caller makes it here).
+ */
+async function inputOffPage(img) {
+  if (!cutWorker.worker()) return null;
+  const px = pixelsOf(img, TOONOUT_RES, TOONOUT_RES);
+  return new Float32Array(await cutWorker.call({ op: "input", rgba: px.buffer }, [px.buffer]));
+}
+
+/**
+ * finishCutout of cutout-core.mjs in the worker: the portrait's pixels come from `img` there (an ImageBitmap of the file,
+ * decoded off the page: bitmapOf; handed over, not copied) unless `rgba` is given. -> {problem} | {rgba: Uint8ClampedArray}.
+ * `A` is handed over (unusable after).
  */
 async function finishOffPage({ img, rgba = null, w, h, A, aw, ah, clean }) {
   if (cutWorker.worker()) {
-    const bitmap = rgba ? null : await createImageBitmap(img);
+    const bitmap = rgba ? null : await bitmapOf(img);
     const msg = { op: "finish", w, h, aw, ah, clean, A: A.buffer, ...(bitmap ? { bitmap } : { rgba: rgba.buffer }) };
     // a crash (e.g. out of memory) fails this cutout: never retried on the page, whose memory it would need as well
     const r = await cutWorker.call(msg, [A.buffer, bitmap ?? rgba.buffer]);
@@ -146,12 +170,13 @@ async function finishOffPage({ img, rgba = null, w, h, A, aw, ah, clean }) {
 
 /**
  * 2026-12-03: the key-colour / alpha cut of a keyed portrait (keycut-core.mjs) in the same worker (0.3-0.5 s of one
- * main-thread task per portrait on the page). The picture goes over as an ImageBitmap (handed over, not copied).
+ * main-thread task per portrait on the page). The picture goes over as an ImageBitmap (handed over, not copied; decoded off
+ * the page: bitmapOf).
  * -> keyCutout / alphaCut's result, or null when this browser has no worker (the caller cuts on the page).
  */
 export async function keyCutOffPage(img, { kind, key, w, h }) {
   if (!cutWorker.worker()) return null;
-  const bitmap = await createImageBitmap(img);
+  const bitmap = await bitmapOf(img);
   const r = await cutWorker.call({ op: "keycut", bitmap, w, h, kind, key }, [bitmap]);
   if (r?.rgba && !(r.rgba instanceof Uint8ClampedArray)) r.rgba = new Uint8ClampedArray(r.rgba.buffer ?? r.rgba);
   return r;
@@ -165,7 +190,19 @@ export async function cutoutPng(r) {
 
 /** D195: the file to save: WebP with alpha, else (no WebP encoder in this browser) the lossless PNG. Old PNG cutouts stay as they are. */
 export async function cutoutFile(r) {
-  return (await cutoutWebp(r)) ?? cutoutPng(r);
+  return (await webpOffPage(r)) ?? cutoutPng(r);
+}
+
+/**
+ * cutoutWebp in the cutout worker (2026-12-03: ~50-120 ms of one main-thread task per upscaled portrait on the page:
+ * putImageData + convertToBlob). The pixels are copied there (the result keeps its own). No worker, or it fails: here.
+ */
+async function webpOffPage(r) {
+  if (cutWorker.worker()) {
+    try { return (await cutWorker.call({ op: "webp", rgba: r.rgba, w: r.w, h: r.h })).blob; }
+    catch (e) { console.warn(`${MODULE_ID} | cutout: WebP in the worker failed, encoding here`, e); }
+  }
+  return cutoutWebp(r);
 }
 
 /** Object URL of a result for the preview (caller revokes it). */

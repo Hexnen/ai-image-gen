@@ -139,9 +139,11 @@ modelSlot().engine("toonout", () => A().forget(TOONOUT_ASSET));
  * Memory: the model's bytes (~455 MB) live in the model worker (or, without one, in page memory) TOONOUT_KEEP_MS after
  * the run, or until another engine takes the slot; each segment's session is released before the next is made, every
  * tensor is dropped after the last segment that needs it.
+ * input: async () => Float32Array | null (optional): the model's input made elsewhere (cutout-flow.mjs: in the cutout worker,
+ * off the page's main thread); null = made here from `img`.
  * @returns {Promise<{A:Float32Array, size:number, loadMs:number, inferMs:number, restMs:number, segments:number, worker:boolean}>}
  */
-export async function toonoutMask(img, { onProgress, onStage, signal, noDownload = false } = {}) {
+export async function toonoutMask(img, { onProgress, onStage, signal, noDownload = false, input: makeInput = null } = {}) {
   if (deviceDead) throw gpuLostError();
   try {
     return await modelSlot().run("toonout", async () => {
@@ -157,7 +159,7 @@ export async function toonoutMask(img, { onProgress, onStage, signal, noDownload
         loadMs = performance.now() - t0;
       }
       onStage?.("infer");
-      const input = toonoutInput(pixelsOf(img, TOONOUT_RES, TOONOUT_RES));
+      const input = (await makeInput?.()) ?? toonoutInput(pixelsOf(img, TOONOUT_RES, TOONOUT_RES));
       const onStep = (loaded, total) => onProgress?.({ loaded, total, unit: "steps" });
       let r;
       if (inWorker) {

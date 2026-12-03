@@ -17,6 +17,7 @@
 import { blobsOf, assetBytes, sourceUrl, isDerived, indexFits } from "./manifest.mjs";
 import { sha256hex, streamParts, createSha256 } from "./bytes.mjs";
 import { assetLock, withLock } from "./locks.mjs";
+import { readBlob } from "./store.mjs";
 
 export const RETRY_MS = Object.freeze([1000, 3000, 9000]);
 export const KEEP_MS = 120_000;
@@ -30,7 +31,8 @@ const abortError = () => err("Cancelled.", { name: "AbortError" });
  * env: {
  *   store, locks, fetch(url, init), route(path) (server paths -> URL), persist() -> Promise<bool> (optional),
  *   sleep(ms), setTimer(fn, ms), clearTimer(t), now(), log(msg), retryMs, keepMs, stateMs, verifyCache (default true),
- *   digest (default sha256hex)
+ *   digest (default sha256hex), readBlob(sha, {bytes, verify}) -> {bytes, hex} | null (optional: a cached blob read and
+ *   hashed off this thread, reader.mjs; a rejection falls back to the read here)
  * }
  */
 export function createLoader(env) {
@@ -47,6 +49,15 @@ export function createLoader(env) {
   const keyOf = (a) => `${a.id}@${a.version}`;
   let persistAsked = null;
   const askPersist = () => (persistAsked ??= Promise.resolve().then(() => E.persist?.()).then((v) => { stats.persisted = v ?? null; return v; }, () => null));
+
+  /** One cached blob and its sha256 (store.mjs readBlob): off this thread through env.readBlob (reader.mjs) when there is
+      one, else (or when it cannot answer) here. -> {bytes, hex} | null */
+  const readCached = async (sha, o) => {
+    if ( E.readBlob ) {
+      try { return await E.readBlob(sha, o); } catch (e) { E.log(`${sha.slice(0, 12)}: ${e?.message ?? e}; read on the page`); }
+    }
+    return readBlob(E.store, sha, { ...o, digest: E.digest });
+  };
 
   const touch = (a, keepMs) => {
     const m = memory.get(keyOf(a));
@@ -158,10 +169,11 @@ export function createLoader(env) {
       const tagOf = (b) => `${keyOf(a)}/${b.file}${b.index >= 0 ? `#${b.index}` : ""}`;
       const fromCache = async (b) => {
         if ( !b.sha256 ) return false;   // a derived chunk not known yet (no index)
-        const bytes = await E.store.get(b.sha256);
-        if ( !bytes ) return false;
+        const r = await readCached(b.sha256, { bytes: b.bytes, verify: E.verifyCache });
+        if ( !r ) return false;
+        const { bytes } = r;
         let bad = bytes.byteLength !== b.bytes ? `${bytes.byteLength} bytes, expected ${b.bytes}` : "";
-        if ( !bad && E.verifyCache && (await E.digest(bytes)) !== b.sha256 ) bad = "sha256 differs";
+        if ( !bad && E.verifyCache && r.hex !== b.sha256 ) bad = "sha256 differs";
         if ( bad ) {
           stats.rejected++;
           E.log(`${tagOf(b)}: cached copy rejected (${bad}); deleted, fetching again`);
