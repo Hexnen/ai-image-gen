@@ -39,11 +39,26 @@ export function paceRestMs(workMs, { duty = GPU_DUTY, maxMs = GPU_REST_MAX_MS } 
 }
 
 /** One painted frame, or at most `ms` (a hidden tab paints none). */
-function nextFrame(ms = 50) {
+export function nextFrame(ms = 50) {
   return new Promise((res) => {
     const t = setTimeout(res, ms);
     try { globalThis.requestAnimationFrame?.(() => { clearTimeout(t); res(); }); } catch { /* no frames here */ }
   });
+}
+
+/**
+ * For a loop of short page tasks (e.g. slices posted to a worker that answers at once): `await breathe()` between them waits
+ * for a painted frame once `budgetMs` of work has gone by since the last one. 2026-12-03: back-to-back slice tasks left no
+ * room for a frame (Chromium runs the next message before painting): ~14 slices of a depth post = a 79-97 ms frame.
+ */
+export function frameBreather(budgetMs = 8, frame = nextFrame) {
+  const now = () => globalThis.performance?.now?.() ?? Date.now();
+  let since = now();
+  return async () => {
+    if (now() - since < budgetMs) return;
+    await frame();
+    since = now();
+  };
 }
 
 /**

@@ -8,20 +8,31 @@
 // Messages in: {id, op: "finish", bitmap?: ImageBitmap | rgba?: ArrayBuffer, w, h, A: ArrayBuffer (Float32), aw, ah, clean}
 //                -> {rgba: ArrayBuffer, ms} | {problem}
 //              {id, op: "keycut", bitmap: ImageBitmap, w, h, kind: "chroma" | "alpha", key} -> keyCutout / alphaCut's result
-//              {id, op: "input", rgba: ArrayBuffer (the picture at 1024², RGBA)} -> ArrayBuffer (Float32: ToonOut's model input)
+//              {id, op: "input", rgba: ArrayBuffer (the picture at 1024², RGBA) | bitmap: ImageBitmap (the whole picture), res}
+//                -> ArrayBuffer (Float32: ToonOut's model input; a bitmap is drawn at res² here: cutout-flow.mjs inputOffPage)
 //              {id, op: "webp", rgba, w, h} -> {blob: WebP Blob | null} (cutoutWebp)
+//              {id, op: "decode", blob} -> {rgba: ArrayBuffer (moved), w, h} (img/decode.mjs blobPixels: the depth run's picture)
 // 2026-12-03 (owner: hitches between the portraits of a ToonOut batch; lane 20, harness suite aig-stall-prof): the model
 // input's normalisation (16-40 ms on the page) and the saved file's WebP encode (~50-120 ms) are made here too.
 // out: {id, ok: true, r} | {id, ok: false, error}. No network, no Foundry, no DOM.
 import { finishCutout, pixelsOf, toonoutInput, cutoutWebp } from "./cutout-core.mjs";
 import { keyCutout, alphaCut } from "../keycut/keycut-core.mjs";
+import { blobPixels } from "../img/decode.mjs";
 
 self.onmessage = async (ev) => {
   const { id, op, bitmap, rgba, w, h, A, aw, ah, clean, kind, key } = ev.data ?? {};
   try {
     if (op === "input") {
-      const input = toonoutInput(new Uint8ClampedArray(rgba));
+      // "low": what Chromium does for the page's <img> drawn "high" (cutout-flow.mjs BITMAP_INPUT_MAX_SIDE; same bytes)
+      const px = bitmap ? pixelsOf(bitmap, ev.data.res, ev.data.res, "low") : new Uint8ClampedArray(rgba);
+      bitmap?.close?.();
+      const input = toonoutInput(px);
       self.postMessage({ id, ok: true, r: input.buffer }, [input.buffer]);
+      return;
+    }
+    if (op === "decode") {
+      const { rgba: px, w: pw, h: ph } = await blobPixels(ev.data.blob);
+      self.postMessage({ id, ok: true, r: { rgba: px.buffer, w: pw, h: ph } }, [px.buffer]);
       return;
     }
     if (op === "webp") {

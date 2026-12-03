@@ -13,6 +13,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, imageToDepth, maskUsable, parseRunFile, resizeBilinear } from "./post.mjs";
 import { planBrowserRun } from "./plan.mjs";
 import { postAndEncode } from "./infer.mjs";
+import { blobPixels } from "../img/decode.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
 import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf } from "./candidates.mjs";
 
@@ -45,15 +46,13 @@ export async function loadImage(path) {
   return { ...(await decodeBlob(blob)), blob, url };
 }
 
-/** Blob → {rgba, w, h} through a canvas (no colour management surprises: the canvas is sRGB, alpha unpremultiplied). */
+/**
+ * Blob → {rgba, w, h} (img/decode.mjs blobPixels: sRGB canvas, alpha unpremultiplied), in the cutout worker when there is one
+ * (2026-12-03: a 40-60 ms page task per upscaled portrait; the bytes come back moved, not copied), else here.
+ */
 export async function decodeBlob(blob) {
-  const bmp = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
-  const c = new OffscreenCanvas(bmp.width, bmp.height);
-  const ctx = c.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(bmp, 0, 0);
-  const data = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
-  bmp.close?.();
-  return { rgba: data, w: c.width, h: c.height };
+  const { decodeOffPage } = await import("../cutout/cutout-flow.mjs");
+  return (await decodeOffPage(blob)) ?? blobPixels(blob);
 }
 
 /** A 0..1 map as an 8-bit grey PNG object URL (preview only; the saved file is 16 bit). */

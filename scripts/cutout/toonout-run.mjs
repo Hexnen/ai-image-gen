@@ -8,7 +8,7 @@
 // its WASM heap never shrinks again. In a worker Foundry keeps drawing, and the heap goes with the worker when it ends.
 //
 // Why a chain of segments, and device lifetime: see the header of toonout.mjs.
-import { freePlan } from "./cutout-core.mjs";
+import { freePlan, toonoutManifest } from "./cutout-core.mjs";
 import { gpuPacer } from "../gpu-hold.mjs";
 import { deviceWatcher, deviceLost, gpuLostError } from "../ml/gpu-device.mjs";
 import { gpuFeeds, cpuTensor, GPU_IO_TYPED as TYPED } from "../ml/gpu-io.mjs";
@@ -130,8 +130,9 @@ export async function work(ctx, task, a, io) {
   if (task !== "mask") throw new Error(`toonout worker: unknown task ${task}`);
   const m = ctx.models.get(a.key);
   if (!ctx.T || !m) throw Object.assign(new Error("ToonOut worker: no runtime / model"), { code: "noModel" });
+  m.man ??= m.data?.man ?? toonoutManifest(m.files);   // parsed here once per model (toonout.mjs feeds the bytes only)
   const r = await runToonoutChain(ctx.T, {
-    man: m.data.man, files: m.files, input: a.input, res: a.res, base: a.base, dir: a.dir, pace: a.pace ?? {},
+    man: m.man, files: m.files, input: a.input, res: a.res, base: a.base, dir: a.dir, pace: a.pace ?? {},
     aborted: io.aborted, onStep: (loaded, total) => io.progress({ loaded, total })
   });
   return { value: r, transfer: [r.A.buffer] };

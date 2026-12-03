@@ -42,7 +42,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { modelSlot, WAIT } from "../gpu-hold.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
 import { modelHost, FATAL_CODES } from "../ml/model-host.mjs";
-import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, pixelsOf } from "./cutout-core.mjs";
+import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, toonoutManifest, pixelsOf } from "./cutout-core.mjs";
 import { runToonoutChain, deviceLost } from "./toonout-run.mjs";
 import { gpuLostError } from "../ml/gpu-device.mjs";
 import { assets, confirmDownload } from "../shared/assets/index.mjs";
@@ -85,23 +85,16 @@ export async function toonoutProblem({ noDownload = false } = {}) {
 }
 
 /**
- * The model's files: Map(name -> Uint8Array) with the parsed segment manifest checked against them.
- * @returns {Promise<{man: object, files: Map<string, Uint8Array>}>}
+ * The model's files: Map(name -> Uint8Array) with the parsed segment manifest checked against them (cutout-core
+ * toonoutManifest; parse: false = man null, the model worker parses it).
+ * @returns {Promise<{man: object|null, files: Map<string, Uint8Array>}>}
  */
-export async function loadToonoutModel({ onProgress, onStage, signal, noDownload = false, keepMs = TOONOUT_KEEP_MS } = {}) {
+export async function loadToonoutModel({ onProgress, onStage, signal, noDownload = false, keepMs = TOONOUT_KEEP_MS, parse = true } = {}) {
   const files = await A().load(TOONOUT_ASSET, {
     onProgress, signal, keepMs, allowSource: !noDownload && !!globalThis.game?.user?.isGM, confirmSource: confirmDownload,   // players / the tablet never download
     onStage: (st) => onStage?.(st === "wait" ? "wait" : st === "cache" ? "cache" : "download")
   });
-  let man;
-  try { man = JSON.parse(new TextDecoder().decode(files.get(TOONOUT_FILE))); }
-  catch (e) { throw Object.assign(new Error(`${TOONOUT_FILE}: ${e?.message ?? e}`), { code: "badModel" }); }
-  const bad = segmentProblem(man)
-    || (!files.has(man.weights.file) ? `${man.weights.file} is not in assets.json` : "")
-    || (files.get(man.weights.file).byteLength !== Number(man.weights.bytes) ? "the weight file size differs from the segment manifest" : "")
-    || (man.segments.find((x) => !files.has(x.file))?.file ?? "");
-  if (bad) throw Object.assign(new Error(`ToonOut: ${bad}`), { code: "badModel" });
-  return { man, files };
+  return { man: parse ? toonoutManifest(files) : null, files };
 }
 
 /** Device loss / a dead GPU process (the owner's report: mapAsync "A valid external Instance reference no longer exists"). */
@@ -122,8 +115,8 @@ const modelBase = () => {
 async function feedWorker({ onProgress, onStage, signal, noDownload }) {
   const key = (await A().asset(TOONOUT_ASSET)).version;
   const { loadMs, fed } = await host.feed({ key, load: async () => {
-    const { man, files } = await loadToonoutModel({ onProgress, onStage, signal, noDownload, keepMs: 0 });
-    return { data: { man }, files };
+    const { files } = await loadToonoutModel({ onProgress, onStage, signal, noDownload, keepMs: 0, parse: false });
+    return { data: null, files };   // the worker parses the manifest (toonout-run work)
   } });
   if (!fed) onProgress?.({ loaded: 1, total: 1, unit: "bytes" });
   return { loadMs, key };

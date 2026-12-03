@@ -2,7 +2,8 @@
 // touch them; node tests build the same shape from fakes.
 //   fetch, caches (Cache Storage: secure contexts only), locks (navigator.locks), route(path) (getRoute: a routePrefix
 //   host), persist() (navigator.storage.persist: the cache survives storage pressure; owner D2), persisted(), estimate(),
-//   isGM(), lang(), loader.readBlob (cached blobs read + hashed in a worker, reader.mjs; none without Cache Storage / Worker)
+//   isGM(), lang(), loader.readBlob / loader.readFile (cached blobs / a whole file's blobs read + hashed in a worker, reader.mjs;
+//   none without Cache Storage / Worker)
 import { createWorkerReader } from "./reader.mjs";
 import { CACHE_NAME } from "./store.mjs";
 
@@ -25,6 +26,6 @@ export function foundryEnv() {
     lang: () => game.i18n?.lang ?? "en",
     log: (m) => console.log(`moinen-assets | ${m}`),
     warn: (m) => console.warn(`moinen-assets | ${m}`),
-    loader: reader ? { readBlob: reader.read } : {}
+    loader: reader ? { readBlob: reader.read, readFile: reader.readFile, writeBlob: reader.writeBlob, hasher: () => reader.hasher() } : {}
   };
 }

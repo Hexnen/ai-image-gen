@@ -338,12 +338,29 @@ await test("ToonOut picture work off the page (2026-12-03 hitches): full-size bi
   assert.doesNotMatch(f, /await createImageBitmap\(img\)/, "keycut too");
   assert.match(f, /toonoutMask\(img, \{ onStage, onProgress, signal, noDownload, input: \(\) => inputOffPage\(img\) \}\)/);
   assert.match(f, /const px = pixelsOf\(img, TOONOUT_RES, TOONOUT_RES\);\n  return new Float32Array\(await cutWorker\.call\(\{ op: "input", rgba: px\.buffer \}, \[px\.buffer\]\)\);/,
-    "the input's pixels stay drawn from the <img> (a bitmap is scaled differently by Chromium)");
+    "a big picture's input pixels stay drawn from the <img> (Chromium draws it from a smaller decode; a bitmap differs)");
   assert.match(f, /export async function cutoutFile\(r\) \{\n  return \(await webpOffPage\(r\)\) \?\? cutoutPng\(r\);/);
   assert.match(f, /async function webpOffPage\(r\) \{[\s\S]*?cutWorker\.call\(\{ op: "webp"[\s\S]*?return cutoutWebp\(r\);/, "page encode without a worker or when it fails");
-  assert.match(wk, /const input = toonoutInput\(new Uint8ClampedArray\(rgba\)\);/, "the same maths as the page");
+  assert.match(wk, /const px = bitmap \? pixelsOf\(bitmap, ev\.data\.res, ev\.data\.res, "low"\) : new Uint8ClampedArray\(rgba\);\n      bitmap\?\.close\?\.\(\);\n      const input = toonoutInput\(px\);/, "the same maths as the page");
   assert.match(wk, /cutoutWebp\(\{ rgba, w, h \}\)/);
   assert.match(t, /\(await makeInput\?\.\(\)\) \?\? toonoutInput\(pixelsOf\(img, TOONOUT_RES, TOONOUT_RES\)\)/, "made here when there is no worker");
+});
+
+await test("2026-12-03 no hitches: a picture below 2 x TOONOUT_RES is drawn for ToonOut's input in the worker; the depth run's picture is decoded there", async () => {
+  const f = src("scripts/cutout/cutout-flow.mjs"), wk = src("scripts/cutout/cutout-worker.mjs"), run = src("scripts/depth/run.mjs"), dec = src("scripts/img/decode.mjs");
+  const { TOONOUT_RES } = await import("../scripts/cutout/cutout-core.mjs");
+  assert.match(f, /export const BITMAP_INPUT_MAX_SIDE = 2 \* TOONOUT_RES - 2;/);
+  assert.equal(2 * TOONOUT_RES - 2, 2046, "measured boundary (harness aig-input-check): short side 2046 the same, 2047 differs");
+  assert.match(src("scripts/cutout/cutout-worker.mjs"), /pixelsOf\(bitmap, ev\.data\.res, ev\.data\.res, "low"\)/, "the bitmap is drawn the way Chromium draws the <img>");
+  assert.match(f, /if \(Math\.min\(img\.naturalWidth, img\.naturalHeight\) <= BITMAP_INPUT_MAX_SIDE\) \{\n    const bitmap = await bitmapOf\(img\)\.catch\(\(\) => null\);/, "only small enough pictures; a file a bitmap cannot read: the page");
+  assert.match(f, /cutWorker\.call\(\{ op: "input", bitmap, res: TOONOUT_RES \}, \[bitmap\]\)/, "the bitmap is handed over");
+  // the depth run's picture: blobPixels (one function) in the cutout worker, the page only as the fallback
+  assert.match(dec, /export async function blobPixels\(blob\)/);
+  assert.match(run, /import \{ blobPixels \} from "\.\.\/img\/decode\.mjs";/);
+  assert.match(run, /return \(await decodeOffPage\(blob\)\) \?\? blobPixels\(blob\);/);
+  assert.doesNotMatch(run, /getImageData/, "no full-size readback on the page in run.mjs");
+  assert.match(wk, /if \(op === "decode"\) \{\n      const \{ rgba: px, w: pw, h: ph \} = await blobPixels\(ev\.data\.blob\);\n      self\.postMessage\(\{ id, ok: true, r: \{ rgba: px\.buffer, w: pw, h: ph \} \}, \[px\.buffer\]\);/, "moved back, not copied");
+  assert.match(f, /export async function decodeOffPage\(blob\) \{\n  if \(!cutWorker\.worker\(\)\) return null;/);
 });
 
 console.log(`\n${passed} passed${failed ? `, ${failed} FAILED` : ""}`);

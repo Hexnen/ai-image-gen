@@ -53,7 +53,7 @@ await test("ToonOut runs in the model worker (ended when idle, model moved there
   const t = src("scripts/cutout/toonout.mjs"), w = src("scripts/ml/model-worker.mjs"), h = src("scripts/ml/model-host.mjs");
   assert.match(t, /modelHost\("toonout", \{ keepMs: TOONOUT_KEEP_MS \}\)/);
   assert.match(h, /workerClient\(new URL\(`\.\/model-worker\.mjs\?engine=\$\{engine\}`, import\.meta\.url\), \{[\s\S]*?idleMs: keepMs/);
-  assert.match(t, /loadToonoutModel\(\{ onProgress, onStage, signal, noDownload, keepMs: 0 \}\)/, "no page copy of the model next to the worker's");
+  assert.match(t, /loadToonoutModel\(\{ onProgress, onStage, signal, noDownload, keepMs: 0, parse: false \}\)/, "no page copy of the model next to the worker's");
   assert.match(h, /op: "model"[^\n]*buffersOf\(files\)/, "the model's bytes are moved, not copied");
   assert.match(t, /else \{\n\s*r = await runToonoutChain\(T,/, "the page fallback runs the same chain");
   assert.match(w, /import \* as toonout from "\.\.\/cutout\/toonout-run\.mjs"/);
@@ -66,6 +66,22 @@ await test("ToonOut runs in the model worker (ended when idle, model moved there
   const plan = freePlan(man);
   for (let i = 0; i < 3; i++) assert.deepEqual((plan.get(i) ?? []).sort(), freeAfter(man, i).sort());
   assert.deepEqual(plan.get(0).sort(), ["a", "c"]); assert.deepEqual(plan.get(2), ["b"], "the output is never freed");
+});
+
+await test("frameBreather: waits for a frame only once the budget is used up (2026-12-03 slice loops); model-host send uses it", async () => {
+  const G = await import("../scripts/gpu-hold.mjs");
+  let frames = 0, t = 0;
+  const realNow = performance.now;
+  performance.now = () => t;
+  try {
+    const breathe = G.frameBreather(8, async () => { frames++; });
+    await breathe(); assert.equal(frames, 0);
+    t = 5; await breathe(); assert.equal(frames, 0);
+    t = 9; await breathe(); assert.equal(frames, 1);
+    t = 12; await breathe(); assert.equal(frames, 1, "budget counted from the frame");
+    t = 30; await breathe(); assert.equal(frames, 2);
+  } finally { performance.now = realNow; }
+  assert.match(fs.readFileSync(new URL("../scripts/ml/model-host.mjs", import.meta.url), "utf8"), /await breathe\(\);[^\n]*\n\s*signal\?\.throwIfAborted\?\.\(\);\n\s*const part = a\.slice/);
 });
 
 console.log(`\n${passed} passed${failed ? `, ${failed} FAILED` : ""}`);

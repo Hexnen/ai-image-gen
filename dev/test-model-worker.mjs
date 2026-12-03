@@ -88,8 +88,8 @@ class FakeWorker {
   terminate() { this.terminated = true; }
 }
 globalThis.Worker = FakeWorker;
-const runtimeLoads = [];
-const runtime = async () => { runtimeLoads.push(1); return new Map([["transformers.min.js", new Uint8Array(3)]]); };
+const runtimeLoads = [], runtimeMaps = [];
+const runtime = async () => { runtimeLoads.push(1); const m = new Map([["transformers.min.js", new Uint8Array([1, 2, 3])], ["ort.wasm", new Uint8Array(5)]]); runtimeMaps.push(m); return m; };
 
 await test("model-host: one worker per engine (?engine=), runtime copied once, a model fed once per key and moved", async () => {
   made.length = 0; runtimeLoads.length = 0;
@@ -103,6 +103,10 @@ await test("model-host: one worker per engine (?engine=), runtime copied once, a
   assert.deepEqual(made[0].opts, { type: "module", name: "aiimg-toonout" });
   assert.deepEqual(made[0].log.map((x) => x.op), ["has", "lib", "model"]);
   assert.equal(made[0].log[2].transfer, 2, "both files' buffers are moved, not copied");
+  // 2026-12-03 no hitches: the runtime goes as per-file copies that are MOVED (no 27 MB clone in one page task); the page's
+  // own bytes stay whole (its fallback may use them)
+  assert.equal(made[0].log[1].transfer, 2);
+  assert.deepEqual([...runtimeMaps[0].get("transformers.min.js")], [1, 2, 3]);
   assert.equal(r1.fed, true);
   const r2 = await h.feed(model);
   assert.equal(r2.fed, false, "the worker has it: not loaded again");

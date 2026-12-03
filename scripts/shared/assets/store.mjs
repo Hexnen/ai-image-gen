@@ -20,6 +20,35 @@ export async function readBlob(store, sha, { bytes, verify = true, digest = sha2
   return { bytes: b, hex: verify && b.byteLength === bytes ? await digest(b) : null };
 }
 
+/**
+ * The loader's read of a whole file's cached blobs into ONE buffer (2026-12-03: read-worker.mjs does this off the page, so the
+ * page neither allocates nor copies a model's hundreds of MB: one 95 MB blob copied on the page was a 35-92 ms task).
+ * parts [{sha, bytes}] in file order -> {bytes: Uint8Array of the whole file (a part that is missing or of another size is
+ * left zero), parts: [{found, size, hex}]} (hex: sha256 of a part of the right size when `verify`, else null).
+ */
+export async function readFileBlobs(store, parts, { verify = true, digest = sha256hex } = {}) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.bytes, 0));
+  const got = [];
+  let at = 0;
+  for ( const p of parts ) {
+    const b = await store.get(p.sha);
+    if ( !b ) got.push({ found: false, size: 0, hex: null });
+    else if ( b.byteLength !== p.bytes ) got.push({ found: true, size: b.byteLength, hex: null });
+    else { out.set(b, at); got.push({ found: true, size: b.byteLength, hex: verify ? await digest(b) : null }); }
+    at += p.bytes;
+  }
+  return { bytes: out, parts: got };
+}
+
+/**
+ * The loader's write of downloaded bytes: their sha256 and, when `sha` is null or equals it, the bytes put in the cache under it
+ * (only checked bytes are kept). The same function runs on the page (loader.mjs) and in read-worker.mjs. -> {hex, stored}
+ */
+export async function writeBlob(store, bytes, { sha = null, digest = sha256hex } = {}) {
+  const hex = await digest(bytes);
+  return { hex, stored: !sha || hex === sha ? await store.put(hex, bytes) : false };
+}
+
 /** A store over a CacheStorage (or null = no cache here: every read misses, every write is skipped). */
 export function createStore(cacheStorage, { name = CACHE_NAME, log = null } = {}) {
   let opened = null;

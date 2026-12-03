@@ -41,6 +41,23 @@ export function segmentProblem(man) {
   return have.has(man.output) ? "" : "the output is made by no segment";
 }
 
+/**
+ * The segment manifest of a loaded model (files: Map name -> Uint8Array) parsed and checked against the files; throws
+ * code "badModel". Runs in the model worker when there is one (2026-12-03: decoding + parsing the 1.4 MB manifest was a
+ * 32 ms page task, and posting the parsed object a structured clone; aig-stall-prof together), on the page otherwise.
+ */
+export function toonoutManifest(files) {
+  let man;
+  try { man = JSON.parse(new TextDecoder().decode(files.get(TOONOUT_FILE))); }
+  catch (e) { throw Object.assign(new Error(`${TOONOUT_FILE}: ${e?.message ?? e}`), { code: "badModel" }); }
+  const bad = segmentProblem(man)
+    || (!files.has(man.weights.file) ? `${man.weights.file} is not in assets.json` : "")
+    || (files.get(man.weights.file).byteLength !== Number(man.weights.bytes) ? "the weight file size differs from the segment manifest" : "")
+    || (man.segments.find((x) => !files.has(x.file))?.file ?? "");
+  if (bad) throw Object.assign(new Error(`ToonOut: ${bad}`), { code: "badModel" });
+  return man;
+}
+
 /** Bytes to download for a run: the weight file + every segment graph. */
 export const segmentBytes = (man) => (Number(man?.weights?.bytes) || 0) + (man?.segments ?? []).reduce((a, s) => a + (Number(s.bytes) || 0), 0);
 
@@ -249,11 +266,11 @@ export function finishCutout({ rgba, w, h, A, aw = w, ah = h, clean = true }) {
 }
 
 /** Draw `img` (an HTMLImageElement / ImageBitmap / canvas) to w×h and return its RGBA bytes (page or worker). */
-export function pixelsOf(img, w, h) {
+export function pixelsOf(img, w, h, quality = "high") {
   const c = new OffscreenCanvas(w, h);
   const g = c.getContext("2d", { willReadFrequently: true });
   g.imageSmoothingEnabled = true;
-  g.imageSmoothingQuality = "high";
+  g.imageSmoothingQuality = quality;
   g.drawImage(img, 0, 0, w, h);
   return g.getImageData(0, 0, w, h).data;
 }

@@ -11,7 +11,7 @@
 //   depth    depth/infer.mjs          depth / figure-mask pipelines (transformers.js) and the depth map's post-processing
 //   steppe   upscale/steppe-run.mjs   Steppe's sessions (open .. tiles .. close; since 2026-12-03: making them froze the page 1.1 s)
 // Messages: {id, op: "has"}                                -> {lib: bool, models: [key]}
-//           {id, op: "lib", files: {name: Uint8Array}}     the runtime asset (transformers.js + ORT .mjs + .wasm), copied
+//           {id, op: "lib", files: {name: Uint8Array}}     the runtime asset (transformers.js + ORT .mjs + .wasm): copies, moved
 //           {id, op: "model", key, data, files}            a model asset (key = id@version), its bytes moved here; replaces the last one
 //           {id, op: "put", name, length, at, part}        a slice of a big array (model-host run's `pieces`), set at `at` into
 //                                                          args[name] of the next run (a new array when `at` is 0)

@@ -15,7 +15,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { RUNTIME_ASSET } from "../depth/plan.mjs";
 import { workerClient } from "../img/worker-client.mjs";
 import { assets } from "../shared/assets/index.mjs";
-import { modelSlot } from "../gpu-hold.mjs";
+import { modelSlot, frameBreather } from "../gpu-hold.mjs";
 import { ioChunks } from "./gpu-io.mjs";
 
 /** The worker's answer envelope -> workerClient's {progress} | {ok, value} | {ok: false, error (with code / name)}. */
@@ -29,8 +29,9 @@ export const buffersOf = (files) => [...new Set([...(files instanceof Map ? file
  * Largest piece of a big array the page copies to the worker in one task (bytes; run's `pieces`). 2026-12-03: postMessage
  * clones its whole message in ONE page task - the depth post's three full-size arrays at 1882x3344 (~75 MB) were a 68-96 ms
  * stall (aig-stall-prof depth). An 8 MB slice is a few ms; the next one is cut after the worker's answer, in a new task.
+ * 4 MB since 2026-12-03: one 8 MB slice took 49 ms once (fresh memory under the depth post's load, aig-stall-prof depth2).
  */
-export const PUT_CHUNK = 8 * 2 ** 20;
+export const PUT_CHUNK = 4 * 2 ** 20;
 
 /** A typed array's tag for run's `keep` / reuse (by identity; the host holds no reference to the array). */
 const tags = new WeakMap();
@@ -66,8 +67,11 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
       const t0 = performance.now();
       const have = await client.call({ op: "has" });
       if (!have.lib) {
-        const lib = await runtime();
-        await client.call({ op: "lib", files: Object.fromEntries(lib) });   // copied: the page's own fallback may use it
+        // copied (the page's own fallback may use it), but not by postMessage: its clone of ~27 MB was ONE 38 ms page task
+        // (2026-12-03, aig-stall-prof steppe). Each file is copied in its own task (memcpy, a few ms) and the copies moved.
+        const files = {};
+        for (const [name, b] of await runtime()) { files[name] = b.slice(); await new Promise((r) => setTimeout(r, 0)); }
+        await client.call({ op: "lib", files }, buffersOf(files));
       }
       let fed = false;
       if (model && !have.models.includes(model.key)) {
@@ -88,7 +92,7 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
       const onAbort = () => client.call({ op: "abort" }).catch(() => {});
       signal?.addEventListener?.("abort", onAbort);
       const send = async (have) => {
-        const reuse = {}, keepTags = {};
+        const reuse = {}, keepTags = {}, breathe = frameBreather();
         for (const [name, a] of Object.entries(pieces ?? {})) {
           if (!a) continue;
           const tag = tagOf(a);
@@ -96,6 +100,7 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
           if (have.get(name) === tag) { reuse[name] = tag; continue; }
           const n = a.BYTES_PER_ELEMENT, parts = ioChunks(a.byteLength, PUT_CHUNK);
           for (const { off, len } of parts.length ? parts : [{ off: 0, len: 0 }]) {
+            await breathe();   // a frame between the slices (they would run back to back otherwise)
             signal?.throwIfAborted?.();
             const part = a.slice(off / n, (off + len) / n);
             await client.call({ op: "put", name, length: a.length, at: off / n, part }, [part.buffer]);

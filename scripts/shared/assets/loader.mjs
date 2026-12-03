@@ -17,9 +17,20 @@
 import { blobsOf, assetBytes, sourceUrl, isDerived, indexFits } from "./manifest.mjs";
 import { sha256hex, streamParts, createSha256 } from "./bytes.mjs";
 import { assetLock, withLock } from "./locks.mjs";
-import { readBlob } from "./store.mjs";
+import { readBlob, writeBlob } from "./store.mjs";
 
 export const RETRY_MS = Object.freeze([1000, 3000, 9000]);
+/**
+ * Largest piece of a cached blob copied into its file's buffer in one page task (bytes). 2026-12-03 (ai-gen "all models without
+ * hitches", lane 20, harness aig-stall-prof): one 95 MB blob copied in one go was a 35-92 ms task (fresh pages fault in on the
+ * first write), seven in a row for DA2 Large. 8 MB is a few ms; the page draws between the pieces (env.pause).
+ */
+export const COPY_SLICE = 8 * 2 ** 20;
+
+/** The next task (the page may draw in between): scheduler.yield where there is one, else a 0 ms timer. */
+const nextTask = () => (globalThis.scheduler?.yield ? globalThis.scheduler.yield() : new Promise((r) => setTimeout(r, 0)));
+/** A whole buffer of its own (byteOffset 0, exact length): a cached blob that is its file can BE the file (no copy). */
+const ownBuffer = (u8) => u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength;
 export const KEEP_MS = 120_000;
 export const STATE_MS = 30_000;
 
@@ -31,13 +42,17 @@ const abortError = () => err("Cancelled.", { name: "AbortError" });
  * env: {
  *   store, locks, fetch(url, init), route(path) (server paths -> URL), persist() -> Promise<bool> (optional),
  *   sleep(ms), setTimer(fn, ms), clearTimer(t), now(), log(msg), retryMs, keepMs, stateMs, verifyCache (default true),
+ *   pause() -> Promise (between the COPY_SLICE pieces of a cached blob's copy; default: the next task), copySlice (default COPY_SLICE),
  *   digest (default sha256hex), readBlob(sha, {bytes, verify}) -> {bytes, hex} | null (optional: a cached blob read and
- *   hashed off this thread, reader.mjs; a rejection falls back to the read here)
+ *   hashed off this thread, reader.mjs; a rejection falls back to the read here),
+ *   writeBlob(bytes, {sha}) -> {hex, stored} (optional: downloaded bytes hashed and cached off this thread, reader.mjs;
+ *   a rejection falls back to digest + put here), hasher() -> {update(v), hex() -> Promise} | null (optional: the whole-file
+ *   sha256 of a derived file made off this thread; null or a rejected hex() = hashed here)
  * }
  */
 export function createLoader(env) {
   const E = {
-    retryMs: RETRY_MS, keepMs: KEEP_MS, stateMs: STATE_MS, verifyCache: true, digest: sha256hex, route: (p) => `/${p}`,
+    retryMs: RETRY_MS, keepMs: KEEP_MS, stateMs: STATE_MS, verifyCache: true, digest: sha256hex, route: (p) => `/${p}`, pause: nextTask, copySlice: COPY_SLICE,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)), setTimer: (fn, ms) => { const t = setTimeout(fn, ms); t?.unref?.(); return t; }, clearTimer: (t) => clearTimeout(t),
     now: () => Date.now(), log: () => {}, persist: null, ...env
   };
@@ -49,6 +64,15 @@ export function createLoader(env) {
   const keyOf = (a) => `${a.id}@${a.version}`;
   let persistAsked = null;
   const askPersist = () => (persistAsked ??= Promise.resolve().then(() => E.persist?.()).then((v) => { stats.persisted = v ?? null; return v; }, () => null));
+
+  /** Downloaded bytes: their sha256 and, when `want` is null or equals it, a cache entry (store.mjs writeBlob); off this
+   *  thread through env.writeBlob when there is one (2026-12-03: a 95 MB blob was a 430-500 ms page task here). -> hex */
+  async function keep(view, want = null) {
+    if ( E.writeBlob ) {
+      try { return (await E.writeBlob(view, { sha: want })).hex; } catch (e) { E.log(`write in the worker failed (${e?.message ?? e}); here`); }
+    }
+    return (await writeBlob(E.store, view, { sha: want, digest: E.digest })).hex;
+  }
 
   /** One cached blob and its sha256 (store.mjs readBlob): off this thread through env.readBlob (reader.mjs) when there is
       one, else (or when it cannot answer) here. -> {bytes, hex} | null */
@@ -158,8 +182,12 @@ export function createLoader(env) {
     report();
     const todo = want.filter((f) => !out.has(f.name));
     if ( todo.length ) {
-      const target = new Map(todo.map((f) => [f.name, new Uint8Array(f.bytes)]));
-      const withDst = (list) => list.map((b) => ({ ...b, dst: target.get(b.file).subarray(b.offset, b.offset + b.bytes) }));
+      // each file's buffer, made when first written (a file read whole in the worker comes with its own: no allocation here)
+      const target = new Map();
+      const sizes = new Map(todo.map((f) => [f.name, f.bytes]));
+      const buf = (name) => { let t = target.get(name); if ( !t ) target.set(name, (t = new Uint8Array(sizes.get(name)))); return t; };
+      /** a blob's place in its file's buffer (b.dst: read when written, so a buffer that came from the worker is used) */
+      const withDst = (list) => list.map((b) => Object.defineProperty({ ...b }, "dst", { get: () => buf(b.file).subarray(b.offset, b.offset + b.bytes) }));
       /** file -> its blobs in order (cached or pending): the stream of a file is cut at these offsets */
       const byFile = new Map();
       const setBlobs = (list) => { for ( const b of list ) { if ( !byFile.has(b.file) ) byFile.set(b.file, []); byFile.get(b.file).push(b); } };
@@ -180,12 +208,50 @@ export function createLoader(env) {
           await E.store.delete(b.sha256);
           return false;
         }
-        b.dst.set(bytes);
+        // a blob that is its whole file becomes the file (no copy); else it is copied in COPY_SLICE pieces, one task each
+        if ( b.offset === 0 && b.bytes === sizes.get(b.file) && ownBuffer(bytes) ) target.set(b.file, bytes);
+        else {
+          const dst = b.dst;
+          for ( let at = 0; at < bytes.byteLength; at += E.copySlice ) {
+            if ( at ) await E.pause();
+            dst.set(bytes.subarray(at, at + E.copySlice), at);
+          }
+        }
         done.set(b, b.bytes); stats.cache += b.bytes; report();
         return true;
       };
+      /** A file's cached blobs read into one buffer off the page (env.readFile) and checked here like fromCache; -> false when
+          there is no such reader or it cannot answer (then fromCache per blob). A missing / rejected blob stays pending. */
+      const fileFromCache = async (name, parts) => {
+        if ( !E.readFile || parts.length < 2 || parts.some((b) => !b.sha256) ) return false;
+        let r;
+        try { r = await E.readFile(parts.map((b) => ({ sha: b.sha256, bytes: b.bytes })), { verify: E.verifyCache }); }
+        catch (e) { E.log(`${keyOf(a)}/${name}: ${e?.message ?? e}; read on the page`); return false; }
+        if ( r?.bytes?.byteLength !== sizes.get(name) || r.parts?.length !== parts.length ) return false;
+        target.set(name, r.bytes);
+        for ( const [i, b] of parts.entries() ) {
+          const p = r.parts[i];
+          if ( !p.found ) continue;
+          let bad = p.size !== b.bytes ? `${p.size} bytes, expected ${b.bytes}` : "";
+          if ( !bad && E.verifyCache && p.hex !== b.sha256 ) bad = "sha256 differs";
+          if ( bad ) {
+            stats.rejected++;
+            E.log(`${tagOf(b)}: cached copy rejected (${bad}); deleted, fetching again`);
+            await E.store.delete(b.sha256);
+            continue;
+          }
+          pending.delete(b);
+          done.set(b, b.bytes); stats.cache += b.bytes;
+        }
+        report();
+        return true;
+      };
       onStage?.("cache");
-      for ( const b of blobs ) { if ( signal?.aborted ) throw abortError(); if ( await fromCache(b) ) pending.delete(b); }
+      for ( const [name, parts] of byFile ) {
+        if ( signal?.aborted ) throw abortError();
+        if ( await fileFromCache(name, parts) ) continue;
+        for ( const b of parts ) { if ( signal?.aborted ) throw abortError(); if ( await fromCache(b) ) pending.delete(b); }
+      }
       if ( pending.size ) {
         await withLock(E.locks, assetLock(a), async () => {
           // another tab may have cached it while we waited (and written the index of a derived file)
@@ -201,13 +267,13 @@ export function createLoader(env) {
             }
           }
           for ( const b of [...pending] ) if ( await fromCache(b) ) pending.delete(b);
-          if ( pending.size ) await fetchMissing(a, pending, { byFile, target, done, report, signal, onStage, allowSource, confirmSource, adopt, onAdopted });
+          if ( pending.size ) await fetchMissing(a, pending, { byFile, buf, done, report, signal, onStage, allowSource, confirmSource, adopt, onAdopted });
         }, { onWait: () => onStage?.("wait"), signal });
       }
-      for ( const [name, bytes] of target ) out.set(name, bytes);
+      for ( const f of todo ) out.set(f.name, buf(f.name));
       if ( keepMs > 0 ) {
         const m = memory.get(keyOf(a)) ?? { files: new Map(), timer: null };
-        for ( const [name, bytes] of target ) m.files.set(name, bytes);
+        for ( const f of todo ) m.files.set(f.name, out.get(f.name));
         memory.set(keyOf(a), m);
       }
     }
@@ -226,7 +292,7 @@ export function createLoader(env) {
     }
   }
 
-  async function fetchMissing(a, pending, { byFile, target, done, report, signal, onStage, allowSource, confirmSource, adopt, onAdopted }) {
+  async function fetchMissing(a, pending, { byFile, buf, done, report, signal, onStage, allowSource, confirmSource, adopt, onAdopted }) {
     const tag = (file, b = null) => `${keyOf(a)}/${file}${b && b.index >= 0 ? `#${b.index}` : ""}`;
     const left = () => a.files.filter((f) => byFile.get(f.name)?.some((b) => pending.has(b)));
     const restart = (f) => { for ( const b of byFile.get(f.name) ) if ( pending.has(b) ) done.set(b, 0); report(); };
@@ -237,19 +303,22 @@ export function createLoader(env) {
       restart(f);
       if ( parts.some((b) => !b.sha256) ) {
         // derived chunks, no index yet: hash the whole file as it streams in; cut, cache and index it only when it matches
-        const h = createSha256();
+        const off = E.hasher?.() ?? null;   // off this thread when it can (a 670 MB file is seconds of hashing on the page)
+        const h = off ?? createSha256();
         let got = 0;
-        await streamParts(body, [{ bytes: f.bytes, dst: target.get(f.name) }], {
+        await streamParts(body, [{ bytes: f.bytes, dst: buf(f.name) }], {
           signal,
           onData: (v) => h.update(v),
           onBytes: (n) => { got += n; stats.streamed += n; for ( const b of parts ) done.set(b, Math.max(0, Math.min(b.bytes, got - b.offset))); report(); }
         });
-        const sha = h.hex();
+        let sha = null;
+        if ( off ) { try { sha = await off.hex(); } catch (e) { E.log(`${tag(f.name)}: hash in the worker failed (${e?.message ?? e}); here`); } }
+        if ( !off ) sha = h.hex();
+        else if ( !sha ) { const again = createSha256(); again.update(buf(f.name)); sha = again.hex(); }   // rare: the worker broke
         if ( sha !== f.sha256 ) throw err(`${tag(f.name)}: sha256 differs from the manifest (got ${sha.slice(0, 12)}, want ${f.sha256.slice(0, 12)})`, { code: "hash" });
         const chunks = [];
         for ( const b of parts ) {
-          const cs = await E.digest(b.dst);
-          await E.store.put(cs, b.dst);
+          const cs = await keep(b.dst);
           chunks.push({ bytes: b.bytes, sha256: cs });
           b.sha256 = cs; delete b.derived;
         }
@@ -264,10 +333,9 @@ export function createLoader(env) {
         onBytes: (n, i) => { stats.streamed += n; if ( pending.has(parts[i]) ) { done.set(parts[i], (done.get(parts[i]) ?? 0) + n); report(); } },
         onPart: async (i, view) => {
           const b = parts[i];
-          const sha = await E.digest(view);
+          const sha = await keep(view, b.sha256);   // cached only when it matches
           if ( sha !== b.sha256 ) throw err(`${tag(f.name, b)}: sha256 differs from the manifest (got ${sha.slice(0, 12)}, want ${b.sha256.slice(0, 12)})`, { code: "hash" });
           stats[origin] += b.bytes;
-          await E.store.put(b.sha256, view);
           pending.delete(b);
         }
       });

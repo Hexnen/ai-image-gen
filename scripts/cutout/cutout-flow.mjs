@@ -142,12 +142,21 @@ const cutWorker = workerClient(new URL("./cutout-worker.mjs", import.meta.url), 
 });
 
 /**
- * ToonOut's model input: the <img> drawn at TOONOUT_RES² here (the reference pixels: a bitmap drawn in a worker is scaled
- * differently by Chromium above ~2000 px, measured 2026-12-03), normalised (toonoutInput) in the worker.
+ * ToonOut's model input, normalised (toonoutInput) in the worker. The reference pixels are the <img> drawn at TOONOUT_RES²
+ * (pixelsOf, quality "high"): drawing it was a 45-78 ms page task (its decode for the canvas). Measured 2026-12-03 on lane 20
+ * (harness suite aig-input-check, WebP / PNG / JPEG, portrait, landscape, up- and downscaled): Chromium draws a lazily decoded
+ * <img> with plain bilinear filtering whatever the quality asked ("high" = "low"), and from a smaller decode once the short
+ * side reaches 2 x TOONOUT_RES - 1. Up to BITMAP_INPUT_MAX_SIDE an ImageBitmap of the file (decoded off the page: bitmapOf)
+ * drawn in the worker with quality "low" gives the SAME bytes; above it no bitmap draw matches, so the <img> is drawn here.
  * -> Float32Array | null (no worker: the caller makes it here).
  */
+export const BITMAP_INPUT_MAX_SIDE = 2 * TOONOUT_RES - 2;
 async function inputOffPage(img) {
   if (!cutWorker.worker()) return null;
+  if (Math.min(img.naturalWidth, img.naturalHeight) <= BITMAP_INPUT_MAX_SIDE) {
+    const bitmap = await bitmapOf(img).catch(() => null);   // a file createImageBitmap cannot read (e.g. SVG): drawn here
+    if (bitmap) return new Float32Array(await cutWorker.call({ op: "input", bitmap, res: TOONOUT_RES }, [bitmap]));
+  }
   const px = pixelsOf(img, TOONOUT_RES, TOONOUT_RES);
   return new Float32Array(await cutWorker.call({ op: "input", rgba: px.buffer }, [px.buffer]));
 }
@@ -180,6 +189,19 @@ export async function keyCutOffPage(img, { kind, key, w, h }) {
   const r = await cutWorker.call({ op: "keycut", bitmap, w, h, kind, key }, [bitmap]);
   if (r?.rgba && !(r.rgba instanceof Uint8ClampedArray)) r.rgba = new Uint8ClampedArray(r.rgba.buffer ?? r.rgba);
   return r;
+}
+
+/**
+ * 2026-12-03: a picture file's RGBA (img/decode.mjs blobPixels: the depth run's read of its picture, 40-60 ms of one page task
+ * per upscaled portrait) in the same worker; the bytes come back moved. -> {rgba, w, h}, or null when this browser has no
+ * worker or it failed (the caller decodes on the page: the same function).
+ */
+export async function decodeOffPage(blob) {
+  if (!cutWorker.worker()) return null;
+  try {
+    const r = await cutWorker.call({ op: "decode", blob });
+    return { rgba: new Uint8ClampedArray(r.rgba), w: r.w, h: r.h };
+  } catch (e) { console.warn(`${MODULE_ID} | decode in the worker failed, decoding here`, e); return null; }
 }
 
 /** Lossless PNG (RGBA, straight alpha) of a result. */

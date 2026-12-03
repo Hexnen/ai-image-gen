@@ -86,6 +86,7 @@ function mount({ files = served, gm = true, caches = cachesDouble(), locks = nul
 }
 globalThis.foundry = { utils: { getRoute: (p) => `/${p}` } };
 const T = await import("../scripts/cutout/toonout.mjs");
+const C = await import("../scripts/cutout/cutout-core.mjs");
 
 await test("ToonOut: first run reads the server export, verified; the second needs no request (page memory)", async () => {
   const { P, srv } = mount();
@@ -154,6 +155,13 @@ await test("ToonOut: availability (B12 no body), a missing export, a segment man
   P.module("moinens-ai-gen", { manifest: { schema: 1, assets: [a2] } });
   globalThis.MoinenAssets.page = P;
   await assert.rejects(T.loadToonoutModel(), (e) => e.code === "badModel" && /s99/.test(e.message));
+  // 2026-12-03 no hitches: the worker path loads the bytes only (parse: false) and the model worker parses + checks the
+  // manifest itself (cutout-core toonoutManifest, the same check: a 32 ms page task before)
+  const raw = await T.loadToonoutModel({ parse: false });
+  assert.equal(raw.man, null);
+  assert.throws(() => C.toonoutManifest(raw.files), (e) => e.code === "badModel" && /s99/.test(e.message));
+  const run = src("scripts/cutout/toonout-run.mjs");
+  assert.match(run, /m\.man \?\?= m\.data\?\.man \?\? toonoutManifest\(m\.files\)/);
 });
 
 await test("ToonOut on an HF source: a manifest change only; a player never downloads, the GM is asked", async () => {
