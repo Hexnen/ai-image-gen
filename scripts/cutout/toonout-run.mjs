@@ -11,13 +11,20 @@
 import { freePlan } from "./cutout-core.mjs";
 import { gpuPacer } from "../gpu-hold.mjs";
 import { deviceWatcher, deviceLost, gpuLostError } from "../ml/gpu-device.mjs";
-
-const TYPED = { float32: Float32Array, float16: Uint16Array, int32: Int32Array, int64: BigInt64Array, uint8: Uint8Array, int8: Int8Array };
+import { gpuFeeds, cpuTensor, GPU_IO_TYPED as TYPED } from "../ml/gpu-io.mjs";
 
 /** This realm's ORT device, watched for a real loss (ml/gpu-device.mjs). */
 const gpu = deviceWatcher("toonout");
 export const runDeviceDead = () => gpu.dead();
 export { deviceLost };
+
+/**
+ * ORT options of every segment session. Outputs stay on the GPU and are read back by us (ml/gpu-io.mjs), inputs are
+ * uploaded by us: 2026-12-03 (renderer ~6.5 GB per cutout, lane 20, dev-shared/harness/suites/aig-toonout-mem.mjs) CPU
+ * tensors in and out went through ORT's WASM heap, which grew 874 -> 2890 MB over the last three segments (~1 GB in and
+ * ~1 GB out each at 1024²) and never shrank again while the worker lived.
+ */
+export const SEGMENT_SESSION_OPTIONS = Object.freeze({ preferredOutputLocation: "gpu-buffer" });
 
 /** One segment session from bytes in memory (the library's own fetch is answered from them). base = the folder URL of the model. */
 async function segmentSession(T, base, dir, file, bytes) {
@@ -33,7 +40,7 @@ async function segmentSession(T, base, dir, file, bytes) {
   try {
     const model = await T.AutoModel.from_pretrained(dir, {
       config: { model_type: "custom" }, subfolder: "", model_file_name: file.replace(/\.onnx$/, ""), dtype: "fp32",
-      device: "webgpu", local_files_only: true
+      device: "webgpu", local_files_only: true, session_options: { ...SEGMENT_SESSION_OPTIONS }
     });
     const device = await gpu.watch(T);
     return { model, device };
@@ -42,6 +49,8 @@ async function segmentSession(T, base, dir, file, bytes) {
     Object.assign(env, prev);
   }
 }
+
+const destroyAll = (bufs) => { for (const b of bufs ?? []) { try { b.destroy(); } catch { /* its device is gone */ } } };
 
 /** Release a segment session; its device may be destroyed by ONNX Runtime right inside dispose (planned). */
 async function releaseSession(s) {
@@ -71,7 +80,7 @@ export async function runToonoutChain(T, { man, files, input, res, base, dir, on
   const vals = { [man.input]: new T.Tensor("float32", input, [1, 3, res, res]) };
   const t1 = performance.now();
   const pace = gpuPacer(paceOpts);
-  let session = null;
+  let session = null, up = null;
   try {
     for (const [i, s] of man.segments.entries()) {
       if (aborted()) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
@@ -80,14 +89,23 @@ export async function runToonoutChain(T, { man, files, input, res, base, dir, on
       const feeds = {};
       for (const k of s.inputs) feeds[k] = vals[k];
       for (const k of s.weights ?? []) feeds[k] = W(k);
-      const out = await session.model(feeds);
+      // on the GPU by our own upload (never through ORT's WASM heap); the JS copy of an activation goes as soon as it is
+      // up there when this is its last segment, so its bytes and this segment's outputs are not held together
+      up = gpuFeeds(T, session.device, feeds);
+      const free = (k) => { vals[k]?.dispose?.(); delete vals[k]; };
+      const last = frees.get(i) ?? [];
+      for (const k of last) if (up.feeds[k] && up.feeds[k] !== feeds[k]) free(k);
+      const out = await session.model(up.feeds);
       // a lost device can still hand back a (garbage) result; checked before the release that makes a destroy "planned"
       if (gpu.dead() || await gpu.isLost(session.device)) { gpu.kill(); throw gpuLostError(); }
-      for (const k of s.outputs) vals[k] = out[k];
+      for (const k of s.outputs) vals[k] = await cpuTensor(T, session.device, out[k]);
+      for (const [k, t] of Object.entries(out)) if (!s.outputs.includes(k)) t?.dispose?.();
+      destroyAll(up.buffers);
+      up = null;
       const done1 = session;
       session = null;
       await releaseSession(done1);
-      for (const k of frees.get(i) ?? []) { vals[k]?.dispose?.(); delete vals[k]; }
+      for (const k of last) if (k in vals) free(k);   // the ones not uploaded (none on WebGPU), or produced and never read
       onStep?.(i + 1, steps);
       await pace();
     }
@@ -98,6 +116,7 @@ export async function runToonoutChain(T, { man, files, input, res, base, dir, on
     else if (gpu.dead() && e?.name !== "AbortError") e.code ??= "gpuLost";   // the watcher saw the loss; ORT's own words vary
     throw e;
   } finally {
+    destroyAll(up?.buffers);
     try { await releaseSession(session); } catch (e) { console.warn("moinens-ai-gen | toonout dispose", e); }
   }
 }
