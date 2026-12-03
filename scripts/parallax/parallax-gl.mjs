@@ -18,6 +18,7 @@
 // (marchGlsl here, firstSurface in marchRay), shared with the token filter and Map Parallax; the Node tests cover them. W6-P: the dust and light/rim code lives in parallax-fx.mjs (GLSL_FX), shared with the token filter.
 import { GLSL_FX } from "./parallax-fx.mjs";
 import { marchGlsl } from "./parallax-march.mjs";
+import { linkDone } from "./gl-warm.mjs";
 
 /** The ray search (parallax-march.mjs, shared with the token filter and Map Parallax): 64 steps at most, 6 bisections. */
 const MARCH = marchGlsl({ params: "vec2 uv", at: (h) => `at(uv, ${h})`, maxSteps: 64, bisect: 6 });
@@ -117,12 +118,33 @@ const UNIFORMS = ["uImg", "uDep", "uRect", "uCrop", "uOff", "uDTexel", "uLook", 
 export class ParallaxRenderer {
   /** @param {HTMLCanvasElement} canvas  @returns {ParallaxRenderer|null} null when WebGL2 is missing (caller shows a message) */
   static create(canvas, attrs = {}) {
-    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, premultipliedAlpha: false, preserveDrawingBuffer: true, powerPreference: "high-performance", ...attrs });
-    if (!gl) return null;
-    return new ParallaxRenderer(canvas, gl);
+    const gl = ParallaxRenderer.#context(canvas, attrs);
+    return gl ? new ParallaxRenderer(canvas, gl) : null;
   }
 
-  constructor(canvas, gl) {
+  /**
+   * 2026-12-03 (parallax perf): the same renderer, its program compiled and linked in the background
+   * (KHR_parallel_shader_compile, polled once a frame: gl-warm.mjs linkDone) instead of inside this task. The 64-step march
+   * shader took 100-300 ms of the page's main thread on ANGLE / D3D11 when the first sheet portrait opened and when Talking
+   * Heads' stage mounted. Without the extension it is `create` (the link blocks, as before).
+   * @param {() => boolean} live  false = the caller is gone: the renderer is destroyed and null returned
+   * @returns {Promise<ParallaxRenderer|null>} null without WebGL2 or when live() turned false; rejects when the shader fails
+   */
+  static async createAsync(canvas, attrs = {}, live = () => true) {
+    const gl = ParallaxRenderer.#context(canvas, attrs);
+    if (!gl) return null;
+    const r = new ParallaxRenderer(canvas, gl, { defer: true });
+    if (!(await linkDone(gl, r.program, live))) { r.destroy(); return null; }
+    r.#finish();
+    return r;
+  }
+
+  static #context(canvas, attrs) {
+    return canvas.getContext("webgl2", { antialias: false, alpha: false, premultipliedAlpha: false, preserveDrawingBuffer: true, powerPreference: "high-performance", ...attrs });
+  }
+
+  /** `defer`: link started only (createAsync finishes it once the background link is done). */
+  constructor(canvas, gl, { defer = false } = {}) {
     this.canvas = canvas;
     this.gl = gl;
     this.depths = new Map();
@@ -130,6 +152,7 @@ export class ParallaxRenderer {
     this.images = new Map();
     this.lost = false;
     this.#build();
+    if (!defer) this.#finish();
   }
 
   /** W6-Q: the GPU's largest texture side (portraits upload at natural size up to this). Asked once per renderer: a
@@ -148,22 +171,27 @@ export class ParallaxRenderer {
   /** The window's portrait texture (key "main"). */
   get image() { return this.images.get("main") ?? null; }
 
+  /** Compile + link started (no status query: with KHR_parallel_shader_compile this does not wait for the driver). */
   #build() {
     const gl = this.gl;
-    const sh = (type, src) => {
-      const o = gl.createShader(type);
-      gl.shaderSource(o, src);
-      gl.compileShader(o);
-      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(`Parallax shader: ${gl.getShaderInfoLog(o)}`);
-      return o;
-    };
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
     const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
+    this.shaders = [sh(gl.VERTEX_SHADER, VS), sh(gl.FRAGMENT_SHADER, FS)];
+    for (const o of this.shaders) gl.attachShader(p, o);
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`Parallax program: ${gl.getProgramInfoLog(p)}`);
     this.program = p;
     this.vao = gl.createVertexArray();
+  }
+
+  /** The link's result (errors thrown as before) and the uniform locations; the shader objects are freed (the program keeps them). */
+  #finish() {
+    const gl = this.gl, p = this.program, [vs, fs] = this.shaders;
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const bad = [vs, fs].find((o) => !gl.getShaderParameter(o, gl.COMPILE_STATUS));
+      throw new Error(bad ? `Parallax shader: ${gl.getShaderInfoLog(bad)}` : `Parallax program: ${gl.getProgramInfoLog(p)}`);
+    }
+    for (const o of this.shaders) { gl.detachShader(p, o); gl.deleteShader(o); }
+    this.shaders = [];
     this.u = Object.fromEntries(UNIFORMS.map((k) => [k, gl.getUniformLocation(p, k)]));
   }
 
@@ -342,6 +370,7 @@ export class ParallaxRenderer {
     this.tq = null;
     for (const k of [...this.depths.keys()]) this.dropDepth(k);
     for (const k of [...this.images.keys()]) this.dropImage(k);
+    for (const o of this.shaders ?? []) gl.deleteShader(o);
     gl.deleteProgram(this.program);
     gl.deleteVertexArray(this.vao);
     gl.getExtension("WEBGL_lose_context")?.loseContext();

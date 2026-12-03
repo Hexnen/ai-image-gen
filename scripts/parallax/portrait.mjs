@@ -32,7 +32,7 @@
 //   confirmation before every paid call). The finished map lands in the index and every client's open sheet picks it up.
 import { MODULE_ID } from "../constants.mjs";
 import { settingGet, UNSET } from "../sync/settings.mjs";
-import { gpuHeld } from "../gpu-hold.mjs";
+import { gpuHeld, nextFrame } from "../gpu-hold.mjs";
 import { FX_DEFAULTS, FX_KEYS, FX_RANGES, FX_DEVICE_OFF_KEY, fxSettingKey, normalizeFx, effectiveFx } from "./parallax-fx.mjs";
 import { depthIndex, normalizeImagePath } from "../depth/depth-index.mjs";
 import { backingSize, normalizeView } from "./parallax-core.mjs";
@@ -142,12 +142,17 @@ function ensureHost() {
   if (hostPromise) return hostPromise;
   const canvas = document.createElement("canvas");
   canvas.width = 2; canvas.height = 2;
-  hostPromise = import("./parallax-gl.mjs").then(({ ParallaxRenderer }) => {
-    hostPromise = null;
-    if (host) return host;
+  // 2026-12-03 (parallax perf): a frame after the sheet's render (getContext alone was 20-40 ms of that task) and the
+  // shader linked in the background (ParallaxRenderer.createAsync): the first portrait cost one 100-165 ms task
+  hostPromise = Promise.all([import("./parallax-gl.mjs"), nextFrame()]).then(async ([{ ParallaxRenderer }]) => {
     let gl = null;
-    try { gl = ParallaxRenderer.create(canvas, { alpha: true, premultipliedAlpha: false }); }
-    catch (e) { console.warn(`${MODULE_ID} | portrait parallax: WebGL2 renderer failed`, e); }
+    if (!host && !disabled) {
+      try { gl = await ParallaxRenderer.createAsync(canvas, { alpha: true, premultipliedAlpha: false }, () => !disabled); }
+      catch (e) { console.warn(`${MODULE_ID} | portrait parallax: WebGL2 renderer failed`, e); }
+    }
+    hostPromise = null;
+    if (host) { gl?.destroy(); return host; }
+    if (disabled) { gl?.destroy(); return null; }
     if (!gl) { disabled = "nogl"; dropAll(); return null; }
     counters.contexts++;
     host = { canvas, gl, raf: 0, win: null, lastT: 0, clock: 0, prev: null, gpuMs: null, timing: false, linger: 0 };
@@ -735,7 +740,7 @@ async function attach(app, root) {
   if (v && (v.imagePath !== info.image || v.info.depth !== info.depth || (v.info.rev || 0) !== (info.rev || 0) || v.status === "error")) { drop(app); v = null; }
   if (!v) {
     const h = await ensureHost();
-    if (!h || attachSeq.get(app) !== n || !app.rendered || !portraitParallaxActive()) return;
+    if (!h || attachSeq.get(app) !== n || !app.rendered || !portraitParallaxActive()) { if (h && !views.size) lingerHost(); return; }
     v = new PortraitView(app, doc, info);
     views.set(app, v);
     v.bind(img, root ?? app.element);

@@ -58,6 +58,7 @@ import { registerFrameSetting } from "./token-frame.mjs";
 import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
 import { FLAG, FLAG_GM_ON, tokenMode, gmOn, mirrorGmOn, reconcileGmOn } from "./token-flags.mjs";
 import { createTokenDepth } from "./token-depth.mjs";
+import { warmProgram } from "./gl-warm.mjs";
 import { createConfigForms } from "./token-parallax-config.mjs";
 
 export const SETTING = "tokenParallax";
@@ -349,6 +350,10 @@ class TokenView {
       if (this.destroyed) return;
       if (fr && !inner?.baseTexture) throw new Error(`frame picture not loaded: ${fr.image}`);
       this.filter = new (filterClass())(d.tex, d.w, d.h, !!fr);
+      // 2026-12-03 (parallax perf): the march shader (GLSL 1, its loop unrolled by ANGLE) took 300+ ms of the page inside
+      // the first filter pass of a scene; linked in the background first (one link per program, shared by every token)
+      await warmProgram(canvas.app.renderer, this.filter.program, () => !this.destroyed, { label: `${MODULE_ID} | token parallax`, noExt: "skip" });
+      if (this.destroyed) return;     // destroy() destroyed the filter
       if (fr) { this.filter.setFrame(fr, inner, frameTex); prewarm(this.filter, [inner, frameTex]); }
       this.filter.view = this;
       this.status = "ready";

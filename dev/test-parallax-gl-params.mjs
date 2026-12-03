@@ -55,4 +55,38 @@ test("a lost context's answers (null) are not kept", () => {
   assert.deepEqual(f.calls.aniso, [8]);
 });
 
+// 2026-12-03 (parallax perf): createAsync links in the background: no status query until the driver reports completion
+await (async () => {
+  const name = "createAsync: link polled with COMPLETION_STATUS_KHR only, then the same renderer (statuses + uniforms once)";
+  try {
+    const q = [];
+    let polls = 0;
+    const ext = { COMPLETION_STATUS_KHR: "DONE" };
+    const gl = new Proxy({ MAX_TEXTURE_SIZE: "MTS", TEXTURE_2D: "T2D", LINK_STATUS: "LINK", COMPILE_STATUS: "COMP" }, { get: (t, k) => {
+      if (k in t) return t[k];
+      if (k === "isContextLost") return () => false;
+      if (k === "getExtension") return (n) => (n === "KHR_parallel_shader_compile" ? ext : null);
+      if (k === "getProgramParameter") return (_p, w) => { q.push(w); return w === "DONE" ? ++polls >= 3 : true; };
+      if (k === "getShaderParameter") return (_s, w) => { q.push(w); return true; };
+      if (k === "getUniformLocation") return () => { q.push("uniform"); return {}; };
+      if (typeof k === "symbol") return undefined;
+      return () => ({});
+    } });
+    const canvas = { getContext: () => gl };
+    const r = await ParallaxRenderer.createAsync(canvas);
+    assert.ok(r instanceof ParallaxRenderer);
+    assert.deepEqual(q.slice(0, 3), ["DONE", "DONE", "DONE"], "only completion polls first");
+    assert.equal(q[3], "LINK");
+    assert.ok(q.includes("uniform") && q.indexOf("uniform") > 3);
+    assert.ok(r.u && Object.keys(r.u).length > 0);
+    assert.deepEqual(r.shaders, [], "shader objects freed after the link");
+    q.length = 0; polls = 0;
+    assert.equal(await ParallaxRenderer.createAsync(canvas, {}, () => false), null, "caller gone: null");
+    assert.ok(!q.includes("LINK"), "no status query for a dropped renderer");
+    assert.equal(await ParallaxRenderer.createAsync({ getContext: () => null }), null, "no WebGL2: null");
+    passed++; console.log(`ok   ${name}`);
+  } catch (e) { console.error(`FAIL ${name}
+`, e); process.exitCode = 1; }
+})();
+
 console.log(`${passed} passed`);

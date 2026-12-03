@@ -99,7 +99,8 @@ await test("a surface met only at the last step is a hit, whatever the rounding 
 // ---------------------------------------------------------------- warmProgram on a fake context
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 1);
 globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
-let binds = 0;
+let binds = 0, links = 0;
+const binds2 = [];
 globalThis.PIXI = { Shader: class { constructor(p) { this.p = p; } } };
 const fakeRenderer = ({ ext = true, linkOk = true, framesToLink = 2, bindThrows = false } = {}) => {
   let polls = 0;
@@ -108,8 +109,11 @@ const fakeRenderer = ({ ext = true, linkOk = true, framesToLink = 2, bindThrows 
     getExtension: (n) => (ext && n === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: 99 } : null),
     createShader: () => ({}), shaderSource() {}, compileShader() {}, createProgram: () => ({}), attachShader() {}, linkProgram() {},
     getProgramParameter: (p, k) => (k === 99 ? ++polls > framesToLink : linkOk), getProgramInfoLog: () => "log", getShaderInfoLog: () => "slog",
-    deleteProgram() {}, deleteShader() {}
+    deleteProgram() {}, deleteShader() {},
+    ACTIVE_ATTRIBUTES: 4, getActiveAttrib: (_p, i) => ({ name: ["aVertexPosition", "aColor", "gl_VertexID"][i] }), bindAttribLocation: (_p, i, n) => binds2.push([i, n])
   };
+  const _link = gl.linkProgram; gl.linkProgram = () => { links++; polls = 0; _link(); };
+  gl.getProgramParameter = ((f) => (p, k) => (k === 4 ? 3 : f(p, k)))(gl.getProgramParameter);
   const r = { gl, CONTEXT_UID: 7, shader: { bind: (s) => { if (bindThrows) throw new Error("compile"); binds++; s.p.glPrograms[7] = {}; }, reset() {} } };
   return r;
 };
@@ -133,6 +137,35 @@ await test("warmProgram: ready / linked / noext / compiled / failed / gone; warm
     for (const s of ["ready", "linked", "compiled"]) assert.equal(warmReady(s), true, s);
     for (const s of ["noext", "failed", "gone"]) assert.equal(warmReady(s), false, s);
   } finally { console.warn = warn; }
+});
+
+// 2026-12-03 (parallax perf): six token filters of one program loading together link ONE twin; a caller that joins a
+// link whose callers have all gone starts a new one (no false "failed")
+await test("warmProgram: one background link per program at a time; a dead link is restarted for a live caller", async () => {
+  const r = fakeRenderer({ framesToLink: 4 });
+  let made = 0; const cp = r.gl.createProgram; r.gl.createProgram = () => { made++; return cp(); };
+  const p = prog();
+  const st = await Promise.all(Array.from({ length: 6 }, () => warmProgram(r, p, () => true)));
+  assert.equal(made, 1, "one twin");
+  assert.ok(st.every((s) => s === "linked" || s === "ready"), st.join());
+  const r2 = fakeRenderer({ framesToLink: 30 }), q = prog();
+  made = 0; const cp2 = r2.gl.createProgram; r2.gl.createProgram = () => { made++; return cp2(); };
+  let alive = true; const g = warmProgram(r2, q, () => alive); alive = false;
+  const late = warmProgram(r2, q, () => true);
+  assert.equal(await g, "gone");
+  assert.equal(await late, "linked");
+});
+
+await test("warmProgram: a GLSL 1 twin is relinked with PIXI's attribute order (both of PIXI's links are cache hits); GLSL 3 links once", async () => {
+  links = 0; binds2.length = 0;
+  assert.equal(await warmProgram(fakeRenderer(), prog(), () => true), "linked");
+  assert.equal(links, 2);
+  assert.deepEqual(binds2, [[0, "aColor"], [1, "aVertexPosition"]], "sorted by name, gl_ built-ins skipped");
+  links = 0; binds2.length = 0;
+  const p3 = { vertexSrc: "#version 300 es\nvoid main(){}", fragmentSrc: "f", glPrograms: {} };
+  assert.equal(await warmProgram(fakeRenderer(), p3, () => true), "linked");
+  assert.equal(links, 1);
+  assert.deepEqual(binds2, []);
 });
 
 console.log(`\n${passed} passed`);

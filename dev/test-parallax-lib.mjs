@@ -59,7 +59,8 @@ await test("members are ai-gen's own functions (one implementation, no drift)", 
   assert.equal(lib.firstSurface, M.firstSurface);
   assert.equal(lib.warmProgram, W.warmProgram);
   assert.equal(lib.warmReady, W.warmReady);
-  assert.equal(PARALLAX_LIB_VERSION, 2, "v2 = v1 + marchGlsl / firstSurface / warmProgram / warmReady (every v1 name unchanged)");
+  assert.equal(PARALLAX_LIB_VERSION, 3, "v2 = v1 + marchGlsl / firstSurface / warmProgram / warmReady; v3 = v2 + ParallaxRenderer.createAsync (every v1 name unchanged)");
+  assert.equal(typeof lib.ParallaxRenderer.createAsync, "function", "v3: ParallaxRenderer.createAsync");
   for (const k of ["ParallaxRenderer", "loadPortrait", "loadDepthConditioned", "imagePathKey", "portraitCondition", "portraitView", "createMotion", "stepMotion",
     "pointerTarget", "MOTION", "MOVE_FRAME_MS", "IDLE_DRAW_MS", "createCostGuard", "offsetFor", "overscanFor", "stepsFor", "cropForLook", "effectAmount",
     "backingSize", "containRect", "panelPixels", "portraitTextureSide", "DEPTH_SIDE", "breathLook", "LIGHT", "fx", "gpuHeld", "portraitDrawOptions",

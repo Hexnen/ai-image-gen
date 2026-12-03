@@ -32,8 +32,11 @@
 //   lib.firstSurface(heightAt, top, bottom, n, bisect)            // its CPU twin -> {h, hit, hitH}
 //   lib.warmProgram(renderer, program, live, {label, noExt})      // link a PIXI 7 program in the background (gl-warm.mjs)
 //   lib.warmReady(status)             // a warmProgram status that leaves the program usable now
+// Version 3 (2026-12-03, parallax perf; every v2 name unchanged):
+//   lib.ParallaxRenderer.createAsync(canvas, attrs, live)  // the same renderer, its shader linked in the background
+//                                     // (KHR_parallel_shader_compile, polled once a frame) -> Promise<renderer|null>
 // The import is lazy: nothing of the renderer loads until a caller asks for it.
-export const PARALLAX_LIB_VERSION = 2;
+export const PARALLAX_LIB_VERSION = 3;
 export const PARALLAX_LIB_COMPAT = 1;  // oldest version whose callers still work
 
 /** The names `load()` resolves with (checked by dev/test-parallax-lib.mjs). */
