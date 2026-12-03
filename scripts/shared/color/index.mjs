@@ -8,9 +8,12 @@
 //   palette.mjs SAMPLE, SUGGEST, suggest, suggestHex
 //   stats.mjs   sampleAt, mean, edgeBand, borderTrim, edgeStrips
 //   tone.mjs    TONE, tone, fitChroma, mixOklab
+//   pixels-gpu.mjs READ, readSize, readTaps, readTexture, forgetTexture, disposeReader (the GPU reader: PIXI 7, the
+//               only file that touches browser / Foundry globals, and only when called)
 export { VERSION } from "./version.mjs";
 export { STAMP } from "./stamp.mjs";
 export * from "./space.mjs";
 export * from "./palette.mjs";
 export * from "./stats.mjs";
 export * from "./tone.mjs";
+export * from "./pixels-gpu.mjs";
