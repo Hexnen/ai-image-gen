@@ -8,7 +8,7 @@
 //   - cutout worker op "keycut" = keyCutout / alphaCut on the page (same result)
 import assert from "node:assert/strict";
 import { realLoss, deviceLost, deviceWatcher, gpuLostError } from "../scripts/ml/gpu-device.mjs";
-import { modelHost, modelAnswer, buffersOf, FATAL_CODES } from "../scripts/ml/model-host.mjs";
+import { modelHost, modelAnswer, buffersOf, FATAL_CODES, PUT_CHUNK } from "../scripts/ml/model-host.mjs";
 import { modelSlot } from "../scripts/gpu-hold.mjs";
 import { postAndEncode } from "../scripts/depth/infer.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8 } from "../scripts/depth/post.mjs";
@@ -68,16 +68,23 @@ const made = [];
 class FakeWorker {
   constructor(url, opts) { this.url = String(url); this.opts = opts; this.log = []; this.lib = false; this.models = []; this.terminated = false; this.hold = null; made.push(this); }
   postMessage(msg, transfer = []) {
-    this.log.push({ op: msg.op, task: msg.task, key: msg.key, transfer: transfer.length });
+    this.log.push({ op: msg.op, task: msg.task, key: msg.key, transfer: transfer.length, ...(msg.op === "put" ? { name: msg.name, at: msg.at, bytes: msg.part.byteLength, moved: transfer[0] === msg.part.buffer } : {}) });
     const reply = (d) => queueMicrotask(() => { if (!this.terminated) this.onmessage?.({ data: { id: msg.id, ...d } }); });
     if (msg.op === "has") return reply({ ok: true, r: { lib: this.lib, models: [...this.models] } });
     if (msg.op === "lib") { this.lib = true; return reply({ ok: true, r: true }); }
     if (msg.op === "model") { this.models = [msg.key]; return reply({ ok: true, r: true }); }
     if (msg.op === "abort") { this.aborted = true; return reply({ ok: true, r: true }); }
+    if (msg.op === "put") {   // what model-worker.mjs does with a slice (tested there on the real worker below)
+      this.put ??= {};
+      if (msg.at === 0) this.put[msg.name] = new msg.part.constructor(msg.length);
+      this.put[msg.name].set(msg.part, msg.at);
+      return reply({ ok: true, r: true });
+    }
     if (msg.op === "run") {
       if (msg.task === "fail") return reply({ ok: false, error: "WebGPU device lost", code: msg.args.code });
       if (msg.task === "slow") { this.hold = () => reply({ ok: true, r: "late" }); reply({ progress: { loaded: 1, total: 2 } }); return; }
-      return reply({ ok: true, r: { echo: msg.args } });
+      const args = { ...msg.args, ...this.put }; this.put = {};
+      return reply({ ok: true, r: { echo: args } });
     }
   }
   terminate() { this.terminated = true; }
@@ -152,6 +159,24 @@ await test("model-host: an AbortSignal sends abort; a fatal code ends the worker
   }
 });
 
+await test("model-host: run `pieces` - big arrays copied in moved slices of at most PUT_CHUNK bytes, the page keeps its own", async () => {
+  made.length = 0;
+  const h = modelHost("depth", { keepMs: 60000, runtime });
+  const D = new Float32Array(Math.floor(PUT_CHUNK * 2.5 / 4) + 3).map((_, i) => Math.sin(i));
+  const rgba = new Uint8ClampedArray(1000).map((_, i) => i);
+  const r = await h.run("post", { w: 1 }, [], { pieces: { D, mask: null, rgba } });
+  const puts = made[0].log.filter((x) => x.op === "put");
+  assert.deepEqual(puts.map((x) => [x.name, x.at]), [["D", 0], ["D", PUT_CHUNK / 4], ["D", PUT_CHUNK / 2], ["rgba", 0]]);
+  assert.ok(puts.every((x) => x.moved && x.transfer === 1 && x.bytes <= PUT_CHUNK), "every slice moved, none over PUT_CHUNK");
+  same(r.echo.D, D); same(r.echo.rgba, rgba);
+  assert.ok(r.echo.D instanceof Float32Array && r.echo.rgba instanceof Uint8ClampedArray, "same types");
+  assert.equal(r.echo.w, 1); assert.equal("mask" in r.echo, false, "a null piece is not sent");
+  assert.equal(D.length, Math.floor(PUT_CHUNK * 2.5 / 4) + 3, "the page's array is intact (copied, not moved)");
+  const ac = new AbortController(); ac.abort();
+  await assert.rejects(h.run("post", {}, [], { signal: ac.signal, pieces: { D } }), (e) => e.name === "AbortError");
+  h.stop();
+});
+
 await test("modelAnswer / buffersOf", () => {
   assert.deepEqual(modelAnswer({ progress: { loaded: 1 } }), { progress: { loaded: 1 } });
   assert.deepEqual(modelAnswer({ ok: true, r: 5 }), { ok: true, value: 5 });
@@ -212,6 +237,22 @@ await test("model-worker (engine depth): has / model / run post; the post's arra
   same(m.data.r.bytes, want.bytes, "the worker's file = the page's file");
   same(m.data.r.depth, want.depth);
   assert.equal(m.transfer.length, 3, "depth, bytes and mask bytes handed back, not copied");
+  // the same post with its arrays sent in slices (model-host run `pieces`, engine.mjs postDepth): the same file
+  const { D: pD, mask: pA, rgba: pRgba, ...rest } = args;
+  for (const [name, a] of Object.entries({ D: pD, mask: pA, rgba: pRgba })) {
+    const cut = Math.floor(a.length / 3);
+    for (const [at, end] of [[0, cut], [cut, a.length]]) {
+      [m] = await send({ id: 40, op: "put", name, length: a.length, at, part: a.slice(at, end) });
+      assert.equal(m.data.ok, true);
+    }
+  }
+  [m] = await send({ id: 41, op: "run", task: "post", args: rest });
+  same(m.data.r.bytes, want.bytes, "post from slices = the page's file");
+  same(m.data.r.depth, want.depth);
+  [m] = await send({ id: 42, op: "put", name: "D", length: 4, at: 0, part: new Float32Array(2) });
+  await send({ id: 43, op: "abort" });
+  [m] = await send({ id: 44, op: "run", task: "post", args: { ...rest, D: Float32Array.from(pD) } });
+  same(m.data.r.bytes, (await postAndEncode({ ...rest, D: Float32Array.from(pD) })).bytes, "an abort drops half-sent slices");
   [m] = await send({ id: 5, op: "run", task: "depth", args: { key: "da2@1", step: { task: "depth-estimation", repo: "x", device: "webgpu", dtype: "fp16" }, img: {} } });
   assert.equal(m.data.ok, false); assert.equal(m.data.code, "noModel", "no runtime yet: a clear code");
   [m] = await send({ id: 6, op: "nope" });

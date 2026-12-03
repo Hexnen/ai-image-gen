@@ -16,6 +16,7 @@ import { RUNTIME_ASSET } from "../depth/plan.mjs";
 import { workerClient } from "../img/worker-client.mjs";
 import { assets } from "../shared/assets/index.mjs";
 import { modelSlot } from "../gpu-hold.mjs";
+import { ioChunks } from "./gpu-io.mjs";
 
 /** The worker's answer envelope -> workerClient's {progress} | {ok, value} | {ok: false, error (with code / name)}. */
 export const modelAnswer = (d) => (d.progress ? { progress: d.progress }
@@ -23,6 +24,13 @@ export const modelAnswer = (d) => (d.progress ? { progress: d.progress }
 
 /** The distinct ArrayBuffers of a Map / object of typed arrays (the transfer list of a model's files). */
 export const buffersOf = (files) => [...new Set([...(files instanceof Map ? files.values() : Object.values(files ?? {}))].map((u) => u.buffer))];
+
+/**
+ * Largest piece of a big array the page copies to the worker in one task (bytes; run's `pieces`). 2026-12-03: postMessage
+ * clones its whole message in ONE page task - the depth post's three full-size arrays at 1882x3344 (~75 MB) were a 68-96 ms
+ * stall (aig-stall-prof depth). An 8 MB slice is a few ms; the next one is cut after the worker's answer, in a new task.
+ */
+export const PUT_CHUNK = 8 * 2 ** 20;
 
 /** Codes after which this engine's worker is ended at once (its device / heap cannot be trusted any more). */
 export const FATAL_CODES = Object.freeze(["gpuLost", "runtimeBroken", "workerCrash"]);
@@ -63,11 +71,26 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
       }
       return { loadMs: performance.now() - t0, fed };
     },
-    /** One piece of the engine's work in the worker. -> its value. The signal aborts it at its next check. */
-    async run(task, args = {}, transfer = [], { onProgress = null, signal = null } = {}) {
+    /**
+     * One piece of the engine's work in the worker. -> its value. The signal aborts it at its next check.
+     * `pieces` {name: typed array | null}: big arrays the page keeps, copied in slices of at most PUT_CHUNK bytes (each slice
+     * moved, one page task each) and given to the task as args[name] - the same values as a plain clone in `args`.
+     */
+    async run(task, args = {}, transfer = [], { onProgress = null, signal = null, pieces = null } = {}) {
       const onAbort = () => client.call({ op: "abort" }).catch(() => {});
       signal?.addEventListener?.("abort", onAbort);
-      try { return await client.call({ op: "run", task, args }, transfer, { onProgress }); }
+      try {
+        for (const [name, a] of Object.entries(pieces ?? {})) {
+          if (!a) continue;
+          const n = a.BYTES_PER_ELEMENT, parts = ioChunks(a.byteLength, PUT_CHUNK);
+          for (const { off, len } of parts.length ? parts : [{ off: 0, len: 0 }]) {
+            signal?.throwIfAborted?.();
+            const part = a.slice(off / n, (off + len) / n);
+            await client.call({ op: "put", name, length: a.length, at: off / n, part }, [part.buffer]);
+          }
+        }
+        return await client.call({ op: "run", task, args }, transfer, { onProgress });
+      }
       catch (e) {
         // its memory and device go now (another job still running on it is answered first: never left hanging)
         if (FATAL_CODES.includes(e?.code)) { if (client.pending()) client.release(); else client.stop(); }

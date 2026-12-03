@@ -295,11 +295,13 @@ async function figureMaskRun(step, img, { onProgress, onWait, onGo, allowDownloa
 
 /**
  * The map's post-processing + file bytes (infer.mjs postAndEncode), in the depth worker when there is one (seconds of CPU
- * and several full-size float arrays at a big picture: off the page), else here. The arrays are copied to the worker (the page
- * keeps D as the run's raw map).
+ * and several full-size float arrays at a big picture: off the page), else here. The arrays are copied to the worker in
+ * bounded slices (model-host run `pieces`: one clone of all three was a 68-96 ms page stall at 1882x3344); the page keeps D
+ * as the run's raw map.
  * @returns {Promise<{flat:boolean, depth?:Float32Array, steps?:object, bytes?:Uint8Array, maskBytes?:Uint8Array|null, postMs:number, encodeMs:number}>}
  */
 export const postDepth = inUse(async (a, { signal = null, onWait = null, onGo = null } = {}) => inSlot(async () => {
   if (!inWorker()) return postAndEncode(a);
-  return host.run("post", a);   // a crash (out of memory) fails this run only: the worker is gone with its arrays
+  const { D, mask, rgba, ...rest } = a;
+  return host.run("post", rest, [], { pieces: { D, mask, rgba } });   // a crash (out of memory) fails this run only: the worker is gone with its arrays
 }, { signal, onWait, onGo, hold: false }));
