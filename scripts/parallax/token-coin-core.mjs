@@ -13,7 +13,9 @@
 // D = T · (REST − GAIN · V): T = thickness × the token's shorter side on screen; REST = a slight constant view from the
 // south (the side shows at the bottom at rest, like a photo of a token on a table); V (unit disc) = where the camera looks
 // from: moinens-map-parallax's lean at the token (its camera: the side shows towards the screen centre, like the map's
-// walls), or, without it, ai-gen's own camera look of that token (camera drive; never the mouse: token-core cameraOnlyLook). The top face is the token as drawn
+// walls), or, without it, ai-gen's own camera look of that token (camera drive; never the mouse: token-core cameraOnlyLook).
+// With map-parallax's surface API the camera part is not T · GAIN · V but the map's own lift of one coin thickness (coinVector
+// `lift`, token-coin mapLift): the side swings as much as the map's walls of that height. The top face is the token as drawn
 // (map-parallax's rigid shift included), so the coin sits where the token sits.
 
 import { suggestHex, edgeBand, mean, parseHex as parseHex255 } from "../shared/color/index.mjs";
@@ -176,9 +178,17 @@ export function unitDisc(v) {
   return m > 1 ? { x: x / m, y: y / m } : { x, y };
 }
 
-/** The edge vector D (screen px, top face -> bottom face) for thickness T px and camera vector V (unit disc). */
-export function coinVector(T, V, rest = REST, gain = GAIN) {
-  const t = Number(T) > 0 ? Number(T) : 0, u = unitDisc(V);
+/**
+ * The edge vector D (screen px, top face -> bottom face) for thickness T px and camera vector V (unit disc).
+ * `lift` (screen px, or null): how far the map's camera draws the top face from the bottom face (map-parallax's shift of a
+ * thing one coin thickness higher than the ground the token stands on, surface.shiftAt). Given, it replaces the camera part
+ * T · GAIN · V: the side then swings exactly as much as the map's own walls of that height do (bug 2026-12-03: T · V with
+ * V = lean / cap swung it grid × zoom × RELIEF_SQUARES / cap times too far, ~3.4× at zoom 1, growing with the zoom).
+ */
+export function coinVector(T, V, rest = REST, gain = GAIN, lift = null) {
+  const t = Number(T) > 0 ? Number(T) : 0;
+  if (lift) return t > 0 ? { x: t * rest.x - (Number(lift.x) || 0), y: t * rest.y - (Number(lift.y) || 0) } : { x: 0, y: 0 };
+  const u = unitDisc(V);
   return { x: t * (rest.x - gain * u.x), y: t * (rest.y - gain * u.y) };
 }
 
@@ -206,13 +216,15 @@ export const stepsFor = (len) => clamp(Math.ceil((Number(len) || 0) / 2), MIN_ST
  * - `edge`, `shadow`, `rad`: the side's bottom-face shift, the shadow centre's shift and the blur radius, in token uv;
  * - `steps`, `T`, `D` (screen px);
  * - `ins` (profileInset of `shape`, token uv share of the half size) and `shapeId` (the shader's profile id).
+ * `lift(T)` (optional): the top face's screen shift over the bottom face for a coin T screen px thick (coinVector `lift`), or
+ * null = the camera vector V.
  */
-export function coinGeometry(wt, ow, oh, ax, ay, share, V, shape = SIDE_SHAPE_DEFAULT) {
+export function coinGeometry(wt, ow, oh, ax, ay, share, V, shape = SIDE_SHAPE_DEFAULT, lift = null) {
   if (!wt || !(ow > 0 && oh > 0) || !(share > 0)) return null;
   const sz = screenSize(wt, ow, oh);
   const T = share * Math.min(sz.w, sz.h);
   if (!(T >= MIN_T_PX)) return null;
-  const D = coinVector(T, V);
+  const D = coinVector(T, V, REST, GAIN, typeof lift === "function" ? lift(T) : null);
   const S = { x: D.x + SHADOW.dx * T, y: D.y + SHADOW.dy * T };
   const edge = screenToUv(D, wt, ow, oh), shadow = screenToUv(S, wt, ow, oh);
   if (!edge || !shadow) return null;

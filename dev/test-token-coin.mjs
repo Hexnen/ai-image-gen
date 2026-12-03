@@ -41,6 +41,23 @@ test("edge vector: rest shows the side at the bottom; the side goes AGAINST the 
   assert.deepEqual(unitDisc({ x: "junk" }), { x: 0, y: 0 });
 });
 
+test("lift (map-parallax's own shift of one coin thickness) replaces the camera part T · GAIN · V; the rest view stays", () => {
+  const T = 10, lift = { x: 1.5, y: -0.5 };
+  const d = coinVector(T, { x: 1, y: 0 }, REST, GAIN, lift);
+  near(d.x, T * REST.x - 1.5); near(d.y, T * REST.y + 0.5);
+  assert.deepEqual(coinVector(0, null, REST, GAIN, lift), { x: 0, y: 0 });
+  // bug 2026-12-03 ("rim tańczy"): a 0.07-square coin on 100 px squares at zoom 1 under the map's capped lean (64.8 px per
+  // height unit, 2.2 squares per unit) swings 64.8 × 0.07 / 2.2 = 2.06 px; the unit lean made it T = 7 px (3.4×)
+  const L = 64.8, t = 0.07 / 2.2;
+  const m = mat(0, 1, 1, 500, 500), ow = 100, oh = 100;
+  const old = coinGeometry(m, ow, oh, 0.5, 0.5, 0.07, { x: 1, y: 0 });
+  const fixed = coinGeometry(m, ow, oh, 0.5, 0.5, 0.07, { x: 1, y: 0 }, "straight", (TT) => ({ x: L * (TT / 100) / 2.2, y: 0 }));
+  near(old.D.x, -7, 1e-9);
+  near(fixed.D.x, -L * t, 1e-9);
+  near(fixed.D.y, old.D.y, 1e-9);
+  assert.ok(Math.abs(old.D.x / fixed.D.x - 3.4) < 0.05);
+});
+
 test("camera vector: map-parallax lean wins, else ai-gen's own look, else 0", () => {
   assert.deepEqual(cameraVector({ x: 0.2, y: 0 }, { x: -1, y: 0 }), { x: 0.2, y: 0 });
   assert.deepEqual(cameraVector(null, { x: 0, y: 0.3 }), { x: 0, y: 0.3 });

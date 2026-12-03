@@ -46,6 +46,7 @@ let warming = null;
 let readyT = 0;
 let hold = false;               // checks: draw nothing (A/B of the cost)
 let override = null;           // checks: force the camera vector {x, y}
+let legacyLift = false;        // checks: the pre-2026-12-03 swing (T · unit lean) for before/after clips
 const layers = new Map();       // elevation -> CoinLayer
 const elements = new WeakMap(); // token -> batch element (reused)
 let world = { color: SIDE_COLOR_DEFAULT, hex: SIDE_HEX_DEFAULT, shape: SIDE_SHAPE_DEFAULT };   // the side's world settings now
@@ -64,6 +65,26 @@ const readShare = () => (get(COIN_OFF_SETTING, false) === true ? 0 : thicknessOf
 function mapApi() {
   const m = game.modules?.get?.(MAP_ID);
   return m?.active && typeof m.api?.tokenLean === "function" ? m.api : null;
+}
+
+/**
+ * The side's swing under map-parallax's camera, as the map draws it (bug 2026-12-03, "rim tańczy"): lift(T) = the screen shift
+ * of the coin's top face over its bottom face for a coin T screen px thick standing where `token` stands = api.surface's shift
+ * one thickness above the token's height minus the shift at it (the formula the tokens and the map use; thickness in grid squares
+ * through surface.liftHeight). null = no surface API / not drawn now (the unit lean is used as before).
+ */
+function mapLift(api, token) {
+  const s = api.surface;
+  if (typeof s?.shiftAt !== "function" || typeof s.liftHeight !== "function" || !s.active?.()) return null;
+  const c = token.document?.getCenterPoint?.(), h = s.tokenHeight?.(token) ?? s.ground?.();
+  if (!c || !Number.isFinite(h)) return null;
+  const zoom = canvas.stage?.scale?.x || 1, grid = canvas.dimensions?.size || 100;
+  return (T) => {
+    try {
+      const a = s.shiftAt(c.x, c.y, h + s.liftHeight(T / zoom / grid)), b = s.shiftAt(c.x, c.y, h);
+      return { x: (a.x - b.x) * zoom, y: (a.y - b.y) * zoom };
+    } catch { return { x: 0, y: 0 }; }
+  };
 }
 
 // ------------------------------------------------------------------ batch renderer
@@ -130,7 +151,7 @@ function classes() {
   return Classes;
 }
 
-/** Link the program in the background (gl-warm.mjs, shared with Map Parallax), then let PIXI compile it (a cache hit). */
+/** Link the program in the background (gl-warm.mjs, the shared moinen-glwarm), PIXI adopts it once the GPU has caught up (no second compile). */
 async function warm(renderer, p) {
   const t0 = performance.now();
   const live = () => plugin && pluginRenderer === renderer && !renderer.destroyed;
@@ -302,12 +323,12 @@ function drawLayer(layer, renderer) {
     const tex = mesh.texture, base = tex?.baseTexture;
     if (!tex?.valid || !base) continue;
     const o = tex.orig, wt = mesh.worldTransform;
-    let lean = null;
+    let lean = null, lift = null;
     if (override) lean = override;
-    else if (api) { try { lean = api.tokenLean(token); } catch { lean = null; } }
+    else if (api) { try { lean = api.tokenLean(token); lift = lean && !legacyLift ? mapLift(api, token) : null; } catch { lean = null; lift = null; } }
     const V = cameraVector(lean, lean ? null : lookFor(token));
     const side = sideOf(token, tex);
-    const g = coinGeometry(wt, o.width, o.height, mesh.anchor?.x ?? 0.5, mesh.anchor?.y ?? 0.5, share, V, side.shape);
+    const g = coinGeometry(wt, o.width, o.height, mesh.anchor?.x ?? 0.5, mesh.anchor?.y ?? 0.5, share, V, side.shape, lift);
     if (!g || !quadOnScreen(g.verts, sw, sh)) continue;
     const el = elementFor(token);
     el._texture = tex;
@@ -412,6 +433,8 @@ export const coinApi = {
   setHold: (on) => { hold = !!on; return hold; },
   /** Checks / videos: force the camera vector of every coin ({x, y} unit disc), null = the real sources. */
   setOverride: (v) => { override = v ? { x: Number(v.x) || 0, y: Number(v.y) || 0 } : null; return override; },
+  /** Checks / videos: true = the old side swing (T · map lean / cap, too far: bug 2026-12-03), false = as the map draws it. */
+  setLegacyLift: (on) => { legacyLift = !!on; return legacyLift; },
   /** Checks: the side a token gets now ({shape, color, rgb}). */
   sideOf: (token) => { const t = token?.mesh?.texture; return t?.valid ? sideOf(token, t) : null; },
   /** Checks: the edge band the primary colour is read from, as a PNG data URL (band pixels as they are, the rest dim). */

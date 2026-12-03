@@ -34,3 +34,4 @@ dev/upscale/**/*.onnx
 
 # coin-side review shots stay local
 dev/coin-sides/
+dev/shots/
