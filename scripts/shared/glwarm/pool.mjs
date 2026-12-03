@@ -9,7 +9,8 @@
 // it a second time. configureWarm({ adopt: () => false }) goes back to the throwaway twin (A/B).
 import { cfg } from "./config.mjs";
 import { frame, idle, linkJob, pixiCompile } from "./link.mjs";
-import { adoptStats } from "./adopt.mjs";
+import { adoptStats, hookGenerate } from "./adopt.mjs";
+import { whenCaughtUp } from "./gate.mjs";
 import { canvasRenderer } from "./host.mjs";
 
 /** Programs being warmed now (any caller): a first use may skip its own eager compile (warming), an arrival waits for them. */
@@ -35,31 +36,22 @@ export async function warmPrograms(list, live, r = canvasRenderer()) {
 /**
  * ONE background link per program, shared by every warm-up that asks for it (before, each started its own twin, so the GPU process
  * linked the same big program two or three times over). And when PIXI wants a program whose link is still running (its first draw
- * came first), PIXI's generateProgram waits for THAT link and adopts it (finish + adopt) instead of compiling it again from the start
- * (a lens program PIXI compiled itself while its twin was half done held one frame 4.5 s). One not started yet (queued) PIXI compiles.
- * The hook is marked S._mmGenerate (one per renderer: another copy of this library finds it there and leaves it).
+ * came first), PIXI's generateProgram waits for THAT link and adopts it instead of compiling it again (adopt.mjs hookGenerate: each
+ * started link is registered there). One not started yet (queued) PIXI compiles.
  */
-const shared = new Map();         // Program -> { p, r, job (null while queued), refs, done }
-function hookGenerate(r) {
-  const S = r.shader;
-  if ( !S || S._mmGenerate || typeof S.generateProgram !== "function" ) return;
-  const own = S.generateProgram;
-  S._mmGenerate = own;
-  S.generateProgram = function (shader) {
-    const e = shared.get(shader?.program);
-    if ( e?.job && !e.job.kept && cfg.adopt() ) {
-      try { e.job.finish(); if ( e.job.adopt(r) ) { e.done = true; adoptStats.waited++; return shader.program.glPrograms[r.CONTEXT_UID]; } } catch { /* PIXI's own compile */ }
-    }
-    return own.call(this, shader);
-  };
-}
+const shared = new Map();         // Program -> { p, r, job (null while queued), refs, done, reg }
 function share(r, gl, ext, p) {
   let e = shared.get(p);
-  if ( !e ) { e = { p, r, gl, ext, job: null, refs: 0, done: false }; shared.set(p, e); }
+  if ( !e ) { e = { p, r, gl, ext, job: null, refs: 0, done: false, reg: hookGenerate(r), hit() { this.done = true; } }; shared.set(p, e); }
   e.refs++;
   return e;
 }
-function unshare(p, e) { if ( --e.refs > 0 ) return; e.done = true; e.job?.drop(); if ( shared.get(p) === e ) shared.delete(p); }
+function unshare(p, e) {
+  if ( --e.refs > 0 ) return;
+  e.done = true; e.job?.drop();
+  if ( shared.get(p) === e ) shared.delete(p);
+  if ( e.reg?.get(p) === e ) e.reg.delete(p);
+}
 
 /**
  * THE POOL (stall audit 2026-12-03): a SYNCHRONOUS GL read - adoption reads every attribute and uniform off a program, the GLSL 1
@@ -72,14 +64,15 @@ function unshare(p, e) { if ( --e.refs > 0 ) return; e.done = true; e.job?.drop(
  */
 const ADOPT_MS = 3;             // adoption time per poll step (ms): finished links beyond it are adopted in the next frames
 const READ_WAIT = 1500;         // ms a finished link may wait for its adoption while new links still start
-let pumping = false;
+let pumping = false, reading = false;
 async function pump() {
   if ( pumping ) return;
   pumping = true;
   try { while ( shared.size ) { await frame(); drive(); } } finally { pumping = false; }
 }
-function drive() {
-  let busy = 0, waiting = 0;
+/** The entries in flight now: busy (linking), ready (linked, to read), queued (not started). Completion polled only. */
+function scan() {
+  let busy = 0;
   const ready = [], queued = [];
   for ( const e of shared.values() ) {
     if ( e.done ) continue;
@@ -87,32 +80,51 @@ function drive() {
     if ( !e.job ) { queued.push(e); continue; }
     try { if ( e.job.poll() ) { ready.push(e); e.readyAt ??= performance.now(); } else busy++; } catch { e.done = true; }
   }
+  return { busy, ready, queued };
+}
+function drive() {
+  // (reads asked for and not made yet: no new link starts meanwhile - it would run in front of them)
+  if ( reading ) return;
+  const { busy, ready, queued } = scan();
   const cap = Math.max(1, cfg.links() ?? Infinity);
-  // (finished ones are read only when no link runs: a GL read now would wait for the links still running)
+  // (finished ones are read only when no link runs: a GL read now would wait for the links still running; and only once the GPU has
+  // caught up with the context, at the start of a render (gate.mjs whenCaughtUp): the reads would wait behind everything else queued -
+  // a scene's uploads, other modules' work)
   if ( ready.length && !busy ) {
-    // (all the reads first - the adoptions, the GLSL 1 programs' attribute names - then the relinks those need, which run links again)
-    const t0 = performance.now(), re = [];
-    for ( const e of ready ) {
-      if ( re.length >= cap || performance.now() - t0 > ADOPT_MS ) { waiting++; continue; }
-      try { const n = e.job.names(); if ( n ) { re.push([e, n]); continue; } e.job.advance(); e.job.adopt(e.r); } catch { /* PIXI compiles it (warmList) */ }
-      e.done = true;
-    }
-    for ( const [e, n] of re ) { try { e.job.relink(n); busy++; } catch { e.done = true; } }
-    if ( waiting || busy ) return;
+    reading = true;
+    whenCaughtUp(ready[0].r, readStep).catch(() => {}).finally(() => { reading = false; });
+    return;
   }
   // (new links keep starting while fewer than `cap` finished ones wait and none has waited READ_WAIT ms; then the running ones are let
   // finish, so the waiting ones get read: a stream of new warm-ups never keeps the finished ones waiting for ever)
-  else if ( ready.length >= cap || ready.some((e) => performance.now() - e.readyAt > READ_WAIT) ) return;
+  if ( ready.length >= cap || ready.some((e) => performance.now() - e.readyAt > READ_WAIT) ) return;
+  start(queued, busy, cap);
+}
+function start(queued, busy, cap) {
   for ( const e of queued ) {
     if ( busy >= cap ) break;
-    try { e.job = linkJob(e.gl, e.ext, e.p); busy++; } catch { e.done = true; }
+    try { e.job = linkJob(e.gl, e.ext, e.p); e.reg?.set(e.p, e); busy++; } catch { e.done = true; }
   }
+}
+/** The reads (synchronous, behind the GPU gate): adoptions and the GLSL 1 programs' attribute names, ADOPT_MS a step; then the next links. */
+function readStep() {
+  let { busy, ready, queued } = scan(), waiting = 0;
+  if ( busy || !ready.length ) return;
+  const cap = Math.max(1, cfg.links() ?? Infinity);
+  // (all the reads first - the adoptions, the GLSL 1 programs' attribute names - then the relinks those need, which run links again)
+  const t0 = performance.now(), re = [];
+  for ( const e of ready ) {
+    if ( re.length >= cap || performance.now() - t0 > ADOPT_MS ) { waiting++; continue; }
+    try { const n = e.job.names(); if ( n ) { re.push([e, n]); continue; } e.job.advance(); e.job.adopt(e.r); } catch { /* PIXI compiles it (warmList) */ }
+    e.done = true;
+  }
+  for ( const [e, n] of re ) { try { e.job.relink(n); busy++; } catch { e.done = true; } }
+  if ( !waiting ) start(queued, busy, cap);
 }
 
 async function warmList(r, gl, uid, ext, cold, live) {
   const pixi = (p) => { try { pixiCompile(r, p); } catch { /* compiled on first use */ } };
   if ( ext ) {
-    hookGenerate(r);
     const mine = [];
     try {
       for ( const p of cold ) { try { mine.push([p, share(r, gl, ext, p)]); } catch { /* compiled on first use */ } }
