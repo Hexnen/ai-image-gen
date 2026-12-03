@@ -12,6 +12,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, imageToDepth, maskUsable, parseRunFile, resizeBilinear } from "./post.mjs";
 import { planBrowserRun } from "./plan.mjs";
+import { postAndEncode } from "./infer.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
 import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf } from "./candidates.mjs";
 
@@ -366,18 +367,17 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     }
 
     status("post");
-    t0 = now();
-    const guide = depth.post.guided ? luminance(img.rgba, img.w, img.h) : null;
-    const p = postProcess(D, { w: img.w, h: img.h, mask: A, guide, post: depth.post, modelSize, now });
-    t.postMs = now() - t0;
+    // 2026-12-03: post-processing + the file's bytes in the depth worker when there is one (seconds of CPU and several
+    // full-size float arrays at a big picture: off Foundry's main thread; engine.mjs postDepth, infer.mjs postAndEncode)
+    const fmt = depth.output.format === "png-rg16" ? "png-rg16" : "png16";
+    const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post: depth.post, modelSize, fmt, maskChannel: !!depth.output.maskChannel });
+    t.postMs = p.postMs;
     res.postSteps = p.steps;
     if (p.flat) throw Object.assign(new Error("The depth map is flat (no depth difference)."), { code: "flat" });
 
     status("save");
-    t0 = now();
-    const fmt = depth.output.format === "png-rg16" ? "png-rg16" : "png16";
-    const bytes = fmt === "png-rg16" ? await encodeDepthRG16(p.depth, depth.output.maskChannel ? A : null, img.w, img.h) : await encodeDepthPng16(p.depth, img.w, img.h);
-    t.encodeMs = now() - t0;
+    const bytes = p.bytes;
+    t.encodeMs = p.encodeMs;
     t0 = now();
     // W6-R: new names for every run; a name already on disk (hand-made file, earlier run) is never reused
     const dir = depthPathsFor(key).dir;
@@ -386,7 +386,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const paths = freeRunPaths(key, engine, runId, listed);
     res.paths = paths;
     res.depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
-    if (A && depth.output.maskChannel && fmt === "png16") res.maskPath = await uploadWithRetry(io, paths.mask, await encodeGray8(A, img.w, img.h), "image/png");
+    if (p.maskBytes) res.maskPath = await uploadWithRetry(io, paths.mask, p.maskBytes, "image/png");
     const meta = {
       v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
       size: [img.w, img.h], near: "bright",

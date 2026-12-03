@@ -41,10 +41,10 @@
 import { MODULE_ID } from "../constants.mjs";
 import { holdGpu } from "../gpu-hold.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
-import { RUNTIME_ASSET } from "../depth/plan.mjs";
-import { workerClient } from "../img/worker-client.mjs";
+import { modelHost, FATAL_CODES } from "../ml/model-host.mjs";
 import { TOONOUT_DIR, TOONOUT_FILE, TOONOUT_RES, toonoutInput, segmentProblem, pixelsOf } from "./cutout-core.mjs";
 import { runToonoutChain, deviceLost } from "./toonout-run.mjs";
+import { gpuLostError } from "../ml/gpu-device.mjs";
 import { assets, withGpu, confirmDownload } from "../shared/assets/index.mjs";
 
 const route = (p) => foundry.utils.getRoute(p);
@@ -107,39 +107,26 @@ export async function loadToonoutModel({ onProgress, onStage, signal, noDownload
 /** Device loss / a dead GPU process (the owner's report: mapAsync "A valid external Instance reference no longer exists"). */
 export { deviceLost };
 
-const gpuLostError = () => Object.assign(new Error("WebGPU device lost"), { code: "gpuLost" });
-
 // 2026-12-02 (owner: the cutout chokes the PC and Foundry, Foundry reset itself out of memory): the chain runs in a worker
-// (toonout-worker.mjs; why: toonout-run.mjs header). The worker keeps the runtime and the model's bytes (moved there, not
-// copied: the page keeps no copy) and ends TOONOUT_KEEP_MS after its last cutout, taking them, ONNX Runtime's WASM heap
-// and its GPU device along. A crashed worker fails that cutout; the next one starts a fresh worker. No Worker in this
-// browser: the same chain on the page, as before.
-const toonWorker = workerClient(new URL("./toonout-worker.mjs", import.meta.url), {
-  name: "aiimg-toonout", guard: true, sticky: false, idleMs: TOONOUT_KEEP_MS,
-  answer: (d) => (d.progress ? { progress: d.progress }
-    : d.ok ? { ok: true, value: d.r } : { ok: false, error: Object.assign(new Error(d.error), { code: d.code ?? undefined, ...(d.name ? { name: d.name } : {}) }) }),
-  onCrash: (ev) => { ev?.preventDefault?.(); return Object.assign(new Error(ev?.message || "ToonOut worker failed (out of memory?)"), { code: "workerCrash" }); }
-});
+// (why: toonout-run.mjs header); since 2026-12-03 the module's one model worker (ml/model-host.mjs, engine "toonout"). The
+// worker keeps the runtime and the model's bytes (moved there, not copied: the page keeps no copy) and ends TOONOUT_KEEP_MS
+// after its last cutout (or when another engine starts), taking them, ONNX Runtime's WASM heap and its GPU device along. A
+// crashed worker fails that cutout; the next one starts a fresh worker. No Worker in this browser: the same chain on the page.
+const host = modelHost("toonout", { keepMs: TOONOUT_KEEP_MS });
 /** The model folder as transformers.js sees it (its fetch is answered from memory; the URL only has to be valid). */
 const modelBase = () => {
   const slash = TOONOUT_DIR.lastIndexOf("/");
   return { base: new URL(route(`${TOONOUT_DIR.slice(0, slash)}/`), globalThis.location?.origin).href, dir: TOONOUT_DIR.slice(slash + 1) };
 };
-const transfer = (files) => [...new Set([...files.values()].map((u) => u.buffer))];
-
-/** Runtime + model into the worker when it has not got them yet. -> loadMs */
+/** Runtime + model into the worker when it has not got them yet. -> {loadMs, key} */
 async function feedWorker({ onProgress, onStage, signal, noDownload }) {
-  const t0 = performance.now();
-  const [have, a] = await Promise.all([toonWorker.call({ op: "has" }), A().asset(TOONOUT_ASSET)]);
-  if (!have.lib) {
-    const lib = await A().load(RUNTIME_ASSET, { keepMs: 0 });
-    await toonWorker.call({ op: "lib", files: Object.fromEntries(lib) });   // copied: ~27 MB, the page's own depth may use it
-  }
-  if (have.model !== a.version) {
+  const key = (await A().asset(TOONOUT_ASSET)).version;
+  const { loadMs, fed } = await host.feed({ key, load: async () => {
     const { man, files } = await loadToonoutModel({ onProgress, onStage, signal, noDownload, keepMs: 0 });
-    await toonWorker.call({ op: "model", key: a.version, man, files: Object.fromEntries(files) }, transfer(files));
-  } else onProgress?.({ loaded: 1, total: 1, unit: "bytes" });
-  return performance.now() - t0;
+    return { data: { man }, files };
+  } });
+  if (!fed) onProgress?.({ loaded: 1, total: 1, unit: "bytes" });
+  return { loadMs, key };
 }
 
 let busy = null;
@@ -147,7 +134,7 @@ let busy = null;
  * The figure mask of a picture at TOONOUT_RES² (Float32 0..1, row-major). One run at a time per page, and (Web Lock
  * "moinen-gpu") one heavy model run at a time per browser.
  * onStage("cache" | "wait" | "download" | "waitGpu" | "infer"), onProgress({loaded, total, unit: "bytes" | "steps"}).
- * Memory: the model's bytes (~455 MB) live in the ToonOut worker (or, without one, in page memory) TOONOUT_KEEP_MS after
+ * Memory: the model's bytes (~455 MB) live in the model worker (or, without one, in page memory) TOONOUT_KEEP_MS after
  * the run; each segment's session is released before the next is made, every tensor is dropped after the last segment
  * that needs it.
  * @returns {Promise<{A:Float32Array, size:number, loadMs:number, inferMs:number, restMs:number, segments:number, worker:boolean}>}
@@ -158,12 +145,11 @@ export async function toonoutMask(img, { onProgress, onStage, signal, noDownload
   let done;
   busy = new Promise((r) => { done = r; });
   let release = () => {};
-  const onAbort = () => toonWorker.call({ op: "abort" }).catch(() => {});
   try {
-    const inWorker = !!toonWorker.worker();
+    const inWorker = !!host.worker();
     onProgress?.({ loaded: 0, total: 0, unit: "bytes" });
-    let loadMs, T = null, model = null;
-    if (inWorker) loadMs = await feedWorker({ onProgress, onStage, signal, noDownload });
+    let loadMs, key, T = null, model = null;
+    if (inWorker) ({ loadMs, key } = await feedWorker({ onProgress, onStage, signal, noDownload }));
     else {
       const t0 = performance.now();
       T = await loadLib();
@@ -177,8 +163,7 @@ export async function toonoutMask(img, { onProgress, onStage, signal, noDownload
       const onStep = (loaded, total) => onProgress?.({ loaded, total, unit: "steps" });
       let r;
       if (inWorker) {
-        signal?.addEventListener("abort", onAbort);
-        r = await toonWorker.call({ op: "mask", input, res: TOONOUT_RES, ...modelBase() }, [input.buffer], { onProgress: (p) => onStep(p.loaded, p.total) });
+        r = await host.run("mask", { key, input, res: TOONOUT_RES, ...modelBase() }, [input.buffer], { signal, onProgress: (p) => onStep(p.loaded, p.total) });
       } else {
         r = await runToonoutChain(T, { man: model.man, files: model.files, input, res: TOONOUT_RES, ...modelBase(), onStep, aborted: () => !!signal?.aborted });
       }
@@ -187,11 +172,10 @@ export async function toonoutMask(img, { onProgress, onStage, signal, noDownload
   } catch (e) {
     if (e?.code === "gpuLost" || deviceLost(e)) { deviceDead = true; e.code = "gpuLost"; }
     else if (runtimeBroken(e)) { deviceDead = true; e.code = "runtimeBroken"; }
-    if (["gpuLost", "runtimeBroken", "workerCrash"].includes(e?.code)) toonWorker.stop();   // its memory and device go now
+    if (FATAL_CODES.includes(e?.code)) host.stop();   // its memory and device go now
     else if (e?.code === "hash" || e?.code === "size") e.code = "badModel";   // the source differs from assets.json
     throw e;
   } finally {
-    signal?.removeEventListener?.("abort", onAbort);
     busy = null;
     release();
     done();

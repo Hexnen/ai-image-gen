@@ -48,16 +48,19 @@ await test("ToonOut paces after every segment, after its session is released", (
   assert.match(t, /await releaseSession\(done1\);[\s\S]{0,200}await pace\(\);\n    \}/, "the breath comes after the release, inside the segment loop");
 });
 
-await test("ToonOut runs in its worker (ended when idle, model moved there), the page only without one", async () => {
-  const t = src("scripts/cutout/toonout.mjs"), w = src("scripts/cutout/toonout-worker.mjs");
-  assert.match(t, /workerClient\(new URL\("\.\/toonout-worker\.mjs", import\.meta\.url\), \{[\s\S]*?idleMs: TOONOUT_KEEP_MS/);
+await test("ToonOut runs in the model worker (ended when idle, model moved there), the page only without one", async () => {
+  // 2026-12-03: the ToonOut worker became the module's one model worker (ml/model-worker.mjs + ml/model-host.mjs)
+  const t = src("scripts/cutout/toonout.mjs"), w = src("scripts/ml/model-worker.mjs"), h = src("scripts/ml/model-host.mjs");
+  assert.match(t, /modelHost\("toonout", \{ keepMs: TOONOUT_KEEP_MS \}\)/);
+  assert.match(h, /workerClient\(new URL\(`\.\/model-worker\.mjs\?engine=\$\{engine\}`, import\.meta\.url\), \{[\s\S]*?idleMs: keepMs/);
   assert.match(t, /loadToonoutModel\(\{ onProgress, onStage, signal, noDownload, keepMs: 0 \}\)/, "no page copy of the model next to the worker's");
-  assert.match(t, /op: "model"[^\n]*transfer\(files\)/, "the model's bytes are moved, not copied");
+  assert.match(h, /op: "model"[^\n]*buffersOf\(files\)/, "the model's bytes are moved, not copied");
   assert.match(t, /else \{\n\s*r = await runToonoutChain\(T,/, "the page fallback runs the same chain");
-  assert.match(w, /import \{ runToonoutChain \} from "\.\/toonout-run\.mjs"/);
+  assert.match(w, /import \* as toonout from "\.\.\/cutout\/toonout-run\.mjs"/);
+  assert.match(src("scripts/cutout/toonout-run.mjs"), /export async function work\(ctx, task, a, io\)[\s\S]*?runToonoutChain\(ctx\.T,/);
   assert.match(w, /op === "abort"/);
-  // the chain module and the worker never touch Foundry
-  for (const f of ["toonout-run.mjs", "toonout-worker.mjs", "../depth/runtime.mjs"]) assert.doesNotMatch(src(`scripts/cutout/${f}`), /\bfoundry\.|\bgame\.|\bui\./, f);
+  // the engines and the worker never touch Foundry
+  for (const f of ["cutout/toonout-run.mjs", "ml/model-worker.mjs", "ml/gpu-device.mjs", "depth/runtime.mjs", "depth/infer.mjs"]) assert.doesNotMatch(src(`scripts/${f}`), /\bfoundry\.|\bgame\.|\bui\./, f);
   const { freePlan, freeAfter } = await import("../scripts/cutout/cutout-core.mjs");
   const man = { output: "o", segments: [{}, {}, {}], lastUse: { a: 0, b: 2, c: 0, o: 2, d: 1 } };
   const plan = freePlan(man);

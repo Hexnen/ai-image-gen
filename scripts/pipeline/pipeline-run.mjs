@@ -506,7 +506,7 @@ const RUNNERS = {
       set(run, s, { detail: L(chain[0] === "alpha" ? "AIIMG.Pipe.AlphaStage" : "AIIMG.Pipe.KeyStage") });
       await new Promise((r) => setTimeout(r, 30));   // let the step list paint before the CPU work
       const K = await import("../keycut/keycut-flow.mjs");
-      const first = K.firstCut(img, { kind: chain[0], key: run.prep?.key || "cyan", src: doc.img });
+      const first = await K.firstCut(img, { kind: chain[0], key: run.prep?.key || "cyan", src: doc.img });
       const j = judgeFirstCut(first.res);
       const m = first.res.m ? Object.entries(first.res.m).map(([k, v]) => `${k} ${v}`).join(", ") : "";
       if (j.use) {

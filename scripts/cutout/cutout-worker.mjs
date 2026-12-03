@@ -3,17 +3,27 @@
 // cleaned (cutout-core.mjs finishCutout). On an upscaled 6 MP portrait that was seconds of one main-thread task and up to
 // ~1 GB of arrays on the page; here the page keeps drawing, and the worker (ended when idle, cutout-flow.mjs) takes its
 // memory with it. Pure maths of cutout-core.mjs: the same bytes as on the page.
-// Message in: {id, op: "finish", bitmap?: ImageBitmap | rgba?: ArrayBuffer, w, h, A: ArrayBuffer (Float32), aw, ah, clean}
-// out: {id, ok: true, r: {problem} | {rgba: ArrayBuffer, ms}} | {id, ok: false, error}. No network, no Foundry, no DOM.
+// 2026-12-03: the key-colour / alpha cut of a keyed picture too (keycut-core.mjs; measured on lane 20: 0.3-0.5 s of one
+// main-thread task per 1024x1536 portrait, 2 s for five in a row, aig-model-perf keycut).
+// Messages in: {id, op: "finish", bitmap?: ImageBitmap | rgba?: ArrayBuffer, w, h, A: ArrayBuffer (Float32), aw, ah, clean}
+//                -> {rgba: ArrayBuffer, ms} | {problem}
+//              {id, op: "keycut", bitmap: ImageBitmap, w, h, kind: "chroma" | "alpha", key} -> keyCutout / alphaCut's result
+// out: {id, ok: true, r} | {id, ok: false, error}. No network, no Foundry, no DOM.
 import { finishCutout, pixelsOf } from "./cutout-core.mjs";
+import { keyCutout, alphaCut } from "../keycut/keycut-core.mjs";
 
 self.onmessage = (ev) => {
-  const { id, op, bitmap, rgba, w, h, A, aw, ah, clean } = ev.data ?? {};
+  const { id, op, bitmap, rgba, w, h, A, aw, ah, clean, kind, key } = ev.data ?? {};
   try {
-    if (op !== "finish") throw new Error(`unknown op ${op}`);
     const t0 = performance.now();
     const px = bitmap ? pixelsOf(bitmap, w, h) : new Uint8ClampedArray(rgba);
     bitmap?.close?.();
+    if (op === "keycut") {
+      const r = kind === "alpha" ? alphaCut(px, w, h) : keyCutout(px, w, h, { key });
+      self.postMessage({ id, ok: true, r }, r.rgba?.buffer ? [r.rgba.buffer] : []);
+      return;
+    }
+    if (op !== "finish") throw new Error(`unknown op ${op}`);
     const r = finishCutout({ rgba: px, w, h, A: new Float32Array(A), aw, ah, clean });
     if (r.problem) { self.postMessage({ id, ok: true, r: { problem: r.problem } }); return; }
     self.postMessage({ id, ok: true, r: { rgba: r.rgba.buffer, ms: Math.round(performance.now() - t0) } }, [r.rgba.buffer]);

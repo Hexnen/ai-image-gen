@@ -149,8 +149,8 @@ await test("source: the OpenAI method goes through executeGeneration (limits, lo
   assert.match(flow, /executeGeneration\(\{/);
   assert.doesNotMatch(flow, /api\.openai\.com|fetch\([^)]*openai/);
   assert.match(flow, /transparent: true/);
-  for (const f of ["toonout.mjs", "toonout-run.mjs", "toonout-worker.mjs"]) {
-    assert.doesNotMatch(src(`scripts/cutout/${f}`), /huggingface|https?:\/\//, `ToonOut never goes to the internet (${f})`);
+  for (const f of ["cutout/toonout.mjs", "cutout/toonout-run.mjs", "ml/model-worker.mjs", "ml/model-host.mjs", "ml/gpu-device.mjs"]) {
+    assert.doesNotMatch(src(`scripts/${f}`), /huggingface|https?:\/\//, `ToonOut never goes to the internet (${f})`);
   }
   assert.match(src("scripts/cutout/toonout-run.mjs"), /local_files_only: true/);
 });
@@ -211,11 +211,12 @@ await test("device loss (D26): ORT's own destroy after our release is not a loss
   assert.equal(realLoss("unknown", true), true, "OOM / driver reset after release");
   assert.equal(realLoss("unknown", false), true);
   assert.equal(realLoss(undefined, false), true);
-  const t = src("scripts/cutout/toonout-run.mjs");   // 2026-12-02: the chain moved here (ToonOut worker or page)
-  assert.match(t, /released\.add\(s\.device\);\s*await s\.model\?\.dispose/, "the device is marked released before dispose (ORT destroys it inside)");
-  assert.match(t, /realLoss\(info\?\.reason, released\.has\(dev\)\)/);
-  assert.equal((t.match(/if \(deviceDead\) throw gpuLostError\(\)/g) ?? []).length, 2, "checked at the start and before each segment");
-  assert.match(t, /if \(deviceDead \|\| await isLost\(session\.device\)\) \{ deviceDead = true; throw gpuLostError\(\); \}[\s\S]*?releaseSession\(done1\)/,
+  // 2026-12-02: the chain moved to toonout-run.mjs; 2026-12-03: its device watcher is the shared ml/gpu-device.mjs
+  const t = src("scripts/cutout/toonout-run.mjs");
+  assert.match(t, /gpu\.planned\(s\.device\);\s*await s\.model\?\.dispose/, "the device is marked released before dispose (ORT destroys it inside)");
+  assert.match(src("scripts/ml/gpu-device.mjs"), /realLoss\(info\?\.reason, released\.has\(dev\)\)/);
+  assert.equal((t.match(/if \(gpu\.dead\(\)\) throw gpuLostError\(\)/g) ?? []).length, 2, "checked at the start and before each segment");
+  assert.match(t, /if \(gpu\.dead\(\) \|\| await gpu\.isLost\(session\.device\)\) \{ gpu\.kill\(\); throw gpuLostError\(\); \}[\s\S]*?releaseSession\(done1\)/,
     "after each segment: a device already lost before our release is a real loss");
   const en = JSON.parse(src("lang/en.json")), pl = JSON.parse(src("lang/pl.json"));
   for (const k of ["gpuLost", "runtimeBroken", "reload", "noModel"]) assert.ok(en[`AIIMG.Cutout.Problem.${k}`] && pl[`AIIMG.Cutout.Problem.${k}`], k);

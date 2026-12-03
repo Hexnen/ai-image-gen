@@ -16,6 +16,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
 import { assets, confirmDownload } from "../shared/assets/index.mjs";
+import { deviceWatcher, deviceLost, gpuLostError } from "../ml/gpu-device.mjs";
 import {
   STEPPE_ASSET, STEPPE_CHAINS, LATENT_CH, VAE_STEP, normalizeHff, shiftMask, torchRandn, rgbaToPlanes, planesToRgba,
   halfToFloat, freeAfter, chainProblem, steppeVerdict
@@ -25,11 +26,10 @@ const A = () => assets(MODULE_ID);
 /** How long the model bytes stay in page memory after a run (the pipeline may run again soon). */
 export const STEPPE_KEEP_MS = 120_000;
 
-let deviceDead = false;
+/** This page's ORT device, watched for a real loss (ml/gpu-device.mjs; ORT's own destroy after close() is planned). */
+const gpuDev = deviceWatcher("steppe");
 /** Was this page's WebGPU device really lost (not ORT's own destroy after close)? Only a reload helps then. */
-export const steppeNeedsReload = () => deviceDead;
-
-const deviceLost = (e) => /external Instance reference|Device (is )?lost|device was lost|mapAsync|DXGI_ERROR_DEVICE|context lost|GPU process/i.test(String(e?.message ?? e));
+export const steppeNeedsReload = () => gpuDev.dead();
 const aborted = () => Object.assign(new Error("Cancelled."), { name: "AbortError" });
 
 /** Is the model in this browser or at its source? {ok, bytes, from, confirm} (never throws, no download). */
@@ -45,7 +45,7 @@ export async function steppeAvailable() {
 
 /** Readiness: {ok, reason: "" | "reload" | "noWebGPU" | "noF16" | "noModel" | "download"} (no network beyond a HEAD-free check). */
 export async function probeSteppeWeb({ noDownload = false } = {}) {
-  if (deviceDead) return steppeVerdict({ dead: true });
+  if (gpuDev.dead()) return steppeVerdict({ dead: true });
   const gpu = await probeWebGPU();
   const m = gpu.ok && gpu.f16 ? await steppeAvailable() : { ok: false };
   const v = steppeVerdict({ gpu: gpu.ok, f16: gpu.f16, model: m.ok });
@@ -79,22 +79,6 @@ async function sessionClass(T, file, bytes) {
   return SessionClass;
 }
 
-const watched = new WeakSet();
-const closing = new WeakSet();
-async function watchDevice(T) {
-  try {
-    const dev = await T.env?.backends?.onnx?.webgpu?.device;
-    if (!dev?.lost || watched.has(dev)) return dev ?? null;
-    watched.add(dev);
-    dev.lost.then((info) => {
-      if (info?.reason === "destroyed" && closing.has(dev)) return;   // ORT's planned destroy after close()
-      deviceDead = true;
-      console.warn(`${MODULE_ID} | steppe: WebGPU device lost (${info?.reason ?? ""}): ${info?.message ?? ""}`);
-    });
-    return dev;
-  } catch { return null; }
-}
-
 let busy = null;
 
 /**
@@ -103,7 +87,7 @@ let busy = null;
  * @returns {Promise<{tile: Function, close: Function, loadMs: number}>}
  */
 export async function openSteppe({ onStage, onProgress, signal, noDownload = false } = {}) {
-  if (deviceDead) throw Object.assign(new Error("WebGPU device lost: reload the page."), { code: "gpuLost" });
+  if (gpuDev.dead()) throw Object.assign(new Error("WebGPU device lost: reload the page."), { code: "gpuLost" });
   while (busy) await busy.catch(() => {});
   let done;
   busy = new Promise((r) => { done = r; });
@@ -112,7 +96,7 @@ export async function openSteppe({ onStage, onProgress, signal, noDownload = fal
   const close = async () => {
     if (closed) return;
     closed = true;
-    if (device) closing.add(device);
+    gpuDev.planned(device);
     for (const c of sessions.values()) for (const { s } of c.list) { try { await s.release?.(); } catch (e) { console.warn(`${MODULE_ID} | steppe release`, e); } }
     sessions.clear();
     done();
@@ -148,7 +132,7 @@ export async function openSteppe({ onStage, onProgress, signal, noDownload = fal
         onProgress?.({ loaded: ++made, total, unit: "steps" });
       }
       sessions.set(k, { man, list });
-      device ??= await watchDevice(T);
+      device ??= await gpuDev.watch(T);
     }
     const loadMs = performance.now() - t0;
     return { tile: (input, o) => runTile(T, sessions, input, o), close, loadMs };
@@ -160,8 +144,8 @@ export async function openSteppe({ onStage, onProgress, signal, noDownload = fal
 
 function mapError(e) {
   if (e?.name === "AbortError") return e;
-  if (deviceLost(e)) { deviceDead = true; e.code = "gpuLost"; }
-  else if (runtimeBroken(e)) { deviceDead = true; e.code = "runtimeBroken"; }
+  if (deviceLost(e)) { gpuDev.kill(); e.code = "gpuLost"; }
+  else if (runtimeBroken(e)) { gpuDev.kill(); e.code = "runtimeBroken"; }
   else if (e?.code === "hash" || e?.code === "size") e.code = "badModel";
   return e;
 }
@@ -172,7 +156,7 @@ async function chain(c, feeds, signal) {
   const own = new Set();
   for (const [i, { seg, s }] of c.list.entries()) {
     if (signal?.aborted) { for (const k of own) vals[k]?.dispose?.(); throw aborted(); }
-    if (deviceDead) throw Object.assign(new Error("WebGPU device lost"), { code: "gpuLost" });
+    if (gpuDev.dead()) throw gpuLostError();
     const names = s.inputNames ?? seg.inputs;
     const f = {};
     for (const k of seg.inputs) if (names.includes(k)) f[k] = vals[k];

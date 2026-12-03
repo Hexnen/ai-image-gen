@@ -144,6 +144,19 @@ async function finishOffPage({ img, rgba = null, w, h, A, aw, ah, clean }) {
   return finishCutout({ rgba: rgba ?? pixelsOf(img, w, h), w, h, A, aw, ah, clean });
 }
 
+/**
+ * 2026-12-03: the key-colour / alpha cut of a keyed portrait (keycut-core.mjs) in the same worker (0.3-0.5 s of one
+ * main-thread task per portrait on the page). The picture goes over as an ImageBitmap (handed over, not copied).
+ * -> keyCutout / alphaCut's result, or null when this browser has no worker (the caller cuts on the page).
+ */
+export async function keyCutOffPage(img, { kind, key, w, h }) {
+  if (!cutWorker.worker()) return null;
+  const bitmap = await createImageBitmap(img);
+  const r = await cutWorker.call({ op: "keycut", bitmap, w, h, kind, key }, [bitmap]);
+  if (r?.rgba && !(r.rgba instanceof Uint8ClampedArray)) r.rgba = new Uint8ClampedArray(r.rgba.buffer ?? r.rgba);
+  return r;
+}
+
 /** Lossless PNG (RGBA, straight alpha) of a result. */
 export async function cutoutPng(r) {
   const bytes = await encodePng({ width: r.w, height: r.h, colorType: 6, bitDepth: 8, raw: new Uint8Array(r.rgba.buffer, r.rgba.byteOffset, r.rgba.byteLength) });

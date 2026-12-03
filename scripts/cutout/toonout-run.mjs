@@ -1,5 +1,5 @@
-// ToonOut's segment chain on WebGPU (moved out of toonout.mjs, 2026-12-02): runs in the ToonOut worker
-// (toonout-worker.mjs), or on the page when this browser has no worker. No Foundry, no DOM.
+// ToonOut's segment chain on WebGPU (moved out of toonout.mjs, 2026-12-02): runs in the model worker (ml/model-worker.mjs,
+// engine "toonout"; until 2026-12-03 its own toonout-worker.mjs), or on the page when this browser has no worker. No Foundry, no DOM.
 //
 // Why a worker (owner 2026-12-02: "robię toon out i wycinanie przycina mi komputer, foundry ... zresetowało mi foundry przez
 // brak pamięci"): ONNX Runtime Web does its WASM work (graph parse + optimisation of each segment session, the weights
@@ -8,18 +8,16 @@
 // its WASM heap never shrinks again. In a worker Foundry keeps drawing, and the heap goes with the worker when it ends.
 //
 // Why a chain of segments, and device lifetime: see the header of toonout.mjs.
-import { freePlan, realLoss } from "./cutout-core.mjs";
+import { freePlan } from "./cutout-core.mjs";
 import { gpuPacer } from "../gpu-hold.mjs";
+import { deviceWatcher, deviceLost, gpuLostError } from "../ml/gpu-device.mjs";
 
 const TYPED = { float32: Float32Array, float16: Uint16Array, int32: Int32Array, int64: BigInt64Array, uint8: Uint8Array, int8: Int8Array };
 
-/** Set when this realm's WebGPU device was really lost (not ORT's own destroy after a release). */
-let deviceDead = false;
-export const runDeviceDead = () => deviceDead;
-
-/** Device loss / a dead GPU process (the owner's report: mapAsync "A valid external Instance reference no longer exists"). */
-export const deviceLost = (e) => /external Instance reference|Device (is )?lost|device was lost|mapAsync|DXGI_ERROR_DEVICE|context lost|GPU process/i.test(String(e?.message ?? e));
-const gpuLostError = () => Object.assign(new Error("WebGPU device lost"), { code: "gpuLost" });
+/** This realm's ORT device, watched for a real loss (ml/gpu-device.mjs). */
+const gpu = deviceWatcher("toonout");
+export const runDeviceDead = () => gpu.dead();
+export { deviceLost };
 
 /** One segment session from bytes in memory (the library's own fetch is answered from them). base = the folder URL of the model. */
 async function segmentSession(T, base, dir, file, bytes) {
@@ -37,7 +35,7 @@ async function segmentSession(T, base, dir, file, bytes) {
       config: { model_type: "custom" }, subfolder: "", model_file_name: file.replace(/\.onnx$/, ""), dtype: "fp32",
       device: "webgpu", local_files_only: true
     });
-    const device = await watchDevice(T);
+    const device = await gpu.watch(T);
     return { model, device };
   } finally {
     // other loads of the realm (depth models from Hugging Face) never look here
@@ -45,33 +43,10 @@ async function segmentSession(T, base, dir, file, bytes) {
   }
 }
 
-const watched = new WeakSet();
-/** Devices whose sessions we released ourselves: ONNX Runtime destroys such a device on purpose. */
-const released = new WeakSet();
-/** Watch ONNX Runtime's current GPU device (it is a new one after every planned destroy) -> the device or null. */
-async function watchDevice(T) {
-  try {
-    const dev = await T.env?.backends?.onnx?.webgpu?.device;
-    if (!dev?.lost) return null;
-    if (watched.has(dev)) return dev;
-    watched.add(dev);
-    dev.lost.then((info) => {
-      if (!realLoss(info?.reason, released.has(dev))) return;   // planned: GPU memory of the released session freed
-      deviceDead = true;
-      console.warn(`moinens-ai-gen | toonout: WebGPU device lost (${info?.reason ?? ""}): ${info?.message ?? ""}`);
-    });
-    return dev;
-  } catch { return null; }   // no device handle in this runtime
-}
-
-const PENDING = Symbol("pending");
-/** Has this device's `lost` already settled? (A settled promise wins the race against a fresh resolved one.) */
-const isLost = async (dev) => !!dev?.lost && (await Promise.race([dev.lost, Promise.resolve(PENDING)])) !== PENDING;
-
 /** Release a segment session; its device may be destroyed by ONNX Runtime right inside dispose (planned). */
 async function releaseSession(s) {
   if (!s) return;
-  if (s.device) released.add(s.device);
+  gpu.planned(s.device);
   await s.model?.dispose?.();
 }
 
@@ -84,7 +59,7 @@ async function releaseSession(s) {
  * @returns {Promise<{A: Float32Array, inferMs: number, restMs: number, segments: number}>}
  */
 export async function runToonoutChain(T, { man, files, input, res, base, dir, onStep, aborted = () => false, pace: paceOpts = {} }) {
-  if (deviceDead) throw gpuLostError();
+  if (gpu.dead()) throw gpuLostError();
   const weights = files.get(man.weights.file);
   const W = (name) => {
     const [type, dims, off, nbytes] = man.weights.tensors[name];
@@ -100,14 +75,14 @@ export async function runToonoutChain(T, { man, files, input, res, base, dir, on
   try {
     for (const [i, s] of man.segments.entries()) {
       if (aborted()) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
-      if (deviceDead) throw gpuLostError();   // lost between segments (the watcher saw it)
+      if (gpu.dead()) throw gpuLostError();   // lost between segments (the watcher saw it)
       session = await segmentSession(T, base, dir, s.file, files.get(s.file));
       const feeds = {};
       for (const k of s.inputs) feeds[k] = vals[k];
       for (const k of s.weights ?? []) feeds[k] = W(k);
       const out = await session.model(feeds);
       // a lost device can still hand back a (garbage) result; checked before the release that makes a destroy "planned"
-      if (deviceDead || await isLost(session.device)) { deviceDead = true; throw gpuLostError(); }
+      if (gpu.dead() || await gpu.isLost(session.device)) { gpu.kill(); throw gpuLostError(); }
       for (const k of s.outputs) vals[k] = out[k];
       const done1 = session;
       session = null;
@@ -119,11 +94,24 @@ export async function runToonoutChain(T, { man, files, input, res, base, dir, on
     const o = vals[man.output];
     return { A: Float32Array.from(o.data), inferMs: performance.now() - t1, restMs: pace.restedMs, segments: steps };
   } catch (e) {
-    if (deviceLost(e)) { deviceDead = true; e.code = "gpuLost"; }
-    else if (deviceDead && e?.name !== "AbortError") e.code ??= "gpuLost";   // the watcher saw the loss; ORT's own words vary
+    if (deviceLost(e)) { gpu.kill(); e.code = "gpuLost"; }
+    else if (gpu.dead() && e?.name !== "AbortError") e.code ??= "gpuLost";   // the watcher saw the loss; ORT's own words vary
     throw e;
   } finally {
     try { await releaseSession(session); } catch (e) { console.warn("moinens-ai-gen | toonout dispose", e); }
   }
 }
 
+
+// ---- the model worker's side (ml/model-worker.mjs, engine "toonout") ----
+/** task "mask" {key, input, res, base, dir, pace} -> runToonoutChain's result (the mask handed back, not copied). */
+export async function work(ctx, task, a, io) {
+  if (task !== "mask") throw new Error(`toonout worker: unknown task ${task}`);
+  const m = ctx.models.get(a.key);
+  if (!ctx.T || !m) throw Object.assign(new Error("ToonOut worker: no runtime / model"), { code: "noModel" });
+  const r = await runToonoutChain(ctx.T, {
+    man: m.data.man, files: m.files, input: a.input, res: a.res, base: a.base, dir: a.dir, pace: a.pace ?? {},
+    aborted: io.aborted, onStep: (loaded, total) => io.progress({ loaded, total })
+  });
+  return { value: r, transfer: [r.A.buffer] };
+}
