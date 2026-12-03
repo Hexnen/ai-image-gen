@@ -12,11 +12,13 @@
 // out cross the bus. GPU memory of a run: ~0.5 GB of weights + ~1.3 GB peak inside the decoder at a 512 px tile (measured
 // 2026-12-02, RTX 3070 Ti: peak 1.7 GB at ×2, 2.5 GB at ×4 incl. weights). close() releases every session; ORT then
 // destroys its WebGPU device on purpose (see cutout/toonout.mjs header), which frees the memory for Foundry's canvas.
-// One run at a time per page; one heavy model run at a time per browser (cross-tab GPU lock "moinen-gpu", withGpu).
+// One model run at a time in the page, whatever the engine (gpu-hold.mjs modelSlot, which also takes the cross-tab GPU
+// lock "moinen-gpu": one per browser).
 import { MODULE_ID } from "../constants.mjs";
 import { loadLib, probeWebGPU, runtimeBroken } from "../depth/engine.mjs";
 import { assets, confirmDownload } from "../shared/assets/index.mjs";
 import { deviceWatcher, deviceLost, gpuLostError } from "../ml/gpu-device.mjs";
+import { modelSlot, WAIT } from "../gpu-hold.mjs";
 import {
   STEPPE_ASSET, STEPPE_CHAINS, LATENT_CH, VAE_STEP, normalizeHff, shiftMask, torchRandn, rgbaToPlanes, planesToRgba,
   halfToFloat, freeAfter, chainProblem, steppeVerdict
@@ -79,30 +81,33 @@ async function sessionClass(T, file, bytes) {
   return SessionClass;
 }
 
-let busy = null;
+// The model's bytes in page memory (STEPPE_KEEP_MS after a run) go at once when another engine takes the model slot; the
+// sessions are already released by close(), which ends the slot.
+modelSlot().engine("steppe", () => A().forget(STEPPE_ASSET));
 
 /**
- * Open a run: load the model files (onStage "cache" | "wait" | "download"), make every session. The returned runner
- * upscales tiles until close(). One runner per page at a time (a second open() waits).
+ * Open a run: wait for the page's model slot (gpu-hold.mjs modelSlot: one model run at a time in the page, FIFO, whatever
+ * the engine; onStage "waitModel" | "waitGpu" while another run / tab holds it), load the model files (onStage "cache" |
+ * "wait" | "download"), make every session. The returned runner upscales tiles until close(), which releases the
+ * sessions and then the slot.
  * @returns {Promise<{tile: Function, close: Function, loadMs: number}>}
  */
 export async function openSteppe({ onStage, onProgress, signal, noDownload = false } = {}) {
   if (gpuDev.dead()) throw Object.assign(new Error("WebGPU device lost: reload the page."), { code: "gpuLost" });
-  while (busy) await busy.catch(() => {});
-  let done;
-  busy = new Promise((r) => { done = r; });
+  const slot = await modelSlot().acquire("steppe", { signal, onWait: (k) => onStage?.(k === WAIT.tab ? "waitGpu" : "waitModel") });
   const sessions = new Map();   // chain -> {man, list: [{seg, s}]}
   let T = null, device = null, closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
     gpuDev.planned(device);
-    for (const c of sessions.values()) for (const { s } of c.list) { try { await s.release?.(); } catch (e) { console.warn(`${MODULE_ID} | steppe release`, e); } }
-    sessions.clear();
-    done();
-    busy = null;
+    try {
+      for (const c of sessions.values()) for (const { s } of c.list) { try { await s.release?.(); } catch (e) { console.warn(`${MODULE_ID} | steppe release`, e); } }
+      sessions.clear();
+    } finally { slot.release(); }
   };
   try {
+    if (gpuDev.dead()) throw gpuLostError();
     const t0 = performance.now();
     T = await loadLib();
     const files = await A().load(STEPPE_ASSET, {

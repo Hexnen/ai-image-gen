@@ -215,6 +215,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const cancelled = () => Object.assign(new Error("Cancelled."), { name: "AbortError", cancelled: true });
   const t = {};
   const status = (c, d) => ui.status?.(c, d);
+  const waitModel = () => status("waitModel");   // a model step waits for another model of this page (gpu-hold.mjs modelSlot)
   const key = index.keyOf(path);
   if (!key) throw new Error("No image path.");
   status("read");
@@ -323,7 +324,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     if (r.keepError) res.notes.push("candidateNotKept");
   } else {
     status("depth");
-    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal });
+    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), onWait: waitModel, confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal });
     D = r.D;
     modelSize = r.step.resolution ?? 518;
     t.loadMs = r.loadMs; t.inferMs = r.inferMs;
@@ -343,7 +344,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     let A = ownMask;
     if (plan.mask) {
       status("mask");
-      const m = await E.figureMask(plan.mask, img, { onProgress: ui.progress, allowDownload: agreed.has(plan.mask), signal });
+      const m = await E.figureMask(plan.mask, img, { onProgress: ui.progress, onWait: waitModel, onGo: () => status("mask"), allowDownload: agreed.has(plan.mask), signal });
       A = m.A;
       t.maskLoadMs = m.loadMs; t.maskInferMs = m.inferMs;
       res.mask = { model: plan.mask.label, repo: plan.mask.repo, device: plan.mask.device, dtype: plan.mask.dtype, ok: !!A, error: m.error };
@@ -370,7 +371,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     // 2026-12-03: post-processing + the file's bytes in the depth worker when there is one (seconds of CPU and several
     // full-size float arrays at a big picture: off Foundry's main thread; engine.mjs postDepth, infer.mjs postAndEncode)
     const fmt = depth.output.format === "png-rg16" ? "png-rg16" : "png16";
-    const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post: depth.post, modelSize, fmt, maskChannel: !!depth.output.maskChannel });
+    const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post: depth.post, modelSize, fmt, maskChannel: !!depth.output.maskChannel }, { onWait: waitModel, onGo: () => status("post") });
     t.postMs = p.postMs;
     res.postSteps = p.steps;
     if (p.flat) throw Object.assign(new Error("The depth map is flat (no depth difference)."), { code: "flat" });

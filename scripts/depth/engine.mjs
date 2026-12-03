@@ -19,7 +19,7 @@
 //            old whole-graph toonout.onnx, owner D4) is left alone.
 import { MODULE_ID } from "../constants.mjs";
 import { HF_HOST, assetIdOf, assetIdOfRepo, RUNTIME_ASSET } from "./plan.mjs";
-import { holdGpu } from "../gpu-hold.mjs";
+import { modelSlot } from "../gpu-hold.mjs";
 import { assets } from "../shared/assets/index.mjs";
 import { importRuntime, configureRuntime, servingFetch } from "./runtime.mjs";
 import { depthStep, maskStep, postAndEncode, pipeLoaded, releasePipes } from "./infer.mjs";
@@ -216,16 +216,24 @@ export async function releaseIdle() {
   await releaseAll();
   return true;
 }
-// B4 (2026-11-30): a model run also holds the page's parallax (gpu-hold.mjs): paused on purpose, back by itself after
-const inUse = (fn) => async (...a) => { active++; const release = holdGpu(); try { return await fn(...a); } finally { active--; release(); } };
-/** A CPU job of the depth worker (no GPU hold): still counted, so releaseIdle never ends the worker under it. */
-const counted = (fn) => async (...a) => { active++; try { return await fn(...a); } finally { active--; } };
+// 2026-12-03 (owner: "upewnij się można mieć na raz tylko jeden model odpalony"): every model step below (a depth step, the
+// figure mask, the post in the depth worker) runs in the page's one model slot (gpu-hold.mjs modelSlot, FIFO across ToonOut,
+// depth and Steppe; it also holds the page's parallax, B4). The slot is taken per step, never around a GM question (a
+// fallback's confirmStep), so nothing waits on a dialog. onWait(kind) says when a step has to wait for another model, onGo()
+// when its turn came.
+modelSlot().engine("depth", () => releasePipes());   // the page's own sessions (no-Worker path) go when another engine takes the slot
+/** Counted while it runs (releaseIdle never ends the models under a run of this page). */
+const inUse = (fn) => async (...a) => { active++; try { return await fn(...a); } finally { active--; } };
+/** Run one step in the model slot ("depth"); `hold: false` for a CPU job of the depth worker (no parallax pause). */
+const inSlot = (fn, { signal = null, onWait = null, onGo = null, hold = true } = {}) => modelSlot().run("depth", fn, { signal, onWait, onGo, hold });
 
-/** One step's disparity, in the worker or on the page. */
+/** One step's disparity, in the worker or on the page. After a wait for another model the step is announced again (onStep). */
 async function depthStepAnywhere(s, img, opts) {
-  if (!inWorker()) return depthStep(await loadLib(), s, img, pageSource(s, opts));
-  const key = await feedStep(s, opts);
-  return host.run("depth", { step: s, key, img: imgArg(img) }, [], { signal: opts.signal });
+  return inSlot(async () => {
+    if (!inWorker()) return depthStep(await loadLib(), s, img, pageSource(s, opts));
+    const key = await feedStep(s, opts);
+    return host.run("depth", { step: s, key, img: imgArg(img) }, [], { signal: opts.signal });
+  }, { signal: opts.signal, onWait: opts.onWait, onGo: () => opts.onStep?.(s) });
 }
 
 /**
@@ -235,13 +243,13 @@ async function depthStepAnywhere(s, img, opts) {
  * @returns {Promise<{D:Float32Array, step:object, loadMs:number, inferMs:number, reused:boolean, errors:string[], worker:boolean}>}
  */
 export const estimateDepth = inUse(estimateDepthRun);
-async function estimateDepthRun(plan, img, { onProgress, onStep, confirmStep, allowDownload = null, signal = null } = {}) {
+async function estimateDepthRun(plan, img, { onProgress, onStep, onWait, confirmStep, allowDownload = null, signal = null } = {}) {
   const errors = [];
   for (const [i, s] of [plan.primary, ...plan.fallbacks].entries()) {
     try {
       // a fallback is another model than the one chosen: the GM is asked first, also when it is cached (never silent)
       if (i > 0 && !(await confirmStep?.({ ...s, swapFrom: plan.primary.label, cached: await isCached(s.repo, s.dtype, s.file) }))) { errors.push(`${s.label} (${s.device}, ${s.dtype}): declined`); break; }
-      const opts = { onProgress, signal, allowDownload: i > 0 || !!allowDownload?.(s) };
+      const opts = { onProgress, onStep, onWait, signal, allowDownload: i > 0 || !!allowDownload?.(s) };
       onStep?.(s);
       const t0 = performance.now();
       const r = await depthStepAnywhere(s, img, opts);
@@ -270,13 +278,15 @@ async function estimateDepthRun(plan, img, { onProgress, onStep, confirmStep, al
  * @returns {Promise<{A:Float32Array|null, loadMs?:number, inferMs?:number, error?:string}>}
  */
 export const figureMask = inUse(figureMaskRun);
-async function figureMaskRun(step, img, { onProgress, allowDownload = false, signal = null } = {}) {
+async function figureMaskRun(step, img, { onProgress, onWait, onGo, allowDownload = false, signal = null } = {}) {
   if (!step) return { A: null };
   const opts = { onProgress, allowDownload, signal };
   try {
-    if (!inWorker()) return await maskStep(await loadLib(), step, img, pageSource(step, opts));
-    const key = await feedStep(step, opts);
-    return await host.run("mask", { step, key, img: imgArg(img) }, [], { signal });
+    return await inSlot(async () => {
+      if (!inWorker()) return maskStep(await loadLib(), step, img, pageSource(step, opts));
+      const key = await feedStep(step, opts);
+      return host.run("mask", { step, key, img: imgArg(img) }, [], { signal });
+    }, { signal, onWait, onGo });
   } catch (e) {
     console.warn(`${MODULE_ID} | figure mask failed, continuing without it`, e);
     return { A: null, error: String(e?.message ?? e) };
@@ -289,7 +299,7 @@ async function figureMaskRun(step, img, { onProgress, allowDownload = false, sig
  * keeps D as the run's raw map).
  * @returns {Promise<{flat:boolean, depth?:Float32Array, steps?:object, bytes?:Uint8Array, maskBytes?:Uint8Array|null, postMs:number, encodeMs:number}>}
  */
-export const postDepth = counted(async (a) => {
+export const postDepth = inUse(async (a, { signal = null, onWait = null, onGo = null } = {}) => inSlot(async () => {
   if (!inWorker()) return postAndEncode(a);
   return host.run("post", a);   // a crash (out of memory) fails this run only: the worker is gone with its arrays
-});
+}, { signal, onWait, onGo, hold: false }));

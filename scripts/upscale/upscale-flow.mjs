@@ -28,8 +28,6 @@ import {
   fromStoredJob, jobChanges
 } from "./upscale-core.mjs";
 import { STEPPE, STEPPE_MODEL, normalizeHff, steppeTile, jobPad, browserJob } from "./steppe-core.mjs";
-import { withGpuHold } from "../gpu-hold.mjs";
-import { withGpu } from "../shared/assets/index.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { serial as makeSerial, timedWrite, deletion } from "../sync/doc-write.mjs";
 import { workerClient } from "../img/worker-client.mjs";
@@ -423,8 +421,8 @@ export async function runTiles(t, { signal, onProgress, onStage, noDownload = fa
  * planu dopełniony do kafla modelu (256 px źródła przy ×2, 128 przy ×3/×4; powtórzenie ostatniego wiersza / kolumny),
  * ×2 / ×4, PNG zapisany od razu (wznawianie). Darmowe: bez budżetu, limitów i dziennika wywołań. Przeglądarka bez WebGPU /
  * bez modelu = cały bieg staje (`stopped`, kod steppeDown); błąd jednego kafla = kafel „błąd”; utrata urządzenia GPU
- * zatrzymuje bieg. Paralaksa strony pauzuje (gpu-hold), inne karty czekają (blokada „moinen-gpu”); na końcu sesje są
- * zwalniane (pamięć GPU wraca do Foundry). `noDownload`: potok nigdy nie pobiera modelu z internetu.
+ * zatrzymuje bieg. Jeden model naraz w stronie (openSteppe czeka na slot modeli gpu-hold.mjs, który też pauzuje paralaksę
+ * i bierze blokadę „moinen-gpu” między kartami); na końcu sesje są zwalniane (pamięć GPU wraca do Foundry). `noDownload`: potok nigdy nie pobiera modelu z internetu.
  */
 async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onStage, noDownload = false } = {}) {
   const st = st0;   // this job (src, dir, jobId); the record may move on to another job meanwhile (D215)
@@ -438,7 +436,7 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onS
   const W = await import("./steppe-web.mjs");
   const S = steppeTile(st.opts?.scale ?? st.scale);
   try {
-    await withGpu(() => withGpuHold(async () => {
+    await (async () => {
       let eng;
       try { eng = await W.openSteppe({ signal, noDownload, onStage }); }
       catch (e) {
@@ -468,7 +466,7 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onS
           onProgress?.(readState(t), idx);
         }
       } finally { await eng.close(); }
-    }), { signal, onWait: () => onStage?.("waitGpu") });
+    })();
   } catch (e) {
     if (!(e?.name === "AbortError" || signal?.aborted)) run.stopped = e;
   }

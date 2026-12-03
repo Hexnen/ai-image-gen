@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { realLoss, deviceLost, deviceWatcher, gpuLostError } from "../scripts/ml/gpu-device.mjs";
 import { modelHost, modelAnswer, buffersOf, FATAL_CODES } from "../scripts/ml/model-host.mjs";
+import { modelSlot } from "../scripts/gpu-hold.mjs";
 import { postAndEncode } from "../scripts/depth/infer.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8 } from "../scripts/depth/post.mjs";
 import { normalizeDepth } from "../scripts/depth-settings.mjs";
@@ -107,15 +108,18 @@ await test("model-host: one worker per engine (?engine=), runtime copied once, a
   h.stop();
 });
 
-await test("model-host: one engine resident - feeding one engine ends the other's idle worker", async () => {
+await test("model-host: one engine resident - the page's model slot going to another engine ends the other's idle worker first", async () => {
   made.length = 0;
   const a = modelHost("toonout", { keepMs: 60000, runtime }), b = modelHost("depth", { keepMs: 60000, runtime });
-  await a.feed({ key: "t", load: async () => ({ files: new Map() }) });
+  await modelSlot().run("toonout", () => a.feed({ key: "t", load: async () => ({ files: new Map() }) }));
   assert.equal(a.alive(), true);
-  await b.feed({ key: "d", load: async () => ({ files: new Map() }) });
-  assert.equal(made[0].terminated, true, "the ToonOut worker is gone with its model");
-  assert.equal(a.alive(), false);
+  await modelSlot().run("depth", async () => {
+    assert.equal(made[0].terminated, true, "the ToonOut worker is gone with its model before depth loads");
+    assert.equal(a.alive(), false);
+    await b.feed({ key: "d", load: async () => ({ files: new Map() }) });
+  });
   assert.equal(b.alive(), true);
+  assert.equal(modelSlot().resident(), "depth");
   b.stop();
 });
 

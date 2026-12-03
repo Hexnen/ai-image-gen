@@ -168,16 +168,17 @@ await test("ToonOut on an HF source: a manifest change only; a player never down
   }
 });
 
-await test("wiring: toonout.mjs uses the loader + cross-tab GPU lock; no own fetch of the model; cutout maps the new codes", () => {
+await test("wiring: toonout.mjs uses the loader + the page's model slot (which takes the cross-tab GPU lock); no own fetch of the model; cutout maps the new codes", () => {
   const t = src("scripts/cutout/toonout.mjs");
   assert.match(t, /from "\.\.\/shared\/assets\/index\.mjs"/);
-  assert.match(t, /withGpu\(/);
+  assert.match(t, /modelSlot\(\)\.run\("toonout"/);
+  assert.match(src("scripts/gpu-hold.mjs"), /withGpu\(fn, o\)/, "the slot takes the cross-tab lock");
   assert.doesNotMatch(t, /(^|[^.\w])fetch\(/m);   // only the library's fetch hook inside segmentSession (env.fetch / prev.fetch)
   assert.doesNotMatch(t, /no-store/);
   assert.match(src("scripts/cutout/cutout-flow.mjs"), /"badModel", "needsDownload"/);
   for ( const l of ["en", "pl"] ) {
     const j = JSON.parse(src(`lang/${l}.json`));
-    for ( const k of ["Stage.cache", "Stage.wait", "Stage.waitGpu", "Problem.badModel", "Problem.needsDownload"] ) assert.ok(j[`AIIMG.Cutout.${k}`], `${l} ${k}`);
+    for ( const k of ["Stage.cache", "Stage.wait", "Stage.waitGpu", "Stage.waitModel", "Problem.badModel", "Problem.needsDownload"] ) assert.ok(j[`AIIMG.Cutout.${k}`], `${l} ${k}`);
   }
 });
 

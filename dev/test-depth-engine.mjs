@@ -212,22 +212,23 @@ await test("old transformers-cache: an entry that differs from the pin is never 
   await E.releaseAll();
 });
 
-await test("bughunt r4: the figure mask is not disposed while another run still infers with it; the last user drops it", async () => {
+// 2026-12-03: since the page's model slot (gpu-hold.mjs modelSlot) two mask runs can no longer infer side by side: B starts
+// only after A has finished (and A's failed pipe was dropped). The pipe's user count of bughunt r4 stays as a second guard.
+await test("bughunt r4 + model slot: two figure masks started together run one after another; B never runs on a disposed session", async () => {
   await E.releaseAll();
-  globalThis.__disposed = 0;
   let finish;
   const gate = new Promise((r) => { finish = r; });
-  let calls = 0;
-  globalThis.__gate = () => (++calls === 2 ? gate : null);   // run B's inference waits
-  const A = E.figureMask(mstep, img);
+  let calls = 0, aDone = false, bAfterA = null;
+  globalThis.__gate = () => { if (++calls === 2) { bAfterA = aDone; return gate; } return null; };   // run B's inference waits
+  const A = E.figureMask(mstep, img).then((r) => { aDone = true; return r; });
   const B = E.figureMask(mstep, img);
   const ra = await A;   // A finishes first (its result shape is not a mask in this fake: error, dropPipe)
-  assert.equal(globalThis.__disposed, 0, "not disposed while B is inferring");
+  await new Promise((r) => setTimeout(r, 0));
   finish();
   const rb = await B;
   globalThis.__gate = null;
+  assert.equal(bAfterA, true, "B's inference started only after A had finished (one model run at a time)");
   assert.doesNotMatch(String(rb.error ?? ""), /disposed/, "B never ran on a disposed session");
-  assert.equal(globalThis.__disposed, 1, "the last user dropped it");
   assert.ok(ra);
   await E.releaseAll();
 });

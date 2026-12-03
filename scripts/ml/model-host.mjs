@@ -4,17 +4,18 @@
 //   - the engine runs in its own module worker (one script, ?engine=<name>), off Foundry's main thread
 //   - the runtime (transformers.js + ORT, ~27 MB) is copied in once per worker; a model's bytes are MOVED in (the page keeps
 //     no copy) and only when the worker has not got that model (key = asset id @ version)
-//   - the worker ends keepMs after its last answer, and at once when another engine starts a run: only one engine's model
-//     is resident at a time; its bytes, ORT's WASM heap (which never shrinks while a realm lives) and its WebGPU device go
-//     with it. A crash (e.g. out of memory) fails that run only; the next run starts a fresh worker.
+//   - the worker ends keepMs after its last answer, and at once when another engine takes the page's model slot
+//     (gpu-hold.mjs modelSlot: one model run at a time in the page, one engine resident): its bytes, ORT's WASM heap (which
+//     never shrinks while a realm lives) and its WebGPU device go with it. A crash (e.g. out of memory) fails that run
+//     only; the next run starts a fresh worker.
+//   - feed() and run() are called inside the caller's model slot (toonout.mjs, depth/engine.mjs): this file does not queue
 //   - an AbortSignal stops the running work at its next check
 //   - no Worker in this browser: worker() answers null and the caller runs the same engine code on the page, as before
 import { MODULE_ID } from "../constants.mjs";
 import { RUNTIME_ASSET } from "../depth/plan.mjs";
 import { workerClient } from "../img/worker-client.mjs";
 import { assets } from "../shared/assets/index.mjs";
-
-const hosts = new Set();
+import { modelSlot } from "../gpu-hold.mjs";
 
 /** The worker's answer envelope -> workerClient's {progress} | {ok, value} | {ok: false, error (with code / name)}. */
 export const modelAnswer = (d) => (d.progress ? { progress: d.progress }
@@ -48,7 +49,6 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
      * (the files are moved). -> {loadMs, fed: bool}
      */
     async feed(model = null) {
-      for (const h of hosts) if (h !== host) h.release();   // one engine resident at a time
       const t0 = performance.now();
       const have = await client.call({ op: "has" });
       if (!have.lib) {
@@ -75,6 +75,6 @@ export function modelHost(engine, { keepMs, runtime = () => assets(MODULE_ID).lo
       } finally { signal?.removeEventListener?.("abort", onAbort); }
     }
   };
-  hosts.add(host);
+  modelSlot().engine(engine, () => client.release());   // another engine takes the slot: this worker ends first
   return host;
 }
