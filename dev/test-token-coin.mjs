@@ -8,7 +8,7 @@ import {
   coinFragment, COIN_VS, SIDE_COLORS, SIDE_COLOR_DEFAULT, SIDE_HEX_DEFAULT, SIDE_SHAPES, SIDE_SHAPE_DEFAULT, COIN_FLAGS, EDGE_BAND,
   sideColorOf, sideShapeOf, parseHex, resolveSide, edgeBand, meanColor, pictureColors, sideRgb, profileAt, profileInset
 } from "../scripts/parallax/token-coin-core.mjs";
-import { suggestColors } from "../scripts/parallax/color-sample.mjs";
+import { suggestHex } from "../scripts/shared/color/index.mjs";
 import { existsSync } from "node:fs";
 
 let passed = 0;
@@ -196,12 +196,12 @@ test("edge band: only opaque pixels within the band of the outline (a clear pixe
   assert.ok(kept > 4 * (w - 2) && kept < 4 * w * 3, `band of a square ~2 px: ${kept}`);
 });
 
-test("primary = suggestColors' first colour of the EDGE band, not of the whole picture; fallbacks edge average, then picture average", () => {
+test("primary = suggestHex's first colour of the EDGE band, not of the whole picture; fallbacks edge average, then picture average", () => {
   const w = 96, h = 96, rim = [200, 150, 20], fill = [30, 120, 200];
   const a = disc(w, h, 46, Math.round(EDGE_BAND * w) + 1, rim, fill);
   const c = pictureColors(a, w, h);
   assert.equal(c.primary, "#c89614", "the rim's colour");
-  assert.equal(suggestColors(a, w, h, { count: 1 })[0], "#1e78c8", "the whole picture would give the fill");
+  assert.equal(suggestHex(a, w, h, { count: 1 })[0], "#1e78c8", "the whole picture would give the fill");
   assert.equal(hexOf(c.edgeAverage), "#c89614");
   const avg = meanColor(a, w, h);
   assert.ok(avg[2] > avg[0], "the picture average leans to the (larger) fill");
@@ -254,14 +254,9 @@ test("profile inset: depth × T over the half size per axis, 0 for straight, cap
   assert.ok(fs.includes("vec2 profUv(") && fs.includes("vec3 profShade(") && fs.includes("C1(uv - vEdge * s, s)"));
 });
 
-test("color-sample.mjs is Talking Heads' sampler, byte-identical below the header (when Talking Heads sits next to this module)", () => {
-  const mine = read("scripts/parallax/color-sample.mjs");
-  const marker = "// ---- copy below ----\n";
-  assert.ok(mine.includes("moinens-talking-heads/scripts/spectacle/color-sample.mjs") && mine.includes(marker), "header names its source");
-  const body = mine.slice(mine.indexOf(marker) + marker.length);
-  const th = new URL("../../moinens-talking-heads/scripts/spectacle/color-sample.mjs", import.meta.url);
-  if (!existsSync(th)) { console.log("  (Talking Heads not installed next to ai-gen: drift check skipped)"); return; }
-  assert.equal(body, readFileSync(th, "utf8"), "the copy drifted from Talking Heads' color-sample.mjs: copy it again");
+test("the colours come from the shared moinen-color library (scripts/shared/color/), no local sampler copy", () => {
+  assert.ok(!existsSync(new URL("../scripts/parallax/color-sample.mjs", import.meta.url)), "the old copy of Talking Heads' sampler is gone");
+  assert.match(read("scripts/parallax/token-coin-core.mjs"), /from "\.\.\/shared\/color\/index\.mjs";/);
 });
 
 for (const [name, fn] of tests) {

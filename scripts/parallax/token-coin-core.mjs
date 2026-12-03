@@ -16,7 +16,7 @@
 // walls), or, without it, ai-gen's own camera look of that token (camera drive; never the mouse: token-core cameraOnlyLook). The top face is the token as drawn
 // (map-parallax's rigid shift included), so the coin sits where the token sits.
 
-import { suggestColors } from "./color-sample.mjs";
+import { suggestHex, edgeBand, mean, parseHex as parseHex255 } from "../shared/color/index.mjs";
 
 export const COIN_TEXTURES = 4;
 /** Thickness (share of the token's shorter side on screen) per setting value. */
@@ -40,7 +40,7 @@ export const EXTRA_FLOATS = 20;
 // "Chcę, żeby grube tokeny dostały opcję jednolitego koloru: z primary, wybranego albo uśrednionego. [...] Oraz opcję ładniejszego
 // kształtu boków, bo teraz są proste."
 // Colour modes: "edge" = the token's own rim pixels stretched down the side (the first look; stripes on busy pictures);
-// "primary" = solid, the first colour of suggestColors (color-sample.mjs, a copy of the Talking Heads intro's sampler: share ×
+// "primary" = solid, the first colour of suggestHex (the shared moinen-color library, scripts/shared/color/: the Talking Heads intro's sampler, share ×
 // chroma, so a frame's or costume's colour beats grey) taken from the token's EDGE only (owner, 2026-12-02): the band of opaque
 // pixels along the picture's outline that the side walls grow from (EDGE_BAND of the shorter side wide; a square picture's
 // border counts as outline); nothing there = the edge band's average colour; "custom" = solid, a colour picked by hand (the
@@ -73,14 +73,10 @@ const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 export const sideColorOf = (k) => (SIDE_COLORS.includes(k) ? k : SIDE_COLOR_DEFAULT);
 export const sideShapeOf = (k) => (typeof k === "string" && has(SIDE_SHAPES, k) ? k : SIDE_SHAPE_DEFAULT);
 
-/** "#rgb" / "#rrggbb" (also without #) -> [r, g, b] 0..1, else null. */
+/** "#rgb" / "#rrggbb" (also without #) -> [r, g, b] 0..1, else null (moinen-color parseHex, scaled to 0..1). */
 export function parseHex(s) {
-  if (typeof s !== "string") return null;
-  let h = s.trim().replace(/^#/, "");
-  if (/^[0-9a-f]{3}$/i.test(h)) h = h.replace(/./g, (c) => c + c);
-  if (!/^[0-9a-f]{6}$/i.test(h)) return null;
-  const n = parseInt(h, 16);
-  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+  const c = parseHex255(s);
+  return c && c.map((v) => v / 255);
 }
 
 /**
@@ -102,54 +98,26 @@ export function resolveSide(flags, world = {}) {
 /** The edge band's width (share of the picture's shorter side) and the size of the picture copy the colours are read from. */
 export const EDGE_BAND = 0.06, SAMPLE_PX = 96;
 
-/**
- * The edge band of a picture: a copy of its RGBA bytes where every opaque pixel (alpha >= 128) farther than `band` px from the
- * outline (a clear pixel or the picture's border) is made clear. Chamfer distance (3-4), two passes.
- */
-export function edgeBand(rgba, w, h, band) {
-  const n = w * h, d = new Float32Array(n), out = new Uint8ClampedArray(rgba.length);
-  out.set(rgba.subarray ? rgba.subarray(0, n * 4) : rgba.slice(0, n * 4));
-  const BIG = 1e9;
-  for (let i = 0; i < n; i++) d[i] = rgba[i * 4 + 3] >= 128 ? BIG : 0;
-  // outside the picture is clear: a border pixel is 1 px (3 units) from it
-  const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? -3 : d[y * w + x]);
-  const relax = (i, x, y, dx, dy, c) => { const v = at(x + dx, y + dy) + c; if (v < d[i]) d[i] = v; };
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const i = y * w + x;
-    if (!d[i]) continue;
-    relax(i, x, y, -1, 0, 3); relax(i, x, y, 0, -1, 3); relax(i, x, y, -1, -1, 4); relax(i, x, y, 1, -1, 4);
-  }
-  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
-    const i = y * w + x;
-    if (!d[i]) continue;
-    relax(i, x, y, 1, 0, 3); relax(i, x, y, 0, 1, 3); relax(i, x, y, 1, 1, 4); relax(i, x, y, -1, 1, 4);
-  }
-  const lim = Math.max(1, band) * 3;
-  for (let i = 0; i < n; i++) if (d[i] > lim) out[i * 4 + 3] = 0;
-  return out;
-}
+/** The edge band of a picture (moinen-color edgeBand): its RGBA bytes with every opaque pixel (alpha >= 128) farther than `band`
+ *  px from the outline (a clear pixel or the picture's border) made clear. */
+export { edgeBand };
 
-/** The alpha-weighted mean colour [r, g, b] 0..1 of the opaque-enough pixels (alpha >= 128), null when none. */
+/** The alpha-weighted mean colour [r, g, b] 0..1 of the opaque-enough pixels (alpha >= 128), null when none (moinen-color mean,
+ *  sRGB bytes weighted by alpha: the coin's colours stay what they were). */
 export function meanColor(rgba, w, h) {
-  const n = Math.min(rgba?.length ?? 0, w * h * 4);
-  let ar = 0, ag = 0, ab = 0, aw = 0;
-  for (let i = 0; i + 3 < n; i += 4) {
-    const a = rgba[i + 3] / 255;
-    if (a < 0.5) continue;
-    ar += rgba[i] * a; ag += rgba[i + 1] * a; ab += rgba[i + 2] * a; aw += a;
-  }
-  return aw > 0 ? [ar / aw / 255, ag / aw / 255, ab / aw / 255] : null;
+  const m = mean(rgba, w, h, { space: "srgb", weight: "alpha" });
+  return m ? m.rgb.map((v) => v / 255) : null;
 }
 
 /**
  * The picture's colours from its RGBA bytes (unpremultiplied, as getImageData gives them), w × h:
- * primary = suggestColors' first colour of the edge band ("" = none), edgeAverage = the band's mean, average = the whole
+ * primary = suggestHex's first colour of the edge band ("" = none), edgeAverage = the band's mean, average = the whole
  * picture's mean ([r, g, b] 0..1 or null), band = the edge band bytes (for checks).
  */
 export function pictureColors(rgba, w, h, band = EDGE_BAND * Math.min(w, h)) {
   const edge = edgeBand(rgba, w, h, band);
   return {
-    primary: suggestColors(edge, w, h, { count: 1 })[0] ?? "",
+    primary: suggestHex(edge, w, h, { count: 1 })[0] ?? "",
     edgeAverage: meanColor(edge, w, h),
     average: meanColor(rgba, w, h),
     band: edge

@@ -6,7 +6,7 @@ import { tokenApi } from "./token-parallax.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { PARALLAX_LIB_VERSION, PARALLAX_LIB_COMPAT, loadParallaxLib } from "./parallax-lib.mjs";
-import { suggestColors, sampleAt } from "./color-sample.mjs";
+import { suggestHex, sampleAt, mean, tone, deltaE } from "../shared/color/index.mjs";
 
 export const openParallax = (o) => import("./parallax-app.mjs").then((m) => m.ParallaxApp.open(o));
 
@@ -70,11 +70,12 @@ export function registerParallax() {
      */
     api.parallaxLib = { version: PARALLAX_LIB_VERSION, compat: PARALLAX_LIB_COMPAT, load: () => loadParallaxLib() };
     /**
-     * 2026-12-02: the colour sampler (color-sample.mjs, Talking Heads' sampler kept byte-identical here) for other modules,
-     * the same shape as Talking Heads' api.colors, so a caller works with either module: suggest(rgba, w, h, {count}) ->
-     * ["#rrggbb"...], sampleAt(rgba, w, h, x, y, r). Every client.
+     * 2026-12-02: the colour sampler for other modules (the shared moinen-color library, scripts/shared/color/, vendored as in
+     * Talking Heads), the same shape as Talking Heads' api.colors, so a caller works with either module: suggest(rgba, w, h,
+     * {count}) -> ["#rrggbb"...], sampleAt(rgba, w, h, x, y, r). v2: + mean(rgba, w, h, opts) -> {rgb, lab, hex, weight},
+     * tone(lab, opts) -> lab, deltaE(labA, labB). Every client.
      */
-    api.colors = { version: 1, suggest: suggestColors, sampleAt };
+    api.colors = { version: 2, suggest: suggestHex, sampleAt, mean, tone, deltaE };
     /**
      * W6-N: the shared image -> depth map lookup (every client; writes are GM only). For the sheet portraits and the
      * canvas tokens. See depth/depth-index.mjs.

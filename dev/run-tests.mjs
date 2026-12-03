@@ -1,5 +1,5 @@
-// ai-gen's node test run: first the moinen-sync copy check (scripts/shared/sync/ must equal its MANIFEST.json, Data/dev-shared/
-// moinen-sync/sync.mjs --check; stage 5, sync-primitives.md §14), then every dev/test-*.mjs, one node process each, from the module folder.
+// ai-gen's node test run: first the copy checks of the vendored dev-shared libraries (scripts/shared/sync/, assets/, color/ must equal
+// their MANIFEST.json: Data/dev-shared/<lib>/sync.mjs --check; stage 5, sync-primitives.md §14), then every dev/test-*.mjs, one node process each, from the module folder.
 // No network, no Foundry, no paid calls (the tests use mocks).
 //   node dev/run-tests.mjs [filter]      (filter = part of a test file name, e.g. "depth" or "test-plan-")
 // Prints ok/FAIL per file with its time and last output line, the tail of a failing file's output, and a summary.
@@ -31,14 +31,15 @@ if (!filter) {
     console.log(`${ok ? "ok  " : "FAIL"} moinen-sync copy check ${lines.at(-1) ?? ""}`);
     if (!ok) console.log(lines.slice(-30).map((l) => `     ${l}`).join("\n"));
   }
-  // moinen-assets (downloads audit step 2): scripts/shared/assets/ must equal its MANIFEST.json (dev-shared/moinen-assets/sync.mjs)
-  const assetsTool = path.resolve(mod, "../../dev-shared/moinen-assets/sync.mjs");
-  if (!existsSync(assetsTool)) { console.log(`FAIL moinen-assets copy check: ${assetsTool} not found`); failed.push("moinen-assets copy check"); }
-  else {
-    const r = spawnSync(process.execPath, [assetsTool, "--check", "."], { cwd: mod, encoding: "utf8", timeout: 120000 });
+  // moinen-assets (downloads audit step 2) and moinen-color (the colour sampler, map-edge-glow plan phase 0): scripts/shared/assets/
+  // and scripts/shared/color/ must equal their MANIFEST.json (dev-shared/<lib>/sync.mjs)
+  for (const lib of ["moinen-assets", "moinen-color"]) {
+    const tool = path.resolve(mod, `../../dev-shared/${lib}/sync.mjs`);
+    if (!existsSync(tool)) { console.log(`FAIL ${lib} copy check: ${tool} not found`); failed.push(`${lib} copy check`); continue; }
+    const r = spawnSync(process.execPath, [tool, "--check", "."], { cwd: mod, encoding: "utf8", timeout: 120000 });
     const lines = `${r.stderr ?? ""}${r.stdout ?? ""}`.trim().split(/\r?\n/);
-    if (r.status !== 0) failed.push("moinen-assets copy check");
-    console.log(`${r.status === 0 ? "ok  " : "FAIL"} moinen-assets copy check ${lines.at(-1) ?? ""}`);
+    if (r.status !== 0) failed.push(`${lib} copy check`);
+    console.log(`${r.status === 0 ? "ok  " : "FAIL"} ${lib} copy check ${lines.at(-1) ?? ""}`);
   }
 }
 for (const f of files) {
