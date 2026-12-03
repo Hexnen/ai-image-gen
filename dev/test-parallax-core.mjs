@@ -529,7 +529,11 @@ await test("W6-T wiring: loaders go through the worker with limits; the window k
   const app = readFileSync(new URL("../scripts/parallax/parallax-app.mjs", import.meta.url), "utf8");
   assert.ok(app.includes('loadDepth({ ...m, limits: "window" })'));
   const worker = readFileSync(new URL("../scripts/parallax/parallax-worker.mjs", import.meta.url), "utf8");
-  assert.ok(worker.includes('import { prepareDepth } from "./parallax-core.mjs";'));
+  assert.ok(worker.includes('import { prepareDepth, conditionDepth } from "./parallax-core.mjs";'));
+  // 2026-12-03 (parallax perf): the window conditions in the worker too (open, restore, sliders), the same function
+  assert.ok(load.includes("return conditionDepth(src, opts);"), "main-thread fallback of the condition job = the same function");
+  assert.ok(!/conditionDepth\(/.test(app), "the window never conditions on the main thread");
+  assert.ok(app.includes("await conditionInWorker(m.src, { dilatePx: this.view.dilate, normalBlurPx: this.view.normalBlur })"));
   assert.doesNotMatch(worker, /fetch\(|foundry\.|game\./);
   // the worker's import graph stays free of Foundry / DOM modules (cleanup AIG-12: + the pure ../img/png.mjs, ../img/half.mjs)
   // (2026-12-02: + the pure ./parallax-march.mjs, the shared ray search)
@@ -537,6 +541,23 @@ await test("W6-T wiring: loaders go through the worker with limits; the window k
     const src = readFileSync(new URL(f, import.meta.url), "utf8");
     for (const m of src.matchAll(/^import .* from "(.+)";/gm)) assert.ok(["../depth/post.mjs", "../constants.mjs", "../img/png.mjs", "../img/half.mjs", "./parallax-march.mjs"].includes(m[1]), `${f} imports ${m[1]}`);
   }
+});
+
+await test("2026-12-03: the worker's condition job answers exactly conditionDepth (Float32, same info), its buffer transferred", async () => {
+  const msgs = [];
+  globalThis.self = { postMessage: (m, t) => msgs.push([m, t]) };
+  await import("../scripts/parallax/parallax-worker.mjs?cond");
+  const { conditionDepth } = await import("../scripts/parallax/parallax-core.mjs");
+  const w = 40, h = 30, D = new Float32Array(w * h).map((_, i) => ((i % w) / w + Math.sin(i / 7) * 0.2) % 1);
+  const src = { D, mask: null, w, h, bits: 8, format: "gray8" }, opts = { dilatePx: 2, normalBlurPx: 3 };
+  await globalThis.self.onmessage({ data: { id: 1, op: "condition", src: { ...src, D: D.slice() }, opts } });
+  const [m, t] = msgs[0];
+  assert.equal(m.ok, true, m.error);
+  const ref = conditionDepth(src, opts);
+  assert.deepEqual([m.r.w, m.r.h, m.r.info], [ref.w, ref.h, ref.info]);
+  assert.ok(m.r.rgba instanceof Float32Array && m.r.rgba.length === ref.rgba.length && m.r.rgba.every((v, i) => Object.is(v, ref.rgba[i])), "identical values");
+  assert.ok(t.includes(m.r.rgba.buffer), "transferred");
+  delete globalThis.self;
 });
 
 await test("shader mirrors the tested maths; the parallax code makes no network calls of its own", () => {

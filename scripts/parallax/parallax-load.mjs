@@ -7,7 +7,7 @@
 // size limits checked from the file header first (parallax-core DEPTH_LIMITS); without a worker the same pipeline runs
 // here. Fetch URLs get the depth index revision (`?v=<rev>`) and encoded path segments (depth-index `encodeDataPath`,
 // when that helper exists).
-import { isPng, prepareDepth, withRev, DEPTH_LIMITS, tooLarge, imageSize, resolveCrop } from "./parallax-core.mjs";
+import { isPng, prepareDepth, conditionDepth, withRev, DEPTH_LIMITS, tooLarge, imageSize, resolveCrop } from "./parallax-core.mjs";
 import * as depthIndexModule from "../depth/depth-index.mjs";
 import { workerClient } from "../img/worker-client.mjs";
 
@@ -137,6 +137,21 @@ async function runPrepare(bytes, opts) {
   // fallback: same pipeline on the main thread (one yield first so the caller's frame can finish)
   await new Promise((r) => setTimeout(r, 0));
   return prepareDepth(bytes, opts);
+}
+
+/**
+ * 2026-12-03 (parallax perf): conditionDepth(src, opts) of an already decoded map ({D, mask, w, h, bits, format}) in the depth
+ * worker, else here after a yield: the same result ({rgba, w, h, info}, Float32). The map is copied (the caller keeps it).
+ */
+export async function conditionInWorker(src, opts = {}) {
+  if (depthWorker.worker()) {
+    const D = src.D.slice(), mask = src.mask ? src.mask.slice() : null;
+    try { return await depthWorker.call({ op: "condition", src: { D, mask, w: src.w, h: src.h, bits: src.bits, format: src.format }, opts }, mask ? [D.buffer, mask.buffer] : [D.buffer]); }
+    catch (e) { if (!e?.workerFailed) throw e; }
+  }
+  workerStats.fallbacks++;
+  await new Promise((r) => setTimeout(r, 0));
+  return conditionDepth(src, opts);
 }
 
 /**

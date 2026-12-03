@@ -89,4 +89,41 @@ await (async () => {
 `, e); process.exitCode = 1; }
 })();
 
+// 2026-12-03 (async restore / open): a stale program (lost AND restored between two polls) ends the wait; a renderer of an
+// earlier context does not lose the context again (a newer renderer lives on it), one of its own context does
+await (async () => {
+  const name = "linkDone stops on a program of a dead context (null status); destroy loses only its own context";
+  try {
+    const { linkDone } = await import("../scripts/parallax/gl-warm.mjs");
+    let st = false, polls = 0;
+    const gl = { isContextLost: () => false, getExtension: (n) => (n === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: "DONE" } : null),
+      getProgramParameter: () => { polls++; return polls >= 2 ? st : false; } };
+    st = null;
+    assert.equal(await linkDone(gl, {}), false, "stale program: false");
+    assert.equal(polls, 2, "stopped at the null answer");
+    polls = 0; st = true;
+    assert.equal(await linkDone(gl, {}), true);
+    const mk = ({ lost = false, stale = false } = {}) => {
+      const calls = { lose: 0 };
+      const g = new Proxy({ DELETE_STATUS: "DEL" }, { get: (t, k) => {
+        if (k in t) return t[k];
+        if (k === "isContextLost") return () => lost;
+        if (k === "getProgramParameter") return (_p, w) => (w === "DEL" && stale ? null : true);
+        if (k === "getShaderParameter") return () => true;
+        if (k === "getExtension") return (n) => (n === "WEBGL_lose_context" ? { loseContext: () => { calls.lose++; } } : null);
+        if (typeof k === "symbol") return undefined;
+        return () => ({});
+      } });
+      return { g, calls };
+    };
+    for (const [o, want] of [[{}, 1], [{ stale: true }, 0], [{ lost: true }, 0]]) {
+      const { g, calls } = mk(o);
+      new ParallaxRenderer({}, g).destroy();
+      assert.equal(calls.lose, want, JSON.stringify(o));
+    }
+    passed++; console.log(`ok   ${name}`);
+  } catch (e) { console.error(`FAIL ${name}
+`, e); process.exitCode = 1; }
+})();
+
 console.log(`${passed} passed`);

@@ -445,9 +445,12 @@ await test("wiring: settings, hooks, run.mjs records the map, renderer shares on
   assert.ok(!/getHeaderControlsApplicationV2/.test(portrait), "2026-11-29: Generate depth lives in the portrait menu, not the header controls");
   assert.match(read("scripts/portrait-menu-core.mjs"), /id: "depth"/);
   assert.match(portrait, /prefers-reduced-motion: reduce/);
-  // 2026-12-03 (parallax perf): the shared context's shader is linked in the background (createAsync); restore stays blocking
+  // 2026-12-03 (parallax perf): the shared context's shader is linked in the background (createAsync), on a restored context
+  // too; the portrait window as well (open + restore): no blocking create left
   assert.match(portrait, /ParallaxRenderer\.createAsync\(canvas, \{ alpha: true/);
+  assert.match(portrait, /ParallaxRenderer\.createAsync\(h\.canvas, \{ alpha: true/);
   assert.equal((portrait.match(/ParallaxRenderer\.create(Async)?\(/g) ?? []).length, 2, "create + restore, nothing per view");
+  for (const f of ["scripts/parallax/portrait.mjs", "scripts/parallax/parallax-app.mjs"]) assert.doesNotMatch(read(f), /ParallaxRenderer\.create\(/, `${f}: no blocking create`);
   assert.ok(!/game\.user\.isGM[^\n]*attach\(/.test(portrait), "players get the effect too");
   const gl = read("scripts/parallax/parallax-gl.mjs");
   assert.match(gl, /outColor = vec4\(c, mix\(1\.0, src\.a, uAlphaOut\)\)/);

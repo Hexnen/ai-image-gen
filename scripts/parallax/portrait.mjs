@@ -163,11 +163,21 @@ function ensureHost() {
   return hostPromise;
 }
 
+/**
+ * The browser gave the context back: a new renderer on it, its shader linked in the background (createAsync; the blocking
+ * create was a 100-300 ms task here). Until it is ready the lost one stays (`lost`: nothing draws). A host destroyed, a
+ * newer restore or a new loss meanwhile drops this one (createAsync frees it; the next "restored" event starts again).
+ */
 function restoreContext() {
   if (!host) return;
-  import("./parallax-gl.mjs").then(({ ParallaxRenderer }) => {
-    try { host.gl = ParallaxRenderer.create(host.canvas, { alpha: true, premultipliedAlpha: false }); } catch { host.gl = null; }
-    if (!host.gl) { disabled = "nogl"; dropAll(); return; }
+  const h = host, my = (h.restores = (h.restores ?? 0) + 1);
+  const live = () => host === h && h.restores === my && !disabled;
+  import("./parallax-gl.mjs").then(async ({ ParallaxRenderer }) => {
+    let gl = null, failed = false;
+    try { gl = live() ? await ParallaxRenderer.createAsync(h.canvas, { alpha: true, premultipliedAlpha: false }, live) : null; } catch (e) { failed = true; console.warn(`${MODULE_ID} | portrait parallax: WebGL2 restore failed`, e); }
+    if (!live()) { gl?.destroy(); return; }
+    if (!gl) { if (!failed && h.canvas.getContext("webgl2")?.isContextLost?.()) return; disabled = "nogl"; dropAll(); return; }
+    h.gl = gl;
     for (const a of assets.values()) { a.uploaded = false; uploadAsset(a); }
     for (const v of views.values()) v.dirty = true;
     kick();

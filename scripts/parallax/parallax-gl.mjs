@@ -366,6 +366,11 @@ export class ParallaxRenderer {
 
   destroy() {
     const gl = this.gl;
+    // 2026-12-03 (async restore): a renderer of a context that was lost and has been restored since (its program belongs to
+    // the dead context) must not lose the context again: a newer renderer (createAsync after the restore) lives on it now.
+    // Asked before the program is deleted below; DELETE_STATUS is answered by the browser itself (no GPU round trip), null
+    // for an object of an earlier context.
+    const owns = !gl.isContextLost?.() && gl.getProgramParameter(this.program, gl.DELETE_STATUS) !== null;
     try { if (this.tq) { if (this.tq.active) gl.endQuery(this.tq.ext.TIME_ELAPSED_EXT); for (const q of [this.tq.active, ...this.tq.pending]) if (q) gl.deleteQuery(q); } } catch { /* lost */ }
     this.tq = null;
     for (const k of [...this.depths.keys()]) this.dropDepth(k);
@@ -373,6 +378,6 @@ export class ParallaxRenderer {
     for (const o of this.shaders ?? []) gl.deleteShader(o);
     gl.deleteProgram(this.program);
     gl.deleteVertexArray(this.vao);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    if (owns) gl.getExtension("WEBGL_lose_context")?.loseContext();
   }
 }

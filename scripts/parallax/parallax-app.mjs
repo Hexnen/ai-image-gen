@@ -4,12 +4,13 @@
 // step; this window has its own WebGL2 canvas.
 import { MODULE_ID } from "../constants.mjs";
 import {
-  conditionDepth, downscaleMap, normalizeView, viewDefaults, viewFromTypeParallax, VIEW_RANGES, VIEWS,
+  downscaleMap, normalizeView, viewDefaults, viewFromTypeParallax, VIEW_RANGES, VIEWS,
   offsetFor, overscanFor, stepsFor, clampLook, easeToward, idleBlend, swayAt, backingSize, containRect
 } from "./parallax-core.mjs";
 import { ParallaxRenderer } from "./parallax-gl.mjs";
 import { LIGHT } from "./parallax-fx.mjs";
-import { loadPortrait, loadDepth, imagePathKey } from "./parallax-load.mjs";
+import { loadPortrait, loadDepth, imagePathKey, conditionInWorker } from "./parallax-load.mjs";
+import { nextFrame } from "../gpu-hold.mjs";
 import { fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -93,6 +94,7 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #stats = { draw: [], gap: [], shown: 0 };
   #recondTimer = 0;
   #gen = 0;
+  #glGen = 0;
   #onVis = () => this.#kick();
 
   get view() { return (SESSION.view ??= viewDefaults()); }
@@ -137,7 +139,8 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
         m.src = src;
         m.aspectOff = this.image.w ? Math.abs(src.w / src.h - this.image.w / this.image.h) > 0.02 : false;
         await new Promise((r) => setTimeout(r, 0));
-        this.#condition(m);
+        await this.#condition(m);
+        if (gen !== this.#gen) return;
         m.status = "ready";
       } catch (e) {
         if (gen !== this.#gen) return;
@@ -148,14 +151,22 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
   }
 
-  #condition(m) {
+  /**
+   * The map conditioned for the shader with the window's dilate / normal blur, then uploaded. 2026-12-03 (parallax perf): in
+   * the depth worker (conditionInWorker: 0.1-1.5 s of the window's main thread at open, at a context restore and per slider
+   * step before); the same Float32 result. A newer conditioning of the map or the window's content changing drops this one.
+   */
+  async #condition(m) {
     if (!m.src) return;
-    const t0 = performance.now();
-    const c = conditionDepth(m.src, { dilatePx: this.view.dilate, normalBlurPx: this.view.normalBlur });
+    const my = (m.condSeq = (m.condSeq ?? 0) + 1), gen = this.#gen, t0 = performance.now();
+    const c = await conditionInWorker(m.src, { dilatePx: this.view.dilate, normalBlurPx: this.view.normalBlur });
+    if (my !== m.condSeq || gen !== this.#gen) return;
     m.info = { ...c.info, w: c.w, h: c.h, ms: Math.round(performance.now() - t0) };
-    this.#gl?.setDepth(m.key, c);
-    m.uploaded = !!this.#gl;
-    m.cond = this.#gl ? null : c; // kept until a context exists
+    const gl = this.#gl && !this.#gl.lost ? this.#gl : null;
+    gl?.setDepth(m.key, c);
+    m.uploaded = !!gl;
+    m.cond = gl ? null : c; // kept until a (restored) context exists
+    if (gl) this.#kick();
   }
 
   #refresh() { rerender(this); }   // D200: queued behind a render in flight (the first one too)
@@ -225,24 +236,51 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#canvas.className = "aiimg-plx-canvas";
     this.#canvas.setAttribute("aria-hidden", "true");
     this.#canvas.addEventListener("webglcontextlost", (ev) => { ev.preventDefault(); if (this.#gl) this.#gl.lost = true; });
-    this.#canvas.addEventListener("webglcontextrestored", () => this.#initGL(true));
+    this.#canvas.addEventListener("webglcontextrestored", () => { this.#initGL(true); });
     this.#initGL(false);
     document.addEventListener("visibilitychange", this.#onVis);
   }
 
-  #initGL(restore) {
+  /**
+   * The renderer on the canvas: on open (a frame after the first render: getContext alone is 20-40 ms) and again when the
+   * browser gives a lost context back. 2026-12-03 (parallax perf): its shader linked in the background (createAsync; the
+   * blocking create was one 100-300 ms task of the open / the restore). A newer build, a new loss or the window closing
+   * meanwhile drops this one (createAsync frees it). Until a restored renderer is ready the lost one stays (`lost`: no frames).
+   */
+  async #initGL(restore) {
+    const my = ++this.#glGen, cv = this.#canvas;
+    const live = () => my === this.#glGen && this.#canvas === cv && !!cv;
+    let gl = null;
     try {
-      this.#gl = ParallaxRenderer.create(this.#canvas);
-      if (!this.#gl) { this.#glError = L("AIIMG.Parallax.NoWebGL"); return; }
-      this.#glError = "";
-      if (this.image?.bitmap) this.#gl.setImage(this.image.bitmap);
-      for (const m of this.maps) if (m.src) { if (restore || !m.uploaded) this.#condition(m); }
-      if (restore) this.#refresh();
+      if (!restore) await nextFrame();
+      gl = live() ? await ParallaxRenderer.createAsync(cv, {}, live) : null;
     } catch (e) {
+      if (!live()) return;
       console.error(`${MODULE_ID} | parallax WebGL`, e);
       this.#gl = null;
       this.#glError = F("AIIMG.Parallax.GLFailed", { error: String(e?.message ?? e) });
+      return this.#refresh();
     }
+    if (!live()) { gl?.destroy(); return; }
+    if (!gl) {
+      if (cv.getContext("webgl2")?.isContextLost?.()) return;   // lost again while linking: the next "restored" builds
+      this.#gl = null;
+      this.#glError = L("AIIMG.Parallax.NoWebGL");
+      return this.#refresh();
+    }
+    // the uploads (portrait + mipmaps: 10-20 ms) a frame after the link's last status query (14-18 ms on ANGLE): not one task
+    await nextFrame();
+    if (!live()) { gl.destroy(); return; }
+    if (gl.gl.isContextLost()) return;   // lost again meanwhile: the next "restored" builds
+    this.#gl = gl;
+    this.#glError = "";
+    if (this.image?.bitmap) gl.setImage(this.image.bitmap);
+    for (const m of this.maps) {
+      if (!m.src) continue;
+      if (m.cond) { gl.setDepth(m.key, m.cond); m.uploaded = true; m.cond = null; }   // conditioned while there was no (live) context
+      else if (restore || !m.uploaded) this.#condition(m);
+    }
+    this.#refresh();   // _onRender puts the canvas into the stage and starts the loop
   }
 
   _onRender(context, options) {
@@ -287,6 +325,7 @@ export class ParallaxApp extends HandlebarsApplicationMixin(ApplicationV2) {
     document.removeEventListener("visibilitychange", this.#onVis);
     clearTimeout(this.#recondTimer);
     this.#gen++;
+    this.#glGen++;     // a renderer still linking is dropped (createAsync frees it and its context)
     this.#gl?.destroy();
     this.#gl = null;
     this.#canvas = null;

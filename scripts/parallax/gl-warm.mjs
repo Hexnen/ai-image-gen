@@ -12,14 +12,16 @@ import { nextFrame } from "../gpu-hold.mjs";
  * Wait, one painted frame at a time, until program `prog` of context `gl` has finished compiling and linking in the
  * background (KHR_parallel_shader_compile). Nothing here blocks the page: only COMPLETION_STATUS_KHR is asked.
  * @returns {Promise<boolean>} true: done (or no extension: the caller's next status query compiles, as before); false: live()
- *   turned false or the context was lost meanwhile
+ *   turned false or the context was lost meanwhile (also lost AND restored between two polls: the program belongs to the
+ *   dead context, WebGL answers null for it; it used to be polled for ever)
  */
 export async function linkDone(gl, prog, live = () => true) {
   const ext = gl?.getExtension?.("KHR_parallel_shader_compile");
   if (!ext) return live();
   // the first question a frame later: not in the task that started the link (ANGLE resolves part of it on the main thread)
-  do await nextFrame(); while (live() && !gl.isContextLost?.() && !gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR));
-  return live() && !gl.isContextLost?.();
+  let st;
+  do await nextFrame(); while (live() && !gl.isContextLost?.() && !(st = gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR)) && st !== null);
+  return live() && !gl.isContextLost?.() && st !== null;
 }
 
 const GLSL3 = /^[ \t]*#[ \t]*version[ \t]+300[ \t]+es[ \t]*$/m;   // PIXI's own test (generateProgram)
