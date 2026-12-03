@@ -12,6 +12,7 @@ import { served } from "./runtime.mjs";
 import { da3Input, da3Output, snapDa3Size } from "./da3.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8 } from "./post.mjs";
 import { gpuPacer } from "../gpu-hold.mjs";
+import { paceDevice } from "../ml/gpu-queue.mjs";
 
 const pipes = new Map();
 // bughunt r4: loads in flight (key -> Promise<pipe>): two runs starting at once share one load instead of building two
@@ -81,6 +82,11 @@ export async function releasePipes() {
   pipes.clear();
 }
 
+/** ORT's current WebGPU device of this realm, paced (ml/gpu-queue.mjs: one command buffer queued at a time). */
+async function paceOrt(T) {
+  try { paceDevice(await T.env?.backends?.onnx?.webgpu?.device); } catch { /* no device handle in this runtime */ }
+}
+
 /** RGB RawImage from RGBA bytes. */
 function rawImage(T, rgba, w, h) {
   const rgb = new Uint8ClampedArray(w * h * 3);
@@ -100,6 +106,7 @@ export async function depthStep(T, s, img, source) {
     const inName = session?.inputNames?.[0] ?? "pixel_values";
     const outName = session?.outputNames?.[0];
     const input = new T.Tensor("float16", da3Input(img.rgba, img.w, img.h, S), [1, 3, S, S]);
+    await paceOrt(T);
     const t0 = performance.now();
     const out = await model({ [inName]: input });
     const inferMs = performance.now() - t0;
@@ -114,6 +121,7 @@ export async function depthStep(T, s, img, source) {
     if (s.resolution && s.resolution !== 518) ip.size = { height: s.resolution, width: s.resolution };
     else { const b = baseSize.get(ip); ip.size = b && typeof b === "object" ? { ...b } : b; }
   }
+  await paceOrt(T);
   const t0 = performance.now();
   const out = await pipe(rawImage(T, img.rgba, img.w, img.h));
   const inferMs = performance.now() - t0;
@@ -135,6 +143,7 @@ export async function maskStep(T, step, img, source) {
   const release = async () => { if (held) { held = false; unhold(k); } await dropPipe("background-removal", step); };
   try {
     const { pipe, ms } = await getPipe(T, "background-removal", step, source);
+    await paceOrt(T);
     const t0 = performance.now();
     const out = await pipe(rawImage(T, img.rgba, img.w, img.h));
     const inferMs = performance.now() - t0;

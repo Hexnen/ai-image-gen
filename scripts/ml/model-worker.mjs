@@ -9,6 +9,7 @@
 // also runs on the page when the browser has no Worker):
 //   toonout  cutout/toonout-run.mjs   ToonOut's segment chain
 //   depth    depth/infer.mjs          depth / figure-mask pipelines (transformers.js) and the depth map's post-processing
+//   steppe   upscale/steppe-run.mjs   Steppe's sessions (open .. tiles .. close; since 2026-12-03: making them froze the page 1.1 s)
 // Messages: {id, op: "has"}                                -> {lib: bool, models: [key]}
 //           {id, op: "lib", files: {name: Uint8Array}}     the runtime asset (transformers.js + ORT .mjs + .wasm), copied
 //           {id, op: "model", key, data, files}            a model asset (key = id@version), its bytes moved here; replaces the last one
@@ -19,8 +20,9 @@ import { importRuntime, configureRuntime, servingFetch } from "../depth/runtime.
 import { HF_HOST } from "../depth/plan.mjs";
 import * as toonout from "../cutout/toonout-run.mjs";
 import * as depth from "../depth/infer.mjs";
+import * as steppe from "../upscale/steppe-run.mjs";
 
-const ENGINES = { toonout, depth };
+const ENGINES = { toonout, depth, steppe };
 const eng = ENGINES[new URL(import.meta.url).searchParams.get("engine")] ?? null;
 /** The realm's state the engines share: T = the library, models = key -> {data, files: Map}. */
 const ctx = { T: null, models: new Map(), stop: false };

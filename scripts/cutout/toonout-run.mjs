@@ -12,6 +12,7 @@ import { freePlan } from "./cutout-core.mjs";
 import { gpuPacer } from "../gpu-hold.mjs";
 import { deviceWatcher, deviceLost, gpuLostError } from "../ml/gpu-device.mjs";
 import { gpuFeeds, cpuTensor, GPU_IO_TYPED as TYPED } from "../ml/gpu-io.mjs";
+import { paceDevice } from "../ml/gpu-queue.mjs";
 
 /** This realm's ORT device, watched for a real loss (ml/gpu-device.mjs). */
 const gpu = deviceWatcher("toonout");
@@ -43,6 +44,7 @@ async function segmentSession(T, base, dir, file, bytes) {
       device: "webgpu", local_files_only: true, session_options: { ...SEGMENT_SESSION_OPTIONS }
     });
     const device = await gpu.watch(T);
+    paceDevice(device);   // one command buffer queued at a time (ml/gpu-queue.mjs): Foundry's frame never waits behind a whole segment
     return { model, device };
   } finally {
     // other loads of the realm (depth models from Hugging Face) never look here
@@ -91,7 +93,7 @@ export async function runToonoutChain(T, { man, files, input, res, base, dir, on
       for (const k of s.weights ?? []) feeds[k] = W(k);
       // on the GPU by our own upload (never through ORT's WASM heap); the JS copy of an activation goes as soon as it is
       // up there when this is its last segment, so its bytes and this segment's outputs are not held together
-      up = gpuFeeds(T, session.device, feeds);
+      up = await gpuFeeds(T, session.device, feeds);   // paced: one GPU-process task per chunk (ml/gpu-io.mjs)
       const free = (k) => { vals[k]?.dispose?.(); delete vals[k]; };
       const last = frees.get(i) ?? [];
       for (const k of last) if (up.feeds[k] && up.feeds[k] !== feeds[k]) free(k);

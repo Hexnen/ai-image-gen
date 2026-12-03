@@ -10,11 +10,32 @@
 // (Tensor.fromGpuBuffer) and read back from the GPU output (preferredOutputLocation "gpu-buffer") in bounded chunks, the
 // bytes never enter the heap: the same kernels on the same values, so the same result.
 //
-// Chunks: one writeBuffer / one staging buffer of at most GPU_IO_CHUNK bytes at a time, so a 1 GB tensor never needs a 1 GB
-// mapping in the renderer and the GPU process at once.
+// Chunks: one writeBuffer / one staging buffer of at most GPU_IO_CHUNK / GPU_READ_CHUNK bytes at a time, so a 1 GB tensor
+// never needs a 1 GB mapping in the renderer and the GPU process at once.
+//
+// Paced (2026-12-03, owner: "opcja 1, i to samo dla wszystkich modeli" - no long frames while a model runs): Chrome has ONE
+// GPU process; its main thread runs our WebGPU commands AND Foundry's frames. Measured on lane 20 (dev-shared/harness/suites/
+// aig-gpu-hitch.mjs, whole-browser Chrome trace): every ToonOut frame over 100 ms was one GPU-main task "HandleDawnCommands"
+// that began when the segment's run started and held the writes of the segment's inputs (~0.8-1 GB at 1024², segments
+// 147-150: 441-509 ms, 1.3 s in the worst run; Swin segments with two 768 MB inputs: 120-160 ms). All the chunks of an
+// upload reached the GPU process in one flush and were copied in one task. A 960 MB upload in 32 MB writes measured:
+// back to back 533-545 ms of frame gap; each write followed by `await queue.onSubmittedWorkDone()` 6-7 ms (and no slower:
+// 300-370 ms in all). So uploadBytes waits for the queue after every chunk; the bytes and their order are the same.
+// Read-back: 32 MB staging copies gave frame gaps of 24-42 ms, 8 MB ones 6-12 ms in the same time: GPU_READ_CHUNK = 8 MB.
 
-/** Largest single upload write / read-back staging buffer (bytes). */
+/** Largest single upload write (bytes); the queue is drained after each one (gpuSteps). */
 export const GPU_IO_CHUNK = 32 * 2 ** 20;
+/** Largest read-back staging buffer (bytes): one GPU-process task copies at most this much back. */
+export const GPU_READ_CHUNK = 8 * 2 ** 20;
+
+/**
+ * Let the GPU process finish the work sent so far before more is queued: `await queue.onSubmittedWorkDone()` (also flushes
+ * the client's commands), so one GPU-main task never holds more than one step. The ONE pacing point of every split GPU job
+ * of the module (uploads here; any engine that cuts its GPU work into pieces calls it between them). No-op without the API.
+ */
+export async function gpuStep(device) {
+  try { await device?.queue?.onSubmittedWorkDone?.(); } catch { /* a lost device: the caller's next GPU call says so */ }
+}
 
 /** Typed array of an ORT tensor type (float16 as raw Uint16 bits); null = not moved through the GPU by us. */
 export const GPU_IO_TYPED = Object.freeze({
@@ -44,17 +65,20 @@ const USAGE = () => ({ STORAGE: 0x80, COPY_SRC: 0x04, COPY_DST: 0x08, MAP_READ: 
 
 /**
  * A GPU buffer on `device` holding the bytes of `data` (a typed array; may be a view into a bigger buffer), written in
- * chunks of at most `chunk` bytes. The caller destroys it.
+ * chunks of at most `chunk` bytes, the queue drained after each one (gpuStep). The caller destroys it.
  */
-export function uploadBytes(device, data, chunk = GPU_IO_CHUNK) {
+export async function uploadBytes(device, data, chunk = GPU_IO_CHUNK) {
   const U = USAGE();
   const n = data.byteLength;
   const buf = device.createBuffer({ size: gpuSize(n), usage: U.STORAGE | U.COPY_SRC | U.COPY_DST });
-  const bytes = new Uint8Array(data.buffer, data.byteOffset, n);
-  for (const { off, len, pad } of ioChunks(n, chunk)) {
-    if (pad === len) device.queue.writeBuffer(buf, off, bytes.buffer, bytes.byteOffset + off, len);
-    else { const tail = new Uint8Array(pad); tail.set(bytes.subarray(off, off + len)); device.queue.writeBuffer(buf, off, tail); }
-  }
+  try {
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, n);
+    for (const { off, len, pad } of ioChunks(n, chunk)) {
+      if (pad === len) device.queue.writeBuffer(buf, off, bytes.buffer, bytes.byteOffset + off, len);
+      else { const tail = new Uint8Array(pad); tail.set(bytes.subarray(off, off + len)); device.queue.writeBuffer(buf, off, tail); }
+      await gpuStep(device);
+    }
+  } catch (e) { try { buf.destroy(); } catch { /* gone */ } throw e; }
   return buf;
 }
 
@@ -62,7 +86,7 @@ export function uploadBytes(device, data, chunk = GPU_IO_CHUNK) {
  * The first `n` bytes of a GPU buffer (size >= n rounded up to 4) into a new `Typed` array, read back in chunks through one
  * staging buffer. `Typed` = the array type of the result (n must be a multiple of its element size).
  */
-export async function downloadBytes(device, src, n, Typed = Uint8Array, chunk = GPU_IO_CHUNK) {
+export async function downloadBytes(device, src, n, Typed = Uint8Array, chunk = GPU_READ_CHUNK) {
   const U = USAGE();
   const out = new Typed(n / Typed.BYTES_PER_ELEMENT);
   const dst = new Uint8Array(out.buffer);
@@ -87,20 +111,23 @@ export const elements = (dims) => dims.reduce((a, b) => a * Number(b), 1);
 
 /**
  * Feeds for a WebGPU session run without ORT's WASM heap: every CPU tensor of `feeds` (transformers.js Tensors, `T` = the
- * library) with bytes and a known type is uploaded to a GPU buffer of `device`; others pass through as they are.
+ * library) with bytes and a known type is uploaded (paced, uploadBytes) to a GPU buffer of `device`; others pass through as
+ * they are. A failed upload destroys the buffers made so far.
  * @returns {{feeds: object, buffers: GPUBuffer[]}}  the run's feeds; the buffers to destroy after the run
  */
-export function gpuFeeds(T, device, feeds) {
+export async function gpuFeeds(T, device, feeds) {
   const out = {}, buffers = [];
   const OrtTensor = Object.values(feeds).find((t) => t?.ort_tensor)?.ort_tensor?.constructor;
-  for (const [k, t] of Object.entries(feeds)) {
-    const ot = t?.ort_tensor;
-    const data = ot?.location === "cpu" ? ot.cpuData : null;
-    if (!device || !OrtTensor?.fromGpuBuffer || !data?.byteLength || !GPU_IO_TYPED[ot.type]) { out[k] = t; continue; }
-    const buf = uploadBytes(device, data);
-    buffers.push(buf);
-    out[k] = new T.Tensor(OrtTensor.fromGpuBuffer(buf, { dataType: ot.type, dims: ot.dims }));
-  }
+  try {
+    for (const [k, t] of Object.entries(feeds)) {
+      const ot = t?.ort_tensor;
+      const data = ot?.location === "cpu" ? ot.cpuData : null;
+      if (!device || !OrtTensor?.fromGpuBuffer || !data?.byteLength || !GPU_IO_TYPED[ot.type]) { out[k] = t; continue; }
+      const buf = await uploadBytes(device, data);
+      buffers.push(buf);
+      out[k] = new T.Tensor(OrtTensor.fromGpuBuffer(buf, { dataType: ot.type, dims: ot.dims }));
+    }
+  } catch (e) { for (const b of buffers) { try { b.destroy(); } catch { /* gone */ } } throw e; }
   return { feeds: out, buffers };
 }
 

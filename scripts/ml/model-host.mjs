@@ -1,6 +1,6 @@
 // The page side of the model worker (ml/model-worker.mjs; 2026-12-03, generalised from cutout/toonout.mjs of 2026-12-02 so
-// every local engine that needs it - ToonOut, depth - gets the same calm treatment from ONE piece of code; Steppe
-// measured fine on the page, upscale/steppe-web.mjs):
+// every local engine that needs it - ToonOut, depth - gets the same calm treatment from ONE piece of code; Steppe too since
+// 2026-12-03: making its sessions on the page was a 1.1 s main-thread freeze, upscale/steppe-run.mjs):
 //   - the engine runs in its own module worker (one script, ?engine=<name>), off Foundry's main thread
 //   - the runtime (transformers.js + ORT, ~27 MB) is copied in once per worker; a model's bytes are MOVED in (the page keeps
 //     no copy) and only when the worker has not got that model (key = asset id @ version)
@@ -28,7 +28,7 @@ export const buffersOf = (files) => [...new Set([...(files instanceof Map ? file
 export const FATAL_CODES = Object.freeze(["gpuLost", "runtimeBroken", "workerCrash"]);
 
 /**
- * @param {"toonout"|"depth"} engine
+ * @param {"toonout"|"depth"|"steppe"} engine
  * @param {{keepMs: number, runtime?: () => Promise<Map>}} o  keepMs: how long the worker stays after its last answer (a batch
  *   runs several in a row); runtime: the runtime asset's files (tests pass their own)
  */
