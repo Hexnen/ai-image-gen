@@ -89,20 +89,12 @@ await (async () => {
 `, e); process.exitCode = 1; }
 })();
 
-// 2026-12-03 (async restore / open): a stale program (lost AND restored between two polls) ends the wait; a renderer of an
-// earlier context does not lose the context again (a newer renderer lives on it), one of its own context does
+// 2026-12-03 (async restore / open): a renderer of an earlier context does not lose the context again (a newer renderer lives
+// on it), one of its own context does. (linkDone's stale-program check moved with it to the shared library:
+// Data/dev-shared/moinen-glwarm/test/test-twin.mjs.)
 await (async () => {
-  const name = "linkDone stops on a program of a dead context (null status); destroy loses only its own context";
+  const name = "destroy loses only its own context";
   try {
-    const { linkDone } = await import("../scripts/parallax/gl-warm.mjs");
-    let st = false, polls = 0;
-    const gl = { isContextLost: () => false, getExtension: (n) => (n === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: "DONE" } : null),
-      getProgramParameter: () => { polls++; return polls >= 2 ? st : false; } };
-    st = null;
-    assert.equal(await linkDone(gl, {}), false, "stale program: false");
-    assert.equal(polls, 2, "stopped at the null answer");
-    polls = 0; st = true;
-    assert.equal(await linkDone(gl, {}), true);
     const mk = ({ lost = false, stale = false } = {}) => {
       const calls = { lose: 0 };
       const g = new Proxy({ DELETE_STATUS: "DEL" }, { get: (t, k) => {

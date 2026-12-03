@@ -30,7 +30,7 @@
 //                                     // + bisections), the one the portrait window and the token filter compile; a renderer of
 //                                     // its own (Map Parallax's PIXI filter) inserts it into its shader (parallax-march.mjs)
 //   lib.firstSurface(heightAt, top, bottom, n, bisect)            // its CPU twin -> {h, hit, hitH}
-//   lib.warmProgram(renderer, program, live, {label, noExt})      // link a PIXI 7 program in the background (gl-warm.mjs)
+//   lib.warmProgram(renderer, program, live, {label, noExt})      // link a PIXI 7 program in the background (gl-warm.mjs: the shared moinen-glwarm)
 //   lib.warmReady(status)             // a warmProgram status that leaves the program usable now
 // Version 3 (2026-12-03, parallax perf; every v2 name unchanged):
 //   lib.ParallaxRenderer.createAsync(canvas, attrs, live)  // the same renderer, its shader linked in the background

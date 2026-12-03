@@ -59,6 +59,10 @@ await test("members are ai-gen's own functions (one implementation, no drift)", 
   assert.equal(lib.firstSurface, M.firstSurface);
   assert.equal(lib.warmProgram, W.warmProgram);
   assert.equal(lib.warmReady, W.warmReady);
+  // 2026-12-03: gl-warm.mjs is the shared moinen-glwarm library (scripts/shared/glwarm/), re-exported: no warm-up code of its own
+  const G = await import("../scripts/shared/glwarm/index.mjs");
+  assert.equal(W.warmProgram, G.warmProgram); assert.equal(W.warmReady, G.warmReady); assert.equal(W.linkDone, G.linkDone);
+  assert.doesNotMatch(read("scripts/parallax/gl-warm.mjs"), /COMPLETION_STATUS_KHR|linkProgram/);
   assert.equal(PARALLAX_LIB_VERSION, 3, "v2 = v1 + marchGlsl / firstSurface / warmProgram / warmReady; v3 = v2 + ParallaxRenderer.createAsync (every v1 name unchanged)");
   assert.equal(typeof lib.ParallaxRenderer.createAsync, "function", "v3: ParallaxRenderer.createAsync");
   for (const k of ["ParallaxRenderer", "loadPortrait", "loadDepthConditioned", "imagePathKey", "portraitCondition", "portraitView", "createMotion", "stepMotion",

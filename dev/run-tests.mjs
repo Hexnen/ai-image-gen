@@ -31,9 +31,9 @@ if (!filter) {
     console.log(`${ok ? "ok  " : "FAIL"} moinen-sync copy check ${lines.at(-1) ?? ""}`);
     if (!ok) console.log(lines.slice(-30).map((l) => `     ${l}`).join("\n"));
   }
-  // moinen-assets (downloads audit step 2) and moinen-color (the colour sampler, map-edge-glow plan phase 0): scripts/shared/assets/
-  // and scripts/shared/color/ must equal their MANIFEST.json (dev-shared/<lib>/sync.mjs)
-  for (const lib of ["moinen-assets", "moinen-color"]) {
+  // moinen-assets (downloads audit step 2), moinen-color (the colour sampler, map-edge-glow plan phase 0) and moinen-glwarm (the
+  // shader warm-up, 2026-12-03): scripts/shared/assets/, color/ and glwarm/ must equal their MANIFEST.json (dev-shared/<lib>/sync.mjs)
+  for (const lib of ["moinen-assets", "moinen-color", "moinen-glwarm"]) {
     const tool = path.resolve(mod, `../../dev-shared/${lib}/sync.mjs`);
     if (!existsSync(tool)) { console.log(`FAIL ${lib} copy check: ${tool} not found`); failed.push(`${lib} copy check`); continue; }
     const r = spawnSync(process.execPath, [tool, "--check", "."], { cwd: mod, encoding: "utf8", timeout: 120000 });

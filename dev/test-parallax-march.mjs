@@ -1,11 +1,9 @@
 // 2026-12-02 (Map Parallax dedup): the ONE ray search (scripts/parallax/parallax-march.mjs: marchGlsl + its CPU twin
-// firstSurface) and the ONE background program link (scripts/parallax/gl-warm.mjs), both in api.parallaxLib v2. Checks: the
-// twin gives exactly what the three loops it replaced gave (the window / token GLSL, parallax-core marchRay, Map Parallax's
-// marchHeight), the GLSL text is the common subset of ES 1.0 / 3.00 and refuses bad input, and warmProgram's statuses on a fake
-// WebGL context. Pure Node. Run from the module folder: node dev/test-parallax-march.mjs
+// firstSurface), in api.parallaxLib v2. Checks: the twin gives exactly what the three loops it replaced gave (the window / token
+// GLSL, parallax-core marchRay, Map Parallax's marchHeight), the GLSL text is the common subset of ES 1.0 / 3.00 and refuses bad
+// input. (warmProgram's checks moved with it to the shared library: Data/dev-shared/moinen-glwarm/test/test-twin.mjs.) Pure Node. Run from the module folder: node dev/test-parallax-march.mjs
 import assert from "node:assert/strict";
 import { firstSurface, marchGlsl } from "../scripts/parallax/parallax-march.mjs";
-import { warmProgram, warmReady } from "../scripts/parallax/gl-warm.mjs";
 import { marchRay } from "../scripts/parallax/parallax-core.mjs";
 
 let passed = 0;
@@ -94,78 +92,6 @@ await test("a surface met only at the last step is a hit, whatever the rounding 
   assert.match(s, /float hh = fi >= n \? bottom : top - \(top - bottom\) \* fi \/ n;/);
   assert.match(s, /if \(!found\) return bottom;/);
   assert.doesNotMatch(s, /hit < 0\.0/);
-});
-
-// ---------------------------------------------------------------- warmProgram on a fake context
-globalThis.requestAnimationFrame = (f) => setTimeout(f, 1);
-globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
-let binds = 0, links = 0;
-const binds2 = [];
-globalThis.PIXI = { Shader: class { constructor(p) { this.p = p; } } };
-const fakeRenderer = ({ ext = true, linkOk = true, framesToLink = 2, bindThrows = false } = {}) => {
-  let polls = 0;
-  const gl = {
-    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, LINK_STATUS: 3,
-    getExtension: (n) => (ext && n === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: 99 } : null),
-    createShader: () => ({}), shaderSource() {}, compileShader() {}, createProgram: () => ({}), attachShader() {}, linkProgram() {},
-    getProgramParameter: (p, k) => (k === 99 ? ++polls > framesToLink : linkOk), getProgramInfoLog: () => "log", getShaderInfoLog: () => "slog",
-    deleteProgram() {}, deleteShader() {},
-    ACTIVE_ATTRIBUTES: 4, getActiveAttrib: (_p, i) => ({ name: ["aVertexPosition", "aColor", "gl_VertexID"][i] }), bindAttribLocation: (_p, i, n) => binds2.push([i, n])
-  };
-  const _link = gl.linkProgram; gl.linkProgram = () => { links++; polls = 0; _link(); };
-  gl.getProgramParameter = ((f) => (p, k) => (k === 4 ? 3 : f(p, k)))(gl.getProgramParameter);
-  const r = { gl, CONTEXT_UID: 7, shader: { bind: (s) => { if (bindThrows) throw new Error("compile"); binds++; s.p.glPrograms[7] = {}; }, reset() {} } };
-  return r;
-};
-const prog = () => ({ vertexSrc: "v", fragmentSrc: "f", glPrograms: {} });
-
-await test("warmProgram: ready / linked / noext / compiled / failed / gone; warmReady", async () => {
-  const warn = console.warn; console.warn = () => {};
-  try {
-    const p0 = prog(); p0.glPrograms[7] = {};
-    assert.equal(await warmProgram(fakeRenderer(), p0), "ready");
-    assert.equal(await warmProgram({}, prog()), "ready", "no context: nothing to do");
-    const b0 = binds, p1 = prog();
-    assert.equal(await warmProgram(fakeRenderer(), p1, () => true), "linked");
-    assert.equal(binds, b0 + 1, "PIXI's own compile ran once (a cache hit)");
-    assert.equal(await warmProgram(fakeRenderer({ ext: false }), prog()), "noext", "Map Parallax: the first use compiles it");
-    assert.equal(await warmProgram(fakeRenderer({ ext: false }), prog(), () => true, { noExt: "compile" }), "compiled", "thick tokens: now");
-    assert.equal(await warmProgram(fakeRenderer({ linkOk: false }), prog()), "failed");
-    assert.equal(await warmProgram(fakeRenderer({ bindThrows: true }), prog()), "failed");
-    let alive = true; const p2 = warmProgram(fakeRenderer({ framesToLink: 50 }), prog(), () => alive); alive = false;
-    assert.equal(await p2, "gone");
-    for (const s of ["ready", "linked", "compiled"]) assert.equal(warmReady(s), true, s);
-    for (const s of ["noext", "failed", "gone"]) assert.equal(warmReady(s), false, s);
-  } finally { console.warn = warn; }
-});
-
-// 2026-12-03 (parallax perf): six token filters of one program loading together link ONE twin; a caller that joins a
-// link whose callers have all gone starts a new one (no false "failed")
-await test("warmProgram: one background link per program at a time; a dead link is restarted for a live caller", async () => {
-  const r = fakeRenderer({ framesToLink: 4 });
-  let made = 0; const cp = r.gl.createProgram; r.gl.createProgram = () => { made++; return cp(); };
-  const p = prog();
-  const st = await Promise.all(Array.from({ length: 6 }, () => warmProgram(r, p, () => true)));
-  assert.equal(made, 1, "one twin");
-  assert.ok(st.every((s) => s === "linked" || s === "ready"), st.join());
-  const r2 = fakeRenderer({ framesToLink: 30 }), q = prog();
-  made = 0; const cp2 = r2.gl.createProgram; r2.gl.createProgram = () => { made++; return cp2(); };
-  let alive = true; const g = warmProgram(r2, q, () => alive); alive = false;
-  const late = warmProgram(r2, q, () => true);
-  assert.equal(await g, "gone");
-  assert.equal(await late, "linked");
-});
-
-await test("warmProgram: a GLSL 1 twin is relinked with PIXI's attribute order (both of PIXI's links are cache hits); GLSL 3 links once", async () => {
-  links = 0; binds2.length = 0;
-  assert.equal(await warmProgram(fakeRenderer(), prog(), () => true), "linked");
-  assert.equal(links, 2);
-  assert.deepEqual(binds2, [[0, "aColor"], [1, "aVertexPosition"]], "sorted by name, gl_ built-ins skipped");
-  links = 0; binds2.length = 0;
-  const p3 = { vertexSrc: "#version 300 es\nvoid main(){}", fragmentSrc: "f", glPrograms: {} };
-  assert.equal(await warmProgram(fakeRenderer(), p3, () => true), "linked");
-  assert.equal(links, 1);
-  assert.deepEqual(binds2, []);
 });
 
 console.log(`\n${passed} passed`);
