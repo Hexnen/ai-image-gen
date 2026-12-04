@@ -57,12 +57,24 @@ function unshare(p, e) {
  * THE POOL (stall audit 2026-12-03): a SYNCHRONOUS GL read - adoption reads every attribute and uniform off a program, the GLSL 1
  * relink reads its attributes - waits in the GPU process behind every link still queued there, finished program or not: with a cold
  * scene's ~70 links started at once, one adoption blocked the main thread 2 s on a fresh profile. So the main thread only reads from GL
- * (adopts, relinks) when NO background link runs: while links run, the finished ones wait; when none runs, they are adopted (ADOPT_MS
+ * (adopts, relinks) when NO background link runs (1.2.0: or only links running for a while, OLD LINKS below): while links run, the finished ones wait; when none runs, they are adopted (ADOPT_MS
  * per step) and the next links start. Completion is only polled (COMPLETION_STATUS_KHR never waits). All links start at once by default
  * (a cap of 6 was tried: the links took so much longer that the arrival hold ran out and PIXI waited for the lens's link in a frame,
  * 3.2 s); cfg.links() = n caps the links running at once (then once n finished ones wait, no new link starts).
  */
 const ADOPT_MS = 3;             // adoption time per poll step (ms): finished links beyond it are adopted in the next frames
+/**
+ * OLD LINKS (1.2.0, moinen-maps stall hunt 2026-12-04): "no read while a link runs" let ONE slow link (a big program on a cold D3D11
+ * cache: 2-4 s) hold the reads of every finished one - The Warehouse on a fresh profile: 40-50 links finished and waiting from 0.3 s to
+ * 4.8 s behind one to three slow links, the GLSL 1 relinks (core's light shaders) started only then, the arrival hold ran to its cap and
+ * the release frame waited 450-650 ms for them. Measured there: a read waits for links issued just before it (still queued in the GPU
+ * process), not for a link that has been running a while (none of ~70 reads beside links running 400 ms+ took 15 ms). So the finished ones
+ * are read once every running link has run cfg.readOld() ms; a read step that still took SLOW_READ_MS goes back to the strict rule for
+ * the page (strict: a driver where it does wait).
+ */
+const SLOW_READ_MS = 25;
+let strict = false;
+export const poolStats = { reads: 0, readsBeside: 0, slowest: 0, strict: false };
 const READ_WAIT = 1500;         // ms a finished link may wait for its adoption while new links still start
 let pumping = false, reading = false;
 async function pump() {
@@ -72,25 +84,25 @@ async function pump() {
 }
 /** The entries in flight now: busy (linking), ready (linked, to read), queued (not started). Completion polled only. */
 function scan() {
-  let busy = 0;
-  const ready = [], queued = [];
+  let busy = 0, young = 0;
+  const ready = [], queued = [], old = strict ? Infinity : cfg.readOld() ?? Infinity, now = performance.now();
   for ( const e of shared.values() ) {
     if ( e.done ) continue;
     if ( e.p.glPrograms?.[e.r.CONTEXT_UID] ) { e.done = true; continue; }       // (PIXI has it: compiled itself, or adopted by another way)
     if ( !e.job ) { queued.push(e); continue; }
-    try { if ( e.job.poll() ) { ready.push(e); e.readyAt ??= performance.now(); } else busy++; } catch { e.done = true; }
+    try { if ( e.job.poll() ) { ready.push(e); e.readyAt ??= performance.now(); } else { busy++; if ( !(now - e.startAt >= old) ) young++; } } catch { e.done = true; }
   }
-  return { busy, ready, queued };
+  return { busy, ready, queued, young };
 }
 function drive() {
   // (reads asked for and not made yet: no new link starts meanwhile - it would run in front of them)
   if ( reading ) return;
-  const { busy, ready, queued } = scan();
+  const { busy, ready, queued, young } = scan();
   const cap = Math.max(1, cfg.links() ?? Infinity);
   // (finished ones are read only when no link runs: a GL read now would wait for the links still running; and only once the GPU has
   // caught up with the context, at the start of a render (gate.mjs whenCaughtUp): the reads would wait behind everything else queued -
-  // a scene's uploads, other modules' work)
-  if ( ready.length && !busy ) {
+  // a scene's uploads, other modules' work; beside links that have run cfg.readOld() ms already: OLD LINKS above)
+  if ( ready.length && !young ) {
     reading = true;
     whenCaughtUp(ready[0].r, readStep).catch(() => {}).finally(() => { reading = false; });
     return;
@@ -103,13 +115,14 @@ function drive() {
 function start(queued, busy, cap) {
   for ( const e of queued ) {
     if ( busy >= cap ) break;
-    try { e.job = linkJob(e.gl, e.ext, e.p); e.reg?.set(e.p, e); busy++; } catch { e.done = true; }
+    try { e.job = linkJob(e.gl, e.ext, e.p); e.startAt = performance.now(); e.reg?.set(e.p, e); busy++; } catch { e.done = true; }
   }
 }
 /** The reads (synchronous, behind the GPU gate): adoptions and the GLSL 1 programs' attribute names, ADOPT_MS a step; then the next links. */
 function readStep() {
-  let { busy, ready, queued } = scan(), waiting = 0;
-  if ( busy || !ready.length ) return;
+  let { busy, ready, queued, young } = scan(), waiting = 0;
+  if ( young || !ready.length ) return;
+  const beside = busy > 0;
   const cap = Math.max(1, cfg.links() ?? Infinity);
   // (all the reads first - the adoptions, the GLSL 1 programs' attribute names - then the relinks those need, which run links again)
   const t0 = performance.now(), re = [];
@@ -118,7 +131,10 @@ function readStep() {
     try { const n = e.job.names(); if ( n ) { re.push([e, n]); continue; } e.job.advance(); e.job.adopt(e.r); } catch { /* PIXI compiles it (warmList) */ }
     e.done = true;
   }
-  for ( const [e, n] of re ) { try { e.job.relink(n); busy++; } catch { e.done = true; } }
+  const took = performance.now() - t0;
+  poolStats.reads++; if ( beside ) poolStats.readsBeside++; poolStats.slowest = Math.max(poolStats.slowest, took);
+  if ( beside && took > SLOW_READ_MS ) strict = poolStats.strict = true;
+  for ( const [e, n] of re ) { try { e.job.relink(n); e.startAt = performance.now(); busy++; } catch { e.done = true; } }
   if ( !waiting ) start(queued, busy, cap);
 }
 

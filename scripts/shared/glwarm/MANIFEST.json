@@ -1,21 +1,21 @@
 {
  "note": "moinen-glwarm: byte-identical copy of dev-shared/moinen-glwarm/src (canonical). Never edit here; run dev-shared/moinen-glwarm/sync.mjs.",
  "source": "dev-shared/moinen-glwarm/src",
- "version": "1.1.0",
- "stamp": "9ad458a2a3cd69bb",
+ "version": "1.2.0",
+ "stamp": "1b782a5863218797",
  "commit": null,
  "dirty": null,
  "algo": "sha256",
  "files": {
   "adopt.mjs": "48663459ae6fd2f7e664532136c09cd1c0240af2e31417f9e271edec097a9544",
-  "config.mjs": "6d9934e00a0df55754406bddb922c56e29b05f09e939b95ff17fc38679e9cf95",
+  "config.mjs": "7c30dd7b152e9b4fac7779ef732eca889569b63eee2886f0f7de0dbd8a3cb7d7",
   "gate.mjs": "82c34b988f6ca0d30ad66285c14ed5a8586cc1f6d60b29bf2cdad203052c1c4e",
   "host.mjs": "9632641a70dff838fde3c1e237fd0bfd6849b6741971581e156134e84757fb5e",
-  "index.mjs": "dc5f4689e53b65e93f2e674597772ce30ede66e1c521f4281cf6dbc32f62ae05",
+  "index.mjs": "a9a8a3949f5509e019efbffb778ecbdfcb09dbe28abe36fbe8866fbafd802f2c",
   "link.mjs": "82c3826a0a183f2df9d9a83f253061a5b302b1fbce59478335dbfdf85bde38f2",
-  "pool.mjs": "08cb32add9c5cfd2ee74ca113508afacf9cff94c29241dc44b1cbfa7555dfcf0",
-  "stamp.mjs": "ecf61e832ed5be96ed35fdb42a48b4b4d043473ae8aa218284182c22c62b21e9",
+  "pool.mjs": "69ad4f03c20dc360132113ebc7a91bdf6cf6581730edc9b799e9014c9d2a1949",
+  "stamp.mjs": "16729246c74c341dd5ba4f9c08f4e59a8bcd879b1b935a9f9e95119377d57f5a",
   "twin.mjs": "e755bc61669c192febcc390f62f5d88b714830677a8428583ee5c1461291a647",
-  "version.mjs": "eb73718dc12e4105f194d9f620fc515a29c2f18593f476f918775489a7cd8555"
+  "version.mjs": "b915d330b82ca3f081222000306903817c1a1a94c7ef4e43afc25e1983b64f73"
  }
 }
