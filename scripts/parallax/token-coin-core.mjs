@@ -197,6 +197,13 @@ export function screenSize(wt, ow, oh) {
   return { w: Math.hypot(wt.a, wt.b) * ow, h: Math.hypot(wt.c, wt.d) * oh };
 }
 
+/**
+ * The coin's thickness T (screen px) of a sprite (world matrix `wt`, texture size ow x oh) at thickness share `share`: a share of
+ * its smaller screen side. The one formula of the drawn coin (coinGeometry) and of the height map-parallax lifts its picture by
+ * (token-coin.mjs coinApi.liftSquares: T / zoom / grid squares).
+ */
+export const coinThickness = (wt, ow, oh, share) => { const sz = screenSize(wt, ow, oh); return (Number(share) || 0) * Math.min(sz.w, sz.h); };
+
 /** A screen-px vector in the sprite's token uv (inverse of the world matrix's linear part, / texture size). null = degenerate. */
 export function screenToUv(v, wt, ow, oh) {
   const det = wt.a * wt.d - wt.b * wt.c;
@@ -222,7 +229,7 @@ export const stepsFor = (len) => clamp(Math.ceil((Number(len) || 0) / 2), MIN_ST
 export function coinGeometry(wt, ow, oh, ax, ay, share, V, shape = SIDE_SHAPE_DEFAULT, lift = null) {
   if (!wt || !(ow > 0 && oh > 0) || !(share > 0)) return null;
   const sz = screenSize(wt, ow, oh);
-  const T = share * Math.min(sz.w, sz.h);
+  const T = coinThickness(wt, ow, oh, share);
   if (!(T >= MIN_T_PX)) return null;
   const D = coinVector(T, V, REST, GAIN, typeof lift === "function" ? lift(T) : null);
   const S = { x: D.x + SHADOW.dx * T, y: D.y + SHADOW.dy * T };

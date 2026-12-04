@@ -6,7 +6,7 @@ import {
   THICKNESS, THICKNESS_DEFAULT, REST, GAIN, COIN_TEXTURES, VERTEX_FLOATS, EXTRA_FLOATS, MIN_T_PX, MIN_STEPS, MAX_STEPS,
   thicknessOf, unitDisc, coinVector, screenSize, screenToUv, stepsFor, coinGeometry, quadOnScreen, fadeIn, cameraVector,
   coinFragment, COIN_VS, SIDE_COLORS, SIDE_COLOR_DEFAULT, SIDE_HEX_DEFAULT, SIDE_SHAPES, SIDE_SHAPE_DEFAULT, COIN_FLAGS, EDGE_BAND,
-  sideColorOf, sideShapeOf, parseHex, resolveSide, edgeBand, meanColor, pictureColors, sideRgb, profileAt, profileInset
+  sideColorOf, sideShapeOf, parseHex, resolveSide, edgeBand, meanColor, pictureColors, sideRgb, profileAt, profileInset, coinThickness
 } from "../scripts/parallax/token-coin-core.mjs";
 import { suggestHex } from "../scripts/shared/color/index.mjs";
 import { existsSync } from "node:fs";
@@ -145,6 +145,18 @@ test("GLSL: one coin function per texture unit, a dispatch over all, varyings ma
   let n = 0;
   for (const m of COIN_VS.matchAll(/^in (float|vec2|vec4) /gm)) n += sizes[m[1]];
   assert.equal(n, VERTEX_FLOATS);
+});
+
+test("map-parallax height: the drawn coin's T is coinThickness; liftSquares hands it on in squares; mapLift starts at the foot", () => {
+  near(coinThickness(mat(0.4, 2, 1.5), 100, 100, 0.07), 0.07 * 150, 1e-9, "a share of the smaller screen side");
+  assert.equal(coinThickness(mat(), 100, 100, 0), 0);
+  const m = mat(0.2, 1.3, 1.3, 50, 60);
+  near(coinGeometry(m, 100, 80, 0.5, 0.5, 0.1, { x: 0, y: 0 }).T, coinThickness(m, 100, 80, 0.1), 1e-12, "one formula");
+  const rt = read("scripts/parallax/token-coin.mjs");
+  assert.ok(rt.includes("liftSquares: (token) =>"));
+  assert.ok(rt.includes("coinThickness(mesh.worldTransform, o.width, o.height, share) / zoom / grid"), "T / zoom / grid, as mapLift's liftHeight(T / zoom / grid)");
+  assert.ok(rt.includes("s.tokenFoot?.(token) ?? s.tokenHeight?.(token)"), "the side starts at the foot (no double count)");
+  assert.ok(rt.includes("if (noCoin(mesh)) { counters.skipped++; continue; }"), "drawn and lifted tokens: the same test");
 });
 
 test("runtime wiring: attributes packed in the VS order; settings keys in en + pl", () => {

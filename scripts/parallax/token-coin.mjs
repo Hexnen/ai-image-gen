@@ -25,7 +25,7 @@ import { warmProgram } from "./gl-warm.mjs";
 import {
   COIN_TEXTURES, THICKNESS, THICKNESS_DEFAULT, EXTRA_FLOATS, VERTEX_FLOATS, COIN_VS, coinFragment, coinGeometry, quadOnScreen,
   thicknessOf, fadeIn, cameraVector, SIDE_COLORS, SIDE_COLOR_DEFAULT, SIDE_HEX_DEFAULT, SIDE_SHAPES, SIDE_SHAPE_DEFAULT,
-  COIN_FLAGS, SAMPLE_PX, resolveSide, sideRgb, pictureColors, sideColorOf, sideShapeOf
+  COIN_FLAGS, SAMPLE_PX, resolveSide, sideRgb, pictureColors, sideColorOf, sideShapeOf, coinThickness
 } from "./token-coin-core.mjs";
 
 export const COIN_SETTING = "tokenThickness";
@@ -47,6 +47,7 @@ let readyT = 0;
 let hold = false;               // checks: draw nothing (A/B of the cost)
 let override = null;           // checks: force the camera vector {x, y}
 let legacyLift = false;        // checks: the pre-2026-12-03 swing (T · unit lean) for before/after clips
+let raise = true;              // checks: false = map-parallax is not told the coin's thickness (its picture at the foot, before 2026-12-04)
 const layers = new Map();       // elevation -> CoinLayer
 const elements = new WeakMap(); // token -> batch element (reused)
 let world = { color: SIDE_COLOR_DEFAULT, hex: SIDE_HEX_DEFAULT, shape: SIDE_SHAPE_DEFAULT };   // the side's world settings now
@@ -70,13 +71,15 @@ function mapApi() {
 /**
  * The side's swing under map-parallax's camera, as the map draws it (bug 2026-12-03, "rim tańczy"): lift(T) = the screen shift
  * of the coin's top face over its bottom face for a coin T screen px thick standing where `token` stands = api.surface's shift
- * one thickness above the token's height minus the shift at it (the formula the tokens and the map use; thickness in grid squares
- * through surface.liftHeight). null = no surface API / not drawn now (the unit lean is used as before).
+ * one thickness above the coin's foot minus the shift at the foot (the formula the tokens and the map use; thickness in grid squares
+ * through surface.liftHeight). The foot: surface.tokenFoot (map-parallax 2026-12-04: it draws the picture one coin thickness above
+ * it, coinApi.liftSquares, so the top face sits where a real coin's would), else the token's height (older map-parallax: the
+ * picture at the foot). null = no surface API / not drawn now (the unit lean is used as before).
  */
 function mapLift(api, token) {
   const s = api.surface;
   if (typeof s?.shiftAt !== "function" || typeof s.liftHeight !== "function" || !s.active?.()) return null;
-  const c = token.document?.getCenterPoint?.(), h = s.tokenHeight?.(token) ?? s.ground?.();
+  const c = token.document?.getCenterPoint?.(), h = s.tokenFoot?.(token) ?? s.tokenHeight?.(token) ?? s.ground?.();
   if (!c || !Number.isFinite(h)) return null;
   const zoom = canvas.stage?.scale?.x || 1, grid = canvas.dimensions?.size || 100;
   return (T) => {
@@ -241,6 +244,9 @@ function invisible(mesh) {
   return false;
 }
 
+/** A token mesh that gets no coin now (hidden, not rendered, transparent, Foundry's invisibility); the ring is checked per token. */
+const noCoin = (mesh) => !mesh || mesh.destroyed || !mesh.visible || !mesh.renderable || !(mesh.worldAlpha > 0) || invisible(mesh);
+
 /** Before each render: bucket the tokens by their mesh's elevation, one layer per elevation in the primary group. */
 function onPrerender() {
   if (!(share > 0) || !canvas?.ready || !canvas.primary) { if (layers.size) clearLayers(); return; }
@@ -319,7 +325,7 @@ function drawLayer(layer, renderer) {
   let n = 0;
   for (const token of layer.tokens) {
     const mesh = token.mesh;
-    if (!mesh || mesh.destroyed || !mesh.visible || !mesh.renderable || !(mesh.worldAlpha > 0) || invisible(mesh)) { counters.skipped++; continue; }
+    if (noCoin(mesh)) { counters.skipped++; continue; }
     const tex = mesh.texture, base = tex?.baseTexture;
     if (!tex?.valid || !base) continue;
     const o = tex.orig, wt = mesh.worldTransform;
@@ -433,6 +439,20 @@ export const coinApi = {
   setHold: (on) => { hold = !!on; return hold; },
   /** Checks / videos: force the camera vector of every coin ({x, y} unit disc), null = the real sources. */
   setOverride: (v) => { override = v ? { x: Number(v.x) || 0, y: Number(v.y) || 0 } : null; return override; },
+  /**
+   * For map-parallax (its tokens-live.mjs, soft link): the thickness (grid squares) of the coin drawn under this token's picture on this
+   * client now, 0 when none (off, not linked yet, ring, hidden, invisible); it grows with the coins' fade-in. Map-parallax draws the
+   * picture this much higher, so the top face sits a coin's thickness above where the token stands (owner 2026-12-04: it was drawn
+   * at the ground, the coin one thickness too low). The same T as the drawn coin (coinThickness).
+   */
+  liftSquares: (token) => {
+    const mesh = token?.mesh, tex = mesh?.texture, o = tex?.orig;
+    if (!raise || hold || !ready || !(share > 0) || !o?.width || token.destroyed || token.document?.ring?.enabled || noCoin(mesh)) return 0;
+    const zoom = canvas.stage?.scale?.x || 1, grid = canvas.dimensions?.size || 100;
+    return (coinThickness(mesh.worldTransform, o.width, o.height, share) / zoom / grid) * fadeIn(performance.now() - readyT);
+  },
+  /** Checks / videos: false = map-parallax is not given the thickness (liftSquares 0: the picture at the foot, before 2026-12-04). */
+  setRaise: (on) => { raise = !!on; return raise; },
   /** Checks / videos: true = the old side swing (T · map lean / cap, too far: bug 2026-12-03), false = as the map draws it. */
   setLegacyLift: (on) => { legacyLift = !!on; return legacyLift; },
   /** Checks: the side a token gets now ({shape, color, rgb}). */
