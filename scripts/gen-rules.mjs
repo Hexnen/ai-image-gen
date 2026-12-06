@@ -38,20 +38,23 @@ export function evaluateLimits({ est, count = 1, batch = false, perImage, usage 
   return null;
 }
 
-/** "$0.032" / "$1.25": three decimals below 10 cents, so small prices do not read as $0.00. `decimals` (optional)
- *  forces a count, so figures shown side by side match (see moneyDecimals). */
+/** "$0.032" / "$1.25": three decimals below 10 cents, so small prices do not read as $0.00; four below a cent
+ *  (2026-12-06: a $0.0006 Runware cutout read as $0.001). `decimals` (optional) forces a count, so figures shown side by
+ *  side match (see moneyDecimals). */
 export function fmtMoney(v, decimals) {
   const x = Number(v) || 0;
-  const d = Number.isInteger(decimals) ? decimals : x > 0 && x < 0.1 ? 3 : 2;
+  const a = Math.abs(x);
+  const d = Number.isInteger(decimals) ? decimals : a > 0 && a < 0.01 ? 4 : a > 0 && a < 0.1 ? 3 : 2;
   return `$${x.toFixed(d)}`;
 }
 
 /**
  * p2fix R-14: decimals for money figures shown side by side: three when any non-zero one is below 10 cents (so it does
- * not read as $0.00), else two. `fmtMoney(v, moneyDecimals(all))` keeps a group consistent.
+ * not read as $0.00), four when one is below a cent, else two. `fmtMoney(v, moneyDecimals(all))` keeps a group consistent.
  */
 export function moneyDecimals(values = []) {
-  return values.some((v) => { const x = Math.abs(Number(v) || 0); return x > 0 && x < 0.1; }) ? 3 : 2;
+  const xs = values.map((v) => Math.abs(Number(v) || 0)).filter((x) => x > 0);
+  return xs.some((x) => x < 0.01) ? 4 : xs.some((x) => x < 0.1) ? 3 : 2;
 }
 
 /**

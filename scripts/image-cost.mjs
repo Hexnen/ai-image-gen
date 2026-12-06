@@ -139,6 +139,18 @@ export function openaiInputTokens(width, height, { tokenCap = DEFAULTS.tokenCap,
 /** Koszt w USD dla liczby tokenów i ceny za 1M. */
 export const usd = (tokens, pricePerM) => (Number(tokens) || 0) * (Number(pricePerM) || 0) / 1e6;
 
+/**
+ * Digits of a USD amount for the UI (2026-12-06, one format for every price): under a cent four decimals ($0.0006, a
+ * Runware cutout; was rounded to $0.001), below that its first digit; else three. 0 / not a number -> "0.000".
+ */
+export function usdDigits(v) {
+  const n = Number(v) || 0, a = Math.abs(n);
+  if (a > 0 && a < 0.0001) return n.toPrecision(1);
+  return a > 0 && a < 0.01 ? n.toFixed(4) : n.toFixed(3);
+}
+/** "$0.0013", "$0.042"; null / undefined -> "?" (unknown price). */
+export const fmtUsd = (v) => (v == null ? "?" : `$${usdDigits(v)}`);
+
 // ---------- wyjście ----------
 
 /**

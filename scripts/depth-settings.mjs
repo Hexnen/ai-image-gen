@@ -29,6 +29,32 @@ export const ENGINES = Object.freeze(["browser", "runware", "generative"]);
 /** Engines that make a paid call (estimate + the GM's yes first). */
 export const PAID_ENGINES = Object.freeze(["runware", "generative"]);
 export const isPaidEngine = (engine) => PAID_ENGINES.includes(engine);
+
+/**
+ * 2026-12-06: the ONE rule of "this type's images get depth" (before, the Depth tab switch and the Pipeline tab's Depth step
+ * disagreed: the pipeline made maps for actor types whose Depth tab said off, and the readiness board then called depth off).
+ * On = the Depth tab's switch (`depth.enabled`), or, for an actor type (the only ones with a pipeline), the Pipeline tab's
+ * Depth step. Read by the readiness board, the scene map's automatic depth and the automatic token depth. The portrait
+ * menu's manual "Dodaj głębię" stays offered on every actor portrait (a click is the consent; it uses this for the others).
+ * @param {object} cfg  a type's config (config-store getConfig: depth and pipeline normalised)
+ */
+export function depthOnFor(cfg, { actor = false } = {}) {
+  return !!cfg?.depth?.enabled || (!!actor && cfg?.pipeline?.depth === true);
+}
+
+/**
+ * 2026-12-06 (owner: "uruchom też to co na później"): does a token picture just made by Fast or Batch get its depth map
+ * by itself? Only with the setting on, depth on for the actor's type (depthOnFor), the FREE engine (a paid engine never
+ * runs by itself: provisional, dev/auto-token-depth.md) and no map for that picture yet.
+ * @returns {{run:boolean, why:""|"setting"|"off"|"paid"|"hasMap"}}
+ */
+export function autoTokenDepthDecision({ setting = true, cfg = null, hasMap = false } = {}) {
+  if (!setting) return { run: false, why: "setting" };
+  if (!depthOnFor(cfg, { actor: true })) return { run: false, why: "off" };
+  if (isPaidEngine(cfg?.depth?.engine)) return { run: false, why: "paid" };
+  if (hasMap) return { run: false, why: "hasMap" };
+  return { run: true, why: "" };
+}
 /** Image-model providers of the "generative" engine. Runware is its own engine (a stored gen.provider "runware" of the first
  *  Runware build is read as engine "runware": normalizeDepth). */
 export const GEN_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter"]);

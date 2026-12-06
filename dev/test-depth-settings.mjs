@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   DEPTH_SCHEMA, DEPTH_MODELS, MASK_MODELS, ENGINES, PRECISIONS, OUTPUT_FORMATS, SPEEDS, RANGES,
   depthDefaults, normalizeDepth, depthFromForm, defaultModelKey, modelsFor, modelByKey, precisionsOf,
-  fmtMB, sizeLine
+  fmtMB, sizeLine, depthOnFor, autoTokenDepthDecision
 } from "../scripts/depth-settings.mjs";
 
 let passed = 0;
@@ -209,6 +209,36 @@ test("size formatting", () => {
   assert.equal(fmtMB(null), "");
   assert.equal(sizeLine(modelByKey("da2-large")), "fp16 669 MB · q4f16 235 MB · fp32 1.34 GB");
   assert.equal(sizeLine({ sizes: { fp16: 700, fp32: 1400 }, sizesEstimated: true }), "fp16 ~700 MB · fp32 ~1.4 GB");
+});
+
+// ---------- 2026-12-06: one rule of "depth on" + the automatic token depth ----------
+test("depthOnFor: the Depth tab, or (actor types) the Pipeline tab's Depth step", () => {
+  const cfg = (enabled, pipe) => ({ depth: { enabled, engine: "browser" }, pipeline: { depth: pipe } });
+  assert.equal(depthOnFor(cfg(true, false)), true);
+  assert.equal(depthOnFor(cfg(false, true)), false, "not an actor: the pipeline does not count");
+  assert.equal(depthOnFor(cfg(false, true), { actor: true }), true);
+  assert.equal(depthOnFor(cfg(false, false), { actor: true }), false);
+  assert.equal(depthOnFor(null, { actor: true }), false);
+  assert.equal(depthOnFor({ depth: { enabled: false } }, { actor: true }), false, "no pipeline block = off");
+});
+
+test("autoTokenDepthDecision: setting, depth on, free engine only, no map yet", () => {
+  const cfg = (engine, enabled = true) => ({ depth: { enabled, engine }, pipeline: { depth: false } });
+  assert.deepEqual(autoTokenDepthDecision({ cfg: cfg("browser") }), { run: true, why: "" });
+  assert.deepEqual(autoTokenDepthDecision({ setting: false, cfg: cfg("browser") }), { run: false, why: "setting" });
+  assert.deepEqual(autoTokenDepthDecision({ cfg: cfg("browser", false) }), { run: false, why: "off" });
+  for (const e of ["runware", "generative"]) assert.deepEqual(autoTokenDepthDecision({ cfg: cfg(e) }), { run: false, why: "paid" });
+  assert.deepEqual(autoTokenDepthDecision({ cfg: cfg("browser"), hasMap: true }), { run: false, why: "hasMap" });
+  // the pipeline's Depth step alone turns it on for the actor (defaults: Depth tab off, pipeline depth on)
+  assert.equal(autoTokenDepthDecision({ cfg: { depth: { enabled: false, engine: "browser" }, pipeline: { depth: true } } }).run, true);
+});
+
+test("auto token depth: wired after applyTargets for Fast / Batch only, browser engine forced, never a download", () => {
+  const src = readFileSync(new URL("../scripts/depth/auto-token.mjs", import.meta.url), "utf8");
+  assert.match(src, /AUTO_DEPTH_SOURCES = Object\.freeze\(\["fast", "pick", "batch"\]\)/);
+  assert.match(src, /engine: "browser", noDownload: true/);
+  const hist = readFileSync(new URL("../scripts/history.mjs", import.meta.url), "utf8");
+  assert.match(hist, /depth\/auto-token\.mjs"\)\.then\(\(m\) => m\.autoTokenDepth\(out, path, opts\.source\)\)/);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

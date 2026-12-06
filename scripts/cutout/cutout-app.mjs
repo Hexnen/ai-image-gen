@@ -16,9 +16,9 @@ import {
 } from "./cutout-flow.mjs";
 import { runwareModels } from "../runware/runware-core.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
+import { fmtUsd as money } from "../image-cost.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 const fileName = (p) => { const s = String(p ?? "").split("/").pop() ?? ""; try { return decodeURIComponent(s); } catch { return s; } };
 
 export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {

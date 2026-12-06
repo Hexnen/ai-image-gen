@@ -1,42 +1,18 @@
-// W6-I: entry points of "Dodaj głębię" (GM only): the button next to the sheet image's wand, `api.depth` for macros and
-// other modules. The heavy code (window, engine, vendored library) is imported on first use.
+// W6-I: entry points of "Dodaj głębię" (GM only; the button is the portrait menu's entry since the menu replaced the old
+// header button): `api.depth` for macros and other modules. The heavy code (window, engine, vendored library) is imported on first use.
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { UPSCALE_TYPE_KEY } from "../upscale/upscale-core.mjs";
 import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth } from "../scene/scene-map.mjs";
+import { fmtUsd } from "../image-cost.mjs";
 
 const openApp = (o) => import("./depth-app.mjs").then((m) => m.DepthApp.open(o));
-
-/** A real image file (not the core default icons / mystery man). */
-export const hasRealImage = (img) => !!img && !/^icons\/svg\//.test(img) && !/\.svg$/i.test(img);
-
-/** Button for a document's image, or null when depth is off for its type. */
-export function depthButtonFor(doc) {
-  if (!game.user.isGM) return null;
-  const key = resolveTypeKey(doc);
-  if (!key || !hasRealImage(doc.img)) return null;
-  let on = false;
-  try { on = !!getConfig(key).depth?.enabled; } catch { on = false; }
-  if (!on) return null;
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "aiimg-btn aiimg-depth-btn";
-  b.dataset.tooltip = game.i18n.localize("AIIMG.DepthRun.Button");
-  b.setAttribute("aria-label", b.dataset.tooltip);
-  b.innerHTML = '<i class="fa-solid fa-layer-group"></i>';
-  b.addEventListener("click", (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    openApp({ path: doc.img, typeKey: key });
-  });
-  return b;
-}
 
 /**
  * One depth run with ai-gen's own questions (download: file, source, size; paid: the estimate): api.depth.run and the scene
  * map's depth (scene/scene-map.mjs) both go through here. Options as api.depth.run.
  */
-export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false } = {}) {
+export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false, subject = null } = {}) {
   const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
   if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
   let raw = depth ?? (typeKey ? getConfig(typeKey).depth : {});
@@ -49,13 +25,14 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
   return runDepth({
     path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
     // the call log's row of a free run names the document the map is for (2026-12-06)
-    subject: document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : undefined } : null,
+    // (`subject` given: its own row, e.g. the automatic token depth: target "token", caller "autoTokenDepth")
+    subject: subject ?? (document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : undefined } : null),
     maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level,
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),
       ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
       confirmDownload: (items) => ask(game.i18n.localize("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
-      confirmPaid: (est) => ask(game.i18n.localize("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~$${(est.usd ?? 0).toFixed(3)}`)
+      confirmPaid: (est) => ask(game.i18n.localize("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~${fmtUsd(est.usd ?? 0)}`)
     }
   });
 }

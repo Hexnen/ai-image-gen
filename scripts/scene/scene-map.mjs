@@ -17,6 +17,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { UPSCALE_TYPE_KEY, isVideoPath } from "../upscale/upscale-core.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
+import { depthOnFor } from "../depth-settings.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 /** Longest side of a scene map's depth: what Map Parallax shows at most (its DEPTH_MAX_SIDE); a 7680 px map is read at 4096. */
@@ -119,7 +120,7 @@ function collectReplaced(data) {
  * @returns {Promise<{made:boolean, error?:Error}>}
  */
 export async function ensureMapDepth({ scene, levelId = "" } = {}) {
-  if (!game.user?.isGM || !scene || !mapDepthSettings().enabled) return { made: false };
+  if (!game.user?.isGM || !scene || !depthOnFor(getConfig(UPSCALE_TYPE_KEY))) return { made: false };
   const map = await sceneMapOf(scene, levelId);
   if (!isMapPicture(map.src)) return { made: false };
   const own = await depthIndex.lookup(map.src).catch(() => null);

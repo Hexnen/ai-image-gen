@@ -5,10 +5,10 @@
 import { MODULE_ID } from "../constants.mjs";
 import { getRun, runOf, retryFree, approvePaid, recoverStep, cancelRun, showBust, decideUpscale } from "./pipeline-run.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
+import { fmtUsd as money } from "../image-cost.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 const ICON = { wait: "fa-regular fa-circle", run: "fa-solid fa-spinner fa-spin", done: "fa-solid fa-circle-check", skip: "fa-solid fa-circle-minus", fail: "fa-solid fa-circle-exclamation", approve: "fa-solid fa-hand" };
 const secs = (ms) => (ms > 0 ? `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s` : "");
 

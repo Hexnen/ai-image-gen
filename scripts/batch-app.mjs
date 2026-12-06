@@ -10,6 +10,7 @@ import { reasonSentence, reasonWithNote } from "./reason-text.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { clock, escapeHTML as esc, tx, rerender } from "./ui-kit/util.mjs";
 import { scope } from "./sync/scope.mjs";
+import { fmtUsd } from "./image-cost.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const when = (t) => {
@@ -135,7 +136,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
         timing: timing.join(" · "),
         deadline,
         count: rec.items?.length ?? 0,
-        cost: cost != null ? `$${Number(cost).toFixed(3)}` : `~$${Number(rec.estimatedCost ?? 0).toFixed(3)}`,
+        cost: cost != null ? fmtUsd(Number(cost) || 0) : `~${fmtUsd(Number(rec.estimatedCost) || 0)}`,
         costReal: cost != null,
         reason: reason.text,
         // error-text: "Dostawca odrzucił klucz API. Nieudane: 2." (was "… API. (Nieudane: 2)")

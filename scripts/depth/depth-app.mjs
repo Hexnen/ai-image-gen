@@ -11,6 +11,7 @@ import { fitHeight } from "../fit-window.mjs";
 /** A known depth engine (anything else: the browser). */
 const engineOf = (e) => (ENGINES.includes(e) ? e : "browser");
 import { escapeHTML as esc, fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
+import { fmtUsd as usd } from "../image-cost.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const ms = (v) => (v == null ? "" : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
@@ -32,7 +33,6 @@ export function resultMatches(result, { key, engine }) {
   return !!result && result.key === key && (!engine || result.engine === engine);
 }
 
-const usd = (v) => (v == null ? "?" : `$${v < 0.01 ? v.toFixed(4) : v.toFixed(3)}`);
 
 export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {

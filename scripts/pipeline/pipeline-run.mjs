@@ -15,7 +15,6 @@ import { configKeyFor, resolveTargets } from "../history-core.mjs";
 import { applyTargets } from "../history.mjs";
 import { saveImageBlobEx } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
-import { estimateInfo } from "../generate-flow.mjs";
 import { normalizeDepth, isPaidEngine } from "../depth-settings.mjs";
 import { kindOfTypeKey } from "../tiers.mjs";
 import { getKey } from "../settings.mjs";
@@ -25,16 +24,16 @@ import {
   freeRetryNeedsReload, pixelKeepers, TOKEN_CROP_EDGE, TOKEN_RECIPE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
 } from "./pipeline-core.mjs";
 import { STEPPE } from "../upscale/steppe-core.mjs";
-import { estimateTask, sendSize, DEPTH_SEND_EDGE } from "../runware/runware-core.mjs";
+import { depthPriceOf } from "../depth/price.mjs";
 import { outputSize, MIN_GAIN, normalizeUpscaleSettings, jobProgress, paidTilesOf } from "../upscale/upscale-core.mjs";
 import { normalizeBackground } from "../background/background-core.mjs";
 import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
 import { currentSource, currentPlan, sourceNoteKey, tokenUpToDate, borderKey, portraitProblem } from "./current-core.mjs";
 import { hasNativeAlpha } from "../keycut/chroma.mjs";
 import { escapeHTML as esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtUsd as money } from "../image-cost.mjs";
 import { serial } from "../sync/doc-write.mjs";
 
-const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 
 /** The type's pipeline settings ("Potok"). */
 export function pipelineSettings(typeKey) {
@@ -80,19 +79,7 @@ function depthReadyNow(depth, onChange) {
   return cache.depth.get(k).value;
 }
 
-/** USD of one paid depth map of the type's settings (the same table estimate the depth window confirms); 0 = a free engine. */
-export function depthPriceOf(d) {
-  // Runware's depth model: its documented price at the size sent (a 2:3 portrait, like the other estimates here)
-  if (d?.engine === "runware") {
-    const z = sendSize(1024, 1536, DEPTH_SEND_EDGE);
-    return estimateTask("depth", { model: d.runware?.model, w: z.width, h: z.height }).usd;
-  }
-  if (d?.engine !== "generative") return 0;
-  const g = d.gen ?? {};
-  try {
-    return estimateInfo({ provider: g.provider || "openai", model: g.model, quality: g.quality, imageSize: g.imageSize, width: 1024, height: 1024 }, g.styleRef ? 2 : 1, "sync").limit;
-  } catch { return null; }
-}
+export { depthPriceOf };
 
 /**
  * The plan of one run right now (sync, from caches; `onChange` re-asks when a background check answers).
@@ -312,6 +299,8 @@ function paidAlternative(run, id) {
     }
     if (id === "depth") {
       const d = normalizeDepth(getConfig(run.typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
+      // the image model needs its provider's key (it was offered without one, and then failed on the click)
+      if (!getKey(d.gen?.provider || "openai")) return null;
       const price = depthPriceOf({ ...d, engine: "generative" });
       return price ? { kind: "generative", price } : null;
     }

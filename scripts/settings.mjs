@@ -101,6 +101,15 @@ export function registerSettings() {
   registerPortraitSetting();
   registerTokenSettings();    // W6-O: depth parallax on canvas tokens
   registerDepthIndexSetting();
+  // 2026-12-06: a token picture made by Fast / Batch gets its depth map by itself (free engine only: depth/auto-token.mjs)
+  game.settings.register(MODULE_ID, "autoTokenDepth", {
+    name: "AIIMG.Settings.AutoTokenDepth.Name",
+    hint: "AIIMG.Settings.AutoTokenDepth.Hint",
+    scope: "world",
+    config: true,
+    restricted: true,
+    type: new BooleanField({ initial: true })
+  });
 
   // W6-D: stawki i tabela tokenów wyjścia dla SZACUNKÓW pokazywanych w UI (referencje i obraz wyjściowy). Nie zmieniają
   // rozliczenia z usage ani limitów budżetu; to tylko liczby z pomiarów osób trzecich, do nadpisania po własnych testach.

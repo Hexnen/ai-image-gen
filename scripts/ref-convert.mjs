@@ -10,7 +10,7 @@ import { MODULE_ID } from "./constants.mjs";
 import { settingGet } from "./sync/settings.mjs";
 import {
   planRef, openaiInputTokens, rulesFor, fitPurpose, clampMaxEdge, usd, outputFamily, outputTokens, estimateRequest,
-  cheaperSize, mergeTables, DEFAULTS, REF_PURPOSES
+  cheaperSize, mergeTables, DEFAULTS, REF_PURPOSES, fmtUsd
 } from "./image-cost.mjs";
 
 const SEND_QUALITY = 0.9;
@@ -153,7 +153,8 @@ export async function measureRef(ref, opts) {
 // ---------- teksty dla UI ----------
 
 const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(0.1, n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`);
-export const fmtUsd = (v) => (v == null ? "?" : `$${v < 0.01 ? v.toFixed(4) : v.toFixed(3)}`);
+/** One price format of the whole module (image-cost.mjs). */
+export { fmtUsd };
 
 /** Jedna linia pomiaru referencji: „1920×1080 · 412 KB → 384×224 · 18 KB · ~336 tok ≈ $0.0027”. */
 export function refLine(m, inPrice) {

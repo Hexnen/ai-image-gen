@@ -7,6 +7,7 @@
 import { MODULE_ID } from "./constants.mjs";
 import { resolveTypeKey } from "./image-types.mjs";
 import { getConfig } from "./config-store.mjs";
+import { depthOnFor } from "./depth-settings.mjs";
 import { hasHistory } from "./history.mjs";
 import { depthIndex } from "./depth/depth-index.mjs";
 import { upscaleEnabled } from "./upscale/upscale-entry.mjs";
@@ -43,7 +44,7 @@ function facts(doc, canGenerate) {
   const isGM = !!game.user?.isGM;
   const img = doc?.img;
   let depthOn = false;
-  if (isGM) { const key = resolveTypeKey(doc); try { depthOn = !!key && !!getConfig(key).depth?.enabled; } catch { depthOn = false; } }
+  if (isGM) { const key = resolveTypeKey(doc); try { depthOn = !!key && depthOnFor(getConfig(key), { actor: doc?.documentName === "Actor" }); } catch { depthOn = false; } }
   const peek = isGM && realImage(img) ? depthIndex.peek(img) : null;
   return {
     isGM, canGenerate: canGenerate(doc), upscale: isGM && realImage(img) && !isVideo(img) && safe(() => upscaleEnabled(doc, "img")), realImage: realImage(img), isActor: doc?.documentName === "Actor", depthOn,

@@ -16,10 +16,10 @@ import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
+import { fmtUsd as money } from "../image-cost.mjs";
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 
 /**
  * Start z przycisku: rysowanie prostokąta (i szkicu) -> okno. Powrót z okna („Zmień prostokąt” / „Szkic”) podaje

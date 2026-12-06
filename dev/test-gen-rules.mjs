@@ -80,6 +80,7 @@ test("fmtMoney: 3 decimals below 10 cents", () => {
   assert.equal(fmtMoney(0.032), "$0.032");
   assert.equal(fmtMoney(4.62), "$4.62");
   assert.equal(fmtMoney(0), "$0.00");
+  assert.equal(fmtMoney(0.0006), "$0.0006", "under a cent: four decimals (Runware)");
 });
 
 // ---------- blockers (F24) ----------

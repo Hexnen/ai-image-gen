@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import {
   planRef, openaiInputTokens, clampMaxEdge, rulesFor, outputFamily, outputTokens, estimateRequest, cheaperSize,
-  mergeTables, usd, REF_PURPOSES, OUTPUT_TABLES, DEFAULTS, bigRef
+  mergeTables, usd, REF_PURPOSES, OUTPUT_TABLES, DEFAULTS, bigRef, usdDigits, fmtUsd
 } from "../scripts/image-cost.mjs";
 import { OPENAI_26_TOKENS, openaiOutputTokens, openaiPriceFloor } from "../scripts/providers/models.mjs";
 import { estimateSyncCost, estimateBatchCost } from "../scripts/batch/cost.mjs";
@@ -250,6 +250,18 @@ test("charref: `edge` above the ladder (OpenAI only): 32 px steps, within the to
   assert.equal(dims(planRef(sq(800), { purpose: "max", edge: 1536 })), "512x512", "small source: ladder, never the 513-1023 trap");
   assert.equal(dims(planRef({ width: 3000, height: 2000 }, { rules: "generic", edge: 1536 })), "1536x1024", "generic: the usual cap");
   assert.equal(bigRef(1536, 1024, 0), null);
+});
+
+test("fmtUsd / usdDigits: small prices keep their digits (2026-12-06: a $0.0006 Runware cutout showed as $0.001)", () => {
+  assert.equal(fmtUsd(0.0006), "$0.0006");
+  assert.equal(fmtUsd(0.0013), "$0.0013");
+  assert.equal(fmtUsd(0.00004), "$0.00004");
+  assert.equal(fmtUsd(0.042), "$0.042");
+  assert.equal(fmtUsd(1.5), "$1.500");
+  assert.equal(fmtUsd(0), "$0.000");
+  assert.equal(fmtUsd(null), "?");
+  assert.equal(fmtUsd(undefined), "?");
+  assert.equal(usdDigits("x"), "0.000");
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

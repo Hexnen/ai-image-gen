@@ -11,16 +11,24 @@ import {
   restoreOriginal, discardJob, readState, batchFinished, releaseWorker, settingsOf, steppeProblemText, forgetSteppeProbe
 } from "./upscale-flow.mjs";
 import { STEPPE } from "./steppe-core.mjs";
-import { RUNWARE, RUNWARE_LABEL } from "../runware/runware-core.mjs";
+import { RUNWARE, RUNWARE_LABEL, upscaleFactor } from "../runware/runware-core.mjs";
 import { getKey } from "../settings.mjs";
 import { getConfig } from "../config-store.mjs";
 import * as providers from "../providers/index.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
+import { fmtUsd as money } from "../image-cost.mjs";
+
+/** Side of what the model returns for one tile: the image models and Steppe a square of R px; Runware (2026-12-06) the tile
+ *  at its own size times the model's factor (R is the SOURCE side of a Runware tile, not what comes back). */
+function modelOut(p, o) {
+  if (p.cfg?.provider !== RUNWARE) return { rw: p.plan.R, rh: p.plan.R };
+  const f = upscaleFactor(p.cfg.model, o.scale), t = p.plan.tiles[0];
+  return { rw: Math.round((t?.w ?? p.plan.T) * f), rh: Math.round((t?.h ?? p.plan.T) * f) };
+}
 import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
-const money = (v) => `$${Number(v || 0).toFixed(3)}`;
 const fileName = (p) => { const s = String(p ?? "").split("/").pop() ?? ""; try { return decodeURIComponent(s); } catch { return s; } };
 
 /** Największa tekstura GPU tej przeglądarki (null = nie wiadomo). */
@@ -190,7 +198,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       lock: o.lock, align: o.align, context: o.context, hint: o.hint,
       facts: p ? F(p.plan.tiles.length === 1 ? "AIIMG.Upscale.FactsOne" : "AIIMG.Upscale.Facts", {
         w: p.plan.out.width, h: p.plan.out.height, s: (Math.round(p.plan.out.scale * 100) / 100).toLocaleString(lang),
-        n: p.plan.tiles.length, c: p.plan.cols.length, r: p.plan.rows.length, t: p.plan.T, o: p.plan.O, R: p.plan.R
+        n: p.plan.tiles.length, c: p.plan.cols.length, r: p.plan.rows.length, t: p.plan.T, o: p.plan.O, ...modelOut(p, o)
       }) : "",
       warnings,
       ready, hasKey: ready?.hasKey ?? true,

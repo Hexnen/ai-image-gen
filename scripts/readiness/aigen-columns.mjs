@@ -21,13 +21,17 @@ import { slotActivity, portraitState, tokenState, depthState, parallaxState, rea
 import { tierOf, optionsOf } from "./recipes.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { locf as L } from "../ui-kit/util.mjs";
+import { depthOnFor } from "../depth-settings.mjs";
+import { depthPriceInfo } from "../depth/price.mjs";
+import { fmtUsd } from "../image-cost.mjs";
 
 const tokenSrc = (a) => String(a?.prototypeToken?.texture?.src ?? "");
 /** 2026-12-06: the picture the token's parallax reads its map for (token-parallax attach): a Tokenizer-framed token's
  *  unframed picture, not the framed file (a map of the framed file was never used: Allen the Alien had no parallax). */
 const tokenDepthSrc = (a) => tokenDepthImage(a?.prototypeToken, MODULE_ID);
 const typeKeyOf = (a) => { try { return resolveTypeKey(a) || ""; } catch { return ""; } };
-const depthOn = (key) => { try { return !!getConfig(key).depth?.enabled; } catch { return false; } };
+// one rule with the pipeline (depth-settings.mjs depthOnFor): the Depth tab, or the Pipeline tab's Depth step (actor types)
+const depthOn = (key) => { try { return depthOnFor(getConfig(key), { actor: true }); } catch { return false; } };
 
 /** detail code -> the short cell word. */
 const detailText = (d) => (d ? (game.i18n.has(`AIIMG.Ready.Detail.${d}`) ? L(`AIIMG.Ready.Detail.${d}`) : d) : "");
@@ -194,19 +198,16 @@ async function runDepthFor(path, typeKey, approvedCost, subject = null) {
       // the board's confirm already approved this map's price; any dearer real estimate (past rounding) is asked again,
       // so a plan never passes what the GM approved on its own (p4fix R-18; was up to 1.5x)
       confirmPaid: (est) => (withinApproved(est?.usd, approvedCost) ? Promise.resolve(true)
-        : ask(L("AIIMG.DepthRun.PaidTitle"), L("AIIMG.Ready.DepthDearer", { what: est?.modelLabel ?? "", price: `~$${(est?.usd ?? 0).toFixed(3)}`, approved: `$${(Number(approvedCost) || 0).toFixed(3)}` })))
+        : ask(L("AIIMG.DepthRun.PaidTitle"), L("AIIMG.Ready.DepthDearer", { what: est?.modelLabel ?? "", price: `~${fmtUsd(est?.usd ?? 0)}`, approved: fmtUsd(Number(approvedCost) || 0) })))
     }
   });
 }
 
-/** Price of one depth map of a type: generative = one picture of its depth model; browser = free. */
+/** Price of one depth map of a type (depth/price.mjs, the pipeline's price too): Runware or the image model = one paid
+ *  map; browser = free. (Before 2026-12-06 Runware was planned as free here.) */
 function depthPrice(typeKey) {
-  const d = getConfig(typeKey).depth ?? {};
-  if (d.engine !== "generative") return { count: 0, est: { cost: 0, low: 0, source: "table", n: 0 } };
-  const g = d.gen ?? {};
-  const cfg = { provider: g.provider || "openai", model: g.model, quality: g.quality, imageSize: g.imageSize, width: 1024, height: 1024 };
-  const i = estimateInfo(cfg, g.styleRef ? 2 : 1, "sync");
-  return { count: 1, est: { cost: i.limit, low: i.display, source: i.source, n: i.n } };
+  const i = depthPriceInfo(getConfig(typeKey).depth);
+  return { count: i.paid ? 1 : 0, est: { cost: i.cost ?? 0, low: i.low ?? 0, source: i.source, n: i.n } };
 }
 
 function depthColumn({ key: column, order, icon, ofToken }) {

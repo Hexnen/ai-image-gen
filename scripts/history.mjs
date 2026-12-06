@@ -79,6 +79,10 @@ export async function applyTargets(targets, path, opts = {}) {
     const f = framed && t?.slot === "token" ? framed : null;
     out.push(await applyWithHistory(t, f ? f.path : path, f ? { ...opts, frame: f.flag } : opts));
   }
+  // 2026-12-06: a token picture of Fast / Batch gets its depth map in the background (free engine only; never awaited here)
+  if (out.some((a) => a.slot === "token")) {
+    import("./depth/auto-token.mjs").then((m) => m.autoTokenDepth(out, path, opts.source)).catch((e) => console.warn(`${MODULE_ID} | automatic token depth`, e));
+  }
   return out;
 }
 

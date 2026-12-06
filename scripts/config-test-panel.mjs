@@ -5,13 +5,14 @@ import * as providers from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
 import { buildTestPrompt, fitTestConfig, estimateTestInfo } from "./generate-flow.mjs";
 import { sourceTag } from "./cost-learning.mjs";
+import { usdDigits } from "./image-cost.mjs";
 
 export const MAX_TEST_VERSIONS = 4;
 
 /** "Estimated cost: ~0.056 USD · from 4 runs" for the drawer (same estimator as the form). */
 export function testEstimate(cfg, count) {
   const i = estimateTestInfo(cfg, count);
-  return game.i18n.format("AIIMG.Test.Estimate", { cost: i.cost.toFixed(3), source: sourceTag(i.source, i.n) });
+  return game.i18n.format("AIIMG.Test.Estimate", { cost: usdDigits(i.cost), source: sourceTag(i.source, i.n) });
 }
 
 /** N10: why the test cannot run now ("" = it can): busy, no API key for the provider, or an empty prompt. */
@@ -46,7 +47,7 @@ export function testContext(t, cfg) {
   const fitted = fitTestConfig(cfg);
   const prompt = buildTestPrompt(fitted, t);
   const run = t.runs.find((r) => r.id === t.shown) ?? t.runs[0];
-  const fmt = (n) => Number(n || 0).toFixed(3);
+  const fmt = usdDigits;
   return {
     open: t.open,
     description: t.description,

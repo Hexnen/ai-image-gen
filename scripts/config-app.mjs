@@ -15,7 +15,7 @@ import { aspectInfo } from "./aspect.mjs";
 import { createEnhanceStore, mountEnhance, resetEnhance, cancelEnhance } from "./enhance/ui.mjs";
 import { generatedSize, outputPreview, edgeIsNoop } from "./output-preview.mjs";
 import { refOptsFor, purposeOverride, measureRef, refLine, costBreakdown, estimateSettings, fmtUsd } from "./ref-convert.mjs";
-import { PURPOSE_IDS, REF_PURPOSES, REF_TIERS, usd, outputFamily, outputTokens } from "./image-cost.mjs";
+import { PURPOSE_IDS, REF_PURPOSES, REF_TIERS, usd, outputFamily, outputTokens, usdDigits } from "./image-cost.mjs";
 import {
   draftSignature, rebaseDraft, refSendEdge, siblingTypes, startersFor
 } from "./config-ui-model.mjs";
@@ -311,7 +311,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       cost = i.cost;
       tag = sourceTag(i.source, i.n);
     } catch { /* unknown model: no estimate */ }
-    return game.i18n.format("AIIMG.Config.EstPerImage", { cost: Number(cost || 0).toFixed(3), source: tag });
+    return game.i18n.format("AIIMG.Config.EstPerImage", { cost: usdDigits(cost), source: tag });
   }
 
   /** W6-D: rows of the reference list with original → sent size, tokens and cost (estimates), plus the total. */
@@ -403,7 +403,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         models: runwareModels("upscale").map((m) => ({ id: m.id, label: m.label, selected: m.id === model })),
         qualities: null, sizes: null,
         ...commonOpts(["lock", "align"]),
-        estimate: F("AIIMG.Upscale.Cfg.EstimateRunware", { R, model: runwareModel("upscale", model)?.label ?? model, cost: perTile.toFixed(4) }),
+        estimate: F("AIIMG.Upscale.Cfg.EstimateRunware", { R, model: runwareModel("upscale", model)?.label ?? model, cost: usdDigits(perTile) }),
         factorNote: maxF && up.scale > maxF ? F("AIIMG.Upscale.Cfg.RunwareFactor", { f: maxF }) : "",
         hasKey: !!getKey(RUNWARE)
       };
@@ -436,8 +436,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         ...(caps?.sizes ?? ALL_IMAGE_SIZES).filter((v) => v !== "0.5K").map((v) => ({ id: v, label: v, selected: v === up.imageSize }))] : null,
       ...commonOpts(["lock", "align", "context"]),
       estimate: eff ? F("AIIMG.Upscale.Cfg.Estimate", {
-        R, provider: provLabel(eff.provider), model: modelLabel(eff.provider, eff.model), cost: perTile.toFixed(3),
-        batch: perBatch ? F("AIIMG.Upscale.Cfg.EstimateBatch", { cost: perBatch.toFixed(3) }) : ""
+        R, provider: provLabel(eff.provider), model: modelLabel(eff.provider, eff.model), cost: usdDigits(perTile),
+        batch: perBatch ? F("AIIMG.Upscale.Cfg.EstimateBatch", { cost: usdDigits(perBatch) }) : ""
       }) : "",
       hasKey: !!getKey(eff?.provider ?? prov)
     };
@@ -460,7 +460,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       sendSizes: Object.keys(SEND_SIZES).map((id) => ({ id, label: game.i18n.format(`AIIMG.CharRef.Send.${id}`, { px: SEND_SIZES[id] }), selected: id === cr.sendSize })),
       styleCount: cfg.refs?.length ?? 0,
       isDefaultPrompt: cr.prompt === DEFAULT_CHARREF_PROMPT,
-      estimate: est > 0 ? game.i18n.format("AIIMG.CharRef.Cfg.Estimate", { usd: est.toFixed(3), n, w: sheet.width, h: sheet.height }) : ""
+      estimate: est > 0 ? game.i18n.format("AIIMG.CharRef.Cfg.Estimate", { usd: usdDigits(est), n, w: sheet.width, h: sheet.height }) : ""
     };
   }
 
@@ -484,7 +484,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       isToonout: c.method === "toonout",
       runwareModels: runwareModels("cutout").map((m) => ({ id: m.id, label: m.label, selected: m.id === c.runwareModel })),
       runwareHasKey: !!getKey(RUNWARE),
-      runwareEstimate: game.i18n.format("AIIMG.Cutout.Cfg.Estimate", { usd: rwEst.toFixed(4) }),
+      runwareEstimate: game.i18n.format("AIIMG.Cutout.Cfg.Estimate", { usd: usdDigits(rwEst) }),
       methods: ["toonout", "openai", "runware"].map((id) => ({ id, label: L(`AIIMG.Cutout.Method.${id}`), checked: id === c.method,
         hint: game.i18n.format(`AIIMG.Cutout.Method.${id}Hint`, { mb: TOONOUT_SIZE_MB }) })),
       models: ids.map((id) => ({ id, label: providers.getModel("openai", id)?.label ?? id, selected: id === c.model })),
@@ -493,7 +493,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       modelPath: `Data/${TOONOUT_DIR}/${TOONOUT_FILE}`,
       thActive: !!game.modules.get("moinens-talking-heads")?.active,
       hasKey: !!getKey("openai"),
-      estimate: est != null ? game.i18n.format("AIIMG.Cutout.Cfg.Estimate", { usd: est.toFixed(3) }) : ""
+      estimate: est != null ? game.i18n.format("AIIMG.Cutout.Cfg.Estimate", { usd: usdDigits(est) }) : ""
     };
   }
 
@@ -510,7 +510,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       plan = await planFor(this.selectedKey, { upscale: true, cutout: true, depth: true, background: true, token: true, bust: true }, { onChange: () => rerender(this) });   // D200
     } catch (e) { console.warn(`${MODULE_ID} | pipeline plan`, e); }
     const why = (id) => { const s = plan.find((x) => x.id === id); return s?.reason && s.reason !== "off" ? L(`AIIMG.Pipe.Why.${s.reason}`) : ""; };
-    const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: `$${s.price.toFixed(3)}` }) : L("AIIMG.Pipe.Free"); };
+    const price = (id) => { const s = plan.find((x) => x.id === id); return s?.paid ? F("AIIMG.Pipe.PaidTip", { price: fmtUsd(s.price) }) : L("AIIMG.Pipe.Free"); };
     const cut = normalizeCutoutSettings(cfg.cutout, transparentModels(providers.listModels("openai")));
     const eng = cfg.depth?.engine ?? "browser";
     // phase 3: what the generation paints behind the figure; "transparent" only for a model that takes it (else the
@@ -1373,7 +1373,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         window: { title: game.i18n.localize("AIIMG.Test.ConfirmTitle") },
         content: `<p>${game.i18n.format("AIIMG.Test.ConfirmBody", {
           provider: esc(providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider),
-          model: esc(cfg.model), cost: estimateTest(cfg, count).toFixed(3), count
+          model: esc(cfg.model), cost: usdDigits(estimateTest(cfg, count)), count
         })}</p>`,
         yes: { default: false },
         rejectClose: false // X/Esc resolves to null → treated as "no" (v14 default, explicit here)
