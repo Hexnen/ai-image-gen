@@ -513,6 +513,7 @@ uniform sampler2D uInner;     // the unframed picture (what lies under the frame
 uniform sampler2D uFrame;     // the frame file (its alpha)
 uniform vec4 uImgMap;         // token uv -> picture uv (ax, bx, ay, by)
 uniform vec4 uFrMap;          // token uv -> frame uv
+uniform sampler2D uTok;       // the token's own (framed) file: its alpha says how much picture lies under the frame there
 vec2 dUv(vec2 p){ return vec2(p.x * uImgMap.x + uImgMap.y, p.y * uImgMap.z + uImgMap.w); }
 #else
 vec2 dUv(vec2 p){ return p; }
@@ -536,8 +537,15 @@ vec4 inpOr(vec2 t, vec4 fb){
 // token's edge (RIM_EDGE_INSET in from it), not "clear": a full-bleed picture has no outline at its texture border, so no rim
 // band there; a shaped token (transparent border: painted ring, round art) reads clear there as before. A Tokenizer-framed
 // token keeps "outside = clear" (its frame touches the square's sides and is the rim).
+// 2026-12-06 (owner: hair and clothing along a Tokenizer frame's inner edge did not move and looked squashed): a frame drawn back
+// over the moved picture IS the rim and never moves; measured on the framed file the band reached ~0.035 of the side
+// INTO the art inside the frame (shift 0.94 -> 0.02 between r 0.37 and 0.40 of the side, the ring starts at 0.404), so such a
+// token takes the whole look everywhere. A framed token without a drawable frame (frame outside Data) keeps the band rule.
 float rimW(vec2 uv){
   if (uOff == uCam.xy) return 1.0;
+#ifdef FRAMED
+  if (uHasFrame > 0.5) return 1.0;
+#endif
   vec2 r = uDTexel / max(uDTexel.x, uDTexel.y) * ${RIM_BAND.outer.toFixed(4)};
   float s = 0.0;
   for (int k = 0; k < ${RIM_BAND.taps}; k++) {
@@ -559,8 +567,10 @@ float frameA(vec2 t){
   return in01(q) ? texture2D(uFrame, q).a : 0.0;
 }
 vec4 innerAt(vec2 t){ vec2 q = dUv(t); return in01(q) ? texture2D(uInner, q) : vec4(0.0); }
-// Tokenizer frame: a shifted read that lands on the frame (or its soft shadow) takes the picture under it instead
-vec4 underFrame(vec2 t, vec4 c){ return frameA(t) > 0.002 ? innerAt(t) : c; }
+// Tokenizer frame: a shifted read that lands on the frame (or its soft shadow) takes the picture under it instead; past the
+// picture's own edge (Tokenizer's offset leaves only ~0.01 of the side of picture under the ring) its edge, not "none" (which
+// fell back to the unmoved colour: a stuck patch at the frame's inner edge)
+vec4 underFrame(vec2 t, vec4 c){ return frameA(t) > 0.002 ? texture2D(uInner, clamp(dUv(t), 0.0, 1.0)) : c; }
 vec4 pick(vec2 t, vec4 fb){ return underFrame(t, inpOr(t, fb)); }
 #else
 vec4 pick(vec2 t, vec4 fb){ return inpOr(t, fb); }
@@ -625,8 +635,10 @@ void main(void){
   }
 #ifdef FRAMED
   // Tokenizer frame: composited again over the moved picture, unmoved: the input there is frame·fa + picture·(1 - fa), so
-  // the unmoved picture (uInner) is swapped for the moved one under the frame's alpha fa (soft shadows stay right)
-  if (uHasFrame > 0.5) { float fa0 = frameA(uv); if (fa0 > 0.002) { vec4 pin = innerAt(uv); rgb = clamp(orig.rgb / a + (1.0 - fa0) * (rgb - pin.rgb / max(pin.a, 0.004)), 0.0, 1.0); } }
+  // the unmoved picture (uInner) is swapped for the moved one under the frame's alpha fa (soft shadows stay right). The
+  // picture's share of the file's colour is (ta - fa) / ta (ta = the file's alpha): 1 - fa inside Tokenizer's mask, 0 on the
+  // frame's outer edge past it (there the moved picture would shine through the frame's anti-aliased border)
+  if (uHasFrame > 0.5) { float fa0 = frameA(uv); if (fa0 > 0.002) { vec4 pin = innerAt(uv); float ta = texture2D(uTok, uv).a; float pw = clamp(ta - fa0, 0.0, 1.0) / max(ta, 0.004); rgb = pin.a > 0.004 ? clamp(orig.rgb / a + pw * (rgb - pin.rgb / pin.a), 0.0, 1.0) : orig.rgb / a; } }
 #endif
   gl_FragColor = vec4(rgb * a, a);
 }`;

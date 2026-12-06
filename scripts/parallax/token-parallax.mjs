@@ -220,7 +220,7 @@ function filterClass() {
         uCam: new Float32Array([0, 0, 1]),   // hover split (token-core motionUniforms): the camera's own shift, its light share
         // Tokenizer frame: only the framed program has these (tokens without a frame keep the plain program)
         ...(framed ? {
-          uHasFrame: 0, uInner: PIXI.Texture.WHITE, uFrame: PIXI.Texture.WHITE,
+          uHasFrame: 0, uInner: PIXI.Texture.WHITE, uFrame: PIXI.Texture.WHITE, uTok: PIXI.Texture.WHITE,
           uImgMap: new Float32Array([1, 0, 1, 0]), uFrMap: new Float32Array([1, 0, 1, 0])
         } : {})
       });
@@ -257,6 +257,7 @@ function filterClass() {
         const m = filterManager.calculateSpriteMatrix(this._m, mesh);
         u.otherMatrix = m;
         u.uTokToIn = this._inv.copyFrom(m).invert();
+        if (u.uHasFrame) u.uTok = mesh.texture;   // Tokenizer frame: the framed file's own alpha (token-core TOKEN_FS composite)
         const look = v.effLook();
         const o = mesh._texture.orig, wt = mesh.worldTransform;
         // hover split: the picture inside moves by the whole look, the rim band by the camera's own look only

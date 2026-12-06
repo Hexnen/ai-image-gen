@@ -133,6 +133,21 @@ await test("rim weight past the token's edge (owner 2026-12-06): a full-bleed pi
   assert.match(plain, /#ifdef FRAMED\n\s*if \(t\.x >= 0\.0 && t\.y >= 0\.0 && t\.x <= 1\.0 && t\.y <= 1\.0\) s \+= inpOr\(t, vec4\(1\.0\)\)\.a;\n#else\n\s*s \+= inpOr\(clamp\(t, 0\.0100, 0\.9900\), vec4\(1\.0\)\)\.a;\n#endif/);
 });
 
+await test("Tokenizer frame drawn back on top (owner 2026-12-06): no rim band inside the frame; reads past the picture take its edge", () => {
+  // the frame (uHasFrame) is the rim and is composited unmoved: the art moves with the whole look up to the frame's inner edge
+  const rim = TOKEN_FS_FRAMED.slice(TOKEN_FS_FRAMED.indexOf("float rimW("), TOKEN_FS_FRAMED.indexOf("bool in01("));
+  assert.match(rim, /if \(uOff == uCam\.xy\) return 1\.0;\n#ifdef FRAMED\n\s*if \(uHasFrame > 0\.5\) return 1\.0;\n#endif\n/, "before any tap");
+  assert.ok(rim.indexOf("uHasFrame") < rim.indexOf("for (int k"), "no taps for a drawn frame");
+  // without a drawable frame the band rule stays (the frame then moves with the picture and the band keeps it still)
+  assert.match(rim, /if \(t\.x >= 0\.0 && t\.y >= 0\.0 && t\.x <= 1\.0 && t\.y <= 1\.0\) s \+= inpOr\(t, vec4\(1\.0\)\)\.a;/);
+  // a shifted read under the frame past the picture's edge: the picture's edge (was vec4(0): fell back to the unmoved colour)
+  assert.match(TOKEN_FS_FRAMED, /vec4 underFrame\(vec2 t, vec4 c\)\{ return frameA\(t\) > 0\.002 \? texture2D\(uInner, clamp\(dUv\(t\), 0\.0, 1\.0\)\) : c; \}/);
+  // the composite's own picture under the frame still reads "none" outside the picture
+  assert.match(TOKEN_FS_FRAMED, /vec4 innerAt\(vec2 t\)\{ vec2 q = dUv\(t\); return in01\(q\) \? texture2D\(uInner, q\) : vec4\(0\.0\); \}/);
+  // the plain program has none of it
+  assert.doesNotMatch(TOKEN_FS.replace(/#ifdef FRAMED[\s\S]*?#(else|endif)/g, ""), /uHasFrame|uInner/);
+});
+
 await test("GLSL: one new uniform; the march, the hole fill and the light use the pixel's mix; no taps when camera = look", () => {
   for (const fs of [TOKEN_FS, TOKEN_FS_FRAMED]) {
     assert.match(fs, /uniform vec3 uCam;/);
