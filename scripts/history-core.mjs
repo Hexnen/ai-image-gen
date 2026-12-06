@@ -181,8 +181,11 @@ export const configKeyFor = (key, target) => (target === "token" ? tokenKeyOf(ke
 
 /** Generation size of a derived token (square, the cheapest size every image model takes). */
 export const TOKEN_EDGE = 1024;
-/** Saved-file edge of a derived token (tokens are small on the map). */
-export const TOKEN_OUT_EDGE = 512;
+/** Saved-file edge of a derived token. 2026-12-06 (owner: tokens looked soft next to the portrait): 512 -> 1024, the
+ *  generation size, so a token keeps its detail when zoomed in / hovered and a framed token has the pixels to draw from. */
+export const TOKEN_OUT_EDGE = 1024;
+/** Lowest WebP/JPEG quality of a derived token (2026-12-06: 0.85 visibly smeared small faces; 0.95 ~ 45 dB vs its source). */
+export const TOKEN_OUT_QUALITY = 0.95;
 /** Appended to the portrait's prompt when a token has no settings of its own. */
 export const TOKEN_PROMPT_HINT = "Framed as a map token: head and shoulders, centred, filling a square frame, plain simple background.";
 
@@ -199,6 +202,7 @@ export function deriveTokenConfig(cfg = {}) {
     height: TOKEN_EDGE,
     custom: false,
     outMaxEdge: edge > 0 ? Math.min(edge, TOKEN_OUT_EDGE) : TOKEN_OUT_EDGE,
+    outQuality: Math.max(Number(cfg.outQuality) || 0, TOKEN_OUT_QUALITY),
     promptTemplate: tpl.includes(TOKEN_PROMPT_HINT) ? tpl : `${tpl.trim()} ${TOKEN_PROMPT_HINT}`.trim(),
     derivedToken: true
   };

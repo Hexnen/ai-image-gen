@@ -6,7 +6,7 @@ import fs from "node:fs";
 import {
   currentSource, currentPlan, borderKey, portraitProblem, knownPrep, keyOfModel, sameBackground, sourceNoteKey, tokenUpToDate
 } from "../scripts/pipeline/current-core.mjs";
-import { planSteps, chainPrice } from "../scripts/pipeline/pipeline-core.mjs";
+import { planSteps, chainPrice, TOKEN_RECIPE } from "../scripts/pipeline/pipeline-core.mjs";
 import { menuEntries } from "../scripts/portrait-menu-core.mjs";
 
 let failed = 0, passed = 0;
@@ -200,8 +200,11 @@ await test("currentPlan: background 'keep' when the portrait is the current comp
 });
 
 await test("tokenUpToDate: only the same portrait AND the same token", () => {
-  const last = { portrait: P, token: "t/outcome-token.webp", at: 1 };
+  const last = { portrait: P, token: "t/outcome-token.webp", recipe: TOKEN_RECIPE, at: 1 };
   assert.equal(tokenUpToDate(last, { portrait: P, token: "t/outcome-token.webp" }), true);
+  // 2026-12-06: a token of an older recipe (512 px, Tokenizer's washed frame; none recorded = 1) is re-made, free
+  assert.equal(tokenUpToDate({ ...last, recipe: undefined }, { portrait: P, token: "t/outcome-token.webp" }), false);
+  assert.equal(tokenUpToDate({ ...last, recipe: TOKEN_RECIPE - 1 }, { portrait: P, token: "t/outcome-token.webp" }), false);
   assert.equal(tokenUpToDate(last, { portrait: `${P}?v=1`, token: "t/outcome-token.webp" }), true);
   assert.equal(tokenUpToDate(last, { portrait: P0, token: "t/outcome-token.webp" }), false);
   assert.equal(tokenUpToDate(last, { portrait: P, token: "t/other.webp" }), false);

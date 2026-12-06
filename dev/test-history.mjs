@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import {
   HISTORY_MAX, pushHistory, restorePlan, findUndo, undoState, changedSince, samePath, normPath, getProp,
   targetChoices, defaultTarget, resolveTargets, configKeyFor, tokenKeyOf, isTokenKey, portraitKeyOf, deriveTokenConfig,
-  TOKEN_EDGE, TOKEN_OUT_EDGE, TOKEN_PROMPT_HINT, FIELD, retryTarget, targetOfList, inFolder
+  TOKEN_EDGE, TOKEN_OUT_EDGE, TOKEN_OUT_QUALITY, TOKEN_PROMPT_HINT, FIELD, retryTarget, targetOfList, inFolder
 } from "../scripts/history-core.mjs";
 import { isPreview, currentCards } from "../scripts/pick-logic.mjs";
 import { runOutcome } from "../scripts/gen-rules.mjs";
@@ -157,6 +157,11 @@ test("token type keys and the derived token config", () => {
   assert.ok(d.promptTemplate.startsWith("Comic portrait of {description}") && d.promptTemplate.endsWith(TOKEN_PROMPT_HINT));
   assert.equal(deriveTokenConfig({ outMaxEdge: 256 }).outMaxEdge, 256, "never larger than the portrait's limit");
   assert.equal(deriveTokenConfig({ outMaxEdge: 0 }).outMaxEdge, TOKEN_OUT_EDGE);
+  // 2026-12-06 (owner: soft tokens): 1024 px at quality >= 0.95
+  assert.equal(TOKEN_OUT_EDGE, 1024);
+  assert.equal(deriveTokenConfig({ outQuality: 0.85 }).outQuality, TOKEN_OUT_QUALITY);
+  assert.equal(deriveTokenConfig({}).outQuality, TOKEN_OUT_QUALITY);
+  assert.equal(deriveTokenConfig({ outQuality: 1 }).outQuality, 1, "a higher portrait quality stays");
   assert.equal(deriveTokenConfig(d).promptTemplate, d.promptTemplate, "the hint is added once");
 });
 

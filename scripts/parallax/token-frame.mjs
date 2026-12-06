@@ -4,11 +4,17 @@
 // check compares that file with the image placed by the computed layout, and the token targets get the framed file
 // plus a flag (FRAME_FLAG) that lets the token parallax move the picture UNDER an unmoved frame. Without Tokenizer, with
 // the setting off, or when anything fails, the token gets the plain image exactly as before (one warning).
-import { MODULE_ID } from "../constants.mjs";
+// 2026-12-06 (owner: the framed token was softer and washed out next to the portrait): for Tokenizer's plain setup (a
+// frame, no mask / texture layer / tinted frame: token-frame-core ownFramePlan) ai-gen draws the framed token itself with
+// Tokenizer's layout and frame file: the picture at its own resolution, the frame without its grey glass (saved once as
+// a cleared copy under ai-image-gen/_frames, which the flag names so the parallax draws back the same frame), one
+// WebP encode. Other setups still go through Tokenizer's autoToken + the live check.
+import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
 import {
-  TOKENIZER_ID, TOKENIZER_DEFAULTS, tokenizerLayout, frameLayout, imageRect, tokenizerKind, tokenizerFrame,
-  targetFolderOf, makeFrameFlag, layoutError, layoutOk
+  TOKENIZER_ID, tokenizerLayout, frameLayout, imageRect, tokenizerKind, tokenizerFrame, tokenizerSettings,
+  targetFolderOf, folderOf, makeFrameFlag, layoutError, layoutOk, ownFramePlan, ownFrameSize, frameParts, clearFrame,
+  pixelsKey, OWN_FRAME_QUALITY
 } from "./token-frame-core.mjs";
 
 export const FRAME_SETTING = "tokenizerFrame";
@@ -70,13 +76,11 @@ function pixels(draw, n) {
  * flag null = the computed layout does not match the file (do not use it).
  */
 async function measure(actor, image, framed) {
-  const size = Number(tget("token-size")) || TOKENIZER_DEFAULTS.size;
-  const offset = Number(tget("default-token-offset") ?? TOKENIZER_DEFAULTS.offset) || 0;
-  const crop = !!tget("default-crop-image");
+  const { size, offset, crop } = tokenizerSettings(tget);
   const [img, tok] = await Promise.all([loadImg(image), loadImg(framed, true)]);
   const map = tokenizerLayout({ iw: img.naturalWidth, ih: img.naturalHeight, size, offset, crop });
   if (!map) return { flag: null, check: { why: "layout" } };
-  const framePath = tokenizerFrame(tget, { kind: tokenizerKind(actor), disposition: actor?.prototypeToken?.disposition });
+  const framePath = tokenizerFrame(tget, whoOf(actor));
   const frameImg = framePath ? await loadImg(framePath).catch(() => null) : null;
   const fmap = frameImg ? frameLayout({ fw: frameImg.naturalWidth, fh: frameImg.naturalHeight, size }) : null;
   const n = Math.max(16, Math.min(CHECK_PX, tok.naturalWidth || CHECK_PX));
@@ -95,8 +99,70 @@ async function measure(actor, image, framed) {
   return { flag: makeFrameFlag({ src: framed, image, frame: frameImg ? framePath : "", map, fmap }), check };
 }
 
-/** Checks: replace the live check (Node tests have no images / canvas). */
-export const tokenFrameTest = { measure: null };
+/** Who the frame is chosen for (Tokenizer's actor kind + disposition). */
+const whoOf = (actor) => ({ kind: tokenizerKind(actor), disposition: actor?.prototypeToken?.disposition });
+
+/** Cleared copies of frame files already saved this page: frame path -> Promise<{path, frame: canvas, mask: canvas}>. */
+const cleared = new Map();
+
+/** The frame file without its glass (saved once per frame look) + its clip mask, both at the frame's own size. */
+function clearedFrame(framePath) {
+  if (!cleared.has(framePath)) {
+    const job = (async () => {
+      const img = await loadImg(framePath);
+      const w = img.naturalWidth, h = img.naturalHeight;
+      const frame = new OffscreenCanvas(w, h);
+      const g = frame.getContext("2d", { willReadFrequently: true });
+      g.drawImage(img, 0, 0);
+      const px = g.getImageData(0, 0, w, h).data;
+      const c = clearFrame(px, frameParts(px, w, h));
+      g.putImageData(new ImageData(c.frame, w, h), 0, 0);
+      const mask = new OffscreenCanvas(w, h);
+      mask.getContext("2d").putImageData(new ImageData(c.mask, w, h), 0, 0);
+      const { saveImageBlobEx, slug } = await import("../save-image.mjs");
+      const stem = `${slug(framePath.split("/").pop().replace(/\.[a-z0-9]+$/i, ""), "frame")}-${pixelsKey(px)}-clear`;
+      const { path } = await saveImageBlobEx(await frame.convertToBlob({ type: "image/png" }), {
+        dir: `${DATA_ROOT}/_frames`, name: stem, exactName: true, ifExists: "reuse", passthrough: true
+      });
+      return { path, frame, mask, w, h };
+    })();
+    cleared.set(framePath, job);
+    job.catch(() => cleared.delete(framePath));
+  }
+  return cleared.get(framePath);
+}
+
+/**
+ * The framed token drawn by ai-gen (plan = ownFramePlan): colour layer + picture clipped to the frame, the cleared frame
+ * on top, at the picture's own resolution; saved next to the picture. @returns {Promise<{path:string, flag:object}>}
+ */
+async function ownFramed(actor, image, plan) {
+  const [img, fr] = await Promise.all([loadImg(image), clearedFrame(plan.frame)]);
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const map = tokenizerLayout({ iw, ih, size: plan.size, offset: plan.offset, crop: plan.crop });
+  const fmap = frameLayout({ fw: fr.w, fh: fr.h, size: plan.size });
+  if (!map || !fmap) throw new Error("no layout for this picture");
+  const n = ownFrameSize(map, iw, ih, plan.size);
+  const c = new OffscreenCanvas(n, n);
+  const g = c.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  const r = imageRect(map, n), f = imageRect(fmap, n);
+  if (plan.color) { g.fillStyle = plan.color; g.fillRect(0, 0, n, n); }
+  g.drawImage(img, r.x, r.y, r.w, r.h);
+  g.globalCompositeOperation = "destination-in";
+  g.drawImage(fr.mask, f.x, f.y, f.w, f.h);
+  g.globalCompositeOperation = "source-over";
+  g.drawImage(fr.frame, f.x, f.y, f.w, f.h);
+  const blob = await c.convertToBlob({ type: "image/webp", quality: OWN_FRAME_QUALITY });
+  if (blob?.type !== "image/webp") throw new Error("this browser cannot encode WebP");
+  const { saveImageBlobEx } = await import("../save-image.mjs");
+  const dir = folderOf(image) || undefined;
+  const { path } = await saveImageBlobEx(blob, { dir, name: `${actor?.name ?? "token"} token framed`, passthrough: true });
+  return { path, flag: makeFrameFlag({ src: path, image, frame: fr.path, map, fmap }) };
+}
+
+/** Checks: replace the live check / ai-gen's own drawing (Node tests have no images / canvas). */
+export const tokenFrameTest = { measure: null, own: null };
 
 let warned = false;
 function warnOnce(key) {
@@ -106,12 +172,15 @@ function warnOnce(key) {
 }
 
 /**
- * Frame the token picture `path` of `actor` with Tokenizer. @returns {Promise<{path:string, flag:object}|null>} null =
+ * Frame the token picture `path` of `actor` with Tokenizer's frame (drawn by ai-gen for the plain setup, else by
+ * Tokenizer itself). @returns {Promise<{path:string, flag:object}|null>} null =
  * use the plain image (no Tokenizer, setting off, no upload right, or a failure: warned once per page).
  */
 export async function framedTokenImage(actor, path) {
   if (!actor || !path || !canFrame()) return null;
   try {
+    const plan = ownFramePlan(tget, whoOf(actor));
+    if (plan) return await (tokenFrameTest.own ?? ownFramed)(actor, path, plan);
     const folder = targetFolderOf(path);
     const out = await tokenizerApi().autoToken(actor, {
       tokenFilename: path, updateActor: false, isWildCard: false, nameSuffix: `.${Date.now().toString(36)}`,

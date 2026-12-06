@@ -22,7 +22,7 @@ import { getKey } from "../settings.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
 import {
   STEPS, planSteps, runSwitches, approvalOf, withinApproval, tokenCrop, cropMap, alphaFloat, failureKind, runState,
-  freeRetryNeedsReload, pixelKeepers, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
+  freeRetryNeedsReload, pixelKeepers, TOKEN_CROP_EDGE, TOKEN_RECIPE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
 } from "./pipeline-core.mjs";
 import { STEPPE } from "../upscale/steppe-core.mjs";
 import { estimateTask, sendSize, DEPTH_SEND_EDGE } from "../runware/runware-core.mjs";
@@ -688,7 +688,7 @@ const RUNNERS = {
       optimize: { ...outputOptsFromConfig(getConfig(tokenKey)), ...(run.ctx.clear ? { alpha: true } : {}) }
     });
     const applied = await applyTargets(resolveTargets("token", { uuid: doc.uuid, documentName: "Actor" }), path, { source: "pipeline" });
-    try { await doc.setFlag(MODULE_ID, "pipelineLast", { portrait: src, token: applied.find((a) => a.slot === "token")?.path ?? path, at: Date.now() }); }
+    try { await doc.setFlag(MODULE_ID, "pipelineLast", { portrait: src, token: applied.find((a) => a.slot === "token")?.path ?? path, recipe: TOKEN_RECIPE, at: Date.now() }); }
     catch (e) { console.warn(`${MODULE_ID} | pipeline: last token record`, e); }
     s.tech = `${rect.s}×${rect.s} @ ${rect.x},${rect.y} · ${path}`;
     // D6: the token's depth map = the same crop of the portrait's map (free, no model run); D63: a current-portrait run

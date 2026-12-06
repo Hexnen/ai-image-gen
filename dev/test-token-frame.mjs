@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   tokenizerLayout, frameLayout, mapUv, imageRect, tokenizerKind, pickerDataPath, tokenizerFrame, targetFolderOf,
-  frameFlagKey, makeFrameFlag, frameFor, frameSig, layoutError, layoutOk, FRAME_FLAG, depthImage, tokenDepthImage
+  frameFlagKey, makeFrameFlag, frameFor, frameSig, layoutError, layoutOk, FRAME_FLAG, depthImage, tokenDepthImage,
+  tokenizerSettings, folderOf, ownFramePlan, ownFrameSize, frameParts, clearFrame, pixelsKey, OWN_FRAME_MAX_PX
 } from "../scripts/parallax/token-frame-core.mjs";
 import { TOKEN_FS, TOKEN_FS_FRAMED } from "../scripts/parallax/token-core.mjs";
 
@@ -176,7 +177,8 @@ test("GLSL: a separate FRAMED program; the plain one is the pre-frame shader; al
   assert.match(TOKEN_FS, /float H\(vec2 p\)\{ return cond\(texture2D\(uDepth, dUv\(p\)\)\.r\); \}/);
   assert.equal((TOKEN_FS.match(/texture2D\(uDepth, (?!dUv)/g) ?? []).length, 0, "every depth read goes through the layout");
   assert.match(TOKEN_FS, /#ifdef FRAMED\n  c = underFrame\(s, c\);\n#endif/);
-  assert.match(TOKEN_FS, /if \(uHasFrame > 0\.5\) \{ float fa0 = frameA\(uv\); if \(fa0 > 0\.002\) \{ vec4 pin = innerAt\(uv\); rgb = clamp\(orig\.rgb \/ a \+ \(1\.0 - fa0\) \* \(rgb - pin\.rgb \/ max\(pin\.a, 0\.004\)\), 0\.0, 1\.0\); \} \}/, "frame·fa + moved picture·(1 - fa)");
+  assert.match(TOKEN_FS, /if \(uHasFrame > 0\.5\) \{ float fa0 = frameA\(uv\); if \(fa0 > 0\.002\) \{ vec4 pin = innerAt\(uv\); float ta = texture2D\(uTok, uv\)\.a; float pw = clamp\(ta - fa0, 0\.0, 1\.0\) \/ max\(ta, 0\.004\); rgb = pin\.a > 0\.004 \? clamp\(orig\.rgb \/ a \+ pw \* \(rgb - pin\.rgb \/ pin\.a\), 0\.0, 1\.0\) : orig\.rgb \/ a; \} \}/, "frame·fa + moved picture·(1 - fa) inside the mask (ta = 1); none past the picture or the mask");
+  assert.match(read("scripts/parallax/token-parallax.mjs"), /if \(u\.uHasFrame\) u\.uTok = mesh\.texture;/, "the framed file's own alpha");
   const i = TOKEN_FS.indexOf("if (uHasFrame > 0.5) { float fa0"), o = TOKEN_FS.indexOf("gl_FragColor = vec4(rgb * a, a);"), l = TOKEN_FS.indexOf("rgb = clamp(rgb, 0.0, 1.0);");
   assert.ok(l < i && i < o, "the frame goes over the light / dust, right before the output");
   assert.equal((TOKEN_FS.match(/texture2D\(uSampler,/g) ?? []).length, 2, "no extra read of the input");
@@ -202,6 +204,94 @@ test("GLSL: a separate FRAMED program; the plain one is the pre-frame shader; al
   assert.match(src, /const info = await depthIndex\.lookup\(depthImage\(fr, src\)\);/, "the map of the unframed picture (token-frame-core depthImage)");
   assert.match(src, /v\.frameSig !== frameSig\(fr\)/, "a new frame record rebuilds the view");
   assert.match(src, /flagChanged\(changes, FRAME_FLAG\)/);
+});
+
+// ---------- the framed token drawn by ai-gen (2026-12-06: Tokenizer's was soft and washed out) ----------
+/** A w×w frame like Tokenizer's default: transparent corners, a solid brown ring with a soft outer edge and a coloured
+ *  inner edge, a grey "glass" (alpha falling toward the centre) over the opening. */
+function ringFrame(w = 64) {
+  const px = new Uint8ClampedArray(w * w * 4);
+  const c = (w - 1) / 2;
+  for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) {
+    const r = Math.hypot(x - c, y - c) / w, o = (y * w + x) * 4;
+    if (r > 0.49) continue;                                          // outside
+    if (r > 0.47) px.set([140, 60, 20, 120], o);                     // soft outer edge
+    else if (r > 0.40) px.set([140, 60, 20, 255], o);                // solid ring
+    else if (r > 0.39) px.set([120, 50, 15, 200], o);                // coloured antialiased inner edge (kept)
+    else px.set([200, 200, 200, Math.round(130 * r / 0.39)], o);     // grey glass
+  }
+  return px;
+}
+const at = (px, w, x, y) => Array.from(px.slice((y * w + x) * 4, (y * w + x) * 4 + 4));
+
+test("frameParts: the grey glass over the opening goes, the ring and its coloured inner edge stay; clip = opening + ring", () => {
+  const w = 64, px = ringFrame(w);
+  const p = frameParts(px, w, w);
+  const i = (x, y) => y * w + x;
+  assert.ok(p.count > 0);
+  assert.equal(p.glass[i(32, 32)], 1, "faint glass at the centre");
+  assert.equal(p.glass[i(40, 32)], 1, "grey glass");
+  assert.equal(p.glass[i(32, 4)], 0, "solid ring");
+  assert.equal(p.clip[i(32, 32)], 1); assert.equal(p.clip[i(32, 4)], 1, "ring");
+  assert.equal(p.clip[i(32, 1)], 0, "soft OUTER edge: no picture / colour layer under it (no light seam)");
+  assert.equal(p.clip[i(0, 0)], 0, "corner");
+  // the coloured inner edge pixel (r 0.39..0.40) stays in the frame
+  const edge = [...Array(w * w).keys()].find((k) => { const r = Math.hypot(k % w - 31.5, Math.floor(k / w) - 31.5) / w; return r > 0.392 && r < 0.398; });
+  assert.equal(p.glass[edge], 0, "coloured antialiasing of the ring is not glass");
+  const c = clearFrame(px, p);
+  assert.equal(at(c.frame, w, 40, 32)[3], 0, "glass cleared");
+  assert.deepEqual(at(c.frame, w, 32, 4), at(px, w, 32, 4), "ring untouched");
+  assert.equal(at(px, w, 40, 32)[3] > 0, true, "the input is not changed");
+  assert.deepEqual(at(c.mask, w, 32, 32), [255, 255, 255, 255]);
+  assert.deepEqual(at(c.mask, w, 0, 0), [0, 0, 0, 0]);
+});
+
+test("frameParts: an open ring (gap to the border) or a solid centre has no glass; clip = the silhouette", () => {
+  const w = 64, px = ringFrame(w);
+  for (let y = 0; y < 33; y++) for (let x = 30; x < 34; x++) px[(y * w + x) * 4 + 3] = Math.min(px[(y * w + x) * 4 + 3], 100);
+  const p = frameParts(px, w, w);
+  assert.equal(p.count, 0);
+  assert.equal(p.glass.some(Boolean), false);
+  assert.equal(p.clip[32 * w + 32], 1, "inside the silhouette");
+  const solid = ringFrame(w); solid.fill(255);
+  const q = frameParts(solid, w, w);
+  assert.equal(q.count, 0);
+  assert.equal(q.clip.every((v) => v === 1), true);
+});
+
+test("ownFramePlan: only Tokenizer's plain setup (frame, no mask / texture / tint); colour layer as Tokenizer's", () => {
+  const base = { "add-frame-default": true, "default-frame-npc": "[data] modules/vtta-tokenizer/img/default-frame-npc.png", "default-frame-neutral": "[data] f/neutral.png" };
+  const plan = (o, who = { kind: "npc", disposition: -1 }) => ownFramePlan((k) => ({ ...base, ...o })[k], who);
+  assert.deepEqual(plan({}), { size: 400, offset: -35, crop: false, frame: "modules/vtta-tokenizer/img/default-frame-npc.png", color: "white" });
+  assert.equal(plan({}, { kind: "npc", disposition: 1 }).frame, "f/neutral.png");
+  assert.equal(plan({ "default-color-layer": false }).color, "");
+  assert.equal(plan({ "default-color": "#123456", "token-size": 512, "default-token-offset": 0, "default-crop-image": true }).color, "#123456");
+  assert.deepEqual(tokenizerSettings((k) => ({ "token-size": 512, "default-token-offset": 0 })[k]), { size: 512, offset: 0, crop: false });
+  for (const k of ["add-mask-default", "enable-default-texture-layer", "frame-tint"]) assert.equal(plan({ [k]: true }), null, `${k}: Tokenizer's own run`);
+  assert.equal(plan({ "add-frame-default": false }), null, "no frame: nothing to draw");
+  assert.equal(plan({ "default-frame-npc": "[s3] bucket/f.png" }), null, "a frame outside Data");
+});
+
+test("ownFrameSize: the picture at 1:1, at least Tokenizer's size, at most OWN_FRAME_MAX_PX", () => {
+  const m = tokenizerLayout({ iw: 941, ih: 941 });             // offset -35 / 400: the picture spans 0.825 of the side
+  assert.equal(ownFrameSize(m, 941, 941), OWN_FRAME_MAX_PX);   // 941 / 0.825 = 1141 -> capped
+  near(ownFrameSize(m, 600, 600), Math.round(600 / 0.825), 0);
+  assert.equal(ownFrameSize(m, 200, 200), 400, "never smaller than Tokenizer's own token");
+  const r = imageRect(m, ownFrameSize(m, 600, 600));
+  near(r.w, 600, 0.6, "1:1");
+  const tall = tokenizerLayout({ iw: 500, ih: 1000 });
+  assert.equal(ownFrameSize(tall, 500, 1000), OWN_FRAME_MAX_PX, "the long side counts");
+  assert.equal(ownFrameSize(null, 0, 0), 400);
+});
+
+test("folderOf / pixelsKey", () => {
+  assert.equal(folderOf("ai-image-gen/x/y.webp?v=2"), "ai-image-gen/x");
+  assert.equal(folderOf("y.webp"), "");
+  assert.equal(folderOf("https://h/a/b.webp"), "");
+  assert.equal(targetFolderOf("ai-image-gen/x/y.webp"), "[data] ai-image-gen/x");
+  const a = ringFrame(16), b = ringFrame(16); b[100] ^= 1;
+  assert.equal(pixelsKey(a), pixelsKey(ringFrame(16)));
+  assert.notEqual(pixelsKey(a), pixelsKey(b));
 });
 
 // ---------- applyTargets on a fake Foundry + fake Tokenizer ----------
@@ -317,6 +407,36 @@ test("apply: Tokenizer error or a layout mismatch = plain image, one warning per
   assert.equal(actor._source.prototypeToken.texture.src, IMG, "a file that does not line up is not used");
   assert.equal(toasts.length, 0, "warned once per page already");
   tokenFrameTest.measure = m;
+});
+
+test("apply: Tokenizer's plain setup is drawn by ai-gen (no autoToken); the flag names the cleared frame", async () => {
+  const { actor, tok } = setup();
+  const keys = { "vtta-tokenizer.add-frame-default": true, "vtta-tokenizer.default-frame-npc": "[data] modules/vtta-tokenizer/img/default-frame-npc.png" };
+  for (const [k, v] of Object.entries(keys)) settings.set(k, v);
+  const calls = [];
+  tokenFrameTest.own = async (a, image, plan) => {
+    calls.push({ a, image, plan });
+    const path = "ai-image-gen/invincible/hero-token-framed-x.webp";
+    return { path, flag: makeFrameFlag({ src: path, image, frame: "ai-image-gen/_frames/default-frame-npc-k-clear.png", map: MAP, fmap: MAP }) };
+  };
+  try {
+    await H.applyTargets(targets, IMG);
+    assert.equal(autoCalls.length, 0, "Tokenizer's autoToken is not run");
+    assert.equal(calls.length, 1, "one drawing for the prototype and the placed token");
+    assert.equal(calls[0].a, actor);
+    assert.equal(calls[0].plan.frame, "modules/vtta-tokenizer/img/default-frame-npc.png");
+    assert.equal(actor._source.prototypeToken.texture.src, "ai-image-gen/invincible/hero-token-framed-x.webp");
+    const f = frameFor(tok._source.flags["moinens-ai-gen"][FRAME_FLAG], tok._source.texture.src);
+    assert.equal(f.image, IMG);
+    assert.match(f.frame, /_frames\/.*-clear\.png$/);
+    settings.set("vtta-tokenizer.add-mask-default", true);
+    ({ } = setup());
+    await H.applyTargets(targets, IMG);
+    assert.equal(autoCalls.length, 1, "a mask layer: Tokenizer's own run as before");
+  } finally {
+    tokenFrameTest.own = null;
+    for (const k of [...Object.keys(keys), "vtta-tokenizer.add-mask-default"]) settings.delete(k);
+  }
 });
 
 test("lang: the new keys exist in en and pl", () => {

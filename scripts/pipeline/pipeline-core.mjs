@@ -17,6 +17,7 @@
 // picture is already big, it is skipped with the reason.
 import { GEN_BG, DEFAULT_GEN_BG, KEY_CHOICES } from "../keycut/keycut-core.mjs";
 import { paidTilesOf } from "../upscale/upscale-core.mjs";
+import { TOKEN_OUT_EDGE } from "../history-core.mjs";
 
 /** Steps in run order. */
 export const STEPS = Object.freeze(["upscale", "cutout", "depth", "background", "token", "bust"]);
@@ -26,8 +27,11 @@ export const UPSCALE_REASONS = Object.freeze({ reload: "steppeReload", noWebGPU:
 export const TOKEN_METHODS = Object.freeze(["crop", "keep"]);
 /** Price tolerance of a paid step against what the GM approved (decision 6 of ux-review: 2 %). */
 export const APPROVE_SLACK = 0.02;
-/** Saved token edge (px) of a crop: the same as a generated token (history-core TOKEN_OUT_EDGE). */
-export const TOKEN_CROP_EDGE = 512;
+/** Saved token edge (px) of a crop: the same as a generated token (never upscaled: a smaller face region stays 1:1). */
+export const TOKEN_CROP_EDGE = TOKEN_OUT_EDGE;
+/** Recipe of the token step's output; a token made by an older recipe is re-made by a current-portrait run (tokenUpToDate).
+ *  2: 1024 px crop at quality >= 0.95, framed by ai-gen without the frame's glass (2026-12-06). */
+export const TOKEN_RECIPE = 2;
 
 /** The type's pipeline settings (tab "Potok"), every field defined. `base` = a registered type's own defaults. */
 export function normalizePipelineSettings(raw, base = null) {

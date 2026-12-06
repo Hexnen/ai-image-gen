@@ -30,6 +30,15 @@ export const LAYOUT_MIN_SHARE = 0.05;
 
 const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
 
+/** Tokenizer's layout settings (`get(key)` reads a Tokenizer setting): token size, offset (0 = none), crop. */
+export function tokenizerSettings(get) {
+  return {
+    size: Number(get("token-size")) || TOKENIZER_DEFAULTS.size,
+    offset: Number(get("default-token-offset") ?? TOKENIZER_DEFAULTS.offset) || 0,
+    crop: !!get("default-crop-image")
+  };
+}
+
 /**
  * Token uv -> image uv of a layer Tokenizer placed: {ax, bx, ay, by} with imageU = tokenU·ax + bx, imageV = tokenV·ay
  * + by. `iw`/`ih` = the image's natural size, `size` = Tokenizer's token size, `offset` = its offset (0 = none), `crop`
@@ -100,12 +109,127 @@ export function tokenizerFrame(get, { kind = "npc", disposition = -1 } = {}) {
   return pickerDataPath(String(raw ?? "").replace(/^\/|\/$/g, ""));
 }
 
-/** Folder of a Data path, as Tokenizer's `targetFolder` ("[data] dir"); "" when the path has no folder. */
-export function targetFolderOf(path) {
+/** Folder of a Data path ("" when the path has no folder or is a URL). */
+export function folderOf(path) {
   const p = String(path ?? "").split(/[?#]/)[0].replace(/\\/g, "/");
   const i = p.lastIndexOf("/");
   if (i <= 0 || /^[a-z][a-z0-9+.-]*:/i.test(p)) return "";
-  return `[data] ${p.slice(0, i)}`;
+  return p.slice(0, i);
+}
+
+/** Folder of a Data path, as Tokenizer's `targetFolder` ("[data] dir"); "" when the path has no folder. */
+export function targetFolderOf(path) {
+  const d = folderOf(path);
+  return d ? `[data] ${d}` : "";
+}
+
+// ---------- the framed token drawn by ai-gen itself (2026-12-06) ----------
+// Owner 2026-12-06: Tokenizer's framed token was softer and its colours washed out next to the portrait. Measured on
+// "Rudy z mackami": Tokenizer redraws the picture through a 1000 px layer onto a 400 px token (the picture ends up
+// 330 px across, Laplacian detail 268 vs 1144 of the portrait at that size), encodes WebP at the browser default
+// (0.8), and its default frames carry a semi-transparent grey "glass" (alpha 1..130) over the whole opening: the frame
+// composited over the crop reproduces the written token to 0.5/255, and it shifts the face by +6/+10/+10 RGB, the
+// saturation 0.447 -> 0.383. Tokenizer has no option for size, quality or the glass, so for its plain setup (a frame,
+// no mask, no texture layer, no tinted frame) ai-gen draws the token itself with Tokenizer's layout and frame file:
+// the picture at its own resolution (up to OWN_FRAME_MAX_PX), the frame without its glass, one WebP encode.
+
+/** Largest side (px) of a token ai-gen frames itself (the picture at 1:1 up to this; never smaller than Tokenizer's size). */
+export const OWN_FRAME_MAX_PX = 1024;
+/** WebP quality of a token ai-gen frames itself (one encode of a lossless canvas). */
+export const OWN_FRAME_QUALITY = 0.95;
+/** Alpha at or below which a frame pixel is see-through (outside the frame's silhouette). */
+const CLEAR_A = 8;
+/** Alpha from which a frame pixel is solid ring (the glass never reaches it). */
+const SOLID_A = 250;
+/** Largest channel spread of a grey glass pixel (the ring's own antialiased inner edge keeps its colour and stays). */
+const GREY_SPREAD = 24;
+/** Below this alpha any colour inside the opening counts as glass (unpremultiplied colour of near-clear pixels is noise). */
+const FAINT_A = 16;
+
+/**
+ * Tokenizer setup ai-gen can draw itself, or null = leave it to Tokenizer (`get(key)` reads a Tokenizer setting; `who`
+ * = {kind, disposition} as tokenizerFrame): a frame and nothing else that changes the picture (no mask layer, no texture
+ * layer, no tinted frame). `color` = Tokenizer's colour layer under the picture ("" = none), clipped like the picture.
+ */
+export function ownFramePlan(get, who = {}) {
+  if (get("add-mask-default") || get("enable-default-texture-layer") || get("frame-tint")) return null;
+  const frame = tokenizerFrame(get, who);
+  if (!frame) return null;
+  const color = get("default-color-layer") === false ? "" : String(get("default-color") ?? "white").trim();
+  return { ...tokenizerSettings(get), frame, color };
+}
+
+/** Side (px) of a token ai-gen frames itself: the picture at 1:1 in layout `m`, within [min, OWN_FRAME_MAX_PX]. */
+export function ownFrameSize(m, iw, ih, min = TOKENIZER_DEFAULTS.size) {
+  const one = Math.max(num(iw, 0) * (m?.ax ?? 0), num(ih, 0) * (m?.ay ?? 0));
+  const lo = Math.min(OWN_FRAME_MAX_PX, Math.max(16, num(min, TOKENIZER_DEFAULTS.size)));
+  return Math.round(Math.min(OWN_FRAME_MAX_PX, Math.max(lo, Number.isFinite(one) ? one : lo)));
+}
+
+/** 4-neighbour flood fill from `seeds` over pixels where `pass(i)`; returns the reached set. */
+function flood(w, h, seeds, pass) {
+  const seen = new Uint8Array(w * h);
+  const stack = [];
+  for (const i of seeds) if (!seen[i] && pass(i)) { seen[i] = 1; stack.push(i); }
+  while (stack.length) {
+    const i = stack.pop();
+    const x = i % w, y = (i - x) / w;
+    const nb = [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1];
+    for (const j of nb) if (j >= 0 && !seen[j] && pass(j)) { seen[j] = 1; stack.push(j); }
+  }
+  return seen;
+}
+
+/**
+ * A frame file's parts (`px` = straight RGBA bytes, w×h): `clip` = 1 where the picture (and the colour layer) is drawn:
+ * the opening plus the solid ring, so nothing shows through the ring's soft OUTER edge (a frame without a closed opening:
+ * everything not reachable from the border through see-through pixels, like Tokenizer's frame mask); `glass` = 1 on the
+ * semi-transparent grey over the opening (reachable from the centre without crossing the solid ring, grey or faint).
+ * A frame whose opening is not closed (it leaks to the border) or whose centre is solid has no glass.
+ */
+export function frameParts(px, w, h) {
+  const n = w * h, a = (i) => px[i * 4 + 3];
+  const border = [];
+  for (let x = 0; x < w; x++) border.push(x, (h - 1) * w + x);
+  for (let y = 1; y < h - 1; y++) border.push(y * w, y * w + w - 1);
+  const clip = new Uint8Array(n);
+  const glass = new Uint8Array(n);
+  const silhouette = () => {
+    const outside = flood(w, h, border, (i) => a(i) <= CLEAR_A);
+    for (let i = 0; i < n; i++) clip[i] = outside[i] ? 0 : 1;
+    return { clip, glass, count: 0 };
+  };
+  const c = (h >> 1) * w + (w >> 1);
+  if (a(c) >= SOLID_A) return silhouette();
+  const open = flood(w, h, [c], (i) => a(i) < SOLID_A);
+  for (const i of border) if (open[i]) return silhouette();
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    if (open[i] || a(i) >= SOLID_A) clip[i] = 1;
+    if (!open[i]) continue;
+    const o = i * 4, al = px[o + 3];
+    const spread = Math.max(px[o], px[o + 1], px[o + 2]) - Math.min(px[o], px[o + 1], px[o + 2]);
+    if (al > 0 && (al < FAINT_A || spread <= GREY_SPREAD)) { glass[i] = 1; count++; }
+  }
+  return { clip, glass, count };
+}
+
+/** RGBA bytes of the frame without its glass (a copy) and its silhouette as an alpha mask (white, alpha 255 inside). */
+export function clearFrame(px, parts) {
+  const out = Uint8ClampedArray.from(px);
+  const mask = new Uint8ClampedArray(px.length);
+  for (let i = 0; i < parts.clip.length; i++) {
+    if (parts.glass[i]) out[i * 4 + 3] = 0;
+    if (parts.clip[i]) mask.fill(255, i * 4, i * 4 + 4);
+  }
+  return { frame: out, mask };
+}
+
+/** Short content key of pixel bytes (FNV-1a): names the cleared frame file per frame look. */
+export function pixelsKey(px) {
+  let h = 2166136261;
+  for (let i = 0; i < px.length; i++) { h ^= px[i]; h = Math.imul(h, 16777619) >>> 0; }
+  return h.toString(36);
 }
 
 /** Where the flag lives next to an image field: prototype token or placed token. null for other fields. */

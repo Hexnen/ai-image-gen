@@ -7,6 +7,7 @@
 // Runner: pipeline-run.mjs startCurrent(); menu entry + api: pipeline/entry.mjs.
 import { figureOf, compositeOf, figureState, normalizeBackground } from "../background/background-core.mjs";
 import { KEY_COLORS, KEY_IDS } from "../keycut/keycut-core.mjs";
+import { TOKEN_RECIPE } from "./pipeline-core.mjs";
 
 const str = (v) => (typeof v === "string" ? v.trim() : "");
 const bare = (p) => str(p).split(/[?#]/)[0];
@@ -165,9 +166,10 @@ export function sourceNoteKey(cur) {
 
 /**
  * Token step of a re-run: skipped as "upToDate" when the actor's token is still the one the last run cut from this same
- * portrait (flags.pipelineLast {portrait, token}); a second run without changes makes no new token file / history entry.
+ * portrait (flags.pipelineLast {portrait, token, recipe}); a second run without changes makes no new token file / history
+ * entry. A token made by an older recipe (pipeline-core TOKEN_RECIPE; none recorded = 1) is re-made: the run is free.
  */
 export function tokenUpToDate(last, { portrait, token } = {}) {
-  if (!last || typeof last !== "object") return false;
+  if (!last || typeof last !== "object" || (Number(last.recipe) || 1) < TOKEN_RECIPE) return false;
   return !!str(last.token) && bare(last.portrait) === bare(portrait) && bare(last.token) === bare(token);
 }
