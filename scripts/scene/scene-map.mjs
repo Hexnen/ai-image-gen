@@ -52,7 +52,7 @@ export async function sceneDepth({ scene, levelId = "", signal = null, onStatus 
   const { runDepthAsked } = await import("../depth/entry.mjs");
   // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
   // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows)
-  const r = await runDepthAsked({ path: map.src, typeKey: UPSCALE_TYPE_KEY, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: true });
+  const r = await runDepthAsked({ path: map.src, typeKey: UPSCALE_TYPE_KEY, document: scene, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: true });
   delete r.raw; delete r.depth; delete r.maskA;
   Object.assign(r, { src: map.src, levelId: map.levelId });
   try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why }); }

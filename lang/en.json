@@ -2337,5 +2337,16 @@
   "AIIMG.DepthRun.Note.leveled": "The map was drawn from an oblique camera: its sloping floor was taken away, so heights are measured from the ground.",
   "AIIMG.Upscale.Cfg.EstimateRunware": "One tile: up to {R}×{R} px sent to Runware · {model}, about {cost} USD. The Upscale window multiplies it by the number of tiles before anything runs.",
   "AIIMG.Upscale.Cfg.RunwareFactor": "This model enlarges at most ×{f}; the rest is plain resizing. Pick another model for more.",
-  "AIIMG.Upscale.EngineRunware": "{v}, paid"
+  "AIIMG.Upscale.EngineRunware": "{v}, paid",
+  "AIIMG.Log.Kind.depth": "Depth (free)",
+  "AIIMG.Log.Kind.cutout": "Cutout (free)",
+  "AIIMG.Log.Kind.upscale": "Upscale (free)",
+  "AIIMG.Log.LocalProvider": "This browser",
+  "AIIMG.Log.Free": "free",
+  "AIIMG.Log.FreeRuns": "Free runs",
+  "AIIMG.Log.FreeTip": "Made by a free engine in this browser (depth, cutout, Steppe upscale). No cost: never counted in spending, limits or learned prices.",
+  "AIIMG.Log.ChargeLabel": "Cost",
+  "AIIMG.Log.Charge.paid": "Paid",
+  "AIIMG.Log.Charge.free": "Free",
+  "AIIMG.Log.LocalRun": "Engine run"
 }

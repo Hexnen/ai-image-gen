@@ -48,6 +48,8 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
   const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
   return runDepth({
     path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
+    // the call log's row of a free run names the document the map is for (2026-12-06)
+    subject: document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : undefined } : null,
     maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level,
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),

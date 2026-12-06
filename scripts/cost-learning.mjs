@@ -39,7 +39,7 @@ export function median(values) {
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 }
 
-/** Entries that carry a real, billed, per-image cost. */
+/** Entries that carry a real, billed, per-image cost (never a free local run: costKind "free", cost 0). */
 export function isSample(e) {
   return !!e && e.status === "ok" && e.costKind === "actual" && Number(e.cost) > 0 && KINDS.has(e.kind) && !!e.provider && !!e.model;
 }

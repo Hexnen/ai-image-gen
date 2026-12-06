@@ -20,6 +20,24 @@ import { workerClient } from "../img/worker-client.mjs";
 import { RUNWARE, CUTOUT_SEND_EDGE, sendSize, estimateTask } from "../runware/runware-core.mjs";
 import { runwareTask, fitForSend } from "../runware/runware-client.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
+import { logFreeRun, freeStatusOf } from "../call-log.mjs";
+
+/** Cutout methods that run in this browser for free (ToonOut; the key-colour / alpha cut of keycut-flow.mjs). */
+export const FREE_CUTOUT_METHODS = ["toonout", "chroma", "alpha"];
+
+/**
+ * 2026-12-06 (owner): the call-log row of a free cutout (call-log.mjs logFreeRun; paid methods log their own call).
+ * Never awaited by the caller's result and never throws: the log never breaks or slows a cutout.
+ */
+function logFreeCutout(doc, r, { status = "ok", error, ms } = {}) {
+  try {
+    logFreeRun({
+      kind: "cutout", model: r?.model === "toonout" ? "ToonOut" : r?.model ?? r?.method ?? "", route: r?.method ?? "",
+      status, error, durationMs: ms ?? r?.ms, size: r?.w && r?.h ? `${r.w}x${r.h}` : undefined,
+      docUuid: doc?.uuid, docName: doc?.name, typeKey: resolveTypeKey(doc) ?? undefined, caller: "cutout"
+    })?.catch?.(() => {});
+  } catch (e) { console.warn(`${MODULE_ID} | cutout: call log`, e); }
+}
 
 export const CUTOUT_FLAG = "cutout";
 export const TH_ID = "moinens-talking-heads";
@@ -112,6 +130,8 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     let r;
     try { r = await toonoutMask(img, { onStage, onProgress, signal, noDownload, input: () => inputOffPage(img) }); }
     catch (e) {
+      // a free run that started and failed is logged like a failed paid call; a model never downloaded never ran
+      if (e?.code !== "needsDownload") logFreeCutout(doc, { method: m, model: "toonout", w, h }, { status: freeStatusOf(e), error: e?.message ?? e, ms: performance.now() - t0 });
       // a lost GPU device / a broken runtime: say what happened in plain words (the raw ONNX Runtime text goes to the console)
       if (["gpuLost", "runtimeBroken", "noModel", "badModel", "needsDownload"].includes(e?.code)) {
         console.error(`${MODULE_ID} | toonout`, e);
@@ -119,7 +139,10 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
       }
       throw e;
     }
-    if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
+    if (signal?.aborted) {
+      logFreeCutout(doc, { method: m, model: "toonout", w, h }, { status: "cancelled", ms: performance.now() - t0 });
+      throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
+    }
     A = r.A; aw = ah = r.size;   // stretched onto the portrait by finishCutout
   } else if (m === RUNWARE) {
     // 2026-12-06: a Runware background-removal model; only its alpha is used, on the portrait's own pixels (keepPixels)
@@ -157,11 +180,13 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     A = alphaOf(got, w * h);
     if (!s.keepPixels) own = got;
   }
-  if (!A) throw Object.assign(problemError("noResult"), { cost });
+  // a free ToonOut run that gave no usable result is logged as failed (paid methods logged their call already)
+  const failFree = (e) => { if (m === "toonout") logFreeCutout(doc, { method: m, model: "toonout", w, h }, { status: "error", error: e.message, ms: performance.now() - t0 }); return e; };
+  if (!A) throw failFree(Object.assign(problemError("noResult"), { cost }));
   onStage?.("clean");
   // the soft edge's old background colour is cleaned from the portrait's own pixels; a repainted OpenAI picture is kept as sent
   const fin = await finishOffPage({ img, rgba: own, w, h, A, aw, ah, clean: !own });
-  if (fin.problem) throw Object.assign(problemError(fin.problem), { cost });
+  if (fin.problem) throw failFree(Object.assign(problemError(fin.problem), { cost }));
   return { rgba: fin.rgba, w, h, method: m, cost, src, model: m === "openai" ? s.model : m === RUNWARE ? s.runwareModel : "toonout", ms: performance.now() - t0 };
 }
 
@@ -282,6 +307,8 @@ export async function saveCutout(doc, r, { talkingHeads } = {}) {
   const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const { dir, name } = cutoutTarget(r.src, tag);
   const { path } = await saveImageBlobEx(await cutoutFile(r), { dir, name, passthrough: true, exactName: true });
+  // 2026-12-06: a free cutout (ToonOut, key colour, alpha) is logged once its result is saved (paid methods logged their call)
+  if (FREE_CUTOUT_METHODS.includes(r.method)) logFreeCutout(doc, r);
   const prev = cutoutOf(doc);
   const history = [prev?.path, ...(prev?.history ?? [])].filter((p) => p && p !== path).slice(0, 5);
   await doc.setFlag(MODULE_ID, CUTOUT_FLAG, { path, src: r.src, method: r.method, model: r.model ?? "", cost: r.cost ?? 0, at: Date.now(), history });

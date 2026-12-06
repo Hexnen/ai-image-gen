@@ -2337,5 +2337,16 @@
   "AIIMG.DepthRun.Note.leveled": "Mapa była rysowana z ukośnej kamery: jej pochyłe podłoże zostało zdjęte, więc wysokości liczą się od ziemi.",
   "AIIMG.Upscale.Cfg.EstimateRunware": "Jeden kafel: do {R}×{R} px wysłany do Runware · {model}, około {cost} USD. Okno Upscale mnoży to przez liczbę kafli, zanim cokolwiek ruszy.",
   "AIIMG.Upscale.Cfg.RunwareFactor": "Ten model powiększa najwyżej ×{f}; resztę robi zwykłe skalowanie. Wybierz inny model, by mieć więcej.",
-  "AIIMG.Upscale.EngineRunware": "{v}, płatny"
+  "AIIMG.Upscale.EngineRunware": "{v}, płatny",
+  "AIIMG.Log.Kind.depth": "Głębia (darmowa)",
+  "AIIMG.Log.Kind.cutout": "Wycinanie (darmowe)",
+  "AIIMG.Log.Kind.upscale": "Powiększanie (darmowe)",
+  "AIIMG.Log.LocalProvider": "Ta przeglądarka",
+  "AIIMG.Log.Free": "darmowe",
+  "AIIMG.Log.FreeRuns": "Darmowe biegi",
+  "AIIMG.Log.FreeTip": "Zrobione darmowym silnikiem w tej przeglądarce (głębia, wycinanie, powiększanie Steppe). Bez kosztu: nie wchodzi do wydatków, limitów ani nauczonych cen.",
+  "AIIMG.Log.ChargeLabel": "Koszt",
+  "AIIMG.Log.Charge.paid": "Płatne",
+  "AIIMG.Log.Charge.free": "Darmowe",
+  "AIIMG.Log.LocalRun": "Przebieg silnika"
 }

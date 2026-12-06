@@ -11,6 +11,9 @@
   <label>{{localize "AIIMG.Log.KindLabel"}}
     <select data-f="kind">{{#each kinds}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select>
   </label>
+  <label>{{localize "AIIMG.Log.ChargeLabel"}}
+    <select data-f="charge">{{#each charges}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select>
+  </label>
   <span class="aiimg-log-presets" role="group" aria-label="{{localize 'AIIMG.Log.Presets'}}">
     <button type="button" data-action="preset" data-preset="today">{{localize "AIIMG.Log.PresetToday"}}</button>
     <button type="button" data-action="preset" data-preset="month">{{localize "AIIMG.Log.PresetMonth"}}</button>

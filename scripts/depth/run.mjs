@@ -15,6 +15,7 @@ import { planBrowserRun } from "./plan.mjs";
 import { postAndEncode } from "./infer.mjs";
 import { blobPixels } from "../img/decode.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
+import { freeStatusOf, freeRunEntry } from "../call-log-free.mjs";
 import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf } from "./candidates.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
@@ -28,6 +29,9 @@ async function runwareDepthCall({ model, img, estimate, name, typeKey }) {
   const fit = await fitForSend(img.blob, DEPTH_SEND_EDGE);
   return runwareTask({ tool: "depth", model, image: fit.blob, size: { w: fit.w, h: fit.h }, estimate, caller: "depth", docName: `${name} (depth)`, typeKey });
 }
+
+/** 2026-12-06: the call log's writer for free runs, loaded on first use (call-log.mjs logFreeRun). */
+const logFreeDefault = (entry) => import("../call-log.mjs").then((m) => m.logFreeRun(entry));
 
 /** Where paid generative pictures are kept until their map is saved (W6-R); candidateFor: D235 moved to candidates.mjs. */
 export { DEPTH_CANDIDATE_DIR, candidateFor };
@@ -210,10 +214,11 @@ export async function alignGenerative({ D, img, key, mask, plan, E, io, load, de
  * The whole run. `ui` callbacks: status(code, data), progress({file, loaded, total}), confirmDownload(items) → bool,
  * confirmPaid(estimate) → bool. `signal` (the window): cancels before the paid call / before post-processing.
  * `recover` ({blob?, candidatePath?, cost?, estimate?, model?}): save a generative result again from its stored picture
- * (no generation, no cost). `deps` (tests): {loadImage, decode, engine, generative, io, index, now}.
+ * (no generation, no cost). `deps` (tests): {loadImage, decode, engine, generative, io, index, now, log}.
+ * `subject` ({uuid?, name?, target?, caller?}): what the map is for, named in the call log's row of a free run.
  * @returns {Promise<object>} result for the window (paths, timings, model, preview data)
  */
-export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, deps = {} }) {
+export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, subject = null, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -241,6 +246,24 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const runAt = clock();
   const runId = runAt.toString(36);
   const E = deps.engine ?? (await import("./engine.mjs"));
+  // 2026-12-06 (owner): a free run (the browser engine) gets a call-log row like a paid call, so the log says which engine
+  // made the map: a saved map "ok", a failure or cancel once the model has started "error" / "cancelled" (paid calls are
+  // logged the same way once sent); stops before the model runs (plan, download, swap) write nothing. Test harnesses that
+  // inject their own file I/O pass `deps.log` to see the row (never the real log). Never awaited: the log never slows a run.
+  const freeLog = !paidRun ? (deps.log ?? (deps.io ? null : logFreeDefault)) : null;
+  let freeT0 = null;
+  const logFree = (status, err) => {
+    if (!freeLog || freeT0 == null) return;
+    const durationMs = now() - freeT0;
+    freeT0 = null;   // one row per run
+    try {
+      Promise.resolve(freeLog(freeRunEntry({
+        kind: "depth", model: res.model ?? plan?.primary?.label ?? "", route: res.device ?? plan?.primary?.device ?? "", status, error: err,
+        size: `${img.w}x${img.h}`, durationMs, typeKey, docUuid: subject?.uuid, docName: subject?.name || depthPathsFor(key).base,
+        target: subject?.target, caller: subject?.caller ?? "depth"
+      }))).catch((e) => console.warn(`${MODULE_ID} | depth: call log`, e));
+    } catch (e) { console.warn(`${MODULE_ID} | depth: call log`, e); }
+  };
   const gpu = await E.probeWebGPU();
   const res = { source: key, key, engine, runId, rev: runAt, w: img.w, h: img.h, gpu, notes: [], timings: t };
   if (img.srcW && (img.srcW !== img.w || img.srcH !== img.h)) res.sourceSize = [img.srcW, img.srcH];
@@ -340,9 +363,13 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     if (r.keepError) res.notes.push("candidateNotKept");
   } else {
     status("depth");
+    freeT0 = now();
     // v3 `tiles`: the whole picture + overlapping tiles (tiles.mjs) when it is big enough; status "tile" {tile, tiles} per tile
-    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), onWait: waitModel, confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal,
-      ...(tiles ? { tiles: true, onTile: (p) => status("tile", p) } : {}) });
+    let r;
+    try {
+      r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), onWait: waitModel, confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal,
+        ...(tiles ? { tiles: true, onTile: (p) => status("tile", p) } : {}) });
+    } catch (e) { logFree(freeStatusOf(e), e?.message ?? e); throw e; }
     D = r.D;
     modelSize = r.step.resolution ?? 518;
     // tiles: one model pixel covers side / resolution picture pixels (not the whole picture's short side)
@@ -445,9 +472,11 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     res.depth = p.depth;
     res.maskA = A;
     res.bytes = bytes.length;
+    logFree("ok");
     status("done");
     return res;
   } catch (e) {
+    logFree(freeStatusOf(e), e?.message ?? e);
     throw withRecover(e);
   }
 }

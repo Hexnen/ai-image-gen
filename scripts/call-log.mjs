@@ -1,4 +1,5 @@
-// Pełny log wywołań (Fast, wysyłka batcha, wyniki batcha, zablokowane przez limity).
+// Pełny log wywołań (Fast, wysyłka batcha, wyniki batcha, zablokowane przez limity) i darmowych biegów w tej przeglądarce
+// (głębia, wycinanie, Steppe: logFreeRun, koszt 0, costKind "free").
 // Pliki miesięczne Data/ai-image-gen/_log/YYYY-MM.json; cache w pamięci; zapisy serializowane.
 // Log NIE zawiera kluczy API ani nagłówków (błędy są oczyszczane w `redact`).
 // Decyzja 27: plik NIE zawiera też promptów ani opisów (Foundry serwuje Data każdemu, kto zna adres). Trzyma je tylko
@@ -13,8 +14,10 @@ import { settlePlan, isPreflightRefusal } from "./batch/settle.mjs";
 import { itemDescription } from "./batch/secrets.mjs";
 import { stripEntries, carriesSecret, saveLogSecrets, restoreEntry, forgetLogSecrets, LOCAL_FLAG } from "./log-secrets.mjs";
 import { serial as makeSerial } from "./sync/doc-write.mjs";
+import { freeRunEntry } from "./call-log-free.mjs";
 
 export { redact };
+export { LOCAL_PROVIDER, FREE_COST, FREE_KINDS, isFreeEntry, freeStatusOf, freeRunEntry } from "./call-log-free.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 const DIR = `${DATA_ROOT}/_log`;
@@ -310,6 +313,14 @@ export async function logCall(entry) {
     console.warn(`${MODULE_ID} | log: logCall failed`, err);
     return null;
   }
+}
+
+// ---------- free local runs (2026-12-06, owner; pure rules in call-log-free.mjs) ----------
+
+/** Log one free local run (GM only, through logCall: same file, redaction and secrets rules). Never throws. */
+export function logFreeRun(o) {
+  try { return logCall(freeRunEntry(o)); }
+  catch (err) { console.warn(`${MODULE_ID} | log: free run not logged`, err); return Promise.resolve(null); }
 }
 
 /** Zmień pola istniejącego wpisu (np. zapis pliku się nie udał po udanym wywołaniu API). */

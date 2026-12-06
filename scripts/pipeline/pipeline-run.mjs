@@ -592,6 +592,7 @@ const RUNNERS = {
     let pending = null;
     const go = () => runDepth({
       path: src, depth, typeKey: run.typeKey, signal: run.abort.signal, recover, noDownload: true,
+      subject: { uuid: doc.uuid, name: doc.name, caller: "pipeline" },
       maskA: run.ctx.A && run.ctx.portrait === src ? run.ctx.A : null,
       ui: {
         status: (code) => set(run, s, { detail: game.i18n.has(`AIIMG.Pipe.DepthStage.${code}`) ? L(`AIIMG.Pipe.DepthStage.${code}`) : "" }),

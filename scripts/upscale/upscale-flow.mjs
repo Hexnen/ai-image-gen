@@ -14,7 +14,7 @@ import { getBatch, isActive, listBatches, TERMINAL } from "../batch/record.mjs";
 import { holdsRetry } from "../batch/outcome.mjs";
 import { saveImageBlobEx, slug, tombstoneFile, fileBytes, uploadOrThrow, ensureDir } from "../save-image.mjs";
 import { statsPatch } from "../optimize.mjs";
-import { updateCall } from "../call-log.mjs";
+import { updateCall, logFreeRun } from "../call-log.mjs";
 import { redact } from "../redact.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { tokenKeyOf } from "../history-core.mjs";
@@ -432,14 +432,15 @@ export async function runTiles(t, { signal, onProgress, onStage, noDownload = fa
 /**
  * Steppe (P21: w tej przeglądarce, WebGPU): modele ładowane raz na bieg (openSteppe), potem kafle po kolei: każdy kafel
  * planu dopełniony do kafla modelu (256 px źródła przy ×2, 128 przy ×3/×4; powtórzenie ostatniego wiersza / kolumny),
- * ×2 / ×4, PNG zapisany od razu (wznawianie). Darmowe: bez budżetu, limitów i dziennika wywołań. Przeglądarka bez WebGPU /
+ * ×2 / ×4, PNG zapisany od razu (wznawianie). Darmowe: bez budżetu i limitów; w dzienniku wywołań jeden wiersz na bieg
+ * (2026-12-06: koszt 0, costKind "free", logSteppeRun). Przeglądarka bez WebGPU /
  * bez modelu = cały bieg staje (`stopped`, kod steppeDown); błąd jednego kafla = kafel „błąd”; utrata urządzenia GPU
  * zatrzymuje bieg. Jeden model naraz w stronie (openSteppe czeka na slot modeli gpu-hold.mjs, który też pauzuje paralaksę
  * i bierze blokadę „moinen-gpu” między kartami); na końcu sesje są zwalniane (pamięć GPU wraca do Foundry). `noDownload`: potok nigdy nie pobiera modelu z internetu.
  */
 async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onStage, noDownload = false } = {}) {
   const st = st0;   // this job (src, dir, jobId); the record may move on to another job meanwhile (D215)
-  const run = { stopped: null, ms: [] };
+  const run = { stopped: null, ms: [], t0: null, tileError: "" };
   const stop = (msg, code) => ({ state: st, stopped: Object.assign(new Error(msg), { code }), cancelled: false, ms: [] });
   // a job planned for the old ComfyUI engine (2048 px tiles) cannot be finished here: start again
   if (!browserJob(st)) return stop(L("AIIMG.Steppe.Why.oldJob"), "steppeDown");
@@ -451,10 +452,12 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onS
   try {
     await (async () => {
       let eng;
+      run.t0 = performance.now();
       try { eng = await W.openSteppe({ signal, noDownload, onStage }); }
       catch (e) {
         if (e?.name === "AbortError" || signal?.aborted) return;
         run.stopped = Object.assign(e, { code: e?.code === "needsDownload" ? "needsDownload" : e?.code ?? "steppeDown" });
+        if (run.stopped.code === "needsDownload") run.t0 = null;   // the model never ran: no log row (as a call never sent)
         return;
       }
       onStage?.("infer");
@@ -474,6 +477,7 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onS
           } catch (e) {
             if (e?.name === "AbortError" || signal?.aborted) break;
             if (stopsRun(e)) { run.stopped = e; break; }
+            run.tileError ||= e?.message ?? String(e);
             await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) })));
           }
           onProgress?.(readState(t), idx);
@@ -484,7 +488,26 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onS
     if (!(e?.name === "AbortError" || signal?.aborted)) run.stopped = e;
   }
   if (run.ms.length) console.info(`${MODULE_ID} | steppe tiles`, { n: run.ms.length, ms: run.ms, passes: plan.passes, tile: S });
+  logSteppeRun(t, st, plan, todo, run, !!signal?.aborted);
   return finishRun(t, st0, { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted, ms: run.ms });
+}
+
+/**
+ * 2026-12-06 (owner): one call-log row per Steppe run that reached the model (call-log logFreeRun: cost 0, costKind "free"):
+ * "ok" when it saved tiles, else "cancelled" / "error" (as a paid call once sent). Never throws, never awaited.
+ */
+function logSteppeRun(t, st, plan, todo, run, cancelled) {
+  if (run.t0 == null) return;
+  const done = run.ms.length;
+  const status = done ? "ok" : cancelled ? "cancelled" : "error";
+  const error = status === "error" ? run.stopped?.message ?? run.tileError ?? "" : done && run.stopped ? run.stopped.message : "";
+  try {
+    logFreeRun({
+      kind: "upscale", model: STEPPE_MODEL, route: `${done}/${todo.length} tiles ×${st.opts?.scale ?? st.scale}`, status, error,
+      durationMs: performance.now() - run.t0, size: plan.out ? `${plan.out.width}x${plan.out.height}` : undefined,
+      docUuid: t.doc?.uuid, docName: t.doc?.name ?? t.name, typeKey: st.typeKey || t.typeKey, target: t.kind, caller: "upscale"
+    })?.catch?.(() => {});
+  } catch (e) { console.warn(`${MODULE_ID} | steppe: call log`, e); }
 }
 
 /**

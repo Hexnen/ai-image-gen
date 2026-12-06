@@ -181,13 +181,13 @@ function imageColumn({ key: column, order, target, icon }) {
 }
 
 /** A depth map for an image of the actor (portrait or token), made through runDepth like the depth window does. */
-async function runDepthFor(path, typeKey, approvedCost) {
+async function runDepthFor(path, typeKey, approvedCost, subject = null) {
   const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("../depth/run.mjs"), import("../depth-settings.mjs")]);
   const d = normalizeDepth(getConfig(typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
   const { DialogV2 } = foundry.applications.api;
   const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
   return runDepth({
-    path, depth: d, typeKey,
+    path, depth: d, typeKey, subject,
     ui: {
       // a model download is its own consent (size named); never answered for the GM
       confirmDownload: (items) => ask(L("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
@@ -258,7 +258,7 @@ function depthColumn({ key: column, order, icon, ofToken }) {
           const doc = await fromUuid(s.actorUuid);
           const p = doc ? pathOf(doc) : "";
           if (!realImage(p)) throw new Error(L("AIIMG.Ready.Block.missing", { what: L(`AIIMG.Ready.Col.${ofToken ? "token" : "portrait"}`) }));
-          const r = await runDepthFor(p, s.params.typeKey, s.est.cost);
+          const r = await runDepthFor(p, s.params.typeKey, s.est.cost, { uuid: doc.uuid, name: doc.name, target: ofToken ? "token" : "portrait", caller: "readiness" });
           if (r?.cancelled) throw new Error(L("AIIMG.Ready.Err.cancelled"));
           depthIndex.invalidate?.(p);
           ok.push(s.id);

@@ -1,4 +1,5 @@
 // Call-log summary rules that do not need Foundry (F20). Testable in Node.
+import { isFreeEntry } from "./call-log-free.mjs";
 
 /**
  * The plural category of a count in a language ("one" / "few" / "many" / "other", Intl.PluralRules), for lang keys
@@ -37,15 +38,27 @@ export function budgetChips({ day = 0, month = 0, committed = 0, dailyLimit = 0,
  * Pracownia, so the two always agree. Counted: delivered images (their price, even when the provider only gave an
  * estimate) and failures the provider reported a real charge for. Never counted: limit blocks, batch submits (the
  * reservation; the result rows carry the real cost), entries still pending, and the precautionary ESTIMATE kept for a
- * cancelled or timed-out request (the limits hold it in case the provider finished it; it is not a known charge).
+ * cancelled or timed-out request (the limits hold it in case the provider finished it; it is not a known charge), and
+ * free local runs (costKind "free": depth, cutout, Steppe in this browser).
  * @returns {number} USD (0 = nothing spent)
  */
 export function spentOf(e) {
   if (!e) return 0;
+  if (isFreeEntry(e)) return 0;   // 2026-12-06: a free local run (call-log logFreeRun) never counts as spend
   const c = Number(e.cost);
   if (!(c > 0)) return 0;
   if (e.kind === "batch-submit" || e.kind === "limit-blocked") return 0;
   if (e.status === "blocked" || e.status === "pending") return 0;
   if (e.status === "ok") return c;
   return e.costKind === "actual" ? c : 0;
+}
+
+/**
+ * 2026-12-06: the log window's "Cost" filter. "paid" = rows of a paid provider (anything not a free local run, including
+ * blocked and failed calls), "free" = free local runs (costKind "free"), "" = all.
+ */
+export function matchesCharge(e, charge = "") {
+  if (!charge) return true;
+  const free = isFreeEntry(e);
+  return charge === "free" ? free : charge === "paid" ? !free : true;
 }

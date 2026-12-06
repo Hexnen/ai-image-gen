@@ -1,22 +1,25 @@
 import { MODULE_ID } from "./constants.mjs";
 import { fmtBytes } from "./optimize.mjs";
 import { PROVIDERS } from "./providers/index.mjs";
-import { readLog, clearLog, toCSV, toJSON } from "./call-log.mjs";
+import { readLog, clearLog, toCSV, toJSON, FREE_KINDS, LOCAL_PROVIDER, isFreeEntry } from "./call-log.mjs";
 import { getUsage, pendingBatchCost } from "./limits.mjs";
 import { getLimit } from "./settings.mjs";
 import { getBatch } from "./batch/record.mjs";
 import { isStalePending } from "./batch/settle.mjs";
-import { budgetChips, pluralForm, spentOf } from "./log-logic.mjs";
+import { budgetChips, pluralForm, spentOf, matchesCharge } from "./log-logic.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { scope } from "./sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
 const MAX_ROWS = 500;
-const KINDS = ["fast", "test", "batch-submit", "batch-result", "limit-blocked", "build", "build-prewarm"];   // build*: AI builder harness (harness.mjs)
+const KINDS = ["fast", "test", "batch-submit", "batch-result", "limit-blocked", "build", "build-prewarm", ...FREE_KINDS];   // build*: AI builder harness (harness.mjs); FREE_KINDS: free local runs (2026-12-06)
+const CHARGES = ["paid", "free"];   // 2026-12-06: the "Cost" filter (log-logic matchesCharge)
 const STATUSES = ["ok", "error", "blocked", "pending", "cancelled"];
 
 const liveName = (uuid) => { if (!uuid) return ""; try { return fromUuidSync(uuid)?.name ?? ""; } catch { return ""; } };
+/** The provider column: the browser engine says "this browser" (free), a paid provider its own label. */
+const providerLabel = (v) => (v === LOCAL_PROVIDER ? loc("AIIMG.Log.LocalProvider") : PROVIDERS[v]?.label ?? v ?? "");
 const loc = (key) => (game.i18n.has(key) ? game.i18n.localize(key) : key.split(".").pop());
 const money = (n, estimated = false) => (n == null ? "" : `${estimated ? "~" : ""}$${Number(n).toFixed(Number(n) >= 1 ? 2 : 4)}`);
 const dur = (ms) => (ms == null ? "" : ms < 1000 ? `${Math.round(ms)} ms` : ms < 120000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 60000)} min`);
@@ -56,7 +59,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return this.#instance;
   }
 
-  #f = { provider: "", model: "", status: "", kind: "", from: "", to: "", q: "" };
+  #f = { provider: "", model: "", status: "", kind: "", charge: "", from: "", to: "", q: "" };
   #all = [];
   #timer = null;
   #hooks = scope();   // C6: this window's hooks, dropped together on close
@@ -119,6 +122,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       if (f.model && e.model !== f.model) return false;
       if (f.status && e.status !== f.status) return false;
       if (f.kind && e.kind !== f.kind) return false;
+      if (!matchesCharge(e, f.charge)) return false;
       const t = Date.parse(e.ts);
       if (t < from || t > to) return false;
       if (q && !`${e.prompt ?? ""}\n${e.description ?? ""}\n${e.docName ?? ""}\n${e.error ?? ""}`.toLowerCase().includes(q)) return false;
@@ -135,10 +139,11 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const opts = (vals, cur, label = (v) => v) => [{ value: "", label: loc("AIIMG.Log.All"), selected: !cur },
         ...vals.map((v) => ({ value: v, label: label(v), selected: v === cur }))];
       context.f = f;
-      context.providers = opts(uniq("provider"), f.provider, (v) => PROVIDERS[v]?.label ?? v);
+      context.providers = opts(uniq("provider"), f.provider, providerLabel);
       context.models = opts(uniq("model"), f.model);
       context.statuses = opts(STATUSES, f.status, (v) => loc(`AIIMG.Log.Status.${v}`));
       context.kinds = opts(KINDS, f.kind, (v) => loc(`AIIMG.Log.Kind.${v}`));
+      context.charges = opts(CHARGES, f.charge, (v) => loc(`AIIMG.Log.Charge.${v}`));
     } else if (partId === "table") {
       const rows = this.#filtered();
       const fast = rows.filter((e) => e.kind === "fast" && e.status === "ok" && e.durationMs != null);
@@ -147,6 +152,8 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const stale = new Set(rows.filter((e) => isStalePending(e, getBatch)).map((e) => e.id));
       context.summary = {
         count: rows.length,
+        // 2026-12-06: free local runs are listed too; the count says how many of the rows they are (never in "spent")
+        free: rows.filter(isFreeEntry).length,
         countWord: game.i18n.localize(`AIIMG.Log.CallsN.${pluralForm(rows.length, game.i18n.lang, (f) => game.i18n.has(`AIIMG.Log.CallsN.${f}`))}`),
         // R-02/R-03 fix: one spend rule with Pracownia (log-logic spentOf)
         spent: money(rows.reduce((s, e) => s + spentOf(e), 0)),
@@ -170,10 +177,12 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
         kind: e.kind, kindLabel: loc(`AIIMG.Log.Kind.${e.kind}`),
         status: stale.has(e.id) ? "untracked" : e.status,
         statusLabel: stale.has(e.id) ? loc("AIIMG.Log.Status.untracked") : loc(`AIIMG.Log.Status.${e.status}`),
-        provider: PROVIDERS[e.provider]?.label ?? e.provider ?? "",
+        provider: providerLabel(e.provider),
+        free: isFreeEntry(e),
         model: e.model ?? "",
         duration: dur(e.durationMs),
-        cost: money(e.cost, e.costKind === "estimated"),
+        // a free local run says "free" instead of $0.0000 (paid rows keep their figure)
+        cost: isFreeEntry(e) ? loc("AIIMG.Log.Free") : money(e.cost, e.costKind === "estimated"),
         // TH #6: the live actor/document name (batch items of other modules are named like "smile.p0a8de_raw")
         doc: liveName(e.docUuid) || (e.docName ?? ""),
         prompt: e.prompt ?? "",
@@ -182,7 +191,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
         elsewhere: !e.prompt && e.localOnly ? game.i18n.format("AIIMG.Log.PromptElsewhere", { user: e.user || "?" }) : "",
         error: e.error ?? "",
         details: [
-          ["AIIMG.Log.Route", e.route], ["AIIMG.Log.Size", e.size], ["AIIMG.Config.Quality", e.quality],
+          [isFreeEntry(e) ? "AIIMG.Log.LocalRun" : "AIIMG.Log.Route", e.route], ["AIIMG.Log.Size", e.size], ["AIIMG.Config.Quality", e.quality],
           ["AIIMG.Log.ImageSize", e.imageSize], ["AIIMG.Log.Thinking", e.thinkingLevel],
           ["AIIMG.Log.Refs", e.refsCount], ["AIIMG.Log.Tokens", e.tokens ? `${e.tokens.in} → ${e.tokens.out}` : ""],
           ["AIIMG.Log.RefTokens", e.tokens?.img != null || e.estTokens?.refs != null ? game.i18n.format("AIIMG.Log.RealVsEst", { real: e.tokens?.img ?? "?", est: e.estTokens?.refs ?? "?" }) : ""],
@@ -262,7 +271,7 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static #onResetFilters() {
-    this.#f = { provider: "", model: "", status: "", kind: "", from: "", to: "", q: "" };
+    this.#f = { provider: "", model: "", status: "", kind: "", charge: "", from: "", to: "", q: "" };
     this.render({ parts: ["filters", "table"] });
   }
 }
