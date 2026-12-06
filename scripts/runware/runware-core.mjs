@@ -7,7 +7,7 @@
 //            (depth/generative.mjs, the paid depth engine with provider "runware")
 // The HTTP call, key, limits, call log and cost booking are in runware-client.mjs.
 //
-// Facts from the official docs, read 2026-12-06 (unverified with a real key; see dev/runware-notes.md):
+// Facts from the official docs, read 2026-12-06 (see dev/runware/decisions.md; the shapes marked CHECKED were seen in real calls):
 //   REST  POST https://api.runware.ai/v1, body = JSON ARRAY of task objects, auth `Authorization: Bearer <key>`
 //         (https://runware.ai/docs/models-api/authentication, https://runware.ai/docs/models-api/introduction)
 //   CORS  preflight from a browser origin answers `access-control-allow-origin: *`, methods incl. POST, headers
@@ -18,6 +18,10 @@
 //   reply {data:[{taskType, taskUUID, imageUUID, imageBase64Data | imageURL | imageDataURI, cost}]} (cutout, upscale),
 //         {data:[{..., guideImageUUID, guideImageBase64Data | guideImageURL | guideImageDataURI, cost}]} (preprocess),
 //         {errors:[{code, message, parameter?, taskType?, taskUUID?, retryAfter?}]}; a sync request waits up to 120 s,
+//         CHECKED with real calls 2026-12-06: the reply row's taskType is NOT the request's ("imageBackgroundRemoval",
+//         "imageUpscale", "imageControlNetPreProcess"; rows also carry inputImageUUID), so rows are matched by taskUUID only;
+//         the key check answers 200 {data:[]} for a good key, 401 {errors:[{code:"invalidApiKey", taskUUID:"N/A"}]} for a bad
+//         one; the depth guide image is an 8-bit RGB PNG (R = G = B) at the size sent, near = white;
 //         then the row says status "processing" and the result is fetched with {taskType:"getResponse", taskUUID}
 //         (https://runware.ai/docs/models-api/task-polling)
 //   cost  `cost` = USD deducted, present with includeCost (https://runware.ai/docs/models-api/pricing); the prices below
@@ -71,9 +75,12 @@ export const DEFAULT_UPSCALE_MODEL = UPSCALE_MODELS[0].id;
 /** Topaz Wonder 4: USD per image by output megapixels (schema x-pricing "rates"). */
 export const TOPAZ_RATES = Object.freeze([[8, 0.0428], [16, 0.0856], [24, 0.1284], [32, 0.1712], [40, 0.214], [50, 0.2996], [64, 0.3424], [100, 0.5564], [128, 0.6848], [256, 1.3696]]);
 
-/** Depth (capability depth-estimation): the only model is the ControlNet depth preprocessor. */
+/**
+ * Depth (capability depth-estimation): the only model is the ControlNet depth preprocessor. Priced PER IMAGE (flat): the first
+ * real call (2026-12-06) sent 1149×2048 (2.35 MP) and Runware booked cost 0.0013, the 1024² row, not the pixel-scaled 0.0030.
+ */
 export const DEPTH_MODELS = Object.freeze([
-  { id: "runware:controlnet-preprocess@depth", label: "ControlNet Depth", price: 0.0013, doc: "controlnet-preprocess-depth" }
+  { id: "runware:controlnet-preprocess@depth", label: "ControlNet Depth", price: 0.0013, flat: true, doc: "controlnet-preprocess-depth" }
 ]);
 export const DEFAULT_DEPTH_MODEL = DEPTH_MODELS[0].id;
 

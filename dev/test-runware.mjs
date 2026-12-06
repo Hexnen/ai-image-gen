@@ -79,6 +79,7 @@ await test("prices: x-pricing rows at 1024², linear in pixels above, flat model
   assert.equal(C.estimateTask("cutout", { model: "runware:112@5", w: 2048, h: 2048 }).usd, 0.0024);
   assert.equal(C.estimateTask("cutout", { model: "bria:2@1", w: 2048, h: 2048 }).usd, 0.018);
   assert.equal(C.estimateTask("depth", { model: C.DEFAULT_DEPTH_MODEL, w: 1024, h: 1024 }).usd, 0.0013);
+  assert.equal(C.estimateTask("depth", { model: C.DEFAULT_DEPTH_MODEL, w: 1149, h: 2048 }).usd, 0.0013, "depth is per image (real call 2026-12-06)");
   assert.equal(C.estimateTask("upscale", { model: "runware:504@1", w: 1024, h: 1024, factor: 2 }).usd, 0.0006);
   assert.equal(C.estimateTask("upscale", { model: "runware:504@1", w: 1024, h: 1024, factor: 3 }).usd, 0.0013, "×3 asks ×4");
   assert.equal(C.estimateTask("upscale", { model: "runware:501@1", w: 1024, h: 1024, factor: 4 }).usd, 0.0179, "CCSR is ×2 only");
@@ -118,7 +119,7 @@ await test("buildTask: only schema fields, base64 PNG output, includeCost, UUID 
 
 await test("readReply: base64 / dataURI / guide image / processing / errors / no row", () => {
   const u = "11111111-2222-4333-8444-555555555555";
-  let r = C.readReply({ data: [{ taskType: "removeBackground", taskUUID: u, imageUUID: "i1", imageBase64Data: "QUJD", cost: 0.0006 }] }, u);
+  let r = C.readReply({ data: [{ taskType: "imageBackgroundRemoval", taskUUID: u, imageUUID: "i1", inputImageUUID: "in1", imageBase64Data: "QUJD", cost: 0.0006 }] }, u);   // real row shape (2026-12-06)
   assert.deepEqual([r.state, r.b64, r.cost, r.uuid, r.mime], ["done", "QUJD", 0.0006, "i1", "image/png"]);
   r = C.readReply({ data: [{ taskUUID: u, guideImageUUID: "g1", guideImageDataURI: "data:image/jpeg;base64,QUJD", inputImageUUID: "x" }] }, u);
   assert.deepEqual([r.state, r.b64, r.mime, r.cost, r.uuid], ["done", "QUJD", "image/jpeg", null, "g1"]);
@@ -145,7 +146,7 @@ await test("errorKind: documented statuses / codes", () => {
 // ---------------------------------------------------------------- client
 
 await test("runwareTask: one POST (Bearer key, JSON array), reserve -> log 'runware' with the real cost -> book -> release", async () => {
-  const f = fakeFetch([(body) => ({ status: 200, json: { data: [{ taskType: "removeBackground", taskUUID: body[0].taskUUID, imageUUID: "i1", imageBase64Data: PNG_B64, cost: 0.0006 }] } })]);
+  const f = fakeFetch([(body) => ({ status: 200, json: { data: [{ taskType: "imageBackgroundRemoval", taskUUID: body[0].taskUUID, imageUUID: "i1", inputImageUUID: "in1", imageBase64Data: PNG_B64, cost: 0.0006 }] } })]);
   const rec = deps(f);
   const r = await runwareTask({ tool: "cutout", model: "runware:112@5", image: img(), estimate: 0.0006, size: { w: 2, h: 2 }, caller: "cutout", docName: "Hero cutout", docUuid: "Actor.x", typeKey: "t" });
   assert.equal(f.calls.length, 1);
@@ -212,7 +213,7 @@ await test("402 / 429: balance stops, rate does not", async () => {
 await test("past the 120 s sync window: status processing -> getResponse polls with back-off until the picture", async () => {
   let uuid = "";
   const f = fakeFetch([
-    (body) => { uuid = body[0].taskUUID; return { status: 200, json: { data: [{ taskType: "upscale", taskUUID: uuid, status: "processing" }] } }; },
+    (body) => { uuid = body[0].taskUUID; return { status: 200, json: { data: [{ taskType: "imageUpscale", taskUUID: uuid, status: "processing" }] } }; },
     (body) => { assert.deepEqual(body, [{ taskType: "getResponse", taskUUID: uuid }]); return { status: 200, json: { data: [{ taskUUID: uuid, status: "processing" }] } }; },
     (body) => ({ status: 200, json: { data: [{ taskUUID: body[0].taskUUID, imageUUID: "u", imageBase64Data: PNG_B64, cost: 0.0013, status: "success" }] } })
   ]);
@@ -246,7 +247,7 @@ await test("cancel before sending: nothing sent, nothing logged; a network failu
 // ---------------------------------------------------------------- key check
 
 await test("key check: the authentication task alone (POST, no inference); 200 ok, 401 auth", async () => {
-  const f = fakeFetch([{ status: 200, json: { data: [{ taskType: "authentication", connectionSessionUUID: "s" }] } }]);
+  const f = fakeFetch([{ status: 200, json: { data: [] } }]);   // the real answer to a good key (2026-12-06)
   const r = await probeKey("runware", KEY, { fetchImpl: f });
   assert.equal(r.state, "ok");
   const { url, init, body } = f.calls[0];
@@ -286,7 +287,7 @@ await test("depth settings: provider runware and its AIR id (with @) survive nor
   const c = genDepthConfig(d, { width: 4000, height: 3000 });
   assert.deepEqual([c.provider, c.model, c.width, c.height], ["runware", "runware:controlnet-preprocess@depth", 2048, 1536]);
   const e = runwareDepthEstimate(d, { width: 4000, height: 3000 });
-  assert.equal(e.usd, 0.0039, "3.0 Mpx x 0.0013 per 1024², rounded up");
+  assert.equal(e.usd, 0.0013, "per image, whatever the size sent (real call 2026-12-06: 2.35 MP booked 0.0013)");
   assert.deepEqual([e.runware, e.source, e.size.width], [true, "table", 2048]);
 });
 
