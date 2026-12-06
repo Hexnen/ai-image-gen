@@ -268,7 +268,8 @@ await test("index change: only changed images lose their cached answer; a no-op 
 
 const W = 6, H = 4;
 const srcImg = () => { const rgba = new Uint8ClampedArray(W * H * 4).fill(128); return { rgba, w: W, h: H, blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" }) }; };
-const gradient = (w = 12, h = 8) => { const rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = Math.round(255 * x / (w - 1)); rgba.set([v, v, v, 255], (y * w + x) * 4); } return { rgba, w, h }; };
+// a slope with a block standing on it (a slope alone is "no relief" and never saved, see test-depth-relief.mjs)
+const gradient = (w = 12, h = 8) => { const rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const v = Math.round(160 * x / (w - 1) + (x >= 2 && x < 8 && y >= 2 && y < 6 ? 90 : 0)); rgba.set([v, v, v, 255], (y * w + x) * 4); } return { rgba, w, h }; };
 const flatPic = (w = 12, h = 8) => ({ rgba: new Uint8ClampedArray(w * h * 4).fill(200), w, h });
 
 function harness({ listed = [], failUpload = null, picture = gradient, execute = null, w = world() } = {}) {
@@ -307,7 +308,9 @@ function harness({ listed = [], failUpload = null, picture = gradient, execute =
   h.deps.index = h.index;
   return h;
 }
-const genDepth = () => normalizeDepth({ engine: "generative" });
+// a 6x4 test picture: the clean-up filters (flying pixels, guided by a one-grey source, smoothing) would blur it to one value,
+// which the relief check rightly refuses to save; these tests are about storage, so the filters are off
+const genDepth = () => normalizeDepth({ engine: "generative", post: { flyingPixels: false, guided: false, smoothPx: 0 } });
 const ui = (extra = {}) => ({ confirmPaid: async () => true, ...extra });
 
 await test("run: new per-run names, map remembered with rev + real format + sidecar; a listed name is never overwritten", async () => {
@@ -335,7 +338,8 @@ await test("run: the paid picture is stored under _candidates BEFORE post-proces
   const key = "worlds/x/hero.webp";
   let err;
   try { await runDepth({ path: key, depth: genDepth(), ui: ui(), deps: h.deps }); } catch (e) { err = e; }
-  assert.equal(err?.code, "flat");
+  // 2026-12-06: a one-grey reply is stopped right after the decode (code "emptyReply"), before any map is made
+  assert.equal(err?.code, "emptyReply");
   assert.ok(err.recover?.blob, "the picture travels with the error");
   assert.ok(err.recover.candidatePath?.startsWith(`${DEPTH_CANDIDATE_DIR}/hero-webp-`), err.recover.candidatePath);
   const iExec = h.log.indexOf("execute"), iKeep = h.log.findIndex((l) => l.startsWith(`upload ${DEPTH_CANDIDATE_DIR}/`)), iDecode = h.log.findIndex((l) => l.startsWith("decode"));

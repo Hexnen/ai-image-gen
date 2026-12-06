@@ -280,10 +280,20 @@ await test("upscale: provider runware kept; tiles at their own resolution (1024 
 
 // ---------------------------------------------------------------- depth
 
-await test("depth settings: provider runware and its AIR id (with @) survive normalisation", () => {
-  const d = normalizeDepth({ engine: "generative", gen: { provider: "runware", model: "runware:controlnet-preprocess@depth" } });
-  assert.deepEqual([d.engine, d.gen.provider, d.gen.model], ["generative", "runware", "runware:controlnet-preprocess@depth"]);
+await test("depth settings: engine runware and its AIR id (with @) survive normalisation; the first build's gen.provider runware migrates", () => {
+  const d = normalizeDepth({ engine: "runware", runware: { model: "runware:controlnet-preprocess@depth" } });
+  assert.deepEqual([d.engine, d.runware.model, d.gen.provider], ["runware", "runware:controlnet-preprocess@depth", "openai"]);
   assert.ok(isRunwareDepth(d));
+  // first build (engine generative + gen.provider runware) -> engine runware, model carried, the image-model block back to its default
+  const old = normalizeDepth({ engine: "generative", gen: { provider: "runware", model: "runware:controlnet-preprocess@depth", prompt: "my prompt", maxLong: 1536 } });
+  assert.deepEqual([old.engine, old.runware.model, old.gen.provider, old.gen.model, old.gen.prompt, old.gen.maxLong], ["runware", "runware:controlnet-preprocess@depth", "openai", "gpt-image-2.5-sunburst", "my prompt", 1536]);
+  assert.deepEqual(normalizeDepth(old), old, "idempotent");
+  // a type that switched back to the browser keeps the browser: the old Runware provider does not pick an engine
+  assert.equal(normalizeDepth({ engine: "browser", gen: { provider: "runware" } }).engine, "browser");
+  // nothing but the settings picks Runware: the image-model engine with an OpenAI provider stays the image model
+  assert.equal(normalizeDepth({ engine: "generative", gen: { provider: "openai" } }).engine, "generative");
+  assert.ok(!isRunwareDepth(normalizeDepth({ engine: "generative" })));
+  assert.ok(!isRunwareDepth(normalizeDepth({})), "default engine = browser");
   const c = genDepthConfig(d, { width: 4000, height: 3000 });
   assert.deepEqual([c.provider, c.model, c.width, c.height], ["runware", "runware:controlnet-preprocess@depth", 2048, 1536]);
   const e = runwareDepthEstimate(d, { width: 4000, height: 3000 });
@@ -298,7 +308,7 @@ await test("depth: provider runware -> estimate, confirm, ONE deps.runware call 
   // the guide image: white at the top (near), black at the bottom (far), 4x6
   const gw = 4, gh = 6, rgba = new Uint8ClampedArray(gw * gh * 4);
   for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const v = Math.round(255 * (1 - y / (gh - 1))); rgba.set([v, v, v, 255], (y * gw + x) * 4); }
-  const depth = normalizeDepth({ engine: "generative", gen: { provider: "runware", styleRef: "style/x.png" } });
+  const depth = normalizeDepth({ engine: "runware", gen: { styleRef: "style/x.png" } });
   const r = await runGenerativeDepth({ depth, typeKey: "t", name: "hero", img: src, style: { w: 2, h: 2, blob: img(), path: "style/x.png" } }, {
     estimate: () => { throw new Error("no image-model estimate for Runware"); },
     execute: async () => { throw new Error("no image model for Runware"); },
@@ -314,7 +324,7 @@ await test("depth: provider runware -> estimate, confirm, ONE deps.runware call 
 
 await test("depth: a no at the confirmation never calls Runware", async () => {
   let called = 0;
-  await assert.rejects(runGenerativeDepth({ depth: normalizeDepth({ engine: "generative", gen: { provider: "runware" } }), name: "x", img: { w: 2, h: 2, blob: img() } }, {
+  await assert.rejects(runGenerativeDepth({ depth: normalizeDepth({ engine: "runware" }), name: "x", img: { w: 2, h: 2, blob: img() } }, {
     runware: async () => { called++; return {}; }, confirm: async () => false, decode: async () => null
   }), (e) => e.cancelled === true);
   assert.equal(called, 0);

@@ -7,7 +7,7 @@ import { maskChoices } from "./depth/plan.mjs";
 import { gpuCaps } from "./depth/gpu-caps.mjs";
 import {
   ENGINES, PRECISIONS, OUTPUT_FORMATS, RANGES, modelByKey, maskByKey, modelsFor, defaultModelKey,
-  fmtMB, sizeLine, GEN_PROMPT_DEFAULT
+  fmtMB, sizeLine, GEN_PROMPT_DEFAULT, isPaidEngine
 } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
@@ -45,13 +45,16 @@ export function depthContext(cfg) {
     ranges: RANGES,
     isBrowser: dp.engine === "browser",
     isGenerative: dp.engine === "generative",
+    isRunware: dp.engine === RUNWARE,
+    isPaid: isPaidEngine(dp.engine),
     gen: genContext(dp),
+    runware: runwareContext(dp),
     webgpu: env.webgpu,
     webgpuText: L(env.webgpu ? "AIIMG.Depth.WebGPUYes" : "AIIMG.Depth.WebGPUNo"),
     engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: id === dp.engine, experimental: id === "generative" })),
-    models: modelsFor(dp.engine === "generative" ? "browser" : dp.engine).map((m) => ({
+    models: modelsFor("browser").map((m) => ({
       key: m.key, id: m.id, file: m.file ?? "", label: m.label, selected: m.key === dp.model,
-      isDefault: m.key === defaultModelKey(dp.engine === "generative" ? "browser" : dp.engine, env), experimental: !!m.experimental,
+      isDefault: m.key === defaultModelKey("browser", env), experimental: !!m.experimental,
       download: F("AIIMG.Depth.Download", { sizes: sizeLine(m) }),
       licence: F("AIIMG.Depth.Licence", { lic: m.licence }),
       speed: F("AIIMG.Depth.SpeedLine", { speed: L(`AIIMG.Depth.Speed.${m.speed}`) }),
@@ -91,24 +94,21 @@ export function depthContext(cfg) {
   };
 }
 
+/** 2026-12-06: the depth engine "runware" (Runware's depth model): its model list, key state and the price of a 2:3 portrait. */
+export function runwareContext(dp) {
+  const est = runwareDepthEstimate(dp, { width: 1024, height: 1536 });
+  return {
+    label: RUNWARE_LABEL,
+    models: runwareModels("depth").map((m) => ({ id: m.id, label: m.label, selected: m.id === est.model })),
+    hasKey: !!getKey(RUNWARE),
+    estimate: F("AIIMG.Depth.GenEstimateRunware", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height })
+  };
+}
+
 /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
 export function genContext(dp) {
   const g = dp.gen;
-  const provList = [...Object.entries(providers.PROVIDERS).map(([id, p]) => ({ id, label: p.label ?? id })), { id: RUNWARE, label: RUNWARE_LABEL }];
-  // 2026-12-06: Runware's depth model: no prompt, quality, size or style example; the documented price of a 2:3 portrait
-  if (g.provider === RUNWARE) {
-    const est = runwareDepthEstimate(dp, { width: 1024, height: 1536 });
-    return {
-      isRunware: true,
-      providers: provList.map((p) => ({ ...p, selected: p.id === RUNWARE })),
-      models: runwareModels("depth").map((m) => ({ id: m.id, label: m.label, selected: m.id === est.model })),
-      qualities: null, sizes: null,
-      prompt: g.prompt, isDefaultPrompt: g.prompt === GEN_PROMPT_DEFAULT,
-      maxLong: g.maxLong, maxLongRange: RANGES.genMaxLong, styleRef: g.styleRef,
-      hasKey: !!getKey(RUNWARE),
-      estimate: F("AIIMG.Depth.GenEstimateRunware", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height })
-    };
-  }
+  const provList = Object.entries(providers.PROVIDERS).map(([id, p]) => ({ id, label: p.label ?? id }));
   let cfg = null, est = null;
   try {
     cfg = genDepthConfig(dp, { width: 1024, height: 1536 });

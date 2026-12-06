@@ -16,11 +16,20 @@
  *  untouched v3 default (2.6 Sunburst + low + the v3 default prompt) moves to the new model; anything else stays. */
 export const DEPTH_SCHEMA = 4;
 
-/** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call). */
-export const ENGINES = Object.freeze(["browser", "generative"]);
-/** 2026-12-06: "runware" = Runware's depth model (controlNetPreprocess, model runware:controlnet-preprocess@depth): a real
- *  depth estimator behind a paid API, not an image model drawing a map (no prompt, quality or style example). */
-export const GEN_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter", "runware"]);
+/** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call).
+ *  "runware" (2026-12-06, owner: Runware one choice among the depth engines, not hidden under the image models) = Runware's
+ *  depth model (controlNetPreprocess, model in `runware.model`): a real depth estimator behind a paid API (no prompt,
+ *  quality or style example). Every engine is only ever the one the settings / the caller name: nothing picks Runware by
+ *  itself (a key alone never changes the engine). */
+export const ENGINES = Object.freeze(["browser", "runware", "generative"]);
+/** Engines that make a paid call (estimate + the GM's yes first). */
+export const PAID_ENGINES = Object.freeze(["runware", "generative"]);
+export const isPaidEngine = (engine) => PAID_ENGINES.includes(engine);
+/** Image-model providers of the "generative" engine. Runware is its own engine (a stored gen.provider "runware" of the first
+ *  Runware build is read as engine "runware": normalizeDepth). */
+export const GEN_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter"]);
+/** The first Runware build kept Runware as gen.provider "runware" under the engine "generative". */
+const OLD_RUNWARE_PROVIDER = "runware";
 /** Default prompt of the generative engine (W6-M): the owner's prompt, verbatim. Best in the owner's tests on GPT Image 2.6
  *  Sunburst low (correlation with a ground-truth map 0.91-0.96, almost no light leaking in from the portrait). */
 export const GEN_PROMPT_DEFAULT = `Create a grayscale depth map from the input image.
@@ -142,6 +151,8 @@ export function depthDefaults({ webgpu = true } = {}) {
     output: { format: "png16", maskChannel: true },
     // W6-M: Sunburst 2.6 sync at low was the best in the owner's tests (medium/high gave no gain); others stay selectable
     gen: { provider: "openai", model: "gpt-image-2.5-sunburst", quality: "low", imageSize: "1K", prompt: GEN_PROMPT_DEFAULT, maxLong: 1280, styleRef: "" },
+    // engine "runware": the AIR id of its depth model ("" = Runware's default depth model, runware-core.mjs fitRunwareModel)
+    runware: { model: "" },
     parallax: { strength: 0.5, sway: 0.3, light: true, rim: true, dust: false }
   };
 }
@@ -177,9 +188,13 @@ export const precisionsOf = (model) => PRECISIONS.filter((p) => model?.sizes?.[p
 export function normalizeDepth(raw, env = {}) {
   const d = depthDefaults(env);
   const r = raw && typeof raw === "object" ? raw : {};
-  const engine = pick(r.engine, ENGINES, d.engine);
+  // the first Runware build: engine "generative" + gen.provider "runware" -> engine "runware" (its model moves along; the
+  // image-model block gets its defaults back). Self-identifying, so no schema bump; idempotent.
+  const oldRw = r.gen?.provider === OLD_RUNWARE_PROVIDER;
+  const engine = oldRw && (r.engine ?? "generative") === "generative" ? "runware" : pick(r.engine, ENGINES, d.engine);
   let model = modelByKey(r.model);
-  const modelEngine = engine === "generative" ? "browser" : engine;
+  // the paid engines keep the local browser model (side-by-side compare, alignment reference)
+  const modelEngine = isPaidEngine(engine) ? "browser" : engine;
   if (!model || model.engine !== modelEngine) model = modelByKey(defaultModelKey(modelEngine, env));
   const precs = precisionsOf(model);
   const res = model.resolutions.map((x) => x.px);
@@ -187,9 +202,12 @@ export function normalizeDepth(raw, env = {}) {
   const o = r.output ?? {};
   const x = r.parallax ?? {};
   const m = r.mask ?? {};
-  const g = r.gen ?? {};
+  // (the old block keeps its prompt, size cap and style example; only the Runware provider / model leave it)
+  const g = oldRw ? { ...r.gen, provider: d.gen.provider, model: d.gen.model } : r.gen ?? {};
+  const rw = r.runware ?? {};
   // "@" for Runware's AIR ids (runware:controlnet-preprocess@depth)
   const gid = (v, dflt) => (typeof v === "string" && /^[A-Za-z0-9._:/@-]{1,120}$/.test(v.trim()) ? v.trim() : dflt);
+  const rwModel = gid(rw.model, oldRw ? gid(r.gen.model, "") : "");
   let gprompt = typeof g.prompt === "string" && g.prompt.trim() ? g.prompt.trim().slice(0, GEN_PROMPT_MAX) : d.gen.prompt;
   const gprovider = pick(g.provider, GEN_PROVIDERS, d.gen.provider);
   // v2 -> v3 migration (W6-M): only an UNTOUCHED old default is replaced; a missing `v` counts as old
@@ -237,6 +255,7 @@ export function normalizeDepth(raw, env = {}) {
       maxLong: num(g.maxLong, RANGES.genMaxLong, d.gen.maxLong),
       styleRef: cleanStylePath(g.styleRef)
     },
+    runware: { model: rwModel },
     parallax: {
       strength: num(x.strength, RANGES.strength, d.parallax.strength),
       sway: num(x.sway, RANGES.sway, d.parallax.sway),

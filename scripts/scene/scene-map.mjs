@@ -2,8 +2,9 @@
 // dopiąć"): ONE pipeline for a scene map, driven by the image type "Scene map" (UPSCALE_TYPE_KEY: its Image tab generates the
 // map, its Upscale tab upscales it, its Depth tab makes its depth map). Here:
 //  - sceneMapOf: the map of a scene = the background of a level (the viewed one, else the first; upscale-flow targetFor);
-//  - sceneDepth: its depth map by the type's Depth settings (engine, model, precision, resolution, post), never a figure
-//    mask (a map has no figure), read at most MAP_DEPTH_MAX_SIDE long and run in tiles (depth/tiles.mjs) when it is big;
+//  - sceneDepth: its depth map by the type's Depth settings (engine, model, precision, resolution, post: the engine the
+//    Scene map type's Depth tab names, nothing else), never a figure mask (a map has no figure), its sloping floor levelled,
+//    read at most MAP_DEPTH_MAX_SIDE long and run in tiles (depth/tiles.mjs) when it is big;
 //    paid / download questions are ai-gen's own (entry.mjs runDepthAsked). Then the hook SCENE_DEPTH_HOOK: Map Parallax
 //    attaches the new map to the scene at once (its flags; every client reloads it);
 //  - relinkDepth: an upscale keeps the framing, so the old picture's map is the new picture's map too (owner 2026-12-04:
@@ -49,7 +50,9 @@ export async function sceneDepth({ scene, levelId = "", signal = null, onStatus 
   const map = await sceneMapOf(scene, levelId);
   if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
   const { runDepthAsked } = await import("../depth/entry.mjs");
-  const r = await runDepthAsked({ path: map.src, typeKey: UPSCALE_TYPE_KEY, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false });
+  // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
+  // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows)
+  const r = await runDepthAsked({ path: map.src, typeKey: UPSCALE_TYPE_KEY, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: true });
   delete r.raw; delete r.depth; delete r.maskA;
   Object.assign(r, { src: map.src, levelId: map.levelId });
   try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why }); }

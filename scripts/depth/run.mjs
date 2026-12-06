@@ -213,7 +213,7 @@ export async function alignGenerative({ D, img, key, mask, plan, E, io, load, de
  * (no generation, no cost). `deps` (tests): {loadImage, decode, engine, generative, io, index, now}.
  * @returns {Promise<object>} result for the window (paths, timings, model, preview data)
  */
-export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, deps = {} }) {
+export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -234,6 +234,10 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const img = await load(key, maxSide > 0 ? { maxSide } : undefined);
   t.readMs = now() - t0;
   const engine = recover ? "generative" : depth.engine;
+  // the paid engines share one path (estimate, the GM's yes, the kept picture, the alignment check); a Runware map is stored
+  // like an image model's (file / sidecar engine "generative", D235 sweep, realign), its model label names Runware
+  const paidRun = engine === "generative" || engine === "runware";
+  const fileEngine = paidRun ? "generative" : engine;
   const runAt = clock();
   const runId = runAt.toString(36);
   const E = deps.engine ?? (await import("./engine.mjs"));
@@ -297,7 +301,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     paid = { ...recover, blob, returned: { w: pic.w, h: pic.h } };
     Object.assign(res, { model: recover.model ?? (recover.estimate ? `${recover.estimate.modelLabel} (${recover.estimate.provider})` : "generative"), device: "api", dtype: recover.estimate?.quality ?? "", cost: 0, recovered: true, candidatePath: recover.candidatePath ?? null, returned: paid.returned });
     res.notes.push("recovered");
-  } else if (engine === "generative") {
+  } else if (paidRun) {
     const G = deps.generative ?? (await import("./generative.mjs"));
     const gdeps = deps.genDeps ?? (await (async () => {
       const F = await import("../generate-flow.mjs");
@@ -306,7 +310,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     })());
     // W6-M: optional style-example depth map (path in the Depth settings), loaded before the estimate so its size is costed
     let style = null;
-    const stylePath = depth.gen?.provider === "runware" ? "" : depth.gen?.styleRef ?? "";   // Runware takes no style example
+    const stylePath = engine === "runware" ? "" : depth.gen?.styleRef ?? "";   // Runware takes no style example
     if (stylePath) {
       try { style = { ...(await load(normalizeImagePath(stylePath) || stylePath)), path: stylePath }; }
       catch (e) {
@@ -369,7 +373,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
 
     // 2026-11-29: an image model re-draws the figure, so a generative map is checked against the picture and warped onto
     // its figure when it is off (align.mjs). Never rejected (owner): a map still off is saved with a warning + numbers.
-    if (engine === "generative") {
+    if (paidRun) {
       status("align");
       t0 = now();
       const r = await alignGenerative({ D, img, key, mask: A, plan, E, io, load, decode, deps });
@@ -387,10 +391,15 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     // 2026-12-03: post-processing + the file's bytes in the depth worker when there is one (seconds of CPU and several
     // full-size float arrays at a big picture: off Foundry's main thread; engine.mjs postDepth, infer.mjs postAndEncode)
     const fmt = depth.output.format === "png-rg16" ? "png-rg16" : "png16";
-    const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post: depth.post, modelSize, fmt, maskChannel: !!depth.output.maskChannel }, { onWait: waitModel, onGo: () => status("post") });
+    // 2026-12-06: `level` (a scene map: its sloping floor taken away) and the relief check: a map with no relief (one value,
+    // or only a smooth slope) is never saved, so it never becomes the image's map (a paid one keeps `recover`)
+    const post = { ...depth.post, check: true, ...(level ? { level: true } : {}) };
+    const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post, modelSize, fmt, maskChannel: !!depth.output.maskChannel }, { onWait: waitModel, onGo: () => status("post") });
     t.postMs = p.postMs;
     res.postSteps = p.steps;
-    if (p.flat) throw Object.assign(new Error("The depth map is flat (no depth difference)."), { code: "flat" });
+    if (p.flat) throw Object.assign(new Error(p.why === "ramp" ? "The depth map has no relief (only a smooth slope); it was not saved." : "The depth map is flat (no depth difference); it was not saved."), { code: p.why === "ramp" ? "flatRamp" : "flat" });
+    const lv = p.steps?.find((x) => x.name === "level")?.info;
+    if (lv?.leveled) { res.leveled = lv.tilt; res.notes.push("leveled"); }
 
     status("save");
     const bytes = p.bytes;
@@ -400,7 +409,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const dir = depthPathsFor(key).dir;
     await io.ensureDir(dir);
     const listed = await io.list(dir);
-    const paths = freeRunPaths(key, engine, runId, listed);
+    const paths = freeRunPaths(key, fileEngine, runId, listed);
     res.paths = paths;
     res.depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
     if (p.maskBytes) res.maskPath = await uploadWithRetry(io, paths.mask, p.maskBytes, "image/png");
@@ -408,9 +417,9 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
       size: [img.w, img.h], ...(res.sourceSize ? { sourceSize: res.sourceSize } : {}), ...(res.tiles ? { tiles: res.tiles } : {}), near: "bright",
       encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: A && depth.output.maskChannel ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: res.maskPath ?? null },
-      engine, model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
-      ...(engine === "generative" ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),
-      maskModel: res.mask?.ok ? res.mask.repo : ownMask ? "cutout" : null, post: depth.post,
+      engine: fileEngine, ...(engine === "runware" ? { provider: "runware" } : {}), model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
+      ...(paidRun ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),
+      maskModel: res.mask?.ok ? res.mask.repo : ownMask ? "cutout" : null, post: depth.post, ...(res.leveled ? { leveled: res.leveled } : {}),
       ...(res.align ? { align: res.align } : {}), timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
     };
     // the sidecar has a fresh name, so it is written next to its own map; if it still fails the map is fine and the

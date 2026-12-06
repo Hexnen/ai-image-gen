@@ -50,7 +50,7 @@ await test("worker-safe: img-lib's import graph is pure (no Foundry / DOM / PIXI
     const src = read(f);
     for (const m of src.matchAll(/^(?:import|export) [^;]*? from "(.+)";/gm)) stack.push(new URL(m[1], `file:///x/${f}`).pathname.slice(3));
   }
-  assert.deepEqual([...seen].sort(), ["scripts/constants.mjs", "scripts/depth/post.mjs", "scripts/img/img-lib.mjs", "scripts/img/png.mjs", "scripts/img/worker-client.mjs"]);
+  assert.deepEqual([...seen].sort(), ["scripts/constants.mjs", "scripts/depth/post.mjs", "scripts/depth/relief.mjs", "scripts/img/img-lib.mjs", "scripts/img/png.mjs", "scripts/img/worker-client.mjs"]);
   for (const f of seen) assert.doesNotMatch(read(f).replace(/globalThis\.ui[^\n]*/g, ""), /^\s*(?:const|let)?[^\n/]*\b(game|canvas|PIXI|document)\./m, f);
 });
 

@@ -4,7 +4,7 @@
 //   cutout   task "removeBackground"     (cutout/cutout-flow.mjs, method "runware")
 //   upscale  task "upscale"              (upscale/upscale-flow.mjs, provider "runware": tiles like the other engines)
 //   depth    task "controlNetPreprocess" with model runware:controlnet-preprocess@depth
-//            (depth/generative.mjs, the paid depth engine with provider "runware")
+//            (depth/generative.mjs, the depth engine "runware": one of the Depth tab's engines, its model in depth.runware.model)
 // The HTTP call, key, limits, call log and cost booking are in runware-client.mjs.
 //
 // Facts from the official docs, read 2026-12-06 (see dev/runware/decisions.md; the shapes marked CHECKED were seen in real calls):

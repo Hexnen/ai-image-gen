@@ -36,7 +36,7 @@ export function depthButtonFor(doc) {
  * One depth run with ai-gen's own questions (download: file, source, size; paid: the estimate): api.depth.run and the scene
  * map's depth (scene/scene-map.mjs) both go through here. Options as api.depth.run.
  */
-export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null } = {}) {
+export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false } = {}) {
   const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
   if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
   let raw = depth ?? (typeKey ? getConfig(typeKey).depth : {});
@@ -48,7 +48,7 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
   const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
   return runDepth({
     path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
-    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles,
+    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level,
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),
       ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
@@ -69,8 +69,12 @@ export function registerDepth() {
        *  depth for scene"). A caller that must never pay checks version >= 2 and passes engine: "browser".
        *  3 (2026-12-04, scene maps): run() also takes `maxSide` (read the picture, and save its map, at most that long),
        *  `tiles` (big pictures: the whole picture + overlapping tiles fitted to it; status "tile" {tile, tiles}) and
-       *  `mask: false`; + `scene` (the scene map's depth by the "Scene map" type, relink). Older callers are unchanged. */
-      version: 3,
+       *  `mask: false`; + `scene` (the scene map's depth by the "Scene map" type, relink). Older callers are unchanged.
+       *  4 (2026-12-06): engine "runware" (Runware's depth model, its own engine; a key alone never picks it); run() takes
+       *  `level` (a map drawn from an oblique camera: its sloping floor taken away, scene maps do it); a result with no relief
+       *  (one value, or only a smooth slope) or an empty paid reply is rejected (codes "flat", "flatRamp", "emptyReply") and
+       *  never saved. */
+      version: 4,
       /** Open the window, optionally on an image path and with a type's depth settings. */
       open: ({ path = "", typeKey = "" } = {}) => openApp({ path, typeKey }),
       /**

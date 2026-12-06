@@ -2,6 +2,7 @@
 // arrays out, no Foundry, no DOM (the PNG encoder takes an injectable zlib deflate). Tested in Node: dev/test-depth-post.mjs.
 import { DATA_ROOT } from "../constants.mjs";
 import { crc32, deflateZlib, PNG_CHANNELS, PNG_FILTER, encodePng } from "../img/png.mjs";
+import { levelMap, reliefOf } from "./relief.mjs";
 
 /** Folder for depth files of images we may not write next to (URLs, core/system/module folders). */
 export const DEPTH_FALLBACK_DIR = `${DATA_ROOT}/_depth`;
@@ -287,7 +288,10 @@ export const POST_DEFAULTS = Object.freeze({ normalize: true, lowPct: 1, highPct
  * @param {Float32Array} D  disparity at image size
  * @param {{w:number, h:number, mask?:Float32Array|null, guide?:Float32Array|null, post?:object, modelSize?:number, now?:()=>number}} o
  *   `modelSize` = the short side the model worked at (scales the flying-pixel threshold and the guided radius).
- * @returns {{depth:Float32Array, steps:{name:string, ms:number, info?:object}[], flat:boolean}}
+ *   2026-12-06 run options in `post` (not settings, never stored): `level` = take a sloping floor away right after the
+ *   normalisation (relief.mjs levelMap; a scene map drawn from an oblique camera), `check` = at the end, a map without relief
+ *   (relief.mjs reliefOf: one value, or only a smooth slope) is `flat` (step "relief" says why): the caller never saves it.
+ * @returns {{depth:Float32Array, steps:{name:string, ms:number, info?:object}[], flat:boolean, why?:string}}
  */
 export function postProcess(D, { w, h, mask = null, guide = null, post = {}, modelSize = 518, now = () => Date.now() } = {}) {
   if (!(D?.length === w * h)) throw new Error(`Depth size ${D?.length} does not match ${w}×${h}.`);
@@ -302,13 +306,25 @@ export function postProcess(D, { w, h, mask = null, guide = null, post = {}, mod
     flat = r.flat;
     return { out: r.out, info: { lo: r.lo, hi: r.hi, flat: r.flat } };
   });
-  if (flat) return { depth: d, steps, flat };
+  if (flat) return { depth: d, steps, flat, why: "uniform" };
+  // no relief in what the model gave (one value, or only a slope): stopped before anything could stretch it into noise
+  if (p.check) {
+    let rel = null;
+    step("relief0", () => { rel = reliefOf(d, w, h); return { out: d, info: { flat: rel.flat, why: rel.why, residual: +rel.residual.toFixed(3) } }; });
+    if (rel.flat) return { depth: d, steps, flat: true, why: rel.why };
+  }
+  if (p.level) d = step("level", () => { const r = levelMap(d, w, h); return { out: r.D, info: { leveled: r.leveled, tilt: Math.round(r.tilt * 1000) / 1000 } }; });
   if (p.flyingPixels) d = step("flyingPixels", () => { const r = fillFlyingPixels(d, w, h, { threshold: 0.12 / scale }); return { out: r.out, info: { count: r.count } }; });
   if (p.guided && guide) d = step("guided", () => ({ out: guidedFilter(d, guide, w, h, Math.min(8, Math.max(2, Math.round(scale * 2))), 1e-3) }));
   if (useMask && p.edgeSnap > 0) d = step("maskSnap", () => { const r = snapToMask(d, mask, w, h, { dilatePx: p.dilatePx, edgeSnap: p.edgeSnap }); return { out: r.out, info: { cap: r.cap } }; });
   if (p.smoothPx > 0) d = step("smooth", () => ({ out: smoothInterior(d, useMask ? mask : null, w, h, Math.round(p.smoothPx)) }));
   if (p.gamma !== 1) d = step("gamma", () => ({ out: applyGamma(d, p.gamma) }));
   for (let i = 0; i < d.length; i++) d[i] = clamp01(d[i]);
+  if (p.check) {
+    let rel = null;
+    step("relief", () => { rel = reliefOf(d, w, h); return { out: d, info: { flat: rel.flat, why: rel.why, spread: +rel.spread.toFixed(3), residual: +rel.residual.toFixed(3) } }; });
+    if (rel.flat) return { depth: d, steps, flat: true, why: rel.why };
+  }
   return { depth: d, steps, flat };
 }
 

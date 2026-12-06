@@ -73,7 +73,7 @@ export class PipelineApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const actions = [];
       if (s.state === "fail" && o.free) actions.push({ act: "retry", icon: "fa-solid fa-rotate", label: L("AIIMG.Pipe.RetryFree") });
       if (s.state === "fail" && o.recover) actions.push({ act: "recover", icon: "fa-solid fa-floppy-disk", label: L("AIIMG.Pipe.Recover") });
-      if (s.state === "fail" && o.paid) actions.push({ act: "paid", kind: "alt", icon: "fa-solid fa-coins", label: F(`AIIMG.Pipe.Alt.${s.id}${o.paid.kind === "runware" || o.paid.runware ? "Runware" : ""}`, { price: o.paid.price != null ? money(o.paid.price) : "?" }) });
+      if (s.state === "fail" && o.paid) actions.push({ act: "paid", kind: "alt", icon: "fa-solid fa-coins", label: F(`AIIMG.Pipe.Alt.${s.id}${o.paid.kind === "runware" ? "Runware" : ""}`, { price: o.paid.price != null ? money(o.paid.price) : "?" }) });
       if (s.state === "fail" && o.paidAgain) actions.push({ act: "paid", kind: "again", icon: "fa-solid fa-coins", label: F("AIIMG.Pipe.PaidAgain", { price: money(o.paidAgain.price) }) });
       // D221: the upscale step holds on an old job with paid tiles: finish it (when the pipeline can), replace it, or no upscale
       if (s.state === "approve" && s.ask) {

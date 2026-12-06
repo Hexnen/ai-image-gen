@@ -18,6 +18,7 @@
 import { GEN_BG, DEFAULT_GEN_BG, KEY_CHOICES } from "../keycut/keycut-core.mjs";
 import { paidTilesOf } from "../upscale/upscale-core.mjs";
 import { TOKEN_OUT_EDGE } from "../history-core.mjs";
+import { isPaidEngine } from "../depth-settings.mjs";
 
 /** Steps in run order. */
 export const STEPS = Object.freeze(["upscale", "cutout", "depth", "background", "token", "bust"]);
@@ -69,7 +70,7 @@ export function runSwitches(settings, row = null) {
  *                 when toonout; "key" / "alpha" = the picture was painted on a key colour / came back transparent (phase 3:
  *                 chroma / its alpha, free, no GPU; ToonOut only as the fallback)
  *   cutoutPrice   USD of a paid (OpenAI / Runware) cutout (null = cannot estimate)
- *   depthEngine   "browser"|"generative"   depthReady: true | false (model not downloaded) | null (unknown yet)
+ *   depthEngine   "browser"|"runware"|"generative"   depthReady: true | false (model not downloaded) | null (unknown yet)
  *   depthPrice    USD of a generative map (null = cannot estimate)
  *   upscaleProblem  "" (ready or not known yet: the step checks again when it runs) | a Steppe readiness reason
  *                 ("reload" | "noWebGPU" | "noF16" | "noModel" | "download", UPSCALE_REASONS) | "bigEnough" (the picture cannot grow ×1.25)
@@ -93,7 +94,7 @@ export function planSteps(switches, env = {}) {
   add("cutout", sw.cutout, cutWhy, cutPaid, env.cutoutPrice);
   // depth (D14: the type's own engine; never a download)
   const eng = env.depthEngine ?? "browser";
-  const depPaid = eng === "generative";
+  const depPaid = isPaidEngine(eng);   // "generative" (an image model) or "runware" (Runware's depth model)
   const depWhy = depPaid ? (env.depthPrice == null ? "noEstimate" : "") : env.depthReady === false ? "needsDownload" : "";
   add("depth", sw.depth, depWhy, depPaid, env.depthPrice);
   // background (phase 2, free): the cut-out figure over the type's texture; needs the cutout (or, for a re-composite,

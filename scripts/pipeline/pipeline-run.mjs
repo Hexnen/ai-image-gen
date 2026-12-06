@@ -16,7 +16,7 @@ import { applyTargets } from "../history.mjs";
 import { saveImageBlobEx } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { estimateInfo } from "../generate-flow.mjs";
-import { normalizeDepth } from "../depth-settings.mjs";
+import { normalizeDepth, isPaidEngine } from "../depth-settings.mjs";
 import { kindOfTypeKey } from "../tiers.mjs";
 import { getKey } from "../settings.mjs";
 import { registerJobSource, jobsChanged } from "../workshop/registry.mjs";
@@ -80,15 +80,15 @@ function depthReadyNow(depth, onChange) {
   return cache.depth.get(k).value;
 }
 
-/** USD of one generative depth map of the type's settings (the same table estimate the depth window confirms). */
+/** USD of one paid depth map of the type's settings (the same table estimate the depth window confirms); 0 = a free engine. */
 export function depthPriceOf(d) {
+  // Runware's depth model: its documented price at the size sent (a 2:3 portrait, like the other estimates here)
+  if (d?.engine === "runware") {
+    const z = sendSize(1024, 1536, DEPTH_SEND_EDGE);
+    return estimateTask("depth", { model: d.runware?.model, w: z.width, h: z.height }).usd;
+  }
   if (d?.engine !== "generative") return 0;
   const g = d.gen ?? {};
-  // Runware's depth model: its documented price at the size sent (a 2:3 portrait, like the other estimates here)
-  if (g.provider === "runware") {
-    const z = sendSize(1024, 1536, DEPTH_SEND_EDGE);
-    return estimateTask("depth", { model: g.model, w: z.width, h: z.height }).usd;
-  }
   try {
     return estimateInfo({ provider: g.provider || "openai", model: g.model, quality: g.quality, imageSize: g.imageSize, width: 1024, height: 1024 }, g.styleRef ? 2 : 1, "sync").limit;
   } catch { return null; }
@@ -128,7 +128,7 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
     cutoutPrice: estimateCutout({ ...cs, method }, w, h),
     depthEngine,
     depthReady: depthEngine === "browser" ? depthReadyNow(d, onChange) : true,
-    depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0,
+    depthPrice: isPaidEngine(depthEngine) ? depthPriceOf({ ...d, engine: depthEngine }) : 0,
     // phase 2: the background step needs a texture (the type's tab "Tło", or the one a re-composite was given)
     bgTexture: !!normalizeBackground(overrides.background ?? cfg.background).src,
     hasFigure: !!overrides.hasFigure || !!cur?.figure,
@@ -313,7 +313,7 @@ function paidAlternative(run, id) {
     if (id === "depth") {
       const d = normalizeDepth(getConfig(run.typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
       const price = depthPriceOf({ ...d, engine: "generative" });
-      return price ? { kind: "generative", price, ...(d.gen?.provider === "runware" ? { runware: true } : {}) } : null;
+      return price ? { kind: "generative", price } : null;
     }
   } catch { /* no estimate */ }
   return null;
@@ -614,7 +614,7 @@ const RUNNERS = {
     }
     Object.assign(run.ctx, { D: r.depth, Dw: r.w, Dh: r.h, depthPath: r.depthPath, depthOf: src });
     s.cost = r.cost ?? 0;
-    s.note = [L(engine === "generative" ? "AIIMG.Pipe.Note.depthPaid" : "AIIMG.Pipe.Note.depthFree"),
+    s.note = [L(isPaidEngine(engine) ? "AIIMG.Pipe.Note.depthPaid" : "AIIMG.Pipe.Note.depthFree"),
       r.align ? L(r.notes?.includes("alignWarn") ? "AIIMG.Pipe.Note.alignWarn" : "AIIMG.Pipe.Note.aligned") : "",
       run.ctx.A && r.notes?.includes("ownMask") ? L("AIIMG.Pipe.Note.ownMask") : ""].filter(Boolean).join(" · ");
     s.tech = `${r.model ?? ""} · ${r.depthPath}`;

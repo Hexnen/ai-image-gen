@@ -531,7 +531,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       rows: [
         { id: "upscale", label: L("AIIMG.Pipe.Step.upscale"), checked: p.upscale, method: `${L("AIIMG.Pipe.Cfg.UpscaleHint")} · ${L("AIIMG.Pipe.Free")}`, why: why("upscale"), tab: "upscale", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: cutMethod, why: p.genBg === "none" ? why("cutout") : "", tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
-        { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng === "generative" && cfg.depth?.gen?.provider === RUNWARE ? RUNWARE : eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
+        { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "background", label: L("AIIMG.Pipe.Step.background"), checked: p.background, method: `${L("AIIMG.Pipe.Cfg.BgHint")} · ${price("background")}`, why: why("background"), tab: "background", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "token", label: L("AIIMG.Pipe.Step.token"), radio: true, method: L("AIIMG.Pipe.Cfg.TokenHint"),
           options: ["crop", "keep"].map((id) => ({ id, label: L(`AIIMG.Pipe.Token.${id}`), checked: p.token === id })) },
@@ -802,7 +802,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #wireDepth(el) {
     const panel = el.querySelector("#aiimg-panel-depth");
     if (!panel) return;
-    for (const name of ["depth.engine", "depth.model", "depth.gen.provider", "depth.gen.model", "depth.gen.quality", "depth.gen.imageSize"]) {
+    for (const name of ["depth.engine", "depth.model", "depth.gen.provider", "depth.gen.model", "depth.gen.quality", "depth.gen.imageSize", "depth.runware.model"]) {
       panel.querySelectorAll(`input[name="${name}"], select[name="${name}"]`).forEach((r) => r.addEventListener("change", () => {
         this.#focusDepth = name;
         this.#readForm(); // normalisation moves model / precision / resolution to values the new choice has

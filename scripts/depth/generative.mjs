@@ -12,20 +12,22 @@ import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGemin
 import { planRef, openaiInputTokens, rulesFor, outputFamily, outputTokens, estimateRequest, DEFAULTS as EST } from "../image-cost.mjs";
 import { GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, depthDefaults } from "../depth-settings.mjs";
 import { imageToDepth } from "./post.mjs";
+import { pictureEmpty } from "./relief.mjs";
 import { RUNWARE, RUNWARE_LABEL, DEPTH_SEND_EDGE, fitRunwareModel, runwareModel, sendSize, estimateTask } from "../runware/runware-core.mjs";
 
-// 2026-12-06: provider "runware" = Runware's depth model (task controlNetPreprocess, runware:controlnet-preprocess@depth).
+// 2026-12-06: engine "runware" = Runware's depth model (task controlNetPreprocess, model depth.runware.model; first build:
+// gen.provider "runware" under the engine "generative", read as engine "runware" by normalizeDepth).
 // It is a depth ESTIMATOR, so it keeps the picture's geometry (unlike an image model); same flow as the other providers:
 // estimate -> GM's yes -> one paid call (deps.runware) -> picture kept -> imageToDepth -> alignment check in run.mjs.
 // Convention: ControlNet depth guide images are near = white (the convention of the depth preprocessors ControlNet was
 // trained on and of this module's own maps; Runware's docs do not state it: unverified with a real call). The guide image
 // is 8-bit: post-processing (normalise, guided upsampling, smoothing) runs on it as on an image model's map, and the saved
 // map is the usual 16-bit PNG + sidecar + index entry.
-export const isRunwareDepth = (depth) => depth?.gen?.provider === RUNWARE;
+export const isRunwareDepth = (depth) => depth?.engine === RUNWARE;
 
 /** The Runware request of one map: model, size sent (≤ DEPTH_SEND_EDGE) and the documented price. */
 export function runwareDepthConfig(depth, src) {
-  const model = fitRunwareModel("depth", depth?.gen?.model);
+  const model = fitRunwareModel("depth", depth?.runware?.model);
   const z = sendSize(src?.width, src?.height, DEPTH_SEND_EDGE);
   const est = estimateTask("depth", { model, w: z.width, h: z.height });
   return { provider: RUNWARE, model, width: z.width, height: z.height, usd: est.usd };
@@ -84,7 +86,7 @@ export function genOutputSize(provider, model, srcW, srcH, maxLong = GEN_MAX_LON
 export function genDepthConfig(depth, src) {
   const g = depth?.gen ?? {};
   // Runware: no image-model fields (a batch refuses it: Runware has no Batch API)
-  if (g.provider === RUNWARE) {
+  if (isRunwareDepth(depth)) {
     const c = runwareDepthConfig(depth, src);
     return { provider: RUNWARE, model: c.model, width: c.width, height: c.height, quality: "", imageSize: "", thinkingLevel: "", transparent: false, refs: [], refPurposes: [], promptTemplate: "{description}", defaultMode: "fast", defaultCount: 1, outMaxEdge: 0 };
   }
@@ -212,6 +214,8 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
   try { pic = await deps.decode(cand.blob); } catch (e) { throw fail(e); }
   if (!(pic?.w > 0 && pic?.h > 0) || pic.rgba?.length < pic.w * pic.h * 4) throw fail(new Error("The returned picture could not be read."));
   recover.returned = { w: pic.w, h: pic.h };
+  // 2026-12-06: an empty reply (fully transparent, or one grey) is no map: stopped here, never saved (the paid picture is kept)
+  if (pictureEmpty(pic.rgba, pic.w, pic.h)) throw fail(Object.assign(new Error("The depth model returned an empty picture; nothing was saved."), { code: "emptyReply" }));
   let D;
   try { D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h); } catch (e) { throw fail(e); }
   return { D, cost, estimate, returned: { w: pic.w, h: pic.h }, ms, blob: cand.blob, candidatePath, keepError };

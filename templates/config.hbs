@@ -351,14 +351,24 @@
                 </label>
                 {{/each}}
               </div>
-              {{#if depth.isGenerative}}
-              {{#if depth.gen.isRunware}}<p class="hint">{{localize "AIIMG.Depth.GenRunwareNote"}}</p>
-              {{else}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.Depth.GenWarn"}}</p>{{/if}}
-              {{/if}}
+              {{#if depth.isRunware}}<p class="hint">{{localize "AIIMG.Depth.GenRunwareNote"}}</p>{{/if}}
+              {{#if depth.isGenerative}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.Depth.GenWarn"}}</p>{{/if}}
               {{#if depth.isBrowser}}
               <p class="hint" data-role="webgpu" data-state="{{#if depth.webgpu}}yes{{else}}no{{/if}}">{{depth.webgpuText}}</p>
               {{/if}}
             </div>
+
+            {{#if depth.isRunware}}
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-drwmodel">{{localize "AIIMG.Depth.RunwareModel"}}</label>
+              <select id="aiimg-drwmodel" name="depth.runware.model" {{#unless isGM}}disabled{{/unless}}>
+                {{#each depth.runware.models}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              {{#unless depth.runware.hasKey}}<p class="hint aiimg-warn">{{localize "AIIMG.Depth.RunwareNoKey"}}</p>{{/unless}}
+            </div>
+            <p class="hint">{{depth.runware.estimate}}</p>
+            <p class="hint">{{localize "AIIMG.Depth.GenConfirmHint"}}</p>
+            {{/if}}
 
             {{#if depth.isGenerative}}
             <div class="aiimg-field">
@@ -395,7 +405,7 @@
             {{/if}}
 
             <div class="aiimg-field">
-              <span class="aiimg-lbl" id="aiimg-l-dmodel">{{#if depth.isGenerative}}{{localize "AIIMG.Depth.GenLocalModel"}}{{else}}{{localize "AIIMG.Depth.Model"}}{{/if}}</span>
+              <span class="aiimg-lbl" id="aiimg-l-dmodel">{{#if depth.isPaid}}{{localize "AIIMG.Depth.GenLocalModel"}}{{else}}{{localize "AIIMG.Depth.Model"}}{{/if}}</span>
               <div class="aiimg-depth-models" role="radiogroup" aria-labelledby="aiimg-l-dmodel">
                 {{#each depth.models}}
                 <label class="aiimg-depth-model">
@@ -488,7 +498,7 @@
                 <p class="hint" id="aiimg-dprec-hint">{{localize "AIIMG.Depth.PrecisionHint"}}</p>
               </div>
 
-              {{#if depth.isGenerative}}{{#unless depth.gen.isRunware}}
+              {{#if depth.isGenerative}}
               <div class="aiimg-field">
                 <label class="aiimg-lbl" for="aiimg-dgprompt">{{localize "AIIMG.Depth.GenPrompt"}}</label>
                 <textarea id="aiimg-dgprompt" name="depth.gen.prompt" rows="10" maxlength="2000" {{#unless isGM}}disabled{{/unless}}>{{depth.gen.prompt}}</textarea>
@@ -508,7 +518,7 @@
                 </div>
                 <p class="hint" id="aiimg-dgstyle-hint">{{localize "AIIMG.Depth.GenStyleRefHint"}}</p>
               </div>
-              {{/unless}}{{/if}}
+              {{/if}}
             </section>
 
             <section class="aiimg-card" aria-labelledby="aiimg-c-dout">

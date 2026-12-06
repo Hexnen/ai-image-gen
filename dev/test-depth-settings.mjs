@@ -32,7 +32,7 @@ test("catalogue ids, licences and sizes are the ones in dev/depth-model-research
   assert.deepEqual(D3.resolutions.map((r) => r.px), [252, 364, 518, 728, 1036], "only the sizes that do not give NaN");
   assert.equal(D3.experimental, true);
   assert.equal(modelByKey("da3-mono-large"), null, "P21: the ComfyUI depth placeholder is gone");
-  assert.deepEqual(ENGINES, ["browser", "generative"]);
+  assert.deepEqual(ENGINES, ["browser", "runware", "generative"], "2026-12-06: Runware is its own engine");
   assert.deepEqual(MASK_MODELS.find((m) => m.key === "birefnet-lite").sizes, { fp16: 115, fp32: 224 });
 });
 test("every model is well formed (engine, speed class, defaults inside its own lists)", () => {
@@ -44,7 +44,8 @@ test("every model is well formed (engine, speed class, defaults inside its own l
     for (const p of Object.keys(m.sizes)) assert.ok(PRECISIONS.includes(p), `${m.key} ${p}`);
   }
   // W6-I: the generative engine draws with the module's image providers (cfg.depth.gen), not with a depth model
-  for (const e of ENGINES) assert.ok(e === "generative" ? modelsFor(e).length === 0 : modelsFor(e).length > 0, e);
+  // 2026-12-06: the Runware engine runs Runware's depth model (depth.runware.model), not one of these
+  for (const e of ENGINES) assert.ok(e === "browser" ? modelsFor(e).length > 0 : modelsFor(e).length === 0, e);
 });
 
 // ---------- W6-I: generative engine (schema v2) ----------

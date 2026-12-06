@@ -2,10 +2,14 @@
 // with the other engine's result), timings, model, saved file, errors. No parallax shader here (a later step).
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
-import { normalizeDepth, fmtMB } from "../depth-settings.mjs";
+import { normalizeDepth, fmtMB, ENGINES } from "../depth-settings.mjs";
+import { runwareDepthConfig } from "./generative.mjs";
 import { runDepth, previewUrl, realignDepth, activeGenerativeMap, sweepDepthCandidatesOnce } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
+
+/** A known depth engine (anything else: the browser). */
+const engineOf = (e) => (ENGINES.includes(e) ? e : "browser");
 import { escapeHTML as esc, fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
@@ -64,7 +68,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (path && path !== app.path) { app.#clear(); app.path = path; }
     if (typeKey) app.typeKey = typeKey;
     app.depthOverride = depth;
-    app.engine = (depth ?? app.settings()).engine === "generative" ? "generative" : "browser";
+    // the window starts on the type's own engine (browser / Runware / image model); the select changes it for this window only
+    app.engine = engineOf((depth ?? app.settings()).engine);
     app.render({ force: true });
     return app;
   }
@@ -136,7 +141,9 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const d = this.settings();
     const gen = this.path ? await this.#activeGen() : null;
     const r = this.results[this.engine];
-    const other = this.results[this.engine === "browser" ? "generative" : "browser"];
+    // compare: the browser's map against a paid one (whichever paid engine this window ran last)
+    const paidKey = this.engine === "browser" ? (this.results.runware ? "runware" : "generative") : this.engine;
+    const other = this.results[this.engine === "browser" ? paidKey : "browser"];
     const src = this.path ? foundry.utils.getRoute(this.path) : "";
     const views = r ? [
       { id: "before", label: L("AIIMG.DepthRun.Before"), active: this.view === "before" },
@@ -151,17 +158,15 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     ].filter(([, v]) => v != null).map(([k, v]) => ({ label: L(`AIIMG.DepthRun.T.${k}`), value: ms(v) })) : [];
     return {
       path: this.path, src, busy: this.busy, error: this.error, statusText: this.statusText,
-      engines: [
-        { id: "browser", label: L("AIIMG.Depth.Engine.browser"), selected: this.engine === "browser" },
-        { id: "generative", label: L("AIIMG.Depth.Engine.generative"), selected: this.engine === "generative" }
-      ],
+      engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: this.engine === id })),
       generative: this.engine === "generative",
       setLine: this.engine === "generative"
         ? F("AIIMG.DepthRun.SetGen", { provider: d.gen.provider, model: d.gen.model, quality: d.gen.quality })
           + (d.gen.styleRef ? ` · ${F("AIIMG.DepthRun.SetGenStyle", { file: d.gen.styleRef.split("/").pop() })}` : "")
+        : this.engine === "runware" ? F("AIIMG.DepthRun.SetRunware", { model: runwareDepthConfig(d, { width: 1024, height: 1024 }).model })
         : F("AIIMG.DepthRun.SetBrowser", { model: d.model, precision: d.precision, res: d.resolution, mask: d.mask.enabled ? d.mask.model : L("AIIMG.DepthRun.NoMask") }),
       // T9 (2026-11-30): plain words in the window; the model / precision line is in its tooltip and under "Szczegóły"
-      plainLine: L(this.engine === "generative" ? "AIIMG.DepthRun.UsingGen" : "AIIMG.DepthRun.UsingBrowser"),
+      plainLine: L(this.engine === "generative" ? "AIIMG.DepthRun.UsingGen" : this.engine === "runware" ? "AIIMG.DepthRun.UsingRunware" : "AIIMG.DepthRun.UsingBrowser"),
       typeKey: this.typeKey,
       recover: this.recover && !this.busy && this.recover.key === this.key ? {
         candidatePath: this.recover.candidatePath ?? "", cost: this.recover.cost != null ? usd(this.recover.cost) : ""
@@ -179,7 +184,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
         gpuLine: r.gpu?.ok ? F("AIIMG.DepthRun.GpuYes", { desc: [r.gpu.vendor, r.gpu.architecture, r.gpu.description].filter(Boolean).join(" ") || "?", f16: r.gpu.f16 ? "shader-f16" : "no shader-f16" }) : F("AIIMG.DepthRun.GpuNo", { reason: r.gpu?.reason ?? "" }),
         notes: [...(r.notes ?? []).map((n) => (r.align ? F(`AIIMG.DepthRun.Note.${n}`, r.align) : L(`AIIMG.DepthRun.Note.${n}`))), ...(r.fallbackErrors ?? []).map((e) => F("AIIMG.DepthRun.FallbackErr", { error: e }))]
       } : null,
-      compare: this.view === "compare" && r && other ? { a: { url: this.results.browser.url, label: `${L("AIIMG.Depth.Engine.browser")} · ${this.results.browser.model}` }, b: { url: this.results.generative.url, label: `${L("AIIMG.Depth.Engine.generative")} · ${this.results.generative.model}` } } : null,
+      compare: this.view === "compare" && r && other ? { a: { url: this.results.browser.url, label: `${L("AIIMG.Depth.Engine.browser")} · ${this.results.browser.model}` }, b: { url: this.results[paidKey].url, label: `${L(`AIIMG.Depth.Engine.${paidKey}`)} · ${this.results[paidKey].model}` } } : null,
       views, view: this.view, timings,
       showBefore: this.view === "before", showAfter: this.view === "after", showMask: this.view === "mask"
     };
@@ -193,7 +198,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     fitHeight(this, { scrollers: [".window-content"], min: 300, growOnly: !options?.isFirstRender, force: !!options?.isFirstRender });
     // W6-R: no path / engine change while a run is busy (the controls are disabled too)
     el.querySelector("input[name=path]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.path; return; } const v = ev.target.value.trim(); if (v !== this.path) { this.#clear(); this.path = v; this.render(); } });
-    el.querySelector("select[name=engine]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.engine; return; } this.engine = ev.target.value; this.view = "after"; this.render(); });
+    el.querySelector("select[name=engine]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.engine; return; } this.engine = engineOf(ev.target.value); this.view = "after"; this.render(); });
   }
 
   #setStatus(text) {
@@ -223,7 +228,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** W6-L: open the parallax window on the source with every saved result of this window (browser and/or generative). */
   static #onParallax() {
-    const depths = ["browser", "generative"].map((k) => this.results[k]).filter((r) => r?.depthPath)
+    const depths = ENGINES.map((k) => this.results[k]).filter((r) => r?.depthPath)
       .map((r) => ({ name: `${L(`AIIMG.Depth.Engine.${r.engine}`)} · ${r.model ?? ""}`.trim(), path: r.depthPath, format: r.format ?? null }));
     if (!this.path || !depths.length) return;
     const cur = this.results[this.engine];

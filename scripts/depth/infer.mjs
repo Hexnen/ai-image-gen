@@ -193,7 +193,7 @@ export async function postAndEncode({ D, w, h, mask = null, rgba = null, post, m
   const guide = post.guided && rgba ? luminance(rgba, w, h) : null;
   const p = postProcess(D, { w, h, mask, guide, post, modelSize, now: () => performance.now() });
   const postMs = performance.now() - t0;
-  if (p.flat) return { flat: true, steps: p.steps, postMs, encodeMs: 0 };
+  if (p.flat) return { flat: true, why: p.why ?? "uniform", steps: p.steps, postMs, encodeMs: 0 };
   t0 = performance.now();
   const bytes = fmt === "png-rg16" ? await encodeDepthRG16(p.depth, maskChannel ? mask : null, w, h) : await encodeDepthPng16(p.depth, w, h);
   const maskBytes = mask && maskChannel && fmt === "png16" ? await encodeGray8(mask, w, h) : null;

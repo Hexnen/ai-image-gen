@@ -132,7 +132,7 @@ await test("wiring: api.colors (the shared moinen-color library, no copy) and ap
   assert.match(entry, /import \{ suggestHex, sampleAt, mean, tone, deltaE \} from "\.\.\/shared\/color\/index\.mjs";/);
   assert.match(entry, /api\.colors = \{ version: 2, suggest: suggestHex, sampleAt, mean, tone, deltaE \};/);
   const depth = read("scripts/depth/entry.mjs");
-  assert.match(depth, /version: 3,/);   // v3 (2026-12-04) = v2 + maxSide / tiles / mask:false and api.depth.scene
+  assert.match(depth, /version: 4,/);   // v3 (2026-12-04) = v2 + maxSide / tiles / mask:false and api.depth.scene; v4 (2026-12-06) engine runware, level, relief check
   assert.match(depth, /if \(engine\) raw = \{ \.\.\.raw, engine \};[\s\S]{0,300}normalizeDepth\(raw, /);   // v3: + mask:false between
   assert.match(depth, /if \(!typeKey && document\) typeKey = resolveTypeKey\(document\)/);
   assert.match(depth, /noDownload: !!noDownload/);
