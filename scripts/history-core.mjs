@@ -122,14 +122,14 @@ export function targetChoices(documentName) {
   return documentName === "Actor" ? [...TARGETS] : ["portrait"];
 }
 
-/** Default target: the token when opened from the token HUD, the portrait otherwise. */
+/** Default target: the token when opened with a placed token (a retry of a run logged with one), the portrait otherwise. */
 export function defaultTarget(documentName, { fromToken = false } = {}) {
   return documentName === "Actor" && fromToken ? "token" : "portrait";
 }
 
 /**
  * Fields an apply writes, as [{uuid, field, slot}]. Token = the actor's prototype token, plus the placed token when the
- * dialog was opened from the token HUD. "both" = the portrait and the token (one image).
+ * dialog was opened with one (a retry of a run logged with a placed token). "both" = the portrait and the token (one image).
  */
 export function resolveTargets(target, { uuid, documentName, tokenUuid } = {}) {
   const portrait = { uuid, field: FIELD.portrait, slot: "portrait" };

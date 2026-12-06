@@ -164,7 +164,7 @@ przez `lane-prep.ps1 up -agent steppe -lane 20 -aigen <drzewo>`. Wynik i zrzuty:
 
 - Arkusz (aktor / przedmiot / makro): pozycja „Upscale” w menu AI portretu (portrait-menu.mjs innego agenta, który
   zastąpił osobne przyciski różdżki / głębi / historii i sam podpiął `upscaleEnabled` + `UpscaleApp.open`). Upscale'uje `img`.
-- HUD tokenu i HUD kafelka: przycisk w prawej kolumnie (`texture.src` tego tokenu / kafelka).
+- HUD kafelka: przycisk w prawej kolumnie (`texture.src` tego kafelka). HUD tokenu: przycisk usunięty 2026-12-06 (prośba właściciela); token przez `api.upscale.open({ doc, field })`.
 - Narzędzia sceny (pasek ai-gen): „Upscale mapy sceny” = tło oglądanego poziomu.
 - Prototyp tokenu aktora: tylko przez API (`api.upscale.open({doc: actor, field: "prototypeToken.texture.src"})`); flaga `upscaleToken`.
 - Przycisk widać, gdy typ ma w zakładce Upscale „Pokaż przycisk Upscale” (domyślnie **włączone**) i obraz jest

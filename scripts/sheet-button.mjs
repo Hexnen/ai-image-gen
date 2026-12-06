@@ -151,31 +151,6 @@ function headerFallback(root, doc) {
   if (anchor) anchor.before(b); else header.append(b);
 }
 
-/**
- * UX F3: "Generuj obraz AI" in the token HUD (GM): the generate dialog for the token's actor with the target "Token"
- * (prototype token + this placed token). An unlinked token generates for its base actor (the prototype lives there).
- */
-function tokenHudButton(hud, html) {
-  if (!game.user.isGM) return;
-  const root = html instanceof HTMLElement ? html : html?.[0];
-  const tok = hud?.document ?? hud?.object?.document;
-  const actor = tok?.baseActor ?? (tok?.actorId ? game.actors?.get(tok.actorId) : null) ?? tok?.actor;
-  if (!root || !tok || !actor || !canGenerate(actor)) return;
-  try { if (tok.canUserModify && !tok.canUserModify(game.user, "update")) return; } catch { return; }
-  const col = root.querySelector(".col.right") ?? root.querySelector(".col.left");
-  if (!col || col.querySelector(".aiimg-token-gen")) return;
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "control-icon aiimg-token-gen";
-  const label = game.i18n.localize("AIIMG.Target.HudButton");
-  b.dataset.tooltip = label;
-  b.setAttribute("aria-label", label);
-  b.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles" inert></i>';
-  b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); GenerateDialog.open(actor, { token: tok }); });
-  const depth = col.querySelector(".aiimg-token-depth");
-  if (depth) depth.before(b); else col.append(b);
-}
-
 /** root element -> cleanup of the watchers of the button placed in it by the last inject. */
 const watchers = new WeakMap();
 
@@ -200,8 +175,8 @@ export function registerSheetButtons() {
   registerDepth(); // W6-I: api.depth + nothing else at init (the depth code loads on first use)
   registerParallax(); // W6-L: api.parallax (the window loads on first use)
   registerPortraitParallax(); // W6-N: depth parallax on actor sheet portraits + "Generate depth" header control (GM)
-  registerTokenParallax(); // W6-O: depth parallax on canvas tokens + token HUD "Generate depth" (GM)
-  Hooks.on("renderTokenHUD", tokenHudButton); // UX F3: token image flow from the map
-  registerUpscaleHud(); // Upscale: token / tile HUD button (GM)
+  // 2026-12-06 (owner): the token HUD carries none of this module's buttons (generate image / depth / upscale were removed)
+  registerTokenParallax(); // W6-O: depth parallax on canvas tokens
+  registerUpscaleHud(); // Upscale: tile HUD button (GM)
   console.log(`${MODULE_ID} | sheet buttons registered`);
 }

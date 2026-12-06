@@ -117,7 +117,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   };
 
   /**
-   * Open (or focus) the dialog for a document. `token` (UX F3): the placed TokenDocument when opened from the token HUD:
+   * Open (or focus) the dialog for a document. `token` (UX F3): a placed TokenDocument (since 2026-12-06 only a Pracownia retry of a run logged with one; the token HUD button is gone):
    * the run then targets the token (prototype + this placed token) by default.
    */
   static open(document, { token = null, target = null, description = "", fresh = false } = {}) {
@@ -167,7 +167,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   constructor({ document, token = null, target = null, presetDescription = "", fresh = false, ...options }) {
     super(options);
     this.doc = document;
-    /** UX F3: a placed token (token HUD) and the target: "portrait" | "token" | "both" (actors only). */
+    /** UX F3: a placed token (a retry of a run logged with one) and the target: "portrait" | "token" | "both" (actors only). */
     this.token = token;
     this.target = target && targetChoices(document.documentName).includes(target) ? target : defaultTarget(document.documentName, { fromToken: !!token });
     this.busy = null; // "fast" | "batch" | null

@@ -1,5 +1,5 @@
 // Upscale: lekkie wejścia (bez ładowania okna i workera, dopóki MG nie kliknie): `upscaleEnabled` dla pozycji „Upscale”
-// w menu portretu arkusza (portrait-menu.mjs) i przyciski w HUD tokenu / kafelka. Widoczne, gdy typ obrazu ma w zakładce Upscale włączone
+// w menu portretu arkusza (portrait-menu.mjs) i przycisk w HUD kafelka (HUD tokenu bez przycisku od 2026-12-06). Widoczne, gdy typ obrazu ma w zakładce Upscale włączone
 // „Przycisk Upscale” (domyślnie włączone) i obraz jest prawdziwym plikiem (nie ikona SVG, nie film).
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
@@ -15,7 +15,6 @@ export function upscaleTypeKey(doc, field = "img") {
   const dn = doc?.documentName;
   if (dn === "Scene") return UPSCALE_TYPE_KEY;
   if (dn === "Tile") return TILE_TYPE_KEY;
-  if (dn === "Token") return doc.actor ? tokenKeyOf(resolveTypeKey(doc.actor)) ?? resolveTypeKey(doc.actor) : UPSCALE_TYPE_KEY;
   const key = resolveTypeKey(doc);
   return field === "prototypeToken.texture.src" ? tokenKeyOf(key) ?? key : key;
 }
@@ -30,8 +29,8 @@ export function upscaleEnabled(doc, field = "img") {
 
 const open = (doc, field) => import("./upscale-app.mjs").then((m) => m.UpscaleApp.open({ doc, field })).catch((e) => console.error(`${MODULE_ID} | upscale`, e));
 
-/** HUD tokenu / kafelka: przycisk w prawej kolumnie. */
-function hudButton(hud, html) {
+/** HUD kafelka: przycisk w prawej kolumnie. */
+function tileHudButton(hud, html) {
   if (!game.user?.isGM) return;
   const root = html instanceof HTMLElement ? html : html?.[0];
   const doc = hud?.document ?? hud?.object?.document;
@@ -50,10 +49,9 @@ function hudButton(hud, html) {
 }
 
 let registered = false;
-/** Hooki HUD (init; działają tylko dla MG). */
+/** Hook HUD kafelka (init; działa tylko dla MG). */
 export function registerUpscaleHud() {
   if (registered) return;
   registered = true;
-  Hooks.on("renderTokenHUD", hudButton);
-  Hooks.on("renderTileHUD", hudButton);
+  Hooks.on("renderTileHUD", tileHudButton);
 }

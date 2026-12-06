@@ -34,8 +34,6 @@
 //   centre, with hysteresis) carry the tilt, breathing and dust; joining / leaving fades a camera amount (spring), a
 //   token entering the screen starts flat and fades in. A disabled filter is switched on one frame EARLY, still showing
 //   the rest state (no frame jumps from "no filter" to a shifted picture). Counts in status() come from the live views.
-// - GM: a token HUD button opens the "Generate depth" window on the token image (its own estimate + confirmation before
-//   every paid call; nothing runs in bulk).
 import { MODULE_ID } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
 import { gpuHeld } from "../gpu-hold.mjs";
@@ -812,37 +810,6 @@ function onPointerOut(ev) {
   kick();
 }
 
-// ------------------------------------------------------------------ GM: generate the token's map
-
-const realImage = (src) => !!src && !/^icons\/svg\//.test(src) && !/\.(svg|webm|mp4|m4v|ogv|ogg|mov)(\?|#|$)/i.test(src);
-
-function openDepthForToken(doc) {
-  if (!game.user.isGM || !realImage(doc?.texture?.src)) return;
-  const actor = doc.actor;
-  const typeKey = actor ? `${game.system.id}.Actor.${actor.type}` : "";
-  // a Tokenizer-framed token: the map is made for the unframed picture (the parallax reads it through the layout)
-  const path = tokenFrame(doc)?.image ?? doc.texture.src;
-  import("../depth/depth-app.mjs").then((m) => m.DepthApp.open({ path, typeKey }));
-}
-
-function hudButton(hud, html) {
-  if (!game.user.isGM) return;
-  const root = html instanceof HTMLElement ? html : html?.[0];
-  const doc = hud?.document ?? hud?.object?.document;
-  if (!root || !doc || !realImage(doc.texture?.src)) return;
-  const col = root.querySelector(".col.right") ?? root.querySelector(".col.left");
-  if (!col || col.querySelector(".aiimg-token-depth")) return;
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "control-icon aiimg-token-depth";
-  const label = game.i18n.localize("AIIMG.TokenParallax.Generate");
-  b.dataset.tooltip = label;
-  b.setAttribute("aria-label", label);
-  b.innerHTML = '<i class="fa-solid fa-layer-group" inert></i>';
-  b.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); openDepthForToken(doc); });
-  col.append(b);
-}
-
 // ------------------------------------------------------------------ registration
 
 const flagChanged = (changes, flag = FLAG) => foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.${flag}`)
@@ -889,7 +856,6 @@ export function registerTokenParallax() {
     if (scene === canvas?.scene && (flagChanged(changes) || flagChanged(changes, FLAG_GM_ON))) refreshTokens();
   });
   Hooks.on("canvasPan", () => onPan());
-  Hooks.on("renderTokenHUD", hudButton);
   try { forms.addSceneTab(); } catch (e) { console.warn(`${MODULE_ID} | token parallax: scene tab`, e); }
   Hooks.on("renderSceneConfig", forms.sceneConfigField);
   Hooks.on("closeSceneConfig", (app) => forms.setScenePreview(app?.document, null));

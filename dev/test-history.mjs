@@ -131,7 +131,7 @@ test("target choices and defaults", () => {
   assert.equal(defaultTarget("Item", { fromToken: true }), "portrait");
 });
 
-test("resolveTargets: portrait / token (+ placed token from the HUD) / both", () => {
+test("resolveTargets: portrait / token (+ a placed token) / both", () => {
   const base = { uuid: "Actor.a", documentName: "Actor" };
   assert.deepEqual(resolveTargets("portrait", base), [{ uuid: "Actor.a", field: "img", slot: "portrait" }]);
   assert.deepEqual(resolveTargets("token", base), [{ uuid: "Actor.a", field: FIELD.token, slot: "token" }]);

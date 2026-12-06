@@ -1,7 +1,7 @@
 // W6-O: depth parallax on canvas tokens, the pure parts (scripts/parallax/token-core.mjs): switches, unsupported
 // tokens, look vectors (pointer / camera), the uv offset for any token transform, strength, depth texture size,
 // half-float packing, the PIXI filter GLSL (mirrors the parallax window's ray search; alpha untouched), plus static
-// checks of the wiring (settings, hooks, HUD -> depth window, lang en/pl, no own network / paid calls). Pure Node.
+// checks of the wiring (settings, hooks, no token HUD buttons, lang en/pl, no own network / paid calls). Pure Node.
 // Run from the module folder: node dev/test-token-parallax.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -245,12 +245,12 @@ await test("ray search on a token-sized profile: zero offset returns the pixel i
   for (const u of [0.1, 0.33, 0.5, 0.9]) near(marchRay(Hm, u, 0, 0.45, 8).s, u, 1e-12);
 });
 
-await test("wiring: settings, hooks, cleanup, HUD -> depth window, api", () => {
+await test("wiring: settings, hooks, cleanup, no token HUD buttons, api", () => {
   const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(read("scripts/settings.mjs"), /registerTokenSettings\(\)/);
   assert.match(read("scripts/sheet-button.mjs"), /registerTokenParallax\(\)/);
   assert.match(read("scripts/parallax/entry.mjs"), /tokens: tokenApi/);
-  for (const h of ["canvasReady", "canvasTearDown", "drawToken", "destroyToken", "refreshToken", "updateToken", "updateScene", "renderTokenHUD", "renderSceneConfig", "renderTokenConfig", "canvasPan"]) {
+  for (const h of ["canvasReady", "canvasTearDown", "drawToken", "destroyToken", "refreshToken", "updateToken", "updateScene", "renderSceneConfig", "renderTokenConfig", "canvasPan"]) {
     assert.ok(src.includes(`Hooks.on("${h}"`), h);
   }
   assert.match(src, /canvasTearDown", \(\) => \{ detachAll\(\{ dropDepth: true \}\)/, "scene change destroys the depth textures");
@@ -259,8 +259,11 @@ await test("wiring: settings, hooks, cleanup, HUD -> depth window, api", () => {
   assert.match(src, /initial: "pointer"/);
   assert.match(src, /prefers-reduced-motion: reduce/);
   assert.match(src, /createFrameGuard/);
-  assert.match(src, /const path = tokenFrame\(doc\)\?\.image \?\? doc\.texture\.src;\s+import\("\.\.\/depth\/depth-app\.mjs"\)\.then\(\(m\) => m\.DepthApp\.open\(\{ path, typeKey \}\)\)/, "the HUD opens the depth window (its own estimate + confirmation) on the token image, or the unframed picture of a Tokenizer-framed token");
-  assert.match(src, /if \(!game\.user\.isGM\) return;\s+const root = html instanceof HTMLElement/, "HUD button GM only");
+  // 2026-12-06 (owner): no generate-image / depth / upscale buttons in the token HUD (the tile HUD keeps its upscale button)
+  for (const f of ["scripts/parallax/token-parallax.mjs", "scripts/sheet-button.mjs", "scripts/upscale/upscale-entry.mjs"]) {
+    assert.ok(!read(f).includes("renderTokenHUD"), `${f}: no token HUD button`);
+  }
+  assert.match(read("scripts/upscale/upscale-entry.mjs"), /Hooks\.on\("renderTileHUD", tileHudButton\)/, "tile HUD upscale button stays");
   for (const banned of ["executeGeneration", "fetch(", "XMLHttpRequest", "api.openai", "googleapis", "openrouter"]) {
     assert.ok(!src.includes(banned) && !read("scripts/parallax/token-core.mjs").includes(banned), `no ${banned}`);
   }

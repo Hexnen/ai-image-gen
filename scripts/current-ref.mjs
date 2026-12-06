@@ -30,7 +30,7 @@ export function currentImageProblem(src, { defaults = [] } = {}) {
  * "both" (one image for portrait + token) starts with the portrait: the richer picture.
  * @param {{documentName?:string, img?:string, prototypeToken?:{texture?:{src?:string}}}} doc
  * @param {"portrait"|"token"|"both"} target
- * @param {{texture?:{src?:string}}|null} [token]  the placed token (token HUD), if any
+ * @param {{texture?:{src?:string}}|null} [token]  the placed token (a retry of a run logged with one), if any
  * @returns {{src:string, slot:"portrait"|"token"}[]}
  */
 export function currentImageSources(doc, target = "portrait", token = null) {
