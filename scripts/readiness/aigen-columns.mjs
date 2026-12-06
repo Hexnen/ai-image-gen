@@ -16,12 +16,16 @@ import { historyOf } from "../history.mjs";
 import { listBatches } from "../batch/record.mjs";
 import { listNowJobs } from "../workshop/registry.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
+import { tokenDepthImage } from "../parallax/token-frame-core.mjs";
 import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage, withinApproved } from "./aigen-status.mjs";
 import { tierOf, optionsOf } from "./recipes.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { locf as L } from "../ui-kit/util.mjs";
 
 const tokenSrc = (a) => String(a?.prototypeToken?.texture?.src ?? "");
+/** 2026-12-06: the picture the token's parallax reads its map for (token-parallax attach): a Tokenizer-framed token's
+ *  unframed picture, not the framed file (a map of the framed file was never used: Allen the Alien had no parallax). */
+const tokenDepthSrc = (a) => tokenDepthImage(a?.prototypeToken, MODULE_ID);
 const typeKeyOf = (a) => { try { return resolveTypeKey(a) || ""; } catch { return ""; } };
 const depthOn = (key) => { try { return !!getConfig(key).depth?.enabled; } catch { return false; } };
 
@@ -206,7 +210,7 @@ function depthPrice(typeKey) {
 }
 
 function depthColumn({ key: column, order, icon, ofToken }) {
-  const pathOf = (a) => (ofToken ? tokenSrc(a) : a.img);
+  const pathOf = (a) => (ofToken ? tokenDepthSrc(a) : a.img);
   return {
     key: column, module: MODULE_ID, order, icon,
     label: () => L(`AIIMG.Ready.Col.${column}`),
@@ -239,7 +243,7 @@ function depthColumn({ key: column, order, icon, ofToken }) {
     plan(actor) {
       const key = typeKeyOf(actor);
       if (!key || !depthOn(key)) return [];
-      if (ofToken && realImage(tokenSrc(actor)) && tokenSrc(actor) === actor.img) return [];
+      if (ofToken && realImage(tokenDepthSrc(actor)) && tokenDepthSrc(actor) === actor.img) return [];
       const pr = depthPrice(key);
       return [{
         column, actorUuid: actor.uuid, actorName: actor.name, count: pr.count, mode: "fast", tier: "type", deps: [ofToken ? "token" : "portrait"],

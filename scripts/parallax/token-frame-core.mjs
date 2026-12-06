@@ -144,6 +144,18 @@ export function frameFor(flag, src) {
   return { src: String(flag.src), image: String(flag.image), frame, map: { ...flag.map }, fmap: frame ? { ...flag.fmap } : null };
 }
 
+/** The picture whose depth map serves a token's parallax: a Tokenizer-framed token's (frame record `fr`, frameFor) map belongs
+ *  to the unframed picture the framed file was made from; any other token's to its own file `src`. */
+export const depthImage = (fr, src) => (fr ? fr.image : String(src ?? ""));
+
+/** The same for a token or prototype token's data (its flag + texture), e.g. an actor's prototype token. */
+export const tokenDepthImage = (tok, moduleId) => {
+  const src = String(tok?.texture?.src ?? "");
+  let fr = null;
+  try { fr = frameFor(tok?.flags?.[moduleId]?.[FRAME_FLAG], src); } catch { fr = null; }
+  return depthImage(fr, src);
+};
+
 /** Short signature of a frame record (a view is rebuilt when it changes). */
 export const frameSig = (fr) => (fr ? `${normPath(fr.image)}|${normPath(fr.frame)}|${[fr.map.ax, fr.map.bx, fr.map.ay, fr.map.by].map((x) => x.toFixed(5)).join(",")}` : "");
 

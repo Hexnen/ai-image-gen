@@ -222,6 +222,10 @@ export const cameraOnlyLook = (drive, camLook, ampC) => (drive === "camera" ? ca
  */
 export const RIM_BAND = Object.freeze({ inner: 0.09, outer: 0.13, taps: 16 });
 
+/** A rim tap past the edge of an unframed token reads the token this far (share of its uv) inside the edge: clear of the
+ *  linear blend with the filter's transparent padding at the exact border (TOKEN_FS rimW). */
+export const RIM_EDGE_INSET = 0.01;
+
 /** The shader's ramp of the taps' mean alpha [lo, hi]: a straight outline at distance d leaves acos(d / outer) / π of the
  *  circle outside, so lo = the mean at `inner`; hi = just below "all taps inside". */
 export const rimRamp = (b = RIM_BAND) => [1 - Math.acos(b.inner / b.outer) / Math.PI, 1 - 0.5 / b.taps];
@@ -527,7 +531,11 @@ vec4 inpOr(vec2 t, vec4 fb){
   return texture2D(uSampler, clamp(q, inputClamp.xy, inputClamp.zw));
 }
 // hover split: 0 on the rim band (within RIM_BAND of the token's outline), 1 inside: the mean alpha of the token at taps on a
-// circle around the pixel (outside the token = clear, off the screen-cut input = opaque). No taps while camera = whole look.
+// circle around the pixel (off the screen-cut input = opaque). No taps while camera = whole look.
+// 2026-12-06 (owner: a dead band along the edge of portrait tokens without a ring): a tap past the token's own edge reads the
+// token's edge (RIM_EDGE_INSET in from it), not "clear": a full-bleed picture has no outline at its texture border, so no rim
+// band there; a shaped token (transparent border: painted ring, round art) reads clear there as before. A Tokenizer-framed
+// token keeps "outside = clear" (its frame touches the square's sides and is the rim).
 float rimW(vec2 uv){
   if (uOff == uCam.xy) return 1.0;
   vec2 r = uDTexel / max(uDTexel.x, uDTexel.y) * ${RIM_BAND.outer.toFixed(4)};
@@ -535,7 +543,11 @@ float rimW(vec2 uv){
   for (int k = 0; k < ${RIM_BAND.taps}; k++) {
     float an = float(k) * ${((2 * Math.PI) / RIM_BAND.taps).toFixed(8)};
     vec2 t = uv + vec2(cos(an), sin(an)) * r;
+#ifdef FRAMED
     if (t.x >= 0.0 && t.y >= 0.0 && t.x <= 1.0 && t.y <= 1.0) s += inpOr(t, vec4(1.0)).a;
+#else
+    s += inpOr(clamp(t, ${RIM_EDGE_INSET.toFixed(4)}, ${(1 - RIM_EDGE_INSET).toFixed(4)}), vec4(1.0)).a;
+#endif
   }
   return smoothstep(${rimRamp()[0].toFixed(4)}, ${rimRamp()[1].toFixed(4)}, s / ${RIM_BAND.taps.toFixed(1)});
 }

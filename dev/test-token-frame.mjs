@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   tokenizerLayout, frameLayout, mapUv, imageRect, tokenizerKind, pickerDataPath, tokenizerFrame, targetFolderOf,
-  frameFlagKey, makeFrameFlag, frameFor, frameSig, layoutError, layoutOk, FRAME_FLAG
+  frameFlagKey, makeFrameFlag, frameFor, frameSig, layoutError, layoutOk, FRAME_FLAG, depthImage, tokenDepthImage
 } from "../scripts/parallax/token-frame-core.mjs";
 import { TOKEN_FS, TOKEN_FS_FRAMED } from "../scripts/parallax/token-core.mjs";
 
@@ -127,6 +127,30 @@ test("flag: where it lives, only while the token shows the framed file, damaged 
   assert.equal(frameSig(null), "");
 });
 
+test("depth picture: a framed token's map is the unframed picture's, everywhere it is looked up (Allen the Alien, 2026-12-06)", () => {
+  // Allen's prototype token as stored in the world: the framed file + the flag naming the unframed picture
+  const framed = "ai-image-gen/invincible/actor-superhero/allen_the_alien.Token.mx6kqpnv.webp";
+  const image = "ai-image-gen/invincible/actor-superhero/allen-the-alien-token-mx6kqpnkz2i.webp";
+  const flag = { v: 1, src: framed, image, frame: "modules/vtta-tokenizer/img/default-frame-npc.png",
+    map: { ax: 1.2121212121212122, bx: -0.10606060606060606, ay: 1.2121212121212122, by: -0.10606060606060606 }, fmap: { ax: 1, bx: 0, ay: 1, by: 0 } };
+  const proto = { texture: { src: framed }, flags: { "moinens-ai-gen": { [FRAME_FLAG]: flag } } };
+  assert.equal(tokenDepthImage(proto, "moinens-ai-gen"), image);
+  assert.equal(depthImage(frameFor(flag, framed), framed), image);
+  // the token shows another file now (flag stale), no flag, damaged flag, nothing at all: the token's own file
+  assert.equal(tokenDepthImage({ ...proto, texture: { src: "a/other.webp" } }, "moinens-ai-gen"), "a/other.webp");
+  assert.equal(tokenDepthImage({ texture: { src: "a/plain.webp" } }, "moinens-ai-gen"), "a/plain.webp");
+  assert.equal(tokenDepthImage({ texture: { src: framed }, flags: { "moinens-ai-gen": { [FRAME_FLAG]: { v: 9 } } } }, "moinens-ai-gen"), framed);
+  assert.equal(tokenDepthImage(null, "moinens-ai-gen"), "");
+  // one rule: the canvas filter and the readiness board's "Parallax" column (status, plan, run, open) both use it
+  const tp = read("scripts/parallax/token-parallax.mjs"), cols = read("scripts/readiness/aigen-columns.mjs");
+  assert.match(tp, /depthIndex\.lookup\(depthImage\(fr, src\)\)/);
+  assert.match(tp, /depthIndex\.reportMissing\(depthImage\(this\.frame, this\.src\)\)/);
+  assert.doesNotMatch(tp, /fr \? fr\.image : src|this\.frame \? this\.frame\.image/, "no second copy of the rule");
+  assert.match(cols, /const tokenDepthSrc = \(a\) => tokenDepthImage\(a\?\.prototypeToken, MODULE_ID\);/);
+  assert.match(cols, /const pathOf = \(a\) => \(ofToken \? tokenDepthSrc\(a\) : a\.img\);/);
+  assert.doesNotMatch(cols.slice(cols.indexOf("function depthColumn")), /tokenSrc\(/, "the parallax column never looks up the framed file");
+});
+
 test("live check: matching file passes, shifted / other picture fails, frame pixels skipped", () => {
   const n = 32, N = n * n;
   const mk = (f) => { const a = new Uint8ClampedArray(N * 4); for (let i = 0; i < N; i++) { const c = f(i % n, Math.floor(i / n)); a.set([c, 255 - c, (c * 3) & 255, 255], i * 4); } return a; };
@@ -175,7 +199,7 @@ test("GLSL: a separate FRAMED program; the plain one is the pre-frame shader; al
   const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /super\(TOKEN_VS, framed \? TOKEN_FS_FRAMED : TOKEN_FS, \{/, "program per kind");
   assert.match(src, /new \(filterClass\(\)\)\(d\.tex, d\.w, d\.h, !!fr\)/);
-  assert.match(src, /const info = await depthIndex\.lookup\(fr \? fr\.image : src\);/, "the map of the unframed picture");
+  assert.match(src, /const info = await depthIndex\.lookup\(depthImage\(fr, src\)\);/, "the map of the unframed picture (token-frame-core depthImage)");
   assert.match(src, /v\.frameSig !== frameSig\(fr\)/, "a new frame record rebuilds the view");
   assert.match(src, /flagChanged\(changes, FRAME_FLAG\)/);
 });

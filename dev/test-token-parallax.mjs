@@ -76,8 +76,8 @@ await test("bughunt r4: GM-list writes of two GM clients reconcile; framed 404 r
   assert.deepEqual(gmOnToReapply("junk", null, opts), []);
   const src = ["token-parallax", "token-flags", "token-depth", "token-parallax-config"].map((f) => read(`scripts/parallax/${f}.mjs`)).join("\n") /* C7 split */;
   assert.match(src, /flagChanged\(changes, FLAG_GM_ON\)\) reconcileGmOn\(scene\)/, "a list change reconciles");
-  assert.match(src, /reportMissing\(this\.frame \? this\.frame\.image : this\.src\)/, "framed: report the unframed key");
-  assert.match(src, /depthIndex\.lookup\(fr \? fr\.image : src\)/, "lookup key matches the reported key");
+  assert.match(src, /reportMissing\(depthImage\(this\.frame, this\.src\)\)/, "framed: report the unframed key");
+  assert.match(src, /depthIndex\.lookup\(depthImage\(fr, src\)\)/, "lookup key matches the reported key (one rule: token-frame-core depthImage)");
 });
 
 await test("unsupported tokens are skipped with a reason", () => {

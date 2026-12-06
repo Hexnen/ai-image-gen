@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  cameraOnlyLook, cameraEffLook, motionUniforms, uvOffset, pointerLook, cameraLook, RIM_BAND, rimRamp, TOKEN_FS, TOKEN_FS_FRAMED
+  cameraOnlyLook, cameraEffLook, motionUniforms, uvOffset, pointerLook, cameraLook, RIM_BAND, RIM_EDGE_INSET, rimRamp, TOKEN_FS, TOKEN_FS_FRAMED
 } from "../scripts/parallax/token-core.mjs";
 import { cameraVector, coinGeometry, THICKNESS } from "../scripts/parallax/token-coin-core.mjs";
 import { withBreath } from "../scripts/parallax/parallax-fx.mjs";
@@ -103,6 +103,34 @@ await test("rim weight model (the shader's taps on a round token): 0 on the ring
   for (let d = 0; d <= 0.5; d += 0.0025) { const x = w(d); assert.ok(x >= prev - 1e-9, `monotone at ${d}`); prev = x; }
   assert.ok(lo > 0.5 && lo < hi && hi < 1);
   assert.deepEqual([RIM_BAND.inner, RIM_BAND.outer, RIM_BAND.taps], [0.09, 0.13, 16]);
+});
+
+await test("rim weight past the token's edge (owner 2026-12-06): a full-bleed picture has no rim band; a shaped token keeps its ring", () => {
+  // JS model of TOKEN_FS rimW: plain program = a tap past the edge reads the token RIM_EDGE_INSET inside it; framed = clear
+  const [lo, hi] = rimRamp();
+  const ss = (x) => { const t = Math.min(1, Math.max(0, (x - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
+  const cl = (x) => Math.min(1 - RIM_EDGE_INSET, Math.max(RIM_EDGE_INSET, x));
+  const w = (alpha, u, v, framed) => {
+    let s = 0;
+    for (let k = 0; k < RIM_BAND.taps; k++) {
+      const an = (k * 2 * Math.PI) / RIM_BAND.taps, tu = u + Math.cos(an) * RIM_BAND.outer, tv = v + Math.sin(an) * RIM_BAND.outer;
+      if (framed) { if (tu >= 0 && tv >= 0 && tu <= 1 && tv <= 1) s += alpha(tu, tv); } else s += alpha(cl(tu), cl(tv));
+    }
+    return ss(s / RIM_BAND.taps);
+  };
+  const full = () => 1;                                                  // an opaque portrait used as a token (no ring)
+  const disc = (u, v) => (Math.hypot(u - 0.5, v - 0.5) <= 0.48 ? 1 : 0);   // a round token with a transparent border
+  for (const d of [0.002, 0.03, 0.06, 0.1, 0.2]) {
+    assert.equal(w(full, d, 0.5, false), 1, `full-bleed edge at ${d}: the mouse moves it`);
+    assert.equal(w(full, d, d, false), 1, `full-bleed corner at ${d}`);
+    if (d < RIM_BAND.outer) assert.ok(w(full, d, 0.5, true) < 1, `framed rule (outside = clear) still has a band at ${d}`);
+  }
+  for (const d of [0.025, 0.05, 0.08]) assert.ok(w(disc, d, 0.5, false) < 0.05, `round token's ring at ${d} stays camera-only`);
+  for (const d of [0.2, 0.35, 0.5]) assert.equal(w(disc, d, 0.5, false), 1, `round token inside at ${d}`);
+  assert.ok(RIM_EDGE_INSET > 0 && RIM_EDGE_INSET < 0.05);
+  // GLSL: the plain program clamps the tap, the framed one keeps the in-token test
+  const plain = TOKEN_FS.slice(TOKEN_FS.indexOf("float rimW("), TOKEN_FS.indexOf("bool in01("));
+  assert.match(plain, /#ifdef FRAMED\n\s*if \(t\.x >= 0\.0 && t\.y >= 0\.0 && t\.x <= 1\.0 && t\.y <= 1\.0\) s \+= inpOr\(t, vec4\(1\.0\)\)\.a;\n#else\n\s*s \+= inpOr\(clamp\(t, 0\.0100, 0\.9900\), vec4\(1\.0\)\)\.a;\n#endif/);
 });
 
 await test("GLSL: one new uniform; the march, the hole fill and the light use the pixel's mix; no taps when camera = look", () => {

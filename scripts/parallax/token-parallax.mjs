@@ -51,7 +51,7 @@ import {
   DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
   pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown
 } from "./token-core.mjs";
-import { frameFor, frameSig, FRAME_FLAG } from "./token-frame-core.mjs";
+import { frameFor, frameSig, depthImage, FRAME_FLAG } from "./token-frame-core.mjs";
 import { registerFrameSetting } from "./token-frame.mjs";
 import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
 import { FLAG, FLAG_GM_ON, tokenMode, gmOn, mirrorGmOn, reconcileGmOn } from "./token-flags.mjs";
@@ -366,7 +366,7 @@ class TokenView {
       this.error = String(err?.message ?? err);
       // bughunt r4: report the key the map was looked up under (a Tokenizer-framed token's map belongs to the unframed
       // picture); the framed file has no entry, so its cached answer stayed and the 404 refetched on every index change
-      if (err?.status === 404 || err?.status === 403) depthIndex.reportMissing(this.frame ? this.frame.image : this.src);
+      if (err?.status === 404 || err?.status === 403) depthIndex.reportMissing(depthImage(this.frame, this.src));
       console.warn(`${MODULE_ID} | token parallax: ${this.src}`, err);
       this.unbindMesh();
     }
@@ -591,7 +591,7 @@ async function attach(token) {
   const src = token.document.texture.src;
   // Tokenizer frame: the map belongs to the unframed picture the framed file was made from
   const fr = tokenFrame(token.document);
-  const info = await depthIndex.lookup(fr ? fr.image : src);
+  const info = await depthIndex.lookup(depthImage(fr, src));
   if (attachSeq.get(token) !== n || token.destroyed) return;
   if (!info || whyNot(token)) { detach(token); return; }
   let v = views.get(token);
