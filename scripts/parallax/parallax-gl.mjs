@@ -10,6 +10,10 @@
 //   covers. Where a hole opens behind an edge (stretch > 1.6) the colour is taken from the far side of the edge (a short
 //   walk down the depth gradient to the background level, uDep.a = local minimum) and blended in: no rubber smear.
 // - overscan instead of a frame: the image is zoomed by the largest possible shift, so samples never leave it.
+//   2026-12-06 (Talking Heads, hair cut at the top of a cutout bust): OPEN EDGES (`u.open`, uOpen) for a cutout drawn
+//   with its own alpha: no zoom needed there; the panel may be larger than the picture's rect, and past an open edge the
+//   picture is transparent (a displaced pixel may leave the rect, nothing is clamped to that edge). Closed edges (default)
+//   behave as before: the panel outside the rect is uBg, samples are clamped to the edge.
 // - depth conditioning: gamma + contrast as uniforms (instant sliders); de-quantise, dilate and normal blur at load.
 // - light, rim, dust, vignette each with its own amount (0 = off); normals from a smoothed copy (uDep.g; W6-V: guided
 //   filter at display scale for portraits / tokens), uRelief = height of depth 1 as a fraction of the short side.
@@ -39,6 +43,7 @@ uniform sampler2D uImg;     // portrait, sRGB bytes
 uniform sampler2D uDep;     // r depth, g blurred depth, b mask, a background depth (local min); y down
 uniform vec4 uRect;         // drawn image rect in panel coords (contain fit)
 uniform vec2 uCrop;         // overscan margin in image uv
+uniform vec4 uOpen;         // open edges of the picture (image left, top, right, bottom; 1 = transparent past it)
 uniform vec2 uOff;          // uv shift between depth 1 and depth 0
 uniform vec2 uDTexel;       // 1 / depth size
 uniform vec2 uLook;         // pointer / sway, unit disc, y down (light direction)
@@ -56,12 +61,17 @@ void main(){
   vec2 q = (vP - uRect.xy) / uRect.zw;
   vec2 uv = mix(uCrop, 1.0 - uCrop, q);
   vec2 gx = dFdx(uv), gy = dFdy(uv);               // LOD from the undisplaced uv (uniform control flow)
-  if (any(lessThan(q, vec2(0.0))) || any(greaterThan(q, vec2(1.0)))) { outColor = vec4(uBg, 1.0); return; }
+  // past a closed edge of the rect: the background; past an open one the ray is still searched (a displaced pixel lands there)
+  vec4 pastQ = vec4(lessThan(vec4(q, 1.0 - q), vec4(0.0)));
+  if (dot(pastQ, 1.0 - uOpen) > 0.0) { outColor = vec4(uBg, 1.0); return; }
 
   // --- ray search: first surface from the near plane down (parallax-march.mjs) ---
   float hit, hitH;
   float h = march(uv, 1.0, 0.0, float(uSteps), hit, hitH);
-  vec2 s = clamp(at(uv, h), 0.0, 1.0);
+  vec2 s0 = at(uv, h);
+  vec2 s = clamp(s0, 0.0, 1.0);
+  vec4 pastS = vec4(lessThan(vec4(s0, 1.0 - s0), vec4(0.0))) * uOpen;
+  float inPic = 1.0 - max(max(pastS.x, pastS.y), max(pastS.z, pastS.w));   // 0 = the hit lies past an open edge
   vec4 dep = textureLod(uDep, s, 0.0);
   float d = cond(dep.r);
 
@@ -110,12 +120,15 @@ void main(){
     c = mix(vec3(dot(c, vec3(0.299, 0.587, 0.114)) * 0.45), vec3(1.0, 0.25, 0.1), st);
     c = mix(c, vec3(0.2, 0.8, 1.0), hole * 0.5);
   }
-  outColor = vec4(c, mix(1.0, src.a, uAlphaOut));   // W6-N: sheet portraits keep the image's own transparency
+  outColor = vec4(c, mix(1.0, src.a * inPic, uAlphaOut));   // W6-N: sheet portraits keep the image's own transparency
 }`;
 
-const UNIFORMS = ["uImg", "uDep", "uRect", "uCrop", "uOff", "uDTexel", "uLook", "uBg", "uFocus", "uGamma", "uContrast", "uLight", "uRim", "uDust", "uVignette", "uHoleFill", "uTime", "uRelief", "uSteps", "uView", "uAlphaOut"];
+const UNIFORMS = ["uImg", "uDep", "uRect", "uCrop", "uOpen", "uOff", "uDTexel", "uLook", "uBg", "uFocus", "uGamma", "uContrast", "uLight", "uRim", "uDust", "uVignette", "uHoleFill", "uTime", "uRelief", "uSteps", "uView", "uAlphaOut"];
 
 export class ParallaxRenderer {
+  /** draw() takes `u.open` (open edges of a cutout, 2026-12-06): callers that import this file by path test for it. */
+  static openEdges = true;
+
   /** @param {HTMLCanvasElement} canvas  @returns {ParallaxRenderer|null} null when WebGL2 is missing (caller shows a message) */
   static create(canvas, attrs = {}) {
     const gl = ParallaxRenderer.#context(canvas, attrs);
@@ -305,6 +318,10 @@ export class ParallaxRenderer {
    * panel: {rect(panel w,h → contain rect), crop, off, look, bg, focus, gamma, contrast, light, rim, dust, vignette,
    * holeFill, time, relief, steps, view}. `u.rectFor(panel)` gives the contain rect of a panel. W6-N: a panel may name
    * its image texture (`panel.image`, default "main"); `u.alphaOut` 1 = write the image's alpha (default 0 = opaque).
+   * 2026-12-06: `u.open` = {left, top, right, bottom} (image edges, booleans; default all closed = as before): open edges of
+   * a cutout drawn with alphaOut. The panel may then be larger than its rect (pad it by the shift, overscanFor) and
+   * `u.crop` should be 0: the bust is not zoomed and its displaced pixels may leave the rect past an open edge
+   * (ParallaxRenderer.openEdges = this option exists).
    */
   draw(panels, u) {
     const gl = this.gl;
@@ -324,6 +341,8 @@ export class ParallaxRenderer {
     gl.uniform1i(U.uImg, 0);
     gl.uniform1i(U.uDep, 1);
     gl.uniform2f(U.uCrop, u.crop.x, u.crop.y);
+    const op = u.open ?? {};
+    gl.uniform4f(U.uOpen, op.left ? 1 : 0, op.top ? 1 : 0, op.right ? 1 : 0, op.bottom ? 1 : 0);
     gl.uniform2f(U.uOff, u.off.x, u.off.y);
     gl.uniform2f(U.uLook, u.look.x, u.look.y);
     gl.uniform3f(U.uBg, u.bg[0], u.bg[1], u.bg[2]);

@@ -35,8 +35,12 @@
 // Version 3 (2026-12-03, parallax perf; every v2 name unchanged):
 //   lib.ParallaxRenderer.createAsync(canvas, attrs, live)  // the same renderer, its shader linked in the background
 //                                     // (KHR_parallel_shader_compile, polled once a frame) -> Promise<renderer|null>
+// Version 4 (2026-12-06, Talking Heads hair cut at the top of a cutout; every v3 name unchanged):
+//   renderer.draw(panels, {..., open: {left, top, right, bottom}})   // open edges of a cutout drawn with alphaOut: the
+//                                     // panel may be larger than its rect, past an open edge the picture is transparent
+//                                     // (no zoom needed: crop 0); ParallaxRenderer.openEdges = true
 // The import is lazy: nothing of the renderer loads until a caller asks for it.
-export const PARALLAX_LIB_VERSION = 3;
+export const PARALLAX_LIB_VERSION = 4;
 export const PARALLAX_LIB_COMPAT = 1;  // oldest version whose callers still work
 
 /** The names `load()` resolves with (checked by dev/test-parallax-lib.mjs). */

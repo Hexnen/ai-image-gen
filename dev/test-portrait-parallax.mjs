@@ -453,7 +453,11 @@ await test("wiring: settings, hooks, run.mjs records the map, renderer shares on
   for (const f of ["scripts/parallax/portrait.mjs", "scripts/parallax/parallax-app.mjs"]) assert.doesNotMatch(read(f), /ParallaxRenderer\.create\(/, `${f}: no blocking create`);
   assert.ok(!/game\.user\.isGM[^\n]*attach\(/.test(portrait), "players get the effect too");
   const gl = read("scripts/parallax/parallax-gl.mjs");
-  assert.match(gl, /outColor = vec4\(c, mix\(1\.0, src\.a, uAlphaOut\)\)/);
+  assert.match(gl, /outColor = vec4\(c, mix\(1\.0, src\.a \* inPic, uAlphaOut\)\)/);
+  // 2026-12-06: open edges (Talking Heads cutouts); none open = closed as before (the window and the sheets pass no `open`)
+  assert.match(gl, /gl\.uniform4f\(U\.uOpen, op\.left \? 1 : 0, op\.top \? 1 : 0, op\.right \? 1 : 0, op\.bottom \? 1 : 0\)/);
+  assert.match(gl, /if \(dot\(pastQ, 1\.0 - uOpen\) > 0\.0\) \{ outColor = vec4\(uBg, 1\.0\); return; \}/);
+  assert.ok(!/\bopen:/.test(read("scripts/parallax/parallax-app.mjs")) && !/\bopen:/.test(read("scripts/parallax/portrait-core.mjs")), "window / sheets: edges closed");
   assert.match(gl, /gl\.uniform1f\(U\.uAlphaOut, u\.alphaOut \? 1 : 0\)/, "the window passes no alphaOut: opaque as before");
   assert.ok(!/alphaOut/.test(read("scripts/parallax/parallax-app.mjs")));
   assert.match(read("scripts/parallax/parallax-load.mjs"), /sidecar !== false \? await sidecarOf\(path, rev\)/);
