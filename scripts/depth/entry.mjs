@@ -2,6 +2,8 @@
 // other modules. The heavy code (window, engine, vendored library) is imported on first use.
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
+import { UPSCALE_TYPE_KEY } from "../upscale/upscale-core.mjs";
+import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth } from "../scene/scene-map.mjs";
 
 const openApp = (o) => import("./depth-app.mjs").then((m) => m.DepthApp.open(o));
 
@@ -30,6 +32,32 @@ export function depthButtonFor(doc) {
   return b;
 }
 
+/**
+ * One depth run with ai-gen's own questions (download: file, source, size; paid: the estimate): api.depth.run and the scene
+ * map's depth (scene/scene-map.mjs) both go through here. Options as api.depth.run.
+ */
+export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null } = {}) {
+  const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
+  if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
+  let raw = depth ?? (typeKey ? getConfig(typeKey).depth : {});
+  if (engine) raw = { ...raw, engine };
+  // v3: `mask: false` = no figure mask for this run (a map has no figure), whatever the type says
+  if (mask === false) raw = { ...raw, mask: { ...(raw?.mask ?? {}), enabled: false } };
+  const d = normalizeDepth(raw, { webgpu: !!navigator.gpu });
+  const { DialogV2 } = foundry.applications.api;
+  const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
+  return runDepth({
+    path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
+    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles,
+    ui: {
+      ...(typeof onStatus === "function" ? { status: onStatus } : {}),
+      ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
+      confirmDownload: (items) => ask(game.i18n.localize("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
+      confirmPaid: (est) => ask(game.i18n.localize("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~$${(est.usd ?? 0).toFixed(3)}`)
+    }
+  });
+}
+
 let registered = false;
 export function registerDepth() {
   if (registered) return;
@@ -38,8 +66,11 @@ export function registerDepth() {
     if (!game.user.isGM || !api) return;
     api.depth = {
       /** 2: run() takes `document`, `engine`, `onStatus`, `onProgress`, `noDownload` (2026-12-02, Hover Portraits' "Compute
-       *  depth for scene"). A caller that must never pay checks version >= 2 and passes engine: "browser". */
-      version: 2,
+       *  depth for scene"). A caller that must never pay checks version >= 2 and passes engine: "browser".
+       *  3 (2026-12-04, scene maps): run() also takes `maxSide` (read the picture, and save its map, at most that long),
+       *  `tiles` (big pictures: the whole picture + overlapping tiles fitted to it; status "tile" {tile, tiles}) and
+       *  `mask: false`; + `scene` (the scene map's depth by the "Scene map" type, relink). Older callers are unchanged. */
+      version: 3,
       /** Open the window, optionally on an image path and with a type's depth settings. */
       open: ({ path = "", typeKey = "" } = {}) => openApp({ path, typeKey }),
       /**
@@ -50,23 +81,7 @@ export function registerDepth() {
        * forces the free local engine over the type's choice (never a paid call); onStatus(code, detail) / onProgress(p)
        * follow the run; `noDownload` stops with code "needsDownload" instead of asking for a model download.
        */
-      run: async ({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false } = {}) => {
-        const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
-        if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
-        const raw = depth ?? (typeKey ? getConfig(typeKey).depth : {});
-        const d = normalizeDepth(engine ? { ...raw, engine } : raw, { webgpu: !!navigator.gpu });
-        const { DialogV2 } = foundry.applications.api;
-        const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
-        return runDepth({
-          path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
-          ui: {
-            ...(typeof onStatus === "function" ? { status: onStatus } : {}),
-            ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
-            confirmDownload: (items) => ask(game.i18n.localize("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
-            confirmPaid: (est) => ask(game.i18n.localize("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~$${(est.usd ?? 0).toFixed(3)}`)
-          }
-        });
-      },
+      run: (o = {}) => runDepthAsked(o),
       /**
        * 2026-11-29: align the image's active GENERATIVE map (or `depthPath`) to the picture. Free: no paid call, no
        * download (source = the kept paid picture in _candidates/depth, else the saved map). A warped result is saved as
@@ -97,6 +112,22 @@ export function registerDepth() {
         const [{ submitGenerativeDepthBatch }, { normalizeDepth }] = await Promise.all([import("./gen-batch.mjs"), import("../depth-settings.mjs")]);
         const d = normalizeDepth(depth ?? (typeKey ? getConfig(typeKey).depth : {}), { webgpu: !!navigator.gpu });
         return submitGenerativeDepthBatch({ ...o, depth: d, typeKey });
+      },
+      /**
+       * v3: the scene map (a level's background) and its depth by the "Scene map" type's Depth settings. See scene/scene-map.mjs:
+       * src(scene, levelId), run({scene, levelId, signal, onStatus, onProgress, noDownload}) -> runDepth's result (+ src,
+       * levelId; hook "moinensAiGen.sceneDepthSaved"), relink(from, to) (an image's map shown for another image of the same
+       * framing: an upscale), settings() (the type's depth settings), statusText(code, data), openSettings().
+       */
+      scene: {
+        typeKey: UPSCALE_TYPE_KEY,
+        src: async (scene, levelId = "") => (await sceneMapOf(scene, levelId)).src,
+        run: (o) => sceneDepth(o),
+        relink: (from, to) => relinkDepth(from, to),
+        settings: () => getConfig(UPSCALE_TYPE_KEY).depth,
+        /** The status line of a run's onStatus(code, data) in ai-gen's own words ("" for a code without text). */
+        statusText: (code, data) => depthStatusText(code, data),
+        openSettings: () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: UPSCALE_TYPE_KEY, tab: "depth" }))
       },
       probeWebGPU: () => import("./engine.mjs").then((m) => m.probeWebGPU()),
       release: () => import("./engine.mjs").then((m) => m.releaseAll())

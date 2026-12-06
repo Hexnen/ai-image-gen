@@ -98,6 +98,16 @@ export const DEFAULT_UPSCALE_PROMPT = [
 /** Mapa sceny: ten sam tekst, ale model wie, że to mapa z góry (domyślny szablon typu „Mapa sceny”). */
 export const MAP_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger picture (or the whole picture)", "a larger top-down battle map");
 
+/**
+ * 2026-12-04: the Scene map type's Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); its default
+ * template ({description} = the GM's description). Before, the type kept the upscale text there (used by nothing).
+ */
+export const MAP_GENERATE_PROMPT = [
+  "A top-down battle map for a tabletop role-playing game, seen straight from above (orthographic, no perspective, no horizon): {description}.",
+  "Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows.",
+  "Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters."
+].join(" ");
+
 /** Zdanie dla drugiego obrazu (kontekst), dopisywane do {description}. */
 export const CONTEXT_PROMPT = "The second image is the whole picture at low resolution; the red rectangle on it marks where this tile is. Use it only to keep the style and colours consistent; do not draw the second image or the red rectangle.";
 

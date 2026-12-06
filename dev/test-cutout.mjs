@@ -355,12 +355,12 @@ await test("2026-12-03 no hitches: a picture below 2 x TOONOUT_RES is drawn for 
   assert.match(f, /if \(Math\.min\(img\.naturalWidth, img\.naturalHeight\) <= BITMAP_INPUT_MAX_SIDE\) \{\n    const bitmap = await bitmapOf\(img\)\.catch\(\(\) => null\);/, "only small enough pictures; a file a bitmap cannot read: the page");
   assert.match(f, /cutWorker\.call\(\{ op: "input", bitmap, res: TOONOUT_RES \}, \[bitmap\]\)/, "the bitmap is handed over");
   // the depth run's picture: blobPixels (one function) in the cutout worker, the page only as the fallback
-  assert.match(dec, /export async function blobPixels\(blob\)/);
+  assert.match(dec, /export async function blobPixels\(blob, \{ maxSide = 0 \} = \{\}\)/);   // api.depth v3: maxSide (big maps)
   assert.match(run, /import \{ blobPixels \} from "\.\.\/img\/decode\.mjs";/);
-  assert.match(run, /return \(await decodeOffPage\(blob\)\) \?\? blobPixels\(blob\);/);
+  assert.match(run, /return \(await decodeOffPage\(blob, \{ maxSide \}\)\) \?\? blobPixels\(blob, \{ maxSide \}\);/);
   assert.doesNotMatch(run, /getImageData/, "no full-size readback on the page in run.mjs");
-  assert.match(wk, /if \(op === "decode"\) \{\n      const \{ rgba: px, w: pw, h: ph \} = await blobPixels\(ev\.data\.blob\);\n      self\.postMessage\(\{ id, ok: true, r: \{ rgba: px\.buffer, w: pw, h: ph \} \}, \[px\.buffer\]\);/, "moved back, not copied");
-  assert.match(f, /export async function decodeOffPage\(blob\) \{\n  if \(!cutWorker\.worker\(\)\) return null;/);
+  assert.match(wk, /if \(op === "decode"\) \{\n      const \{ rgba: px, w: pw, h: ph, srcW, srcH \} = await blobPixels\(ev\.data\.blob, \{ maxSide: ev\.data\.maxSide \}\);\n      self\.postMessage\(\{ id, ok: true, r: \{ rgba: px\.buffer, w: pw, h: ph, srcW, srcH \} \}, \[px\.buffer\]\);/, "moved back, not copied");
+  assert.match(f, /export async function decodeOffPage\(blob, \{ maxSide = 0 \} = \{\}\) \{\n  if \(!cutWorker\.worker\(\)\) return null;/);
 });
 
 console.log(`\n${passed} passed${failed ? `, ${failed} FAILED` : ""}`);

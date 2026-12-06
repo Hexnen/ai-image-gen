@@ -896,3 +896,18 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-bgapp .aiimg-bgapp-foot { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 10px; }
 .aiimg-bgapp .aiimg-bgapp-foot .hint { flex: 1 1 auto; margin: 0; font-size: var(--font-size-11, 11px); opacity: .75; }
 .aiimg-bgapp .aiimg-bgapp-foot button { flex: 0 0 auto; width: auto; }
+
+/* 2026-12-04: Scenes tab footer (scene/scene-buttons.mjs): generate scene, upscale, depth, AI Tile, two per row */
+.directory-footer .aiimg-scene-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  width: 100%;
+}
+.directory-footer .aiimg-scene-tools > button {
+  margin: 0;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

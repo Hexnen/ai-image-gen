@@ -26,7 +26,8 @@ import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade, fadeState } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
-import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS } from "./upscale/upscale-core.mjs";
+import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT } from "./upscale/upscale-core.mjs";
+import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
@@ -65,6 +66,7 @@ Hooks.once("init", () => {
   registerContextMenus();
   installTileFade();   // W8: AI Tile fade-in on every client (create by this GM / reveal to players)
   installTileLayer();  // W10: AI Tile mesh under the scene's map overlays (darkness/zones/wet ground apply to it)
+  registerSceneButtons();   // 2026-12-04: Scenes tab footer (GM): generate scene, upscale, depth, AI Tile (scene/scene-buttons.mjs)
 });
 
 Hooks.once("ready", async () => {
@@ -156,7 +158,8 @@ Hooks.once("ready", async () => {
     try {
       imageTypes.registerImageType({
         key: UPSCALE_TYPE_KEY, label: "AIIMG.Upscale.TypeLabel", group: "AIIMG.Upscale.Group", owner: MODULE_ID,
-        defaults: { promptTemplate: MAP_UPSCALE_PROMPT, width: 2048, height: 2048, quality: "high",
+        // 2026-12-04: the Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); the upscale has its own prompt
+        defaults: { promptTemplate: MAP_GENERATE_PROMPT, width: 2048, height: 2048, quality: "high",
           refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 },
           upscale: { ...MAP_UPSCALE_OPTS, prompt: MAP_UPSCALE_PROMPT } }
       });
@@ -169,6 +172,11 @@ Hooks.once("ready", async () => {
         }
       });
     } catch (e) { console.error(`${MODULE_ID} | upscale type`, e); }
+    // 2026-12-04: a saved Scene map type whose Image-tab prompt is still the old default (the upscale's text, unused by the
+    // upscale itself) gets the map-generation default; an own prompt stays
+    configStore.patchSavedConfig(UPSCALE_TYPE_KEY, (s) => (s.promptTemplate === MAP_UPSCALE_PROMPT ? { promptTemplate: MAP_GENERATE_PROMPT } : null))
+      .then((done) => done && console.info(`${MODULE_ID} | Scene map: the Image tab's prompt is now the map-generation default`))
+      .catch((e) => console.warn(`${MODULE_ID} | Scene map prompt migration`, e));
     api.upscale = {
       open: (o) => import("./upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open(o)),
       // prepare(doc, {field, levelId, opts, mode}): plan + cost of an upscale, nothing sent

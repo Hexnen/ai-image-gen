@@ -1,0 +1,125 @@
+// 2026-12-04 (owner): four buttons at the bottom of the Scenes sidebar tab (SceneDirectory's footer, under the scene list),
+// GM only: "Generuj scenę" (scene-gen.mjs), "Upscale" (the Upscale window, upscale/), "Generuj głębię" (scene-map.mjs
+// sceneDepth, the Scene map type's Depth settings) and "Kafelek AI" (tile/tile-app.mjs startAiTile, the left toolbar's own
+// start). Nothing of those flows is copied here: the buttons only pick the scene and call them.
+// Which scene: Upscale and depth ask with a small list of the scenes that have a map picture, the viewed scene first (else
+// the active one); the AI Tile is drawn on the canvas, so it works on the viewed scene as from the toolbar (no scene: its
+// own message AIIMG.Tile.ErrScene). Footer buttons of Foundry and of other modules are left as they are (ours go in their
+// own row, added again after every render of the footer).
+import { MODULE_ID } from "../constants.mjs";
+import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+
+const ROW = "aiimg-scene-tools";
+
+/** The level map of a scene used for the list (the viewed level of the viewed scene, else the first level's). */
+const mapOf = (s) => ((globalThis.canvas?.scene === s ? globalThis.canvas?.level : null) ?? s.firstLevel)?.background?.src ?? "";
+const pictureOf = (s) => { const p = mapOf(s); return !!p && !/\.(webm|mp4|m4v|ogv|ogg|mov|svg)(\?|$)/i.test(p); };
+
+/** Ask which scene (scenes with a map picture; the viewed one, else the active one, preselected). -> Scene | null */
+export async function pickScene(title) {
+  const list = game.scenes.contents.filter(pictureOf).sort((a, b) => a.name.localeCompare(b.name, game.i18n.lang));
+  if (!list.length) { ui.notifications.warn(L("AIIMG.SceneMap.NoScenes")); return null; }
+  const pre = [canvas?.scene, game.scenes.active].find((s) => s && list.includes(s)) ?? list[0];
+  const { DialogV2 } = foundry.applications.api;
+  const id = await DialogV2.prompt({
+    window: { title, icon: "fa-solid fa-map" }, position: { width: 420 }, rejectClose: false,
+    content: `<div class="form-group"><label>${esc(L("AIIMG.SceneMap.PickScene"))}</label><div class="form-fields"><select name="scene">${list.map((s) => `<option value="${s.id}"${s === pre ? " selected" : ""}>${esc(s.name)}${s === canvas?.scene ? ` (${esc(L("AIIMG.SceneMap.Viewed"))})` : ""}</option>`).join("")}</select></div></div>`,
+    ok: { label: L("AIIMG.SceneMap.PickOk"), callback: (ev, b) => b.form.elements.scene.value }
+  }).catch(() => null);
+  return id ? game.scenes.get(id) ?? null : null;
+}
+
+/**
+ * "Generuj głębię" for a scene: a small window with the status, a bar and Cancel while the run goes on (closing it cancels too).
+ * The map is attached by Map Parallax (hook moinensAiGen.sceneDepthSaved).
+ */
+export async function sceneDepthWithProgress(scene) {
+  const SM = await import("./scene-map.mjs");
+  const { DialogV2 } = foundry.applications.api;
+  const ctl = new AbortController();
+  let finished = false;
+  const dlg = new DialogV2({
+    window: { title: F("AIIMG.SceneMap.DepthTitle", { name: scene.name }), icon: "fa-solid fa-mountain" }, position: { width: 420 },
+    content: `<p class="aiimg-sd-status">${esc(L("AIIMG.DepthRun.S.read"))}</p><progress class="aiimg-sd-bar" max="1" style="width:100%"></progress>
+      <p class="hint">${esc(L("AIIMG.SceneMap.DepthHint"))}</p>`,
+    buttons: [{ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", default: true }],
+    submit: () => { if (!finished) ctl.abort(); }
+  });
+  dlg.addEventListener?.("close", () => { if (!finished) ctl.abort(); });
+  await dlg.render({ force: true });
+  const set = (text, pct) => {
+    const el = dlg.element;
+    if (!el) return;
+    if (text) el.querySelector(".aiimg-sd-status").textContent = text;
+    const bar = el.querySelector(".aiimg-sd-bar");
+    if (pct === null) bar.removeAttribute("value"); else if (pct !== undefined) bar.value = pct;
+  };
+  const t0 = performance.now();
+  try {
+    const r = await SM.sceneDepth({
+      scene, signal: ctl.signal,
+      onStatus: (c, d) => set(SM.depthStatusText(c, d), c === "tile" && d?.tiles ? d.tile / d.tiles : c === "done" ? 1 : null),
+      onProgress: (p) => { if (p?.total) set(F("AIIMG.DepthRun.Downloading", { file: p.file ?? "", done: `${Math.round(p.loaded / 1048576)} MB`, total: `${Math.round(p.total / 1048576)} MB` }), p.loaded / p.total); }
+    });
+    finished = true;
+    ui.notifications.info(F("AIIMG.SceneMap.DepthDoneIn", { name: esc(scene.name), s: ((performance.now() - t0) / 1000).toFixed(1) }));
+    return r;
+  } catch (e) {
+    finished = true;
+    if (e?.cancelled || e?.name === "AbortError" || ctl.signal.aborted) ui.notifications.info(L("AIIMG.SceneMap.Cancelled"));
+    else {
+      const k = e?.code ? `AIIMG.DepthRun.Err.${e.code}` : "";
+      ui.notifications.error(k && game.i18n.has(k) ? L(k) : F("AIIMG.SceneMap.DepthFailed", { error: esc(e?.message ?? e) }));
+      console.error(`${MODULE_ID} | scene depth`, e);
+    }
+    return null;
+  } finally {
+    finished = true;
+    dlg.close().catch(() => {});
+  }
+}
+
+const BUTTONS = [
+  { id: "generate", icon: "fa-solid fa-map", label: "AIIMG.SceneMap.Generate", run: () => import("./scene-gen.mjs").then((m) => m.generateScene()) },
+  { id: "upscale", icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.Upscale.Title", run: async () => {
+    const s = await pickScene(L("AIIMG.Upscale.Title"));
+    if (s) await import("../upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open({ doc: s }));
+  } },
+  { id: "depth", icon: "fa-solid fa-mountain", label: "AIIMG.SceneMap.Depth", run: async () => {
+    const s = await pickScene(L("AIIMG.SceneMap.Depth"));
+    if (s) await sceneDepthWithProgress(s);
+  } },
+  { id: "tile", icon: "fa-solid fa-vector-square", label: "AIIMG.Tile.Title", run: () => import("../tile/tile-app.mjs").then((m) => m.startAiTile()) }
+];
+
+/** renderSceneDirectory: our row at the end of the footer (once per render; GM only). */
+function addRow(app, element) {
+  if (!game.user?.isGM) return;
+  const root = element instanceof HTMLElement ? element : element?.[0];
+  const footer = root?.querySelector(".directory-footer");
+  if (!footer || footer.querySelector(`.${ROW}`)) return;
+  const row = document.createElement("div");
+  row.className = ROW;
+  for (const b of BUTTONS) {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.dataset.aiimgScene = b.id;
+    el.innerHTML = `<i class="${b.icon}" inert></i><span>${esc(L(b.label))}</span>`;
+    el.addEventListener("click", async (ev) => {
+      ev.preventDefault();
+      el.disabled = true;
+      try { await b.run(); } catch (e) { console.error(`${MODULE_ID} | scene ${b.id}`, e); ui.notifications.error(String(e?.message ?? e)); }
+      finally { el.disabled = false; }
+    });
+    row.append(el);
+  }
+  footer.append(row);
+}
+
+let registered = false;
+/** init: the hook (it adds nothing for players). */
+export function registerSceneButtons() {
+  if (registered) return;
+  registered = true;
+  Hooks.on("renderSceneDirectory", addRow);
+}

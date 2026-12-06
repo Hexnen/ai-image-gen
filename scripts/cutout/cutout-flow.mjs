@@ -196,11 +196,11 @@ export async function keyCutOffPage(img, { kind, key, w, h }) {
  * per upscaled portrait) in the same worker; the bytes come back moved. -> {rgba, w, h}, or null when this browser has no
  * worker or it failed (the caller decodes on the page: the same function).
  */
-export async function decodeOffPage(blob) {
+export async function decodeOffPage(blob, { maxSide = 0 } = {}) {
   if (!cutWorker.worker()) return null;
   try {
-    const r = await cutWorker.call({ op: "decode", blob });
-    return { rgba: new Uint8ClampedArray(r.rgba), w: r.w, h: r.h };
+    const r = await cutWorker.call({ op: "decode", blob, maxSide });
+    return { rgba: new Uint8ClampedArray(r.rgba), w: r.w, h: r.h, srcW: r.srcW ?? r.w, srcH: r.srcH ?? r.h };
   } catch (e) { console.warn(`${MODULE_ID} | decode in the worker failed, decoding here`, e); return null; }
 }
 

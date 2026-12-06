@@ -373,7 +373,7 @@ await test("engine: runtime from the hash-checked asset, remote host huggingface
   // only from loadLib on the page, or from the model worker once its "lib" op has pinned it the same way
   const inf = strip(read("scripts/depth/infer.mjs")), wk = strip(read("scripts/ml/model-worker.mjs"));
   assert.match(inf, /T\.pipeline\(/);
-  assert.match(eng, /depthStep\(await loadLib\(\)/);
+  assert.match(eng, /const T = await loadLib\(\);\n\s*return opts\.tiles \? depthTiles\(T, [^\n]*: depthStep\(T, /);   // api.depth v3: whole + tiles
   assert.match(eng, /maskStep\(await loadLib\(\)/);
   const i = wk.indexOf("configureRuntime(T, files, mjs, { remoteHost: HF_HOST })"), j = wk.indexOf("T.env.fetch = servingFetch("), k = wk.indexOf("ctx.T = T");
   assert.ok(i > 0 && j > i && k > j, "the worker pins the library and its fetch before any engine can use it");

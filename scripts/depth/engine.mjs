@@ -19,10 +19,10 @@
 //            old whole-graph toonout.onnx, owner D4) is left alone.
 import { MODULE_ID } from "../constants.mjs";
 import { HF_HOST, assetIdOf, assetIdOfRepo, RUNTIME_ASSET } from "./plan.mjs";
-import { modelSlot } from "../gpu-hold.mjs";
+import { modelSlot, gpuPacer } from "../gpu-hold.mjs";
 import { assets } from "../shared/assets/index.mjs";
 import { importRuntime, configureRuntime, servingFetch } from "./runtime.mjs";
-import { depthStep, maskStep, postAndEncode, pipeLoaded, releasePipes } from "./infer.mjs";
+import { depthStep, depthTiles, maskStep, postAndEncode, pipeLoaded, releasePipes } from "./infer.mjs";
 import { modelHost } from "../ml/model-host.mjs";
 
 /** transformers.js's own Cache Storage before downloads-audit step 3 (read once per model file, then emptied). */
@@ -196,7 +196,7 @@ async function feedStep(s, opts) {
 /** A step's run of the picture in the worker: its pixels go as a run piece (model-host `pieces`: moved 8 MB slices; one
     clone of the 25 MB of a 1882x3344 portrait was a 10-40 ms page task) and the worker keeps them, so the run's next step on
     the same picture (the figure mask, the post's guide, a fallback step) does not send them again. The page keeps its own. */
-const runImg = (task, args, img, signal) => host.run(task, { ...args, img: { w: img.w, h: img.h } }, [], { signal, pieces: { rgba: img.rgba }, keep: ["rgba"] });
+const runImg = (task, args, img, signal, onProgress = null) => host.run(task, { ...args, img: { w: img.w, h: img.h } }, [], { signal, onProgress, pieces: { rgba: img.rgba }, keep: ["rgba"] });
 
 /** ORT errors after which no other session of this page works until a reload (measured on lane 8, 2026-11-18). */
 export const runtimeBroken = (e) => /bad_alloc|Too many storage buffers|Device (is )?lost|out of memory/i.test(String(e?.message ?? e));
@@ -232,9 +232,13 @@ const inSlot = (fn, { signal = null, onWait = null, onGo = null, hold = true } =
 /** One step's disparity, in the worker or on the page. After a wait for another model the step is announced again (onStep). */
 async function depthStepAnywhere(s, img, opts) {
   return inSlot(async () => {
-    if (!inWorker()) return depthStep(await loadLib(), s, img, pageSource(s, opts));
+    // api.depth v3 (2026-12-04): `tiles` = the whole picture + overlapping tiles fitted to it (tiles.mjs), for big maps
+    if (!inWorker()) {
+      const T = await loadLib();
+      return opts.tiles ? depthTiles(T, s, img, pageSource(s, opts), { progress: opts.onTile, aborted: () => !!opts.signal?.aborted, pace: gpuPacer() }) : depthStep(T, s, img, pageSource(s, opts));
+    }
     const key = await feedStep(s, opts);
-    return runImg("depth", { step: s, key }, img, opts.signal);
+    return runImg(opts.tiles ? "depthTiles" : "depth", { step: s, key }, img, opts.signal, opts.tiles ? opts.onTile : null);
   }, { signal: opts.signal, onWait: opts.onWait, onGo: () => opts.onStep?.(s) });
 }
 
@@ -245,13 +249,13 @@ async function depthStepAnywhere(s, img, opts) {
  * @returns {Promise<{D:Float32Array, step:object, loadMs:number, inferMs:number, reused:boolean, errors:string[], worker:boolean}>}
  */
 export const estimateDepth = inUse(estimateDepthRun);
-async function estimateDepthRun(plan, img, { onProgress, onStep, onWait, confirmStep, allowDownload = null, signal = null } = {}) {
+async function estimateDepthRun(plan, img, { onProgress, onStep, onWait, confirmStep, allowDownload = null, signal = null, tiles = false, onTile = null } = {}) {
   const errors = [];
   for (const [i, s] of [plan.primary, ...plan.fallbacks].entries()) {
     try {
       // a fallback is another model than the one chosen: the GM is asked first, also when it is cached (never silent)
       if (i > 0 && !(await confirmStep?.({ ...s, swapFrom: plan.primary.label, cached: await isCached(s.repo, s.dtype, s.file) }))) { errors.push(`${s.label} (${s.device}, ${s.dtype}): declined`); break; }
-      const opts = { onProgress, onStep, onWait, signal, allowDownload: i > 0 || !!allowDownload?.(s) };
+      const opts = { onProgress, onStep, onWait, signal, tiles, onTile, allowDownload: i > 0 || !!allowDownload?.(s) };
       onStep?.(s);
       const t0 = performance.now();
       const r = await depthStepAnywhere(s, img, opts);

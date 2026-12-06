@@ -559,10 +559,15 @@ export async function useResult(t) {
   if (!st?.result) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
   const current = sourceOf(t);
   const original = st.applied ? st.original : current;
+  // 2026-12-04 (scene/scene-map.mjs): the same framing, so the old map's depth (and Map Parallax's per-map values) go to the
+  // new picture before it is set; a map without depth gets one afterwards when the type has depth on (never downloads)
+  const SM = t.kind === "scene" ? await import("../scene/scene-map.mjs") : null;
+  if (SM) await SM.carryMapDepth({ scene: t.doc, levelId: t.levelId, from: current, to: st.result, kind: "upscale" });
   await setSource(t, st.result);
   const next = await updateState(t, (s) => ({ ...s, original, applied: true }));
   // D190: the GM took the result: the job is finished, its tiles are emptied (no re-stitch from now on)
   await clearTilesOf(t).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
+  if (SM) SM.ensureMapDepth({ scene: t.doc, levelId: t.levelId });
   return readState(t) ?? next;
 }
 
@@ -570,6 +575,7 @@ export async function useResult(t) {
 export async function restoreOriginal(t) {
   const st = readState(t);
   if (!st?.original) return st;
+  if (t.kind === "scene") await (await import("../scene/scene-map.mjs")).carryMapDepth({ scene: t.doc, levelId: t.levelId, from: sourceOf(t), to: st.original, kind: "restore" });
   await setSource(t, st.original);
   return updateState(t, (s) => ({ ...s, applied: false }));
 }

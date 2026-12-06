@@ -39,20 +39,20 @@ async function fetchPath(path, init = undefined) {
   return { res, url };
 }
 
-/** Read an image path (Data-relative key or URL) into RGBA bytes. */
-export async function loadImage(path) {
+/** Read an image path (Data-relative key or URL) into RGBA bytes; `maxSide` (v3): at most that long (decodeBlob). */
+export async function loadImage(path, { maxSide = 0 } = {}) {
   const { res, url } = await fetchPath(path);
   const blob = await res.blob();
-  return { ...(await decodeBlob(blob)), blob, url };
+  return { ...(await decodeBlob(blob, { maxSide })), blob, url };
 }
 
 /**
  * Blob → {rgba, w, h} (img/decode.mjs blobPixels: sRGB canvas, alpha unpremultiplied), in the cutout worker when there is one
  * (2026-12-03: a 40-60 ms page task per upscaled portrait; the bytes come back moved, not copied), else here.
  */
-export async function decodeBlob(blob) {
+export async function decodeBlob(blob, { maxSide = 0 } = {}) {
   const { decodeOffPage } = await import("../cutout/cutout-flow.mjs");
-  return (await decodeOffPage(blob)) ?? blobPixels(blob);
+  return (await decodeOffPage(blob, { maxSide })) ?? blobPixels(blob, { maxSide });
 }
 
 /** A 0..1 map as an 8-bit grey PNG object URL (preview only; the saved file is 16 bit). */
@@ -203,7 +203,7 @@ export async function alignGenerative({ D, img, key, mask, plan, E, io, load, de
  * (no generation, no cost). `deps` (tests): {loadImage, decode, engine, generative, io, index, now}.
  * @returns {Promise<object>} result for the window (paths, timings, model, preview data)
  */
-export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, deps = {} }) {
+export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -219,7 +219,9 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   if (!key) throw new Error("No image path.");
   status("read");
   let t0 = now();
-  const img = await load(key);
+  // api.depth v3 (2026-12-04, scene maps): `maxSide` = the picture is read (and its map saved) at most that long; the map
+  // keeps the picture's shape, so a consumer that stretches it over the picture (Map Parallax) needs nothing else
+  const img = await load(key, maxSide > 0 ? { maxSide } : undefined);
   t.readMs = now() - t0;
   const engine = recover ? "generative" : depth.engine;
   const runAt = clock();
@@ -227,6 +229,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const E = deps.engine ?? (await import("./engine.mjs"));
   const gpu = await E.probeWebGPU();
   const res = { source: key, key, engine, runId, rev: runAt, w: img.w, h: img.h, gpu, notes: [], timings: t };
+  if (img.srcW && (img.srcW !== img.w || img.srcH !== img.h)) res.sourceSize = [img.srcW, img.srcH];
 
   // mask plan (both engines can use the local BiRefNet)
   const plan = planBrowserRun(depth, gpu);
@@ -323,9 +326,13 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     if (r.keepError) res.notes.push("candidateNotKept");
   } else {
     status("depth");
-    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), onWait: waitModel, confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal });
+    // v3 `tiles`: the whole picture + overlapping tiles (tiles.mjs) when it is big enough; status "tile" {tile, tiles} per tile
+    const r = await E.estimateDepth(plan, img, { onProgress: ui.progress, onStep: (s) => status("load", s), onWait: waitModel, confirmStep: (s) => ui.confirmDownload ? ui.confirmDownload([s]) : Promise.resolve(false), allowDownload: (s) => agreed.has(s), signal,
+      ...(tiles ? { tiles: true, onTile: (p) => status("tile", p) } : {}) });
     D = r.D;
     modelSize = r.step.resolution ?? 518;
+    // tiles: one model pixel covers side / resolution picture pixels (not the whole picture's short side)
+    if (r.tiles) { modelSize = Math.max(1, Math.round((Math.min(img.w, img.h) * modelSize) / r.tiles.side)); res.tiles = r.tiles; }
     t.loadMs = r.loadMs; t.inferMs = r.inferMs;
     Object.assign(res, { model: r.step.label, repo: r.step.repo, device: r.step.device, dtype: r.step.dtype, resolution: r.step.resolution, reused: r.reused, fallbackErrors: r.errors });
   }
@@ -389,7 +396,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     if (p.maskBytes) res.maskPath = await uploadWithRetry(io, paths.mask, p.maskBytes, "image/png");
     const meta = {
       v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
-      size: [img.w, img.h], near: "bright",
+      size: [img.w, img.h], ...(res.sourceSize ? { sourceSize: res.sourceSize } : {}), ...(res.tiles ? { tiles: res.tiles } : {}), near: "bright",
       encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: A && depth.output.maskChannel ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: res.maskPath ?? null },
       engine, model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
       ...(engine === "generative" ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),

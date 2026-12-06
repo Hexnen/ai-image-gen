@@ -1,0 +1,139 @@
+// 2026-12-04 (owner: "mamy całą konfigurację generowania całych map, upscale i robienia głębi w ai gen opcjach … to trzeba
+// dopiąć"): ONE pipeline for a scene map, driven by the image type "Scene map" (UPSCALE_TYPE_KEY: its Image tab generates the
+// map, its Upscale tab upscales it, its Depth tab makes its depth map). Here:
+//  - sceneMapOf: the map of a scene = the background of a level (the viewed one, else the first; upscale-flow targetFor);
+//  - sceneDepth: its depth map by the type's Depth settings (engine, model, precision, resolution, post), never a figure
+//    mask (a map has no figure), read at most MAP_DEPTH_MAX_SIDE long and run in tiles (depth/tiles.mjs) when it is big;
+//    paid / download questions are ai-gen's own (entry.mjs runDepthAsked). Then the hook SCENE_DEPTH_HOOK: Map Parallax
+//    attaches the new map to the scene at once (its flags; every client reloads it);
+//  - relinkDepth: an upscale keeps the framing, so the old picture's map is the new picture's map too (owner 2026-12-04:
+//    carried over, never made again by itself); the per-path index entry is copied;
+//  - carryMapDepth (before "Use as the map" / "Restore" sets the new picture): relink + the hook MAP_REPLACED_HOOK, where Map
+//    Parallax carries its own per-map values (found file, bake, hand-painted edits) to the new picture;
+//  - ensureMapDepth (after an upscale or a generated scene): no map yet and the type has depth on -> one is made in the
+//    background, without any download.
+import { MODULE_ID } from "../constants.mjs";
+import { getConfig } from "../config-store.mjs";
+import { UPSCALE_TYPE_KEY, isVideoPath } from "../upscale/upscale-core.mjs";
+import { depthIndex } from "../depth/depth-index.mjs";
+import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+
+/** Longest side of a scene map's depth: what Map Parallax shows at most (its DEPTH_MAX_SIDE); a 7680 px map is read at 4096. */
+export const MAP_DEPTH_MAX_SIDE = 4096;
+/** After a scene map's depth was saved: {scene, levelId, src, depth, rev, format, why}. */
+export const SCENE_DEPTH_HOOK = "moinensAiGen.sceneDepthSaved";
+/** A scene level gets another map of the same framing: {scene, levelId, from, to, kind: "upscale" | "restore", relinked, wait}
+ *  (a listener pushes a promise into `wait` when the new map must wait for its write). */
+export const MAP_REPLACED_HOOK = "moinensAiGen.mapReplaced";
+
+/** A real picture file (not empty, not a video, not an SVG icon). */
+export const isMapPicture = (src) => !!src && !isVideoPath(src) && !/\.svg(\?|$)/i.test(src);
+
+/** The map of `scene` (level `levelId`, else the viewed / first one): {target, levelId, src}. */
+export async function sceneMapOf(scene, levelId = "") {
+  const U = await import("../upscale/upscale-flow.mjs");
+  const target = U.targetFor(scene, { levelId });
+  return { target, levelId: target.levelId, src: U.sourceOf(target) };
+}
+
+/** The Scene map type's depth settings (its Depth tab). */
+export const mapDepthSettings = () => getConfig(UPSCALE_TYPE_KEY).depth ?? {};
+
+/**
+ * The scene map's depth by the Scene map type's settings. GM only. `noDownload`: an automatic run never downloads (code
+ * "needsDownload"). `why`: "button" | "auto" (passed on in the hook). Big arrays are dropped from the result.
+ * @returns {Promise<object>} runDepth's result + {src, levelId}
+ */
+export async function sceneDepth({ scene, levelId = "", signal = null, onStatus = null, onProgress = null, noDownload = false, why = "button" } = {}) {
+  if (!game.user?.isGM) throw new Error("Only a GM can add depth.");
+  const map = await sceneMapOf(scene, levelId);
+  if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
+  const { runDepthAsked } = await import("../depth/entry.mjs");
+  const r = await runDepthAsked({ path: map.src, typeKey: UPSCALE_TYPE_KEY, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false });
+  delete r.raw; delete r.depth; delete r.maskA;
+  Object.assign(r, { src: map.src, levelId: map.levelId });
+  try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why }); }
+  catch (e) { console.warn(`${MODULE_ID} | ${SCENE_DEPTH_HOOK}`, e); }
+  return r;
+}
+
+/**
+ * The depth map of picture `from` becomes the map of picture `to` too (the same framing: an upscale), unless `to` has its own.
+ * @returns {Promise<boolean>} relinked
+ */
+export async function relinkDepth(from, to, { index = depthIndex } = {}) {
+  if (!from || !to || index.keyOf(from) === index.keyOf(to)) return false;
+  const info = await index.lookup(from).catch(() => null);
+  if (!info?.depth) return false;
+  const own = await index.lookup(to).catch(() => null);
+  if (own?.depth) return false;
+  return index.remember(to, { depth: info.depth, format: info.format, mask: info.mask, sidecar: info.sidecar, rev: info.rev || undefined });
+}
+
+/** A Foundry progress notification when this version has them (v13+: `update({pct, message})`), else a plain one. */
+function progressNote(message) {
+  try {
+    const n = ui.notifications.info(message, { progress: true });
+    if (typeof n?.update === "function") return n;
+  } catch { /* older notifications */ }
+  return { update: () => {}, plain: true };
+}
+
+/** Status line of a depth run (the depth window's own texts; "tile" = one more tile of a big map). */
+export function depthStatusText(code, data = {}) {
+  if (code === "tile") return F("AIIMG.SceneMap.Tile", { tile: data?.tile ?? 0, tiles: data?.tiles ?? 0 });
+  if (code === "load") return F("AIIMG.DepthRun.S.load", { model: data?.label ?? "", device: data?.device ?? "", dtype: data?.dtype ?? "" });
+  const k = `AIIMG.DepthRun.S.${code}`;
+  return game.i18n.has(k) ? L(k) : "";
+}
+
+/**
+ * BEFORE a level gets a new map of the same framing (upscale "Use as the map" / "Restore"): the old map's depth is carried
+ * over (relink) and Map Parallax hears it (MAP_REPLACED_HOOK: it carries its own per-map values), so the first load of the
+ * new map already finds everything. Never throws. @returns {Promise<boolean>} relinked
+ */
+export async function carryMapDepth({ scene, levelId = "", from = "", to, kind = "upscale" } = {}) {
+  if (!game.user?.isGM || !scene || !isMapPicture(to) || !from || from === to) return false;
+  let relinked = false;
+  try { relinked = await relinkDepth(from, to); } catch (e) { console.warn(`${MODULE_ID} | depth relink`, e); }
+  try { await Promise.all(collectReplaced({ scene, levelId, from, to, kind, relinked })); } catch (e) { console.warn(`${MODULE_ID} | ${MAP_REPLACED_HOOK}`, e); }
+  return relinked;
+}
+
+/**
+ * MAP_REPLACED_HOOK listeners may return work to wait for: they push a promise into `data.wait` (so the new map is set only
+ * after they wrote what it needs). @returns {Promise[]}
+ */
+function collectReplaced(data) {
+  const wait = [];
+  Hooks.callAll(MAP_REPLACED_HOOK, { ...data, wait });
+  return wait;
+}
+
+/**
+ * AFTER a level got a new map (an upscale, a generated scene): when it has no depth map and the Scene map type has depth on,
+ * one is made in the background (free engine: never a download; paid engine: ai-gen's price question). Never throws.
+ * @returns {Promise<{made:boolean, error?:Error}>}
+ */
+export async function ensureMapDepth({ scene, levelId = "" } = {}) {
+  if (!game.user?.isGM || !scene || !mapDepthSettings().enabled) return { made: false };
+  const map = await sceneMapOf(scene, levelId);
+  if (!isMapPicture(map.src)) return { made: false };
+  const own = await depthIndex.lookup(map.src).catch(() => null);
+  if (own?.depth) return { made: false };
+  const note = progressNote(F("AIIMG.SceneMap.AutoDepth", { name: scene.name ?? "" }));
+  try {
+    await sceneDepth({
+      scene, levelId: map.levelId, noDownload: true, why: "auto",
+      onStatus: (c, d) => { const t = depthStatusText(c, d); if (t) note.update({ message: `${scene.name}: ${t}`, pct: c === "tile" && d?.tiles ? 0.1 + 0.8 * (d.tile / d.tiles) : c === "done" ? 1 : undefined }); }
+    });
+    note.update({ pct: 1, message: F("AIIMG.SceneMap.DepthDone", { name: scene.name ?? "" }) });
+    if (note.plain) ui.notifications.info(F("AIIMG.SceneMap.DepthDone", { name: scene.name ?? "" }));
+    return { made: true };
+  } catch (e) {
+    note.update({ pct: 1 });
+    const why = e?.code === "needsDownload" ? L("AIIMG.SceneMap.AutoNeedsDownload") : e?.cancelled ? "" : String(e?.message ?? e);
+    if (why) ui.notifications.warn(F("AIIMG.SceneMap.AutoFailed", { name: scene.name ?? "", why }));
+    return { made: false, error: e };
+  }
+}

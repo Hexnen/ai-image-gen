@@ -12,6 +12,7 @@ import { served } from "./runtime.mjs";
 import { da3Input, da3Output, snapDa3Size } from "./da3.mjs";
 import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8 } from "./post.mjs";
 import { gpuPacer } from "../gpu-hold.mjs";
+import { planDepthTiles, cropRgba, tileBlend } from "./tiles.mjs";
 import { paceDevice } from "../ml/gpu-queue.mjs";
 
 const pipes = new Map();
@@ -132,6 +133,32 @@ export async function depthStep(T, s, img, source) {
 }
 
 /**
+ * 2026-12-04 (api.depth v3): one depth step in TILES (tiles.mjs): the whole picture first (the global map), then every tile
+ * of the plan, each fitted to the global map and blended in. A picture too small for tiles is one plain step.
+ * `progress({tile, tiles})` after each tile; `aborted()` is checked between tiles (AbortError).
+ * @returns {Promise<{D: Float32Array, loadMs: number, inferMs: number, reused: boolean, tiles: object|null}>}
+ */
+export async function depthTiles(T, s, img, source, { progress = null, aborted = null, pace = null } = {}) {
+  const res = s.task === "da3" ? snapDa3Size(s.resolution) : (s.resolution || 518);
+  const plan = planDepthTiles(img.w, img.h, res);
+  const g = await depthStep(T, s, img, source);
+  if (!plan) return { ...g, tiles: null };
+  let inferMs = g.inferMs;
+  const blend = tileBlend(g.D, img.w, img.h, plan.side * plan.overlap);
+  progress?.({ tile: 0, tiles: plan.tiles.length });
+  for (const [i, r] of plan.tiles.entries()) {
+    if (aborted?.()) throw Object.assign(new Error("Cancelled."), { name: "AbortError", cancelled: true });
+    await pace?.();   // a breath for Foundry's canvas between two model runs
+    const t = await depthStep(T, s, { w: r.w, h: r.h, rgba: cropRgba(img.rgba, img.w, r) }, source);
+    inferMs += t.inferMs;
+    blend.add(t.D, r);
+    progress?.({ tile: i + 1, tiles: plan.tiles.length });
+  }
+  const out = blend.result();
+  return { D: out.D, loadMs: g.loadMs, inferMs, reused: g.reused, tiles: { n: plan.tiles.length, side: plan.side, nx: plan.nx, ny: plan.ny, fitted: out.used, kept: out.kept } };
+}
+
+/**
  * The figure mask (BiRefNet lite through the background-removal pipeline); the pipe is freed after each run (BiRefNet at
  * a fixed 1024² is the big one: the next depth run gets the memory). Throws on failure (the caller goes on without it).
  * @returns {Promise<{A: Float32Array, loadMs: number, inferMs: number}>}
@@ -187,11 +214,11 @@ export const loaded = (ctx) => [...ctx.models].filter(([, m]) => m.files || (m.d
 /** A new model replaces the last one: its sessions go first. */
 export const forget = () => releasePipes();
 /**
- * tasks: "depth" {step, key, img: {w, h}, rgba} -> {D, loadMs, inferMs, reused} | "mask" {step, key, img: {w, h}, rgba} ->
+ * tasks: "depth" {step, key, img: {w, h}, rgba} -> {D, loadMs, inferMs, reused} | "depthTiles" (the same, in tiles: + tiles) | "mask" {step, key, img: {w, h}, rgba} ->
  *        {A, loadMs, inferMs} | "post" (postAndEncode's arguments) -> its result. Buffers handed back, not copied (never
  *        `rgba`: the worker may keep it for the next step, ml/pieces.mjs).
  */
-export async function work(ctx, task, a) {
+export async function work(ctx, task, a, io = null) {
   if (task === "post") {
     const r = await postAndEncode(a);
     return { value: r, transfer: [r.depth?.buffer, r.bytes?.buffer, r.maskBytes?.buffer].filter(Boolean) };
@@ -203,6 +230,10 @@ export async function work(ctx, task, a) {
   const img = { ...a.img, rgba: a.rgba };
   try {
     if (task === "depth") { const r = await depthStep(ctx.T, a.step, img, sourceOf(ctx, a.key)); return { value: r, transfer: [r.D.buffer] }; }
+    if (task === "depthTiles") {
+      const r = await depthTiles(ctx.T, a.step, img, sourceOf(ctx, a.key), { progress: io?.progress, aborted: io?.aborted, pace: gpuPacer() });
+      return { value: r, transfer: [r.D.buffer] };
+    }
     if (task === "mask") { const r = await maskStep(ctx.T, a.step, img, sourceOf(ctx, a.key)); return { value: r, transfer: [r.A.buffer] }; }
   } finally { await pace(); }   // a breath for Foundry's canvas between two model runs of a batch
   throw new Error(`depth worker: unknown task ${task}`);

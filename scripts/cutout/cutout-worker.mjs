@@ -11,7 +11,7 @@
 //              {id, op: "input", rgba: ArrayBuffer (the picture at 1024², RGBA) | bitmap: ImageBitmap (the whole picture), res}
 //                -> ArrayBuffer (Float32: ToonOut's model input; a bitmap is drawn at res² here: cutout-flow.mjs inputOffPage)
 //              {id, op: "webp", rgba, w, h} -> {blob: WebP Blob | null} (cutoutWebp)
-//              {id, op: "decode", blob} -> {rgba: ArrayBuffer (moved), w, h} (img/decode.mjs blobPixels: the depth run's picture)
+//              {id, op: "decode", blob, maxSide?} -> {rgba: ArrayBuffer (moved), w, h, srcW, srcH} (img/decode.mjs blobPixels: the depth run's picture)
 // 2026-12-03 (owner: hitches between the portraits of a ToonOut batch; lane 20, harness suite aig-stall-prof): the model
 // input's normalisation (16-40 ms on the page) and the saved file's WebP encode (~50-120 ms) are made here too.
 // out: {id, ok: true, r} | {id, ok: false, error}. No network, no Foundry, no DOM.
@@ -31,8 +31,8 @@ self.onmessage = async (ev) => {
       return;
     }
     if (op === "decode") {
-      const { rgba: px, w: pw, h: ph } = await blobPixels(ev.data.blob);
-      self.postMessage({ id, ok: true, r: { rgba: px.buffer, w: pw, h: ph } }, [px.buffer]);
+      const { rgba: px, w: pw, h: ph, srcW, srcH } = await blobPixels(ev.data.blob, { maxSide: ev.data.maxSide });
+      self.postMessage({ id, ok: true, r: { rgba: px.buffer, w: pw, h: ph, srcW, srcH } }, [px.buffer]);
       return;
     }
     if (op === "webp") {
