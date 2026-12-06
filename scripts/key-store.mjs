@@ -28,7 +28,7 @@
 export const STORE_PREFIX = "moinens-ai-gen-keys-";
 export const STORE_FILE = "keys.svg";
 export const STORE_VERSION = 1;
-export const STORE_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter", "anthropic"]);
+export const STORE_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter", "anthropic", "runware"]);
 const MARK = "moinens-ai-gen-keys:";
 
 const b64encode = (text) => {

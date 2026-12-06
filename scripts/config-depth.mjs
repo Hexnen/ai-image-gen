@@ -12,7 +12,8 @@ import {
 import * as providers from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
 import { estimateInfo } from "./generate-flow.mjs";
-import { genDepthConfig, genEstimate, genModelsFor } from "./depth/generative.mjs";
+import { genDepthConfig, genEstimate, genModelsFor, runwareDepthEstimate } from "./depth/generative.mjs";
+import { RUNWARE, RUNWARE_LABEL, runwareModels } from "./runware/runware-core.mjs";
 import { estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { fmt as F, loc as L } from "./ui-kit/util.mjs";
 
@@ -93,6 +94,21 @@ export function depthContext(cfg) {
 /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
 export function genContext(dp) {
   const g = dp.gen;
+  const provList = [...Object.entries(providers.PROVIDERS).map(([id, p]) => ({ id, label: p.label ?? id })), { id: RUNWARE, label: RUNWARE_LABEL }];
+  // 2026-12-06: Runware's depth model: no prompt, quality, size or style example; the documented price of a 2:3 portrait
+  if (g.provider === RUNWARE) {
+    const est = runwareDepthEstimate(dp, { width: 1024, height: 1536 });
+    return {
+      isRunware: true,
+      providers: provList.map((p) => ({ ...p, selected: p.id === RUNWARE })),
+      models: runwareModels("depth").map((m) => ({ id: m.id, label: m.label, selected: m.id === est.model })),
+      qualities: null, sizes: null,
+      prompt: g.prompt, isDefaultPrompt: g.prompt === GEN_PROMPT_DEFAULT,
+      maxLong: g.maxLong, maxLongRange: RANGES.genMaxLong, styleRef: g.styleRef,
+      hasKey: !!getKey(RUNWARE),
+      estimate: F("AIIMG.Depth.GenEstimateRunware", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height })
+    };
+  }
   let cfg = null, est = null;
   try {
     cfg = genDepthConfig(dp, { width: 1024, height: 1536 });
@@ -104,7 +120,7 @@ export function genContext(dp) {
   const provider = cfg?.provider ?? g.provider;
   const model = providers.getModel(provider, cfg?.model ?? g.model);
   return {
-    providers: Object.entries(providers.PROVIDERS).map(([id, p]) => ({ id, label: p.label ?? id, selected: id === provider })),
+    providers: provList.map((p) => ({ ...p, selected: p.id === provider })),
     models: genModelsFor(provider).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === cfg?.model })),
     qualities: provider === "openai" ? (model?.qualities ?? ALL_QUALITIES).map((q) => ({ id: q, selected: q === cfg?.quality, label: game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q })) : null,
     sizes: provider === "gemini" ? (model?.sizes ?? ALL_IMAGE_SIZES).map((s) => ({ id: s, selected: s === cfg?.imageSize, label: s })) : null,

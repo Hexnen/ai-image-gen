@@ -12,6 +12,35 @@ import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGemin
 import { planRef, openaiInputTokens, rulesFor, outputFamily, outputTokens, estimateRequest, DEFAULTS as EST } from "../image-cost.mjs";
 import { GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, depthDefaults } from "../depth-settings.mjs";
 import { imageToDepth } from "./post.mjs";
+import { RUNWARE, RUNWARE_LABEL, DEPTH_SEND_EDGE, fitRunwareModel, runwareModel, sendSize, estimateTask } from "../runware/runware-core.mjs";
+
+// 2026-12-06: provider "runware" = Runware's depth model (task controlNetPreprocess, runware:controlnet-preprocess@depth).
+// It is a depth ESTIMATOR, so it keeps the picture's geometry (unlike an image model); same flow as the other providers:
+// estimate -> GM's yes -> one paid call (deps.runware) -> picture kept -> imageToDepth -> alignment check in run.mjs.
+// Convention: ControlNet depth guide images are near = white (the convention of the depth preprocessors ControlNet was
+// trained on and of this module's own maps; Runware's docs do not state it: unverified with a real call). The guide image
+// is 8-bit: post-processing (normalise, guided upsampling, smoothing) runs on it as on an image model's map, and the saved
+// map is the usual 16-bit PNG + sidecar + index entry.
+export const isRunwareDepth = (depth) => depth?.gen?.provider === RUNWARE;
+
+/** The Runware request of one map: model, size sent (≤ DEPTH_SEND_EDGE) and the documented price. */
+export function runwareDepthConfig(depth, src) {
+  const model = fitRunwareModel("depth", depth?.gen?.model);
+  const z = sendSize(src?.width, src?.height, DEPTH_SEND_EDGE);
+  const est = estimateTask("depth", { model, w: z.width, h: z.height });
+  return { provider: RUNWARE, model, width: z.width, height: z.height, usd: est.usd };
+}
+
+/** The confirmation's estimate object for a Runware map (same shape as genEstimate's, without tokens). */
+export function runwareDepthEstimate(depth, src) {
+  const c = runwareDepthConfig(depth, src);
+  return {
+    usd: c.usd, tokensUSD: null, outTokens: null, refTokens: null,
+    ref: { width: c.width, height: c.height }, styleRef: null, size: { width: c.width, height: c.height },
+    provider: RUNWARE, model: c.model, quality: "", imageSize: "", runware: true,
+    modelLabel: runwareModel("depth", c.model)?.label ?? c.model, providerLabel: RUNWARE_LABEL, source: "table", samples: 0
+  };
+}
 
 /** Reference tier for the source image: the largest one, ≤ 512 px (geometry matters more than tokens; the owner's tests
  *  sent the portrait at ≤ 512 px). */
@@ -54,6 +83,11 @@ export function genOutputSize(provider, model, srcW, srcH, maxLong = GEN_MAX_LON
  */
 export function genDepthConfig(depth, src) {
   const g = depth?.gen ?? {};
+  // Runware: no image-model fields (a batch refuses it: Runware has no Batch API)
+  if (g.provider === RUNWARE) {
+    const c = runwareDepthConfig(depth, src);
+    return { provider: RUNWARE, model: c.model, width: c.width, height: c.height, quality: "", imageSize: "", thinkingLevel: "", transparent: false, refs: [], refPurposes: [], promptTemplate: "{description}", defaultMode: "fast", defaultCount: 1, outMaxEdge: 0 };
+  }
   const provider = MODELS[g.provider] ? g.provider : "openai";
   const list = genModelsFor(provider);
   // an unknown model falls back to the depth default (GPT Image 2.5 Sunburst since schema v4) when the provider has it, else the provider's first
@@ -117,6 +151,7 @@ const cancelled = () => Object.assign(new Error("Cancelled."), { name: "AbortErr
  * @param {{depth:object, typeKey?:string, name:string, img:{w:number,h:number,blob:Blob}, style?:{w:number,h:number,blob:Blob,path?:string}|null}} o
  *   style = the loaded style-example depth map (W6-M, optional): sent as the SECOND reference with GEN_STYLE_PREFIX
  * @param {{estimate:(cfg:object, refCount:number)=>{display:number,source:string,n:number}, execute:(args:object)=>Promise<{candidates:{blob:Blob,cost:number}[],cost:number}>,
+ *   runware?:(args:{model:string, img:object, size:{w:number,h:number}, estimate:number, name:string, typeKey:string})=>Promise<{blob:Blob,cost:number}>,
  *   confirm:(est:object)=>Promise<boolean>, decode:(blob:Blob)=>Promise<{rgba:Uint8ClampedArray,w:number,h:number}>, prices?:object, signal?:AbortSignal,
  *   keep?:(blob:Blob)=>Promise<string|null>}} deps
  *   W6-R: `signal` (the window) cancels BEFORE the paid call (checked before and after the confirmation); once the request
@@ -130,20 +165,30 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
   if (!img?.blob || !(img.w > 0) || !(img.h > 0)) throw new Error("No source image.");
   if (style && (!style.blob || !(style.w > 0) || !(style.h > 0))) throw new Error("The style example image could not be read.");
   if (deps.signal?.aborted) throw cancelled();
-  const cfg = genDepthConfig(depth, { width: img.w, height: img.h });
+  const rw = isRunwareDepth(depth);
+  if (rw) style = null;   // Runware's depth model takes no style example
+  const cfg = rw ? null : genDepthConfig(depth, { width: img.w, height: img.h });
   const refs = style ? [img.blob, style.blob] : [img.blob];
   const purposes = style ? [GEN_REF_PURPOSE, GEN_STYLE_PURPOSE] : [GEN_REF_PURPOSE];
-  const info = deps.estimate(cfg, refs.length);
-  const estimate = genEstimate(cfg, { width: img.w, height: img.h }, info?.display, deps.prices, style ? { width: style.w, height: style.h } : null);
-  if (style) estimate.stylePath = style.path ?? "";
-  estimate.source = info?.source ?? "table";
-  estimate.samples = info?.n ?? 0;
+  let estimate;
+  if (rw) estimate = runwareDepthEstimate(depth, { width: img.w, height: img.h });
+  else {
+    const info = deps.estimate(cfg, refs.length);
+    estimate = genEstimate(cfg, { width: img.w, height: img.h }, info?.display, deps.prices, style ? { width: style.w, height: style.h } : null);
+    if (style) estimate.stylePath = style.path ?? "";
+    estimate.source = info?.source ?? "table";
+    estimate.samples = info?.n ?? 0;
+  }
   // ALWAYS ask: a paid call never starts without the GM's yes for this exact estimate
   const ok = await deps.confirm(estimate);
   if (ok !== true) throw cancelled();
   if (deps.signal?.aborted) throw cancelled();   // W6-R: window closed while the confirmation was open: nothing sent
   const t0 = Date.now();
-  const res = await deps.execute({
+  if (rw && typeof deps.runware !== "function") throw new Error("Runware depth is not available here.");
+  const res = rw ? await (async () => {
+    const r = await deps.runware({ model: estimate.model, img, size: { w: estimate.size.width, h: estimate.size.height }, estimate: estimate.usd, name, typeKey });
+    return { candidates: [{ blob: r.blob, cost: r.cost }], cost: r.cost };
+  })() : await deps.execute({
     doc: { name: `${name} (depth)`, type: "depth", documentName: "", uuid: undefined },
     description: "depth map", key: typeKey || "depth.generative", cfg, prompt: genPrompt(depth, { style: !!style }),
     meta: { system: "depth", docType: "depth", name, typeKey },

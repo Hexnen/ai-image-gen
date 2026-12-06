@@ -30,6 +30,7 @@ import { normalizeCutoutSettings, transparentModels, DEFAULT_CUTOUT_PROMPT, TOON
 import { SCALES, OUT_EDGES, GEMINI_DEFAULT_SIZE, normalizeUpscaleSettings } from "./upscale/upscale-core.mjs";
 import { requestConfig, perTileEstimate, steppeReadyNow, steppeProblemText } from "./upscale/upscale-flow.mjs";
 import { STEPPE, DEFAULT_HFF } from "./upscale/steppe-core.mjs";
+import { RUNWARE, RUNWARE_LABEL, runwareModels, runwareModel, maxFactor, estimateTask, sendSize, CUTOUT_SEND_EDGE } from "./runware/runware-core.mjs";
 import { normalizeCharRefSettings, sheetSize, ASPECTS, DEFAULT_CHARREF_PROMPT, SEND_SIZES } from "./charref/charref-core.mjs";
 import { escapeHTML as esc, fmt as F, loc as L, rerender } from "./ui-kit/util.mjs";
 // C7 (2026-11-30): the depth tab context, the paid test drawer's read-only parts and the F26 copy dialogs live in their own files
@@ -378,21 +379,43 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const steppe = up.provider === STEPPE;
     const caps = eff && !steppe ? providers.modelCaps(eff.provider, eff.model) : null;
     const same = (lbl) => F("AIIMG.Upscale.Cfg.Same", { v: lbl });
-    const provLabel = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : providers.PROVIDERS[id]?.label ?? id);
+    const provLabel = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : id === RUNWARE ? RUNWARE_LABEL : providers.PROVIDERS[id]?.label ?? id);
+    // the engine list: "" (like the Image tab), the image providers, Steppe (local), Runware (paid upscale models)
+    const engineList = (sel) => [{ id: "", label: same(provLabel(cfg.provider)), selected: sel === "" },
+      ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: id === sel })),
+      { id: STEPPE, label: provLabel(STEPPE), selected: sel === STEPPE },
+      { id: RUNWARE, label: provLabel(RUNWARE), selected: sel === RUNWARE }];
+    const commonOpts = (toggles) => ({
+      scales: SCALES.map((v) => ({ id: v, label: `×${v}`, selected: v === up.scale })),
+      edges: OUT_EDGES.map((v) => ({ id: v, label: `${v} px`, selected: v === up.maxEdge })),
+      toggles: toggles.map((k) => ({
+        name: `upscale.${k}`, checked: !!up[k], label: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}`), hint: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}Hint`)
+      }))
+    });
+    // Runware (2026-12-06): its upscale models, no quality / size / prompt; the price of one tile; a scale above the model's
+    // largest factor is reached by resizing (said under the list)
+    if (up.provider === RUNWARE) {
+      const model = eff?.model;
+      const maxF = maxFactor(model);
+      return {
+        ...up, runware: true, noPrompt: true,
+        providers: engineList(RUNWARE),
+        models: runwareModels("upscale").map((m) => ({ id: m.id, label: m.label, selected: m.id === model })),
+        qualities: null, sizes: null,
+        ...commonOpts(["lock", "align"]),
+        estimate: F("AIIMG.Upscale.Cfg.EstimateRunware", { R, model: runwareModel("upscale", model)?.label ?? model, cost: perTile.toFixed(4) }),
+        factorNote: maxF && up.scale > maxF ? F("AIIMG.Upscale.Cfg.RunwareFactor", { f: maxF }) : "",
+        hasKey: !!getKey(RUNWARE)
+      };
+    }
     // Steppe (local, in this browser since P21): no model / quality / prompt; sharpness (hff) and whether this browser can run it
     if (steppe) {
       const st = steppeReadyNow(() => { if (this.activeTab === "upscale") rerender(this); });   // D200: the probe can answer while this render builds
       return {
-        ...up, steppe: true,
-        providers: [{ id: "", label: same(provLabel(cfg.provider)), selected: false },
-          ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: false })),
-          { id: STEPPE, label: provLabel(STEPPE), selected: true }],
+        ...up, steppe: true, noPrompt: true,
+        providers: engineList(STEPPE),
         models: null, qualities: null, sizes: null,
-        scales: SCALES.map((v) => ({ id: v, label: `×${v}`, selected: v === up.scale })),
-        edges: OUT_EDGES.map((v) => ({ id: v, label: `${v} px`, selected: v === up.maxEdge })),
-        toggles: ["lock", "align"].map((k) => ({
-          name: `upscale.${k}`, checked: !!up[k], label: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}`), hint: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}Hint`)
-        })),
+        ...commonOpts(["lock", "align"]),
         hffDefault: DEFAULT_HFF,
         estimate: F("AIIMG.Steppe.CfgEstimate", { R }),
         steppeStatus: st == null ? L("AIIMG.Steppe.Checking") : st.ok ? L("AIIMG.Steppe.Ready") : steppeProblemText(st),
@@ -404,20 +427,14 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const sameModel = prov === cfg.provider ? modelLabel(prov, cfg.model) : modelLabel(prov, providers.defaultModelId(prov));
     return {
       ...up,
-      providers: [{ id: "", label: same(provLabel(cfg.provider)), selected: !up.provider },
-        ...Object.keys(providers.PROVIDERS).map((id) => ({ id, label: provLabel(id), selected: id === up.provider })),
-        { id: STEPPE, label: provLabel(STEPPE), selected: false }],
+      providers: engineList(up.provider),
       models: [{ id: "", label: same(sameModel), selected: !up.model },
         ...providers.listModels(prov).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === up.model }))],
       qualities: eff?.provider === "openai" ? [{ id: "", label: same(L(`AIIMG.Quality.${cfg.quality}`)), selected: !up.quality },
         ...(caps?.qualities ?? providers.OPENAI_QUALITIES_25).map((q) => ({ id: q, label: L(`AIIMG.Quality.${q}`), selected: q === up.quality }))] : null,
       sizes: eff?.provider === "gemini" ? [{ id: "", label: same(GEMINI_DEFAULT_SIZE), selected: !up.imageSize },
         ...(caps?.sizes ?? ALL_IMAGE_SIZES).filter((v) => v !== "0.5K").map((v) => ({ id: v, label: v, selected: v === up.imageSize }))] : null,
-      scales: SCALES.map((v) => ({ id: v, label: `×${v}`, selected: v === up.scale })),
-      edges: OUT_EDGES.map((v) => ({ id: v, label: `${v} px`, selected: v === up.maxEdge })),
-      toggles: ["lock", "align", "context"].map((k) => ({
-        name: `upscale.${k}`, checked: !!up[k], label: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}`), hint: L(`AIIMG.Upscale.${k[0].toUpperCase()}${k.slice(1)}Hint`)
-      })),
+      ...commonOpts(["lock", "align", "context"]),
       estimate: eff ? F("AIIMG.Upscale.Cfg.Estimate", {
         R, provider: provLabel(eff.provider), model: modelLabel(eff.provider, eff.model), cost: perTile.toFixed(3),
         batch: perBatch ? F("AIIMG.Upscale.Cfg.EstimateBatch", { cost: perBatch.toFixed(3) }) : ""
@@ -459,10 +476,16 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       est = estimateInfo(fitConfig({ provider: "openai", model: c.model, quality: c.quality, ...openaiSize(1024, 1536), custom: false, refs: [], transparent: true }), 1, "sync").limit;
     } catch { est = null; }
+    const rz = sendSize(1024, 1536, CUTOUT_SEND_EDGE);
+    const rwEst = estimateTask("cutout", { model: c.runwareModel, w: rz.width, h: rz.height }).usd;
     return {
       ...c,
       isOpenai: c.method === "openai",
-      methods: ["toonout", "openai"].map((id) => ({ id, label: L(`AIIMG.Cutout.Method.${id}`), checked: id === c.method,
+      isToonout: c.method === "toonout",
+      runwareModels: runwareModels("cutout").map((m) => ({ id: m.id, label: m.label, selected: m.id === c.runwareModel })),
+      runwareHasKey: !!getKey(RUNWARE),
+      runwareEstimate: game.i18n.format("AIIMG.Cutout.Cfg.Estimate", { usd: rwEst.toFixed(4) }),
+      methods: ["toonout", "openai", "runware"].map((id) => ({ id, label: L(`AIIMG.Cutout.Method.${id}`), checked: id === c.method,
         hint: game.i18n.format(`AIIMG.Cutout.Method.${id}Hint`, { mb: TOONOUT_SIZE_MB }) })),
       models: ids.map((id) => ({ id, label: providers.getModel("openai", id)?.label ?? id, selected: id === c.model })),
       qualities: ["low", "medium", "high"].map((q) => ({ id: q, label: L(`AIIMG.Quality.${q}`), selected: q === c.quality })),
@@ -508,7 +531,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       rows: [
         { id: "upscale", label: L("AIIMG.Pipe.Step.upscale"), checked: p.upscale, method: `${L("AIIMG.Pipe.Cfg.UpscaleHint")} · ${L("AIIMG.Pipe.Free")}`, why: why("upscale"), tab: "upscale", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "cutout", label: L("AIIMG.Pipe.Step.cutout"), checked: p.cutout, method: cutMethod, why: p.genBg === "none" ? why("cutout") : "", tab: "cutout", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
-        { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
+        { id: "depth", label: L("AIIMG.Pipe.Step.depth"), checked: p.depth, method: `${L(`AIIMG.Pipe.Engine.${eng === "generative" && cfg.depth?.gen?.provider === RUNWARE ? RUNWARE : eng}`)} · ${price("depth")}`, why: why("depth"), tab: "depth", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "background", label: L("AIIMG.Pipe.Step.background"), checked: p.background, method: `${L("AIIMG.Pipe.Cfg.BgHint")} · ${price("background")}`, why: why("background"), tab: "background", tabLabel: L("AIIMG.Pipe.Cfg.Change") },
         { id: "token", label: L("AIIMG.Pipe.Step.token"), radio: true, method: L("AIIMG.Pipe.Cfg.TokenHint"),
           options: ["crop", "keep"].map((id) => ({ id, label: L(`AIIMG.Pipe.Token.${id}`), checked: p.token === id })) },
@@ -699,7 +722,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       const c = { ...(d.cutout ?? {}) };
       const m = form.querySelector("input[name='cutout.method']:checked");
       if (m) c.method = m.value;
-      for (const k of ["model", "quality", "prompt"]) if (fd[`cutout.${k}`] !== undefined) c[k] = fd[`cutout.${k}`];
+      for (const k of ["model", "quality", "prompt", "runwareModel"]) if (fd[`cutout.${k}`] !== undefined) c[k] = fd[`cutout.${k}`];
       for (const k of ["enabled", "keepPixels", "talkingHeads"]) {
         const el = form.querySelector(`input[name='cutout.${k}']`);
         if (el) c[k] = el.checked;
@@ -832,7 +855,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       });
     }
     // Wycinanie tab: the method shows / hides the OpenAI fields, model and quality change the estimate
-    el.querySelectorAll("input[name='cutout.method'], select[name='cutout.model'], select[name='cutout.quality']").forEach((x) => x.addEventListener("change", () => {
+    el.querySelectorAll("input[name='cutout.method'], select[name='cutout.model'], select[name='cutout.quality'], select[name='cutout.runwareModel']").forEach((x) => x.addEventListener("change", () => {
       const name = x.name, val = x.value;
       this.#readForm();
       this.render().then(() => this.element?.querySelector(x.type === "radio" ? `input[name="${name}"][value="${val}"]` : `select[name="${name}"]`)?.focus());

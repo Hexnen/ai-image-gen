@@ -41,6 +41,15 @@ export function registerSettings() {
     restricted: true,
     type: new StringField({ initial: "", blank: true })
   });
+  // Runware (runware/runware-core.mjs): cutout, upscale and depth engines; client scope like the other keys.
+  game.settings.register(MODULE_ID, "apiKey.runware", {
+    name: "AIIMG.Settings.ApiKey.runware.Name",
+    hint: "AIIMG.Settings.ApiKey.runware.Hint",
+    scope: "client",
+    config: false,
+    restricted: true,
+    type: new StringField({ initial: "", blank: true })
+  });
   game.settings.register(MODULE_ID, "enhance.model", {
     name: "AIIMG.Settings.EnhanceModel.Name",
     hint: "AIIMG.Settings.EnhanceModel.Hint",

@@ -193,6 +193,7 @@ t("method chain: chroma / alpha first, ToonOut fallback, never paid by itself", 
   assert.deepEqual(K.cutoutChain("", "toonout"), ["toonout"]);
   assert.deepEqual(K.cutoutChain("", "openai"), ["openai"]);
   assert.deepEqual(K.cutoutChain("", "bogus"), ["toonout"]);
+  assert.deepEqual(K.cutoutChain("", "runware"), ["runware"]);
 });
 
 t("genPrep: when a run is painted on a key colour / asks for transparency", () => {

@@ -13,6 +13,10 @@
 // więcej pikseli). Mały obraz = jeden kafel. Ustawienia każdego typu: zakładka „Upscale” w oknie typów (cfg.upscale).
 
 import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF } from "./steppe-core.mjs";
+// 2026-12-06: "runware" = a Runware upscale model (runware/runware-core.mjs): a paid engine of the same tile pipeline whose
+// tiles go at their OWN resolution (UPSCALE_TILE source px, like Steppe's native tiles) and come back × the model's factor;
+// the stitcher scales each result into its span (a factor above the wanted scale is shrunk, one below it is enlarged).
+import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
@@ -123,6 +127,7 @@ export function upscaleDescription(opts) {
  */
 export function requestEdge(provider, imageSize) {
   if (provider === STEPPE) return STEPPE_EDGE;   // output side of one Steppe model tile (in this browser, P21)
+  if (provider === RUNWARE) return UPSCALE_TILE; // Runware: the SOURCE side of one tile (sent at its own resolution)
   if (provider === "openai") return OPENAI_EDGE;
   if (provider === "gemini") return GEMINI_PX[imageSize] ?? GEMINI_PX[GEMINI_DEFAULT_SIZE];
   return 1024;
@@ -141,7 +146,7 @@ export function normalizeUpscaleSettings(saved = {}, defaults = {}) {
     ...normalizeUpscaleOptions(s, normalizeUpscaleOptions(d)),
     enabled: bool(s.enabled, d.enabled),
     // "steppe" = the local Steppe upscaler, run in this browser on WebGPU (free; steppe-core.mjs, steppe-web.mjs)
-    provider: ["", "openai", "gemini", "openrouter", STEPPE].includes(s.provider) ? s.provider : d.provider,
+    provider: ["", "openai", "gemini", "openrouter", STEPPE, RUNWARE].includes(s.provider) ? s.provider : d.provider,
     model: str(s.model, d.model),
     quality: str(s.quality, d.quality, 16),
     imageSize: ["", "0.5K", "1K", "2K", "4K"].includes(s.imageSize) ? s.imageSize : d.imageSize,
@@ -249,8 +254,10 @@ export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
   // Steppe (P21, w przeglądarce): kafel modelu ma stały bok R / 2^passes (256 px źródła przy ×2, 128 przy ×3/×4) i wraca
   // ×2 / ×4; kafel planu mniejszy od niego (obraz mniejszy niż kafel) jest dopełniany do kafla modelu (jobPad).
   const steppe = engine === STEPPE;
+  const runware = engine === RUNWARE;
   const passes = steppe ? passesFor(out.scale) : 0;
   const T = steppe ? Math.max(1, Math.min(Math.max(W, H), steppeTile(out.scale, edge)))
+    : runware ? Math.max(1, Math.min(Math.max(W, H), edge))
     : Math.max(1, Math.min(W, H, Math.max(MIN_TILE, Math.floor(edge / out.scale))));
   const O = T >= W && T >= H ? 0 : Math.max(Math.min(OVERLAP_MIN, Math.floor(T / 4)), Math.round(T * OVERLAP_FRAC));
   const cols = axisLayout(W, T, O), rows = axisLayout(H, T, O);
@@ -267,7 +274,7 @@ export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
   const gx = Math.max(4, Math.round(T / LOCK_CELL));
   let ok = true, reason = "";
   if (out.gain < MIN_GAIN) { ok = false; reason = "gain"; }
-  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason, engine: steppe ? STEPPE : "", passes };
+  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason, engine: steppe ? STEPPE : runware ? RUNWARE : "", passes };
 }
 
 export const tileName = (r, c) => `t-${String(r).padStart(2, "0")}-${String(c).padStart(2, "0")}`;
@@ -588,8 +595,10 @@ export function resultName(src, scale, jobId) {
   return `${stem}-x${String(s).replace(".", "_")}-${String(jobId).slice(0, 8)}`;
 }
 
-/** Silnik planu zadania (Steppe dzieli inaczej: kafel w swojej rozdzielczości). */
-export const engineOf = (st) => (st?.provider === STEPPE ? STEPPE : "");
+/** Silnik planu zadania (Steppe i Runware dzielą inaczej: kafel w swojej rozdzielczości). */
+export const engineOf = (st) => (st?.provider === STEPPE ? STEPPE : st?.provider === RUNWARE ? RUNWARE : "");
+/** Dopełnienie kafli przy składaniu: Steppe wg zadania (jobPad), Runware 1 (kafel wysłany w swoim rozmiarze), inne 0. */
+export const stitchPad = (st, jobPadOf) => (engineOf(st) === STEPPE ? jobPadOf(st) : engineOf(st) === RUNWARE ? 1 : 0);
 
 /**
  * D220: opłacone kafle NIEZAKOŃCZONEGO zadania (bez wyniku), które nowe zadanie by wyrzuciło: gotowe albo wysłane

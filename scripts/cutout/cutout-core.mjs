@@ -9,8 +9,14 @@
 // Settings live per image type under cfg.cutout (tab "Wycinanie" of the type editor).
 import { boxMean } from "../depth/post.mjs";
 import { DATA_ROOT } from "../constants.mjs";
+import { fitRunwareModel } from "../runware/runware-core.mjs";
 
-export const CUTOUT_METHODS = Object.freeze(["toonout", "openai"]);
+//   runware  (2026-12-06) a Runware background-removal model (BiRefNet / RemBG / Bria; paid, cents): only its alpha is
+//            used, on the portrait's own pixels, like "openai" with keepPixels (runware/runware-core.mjs).
+export const CUTOUT_METHODS = Object.freeze(["toonout", "openai", "runware"]);
+/** Paid cutout methods (the pipeline asks before them, the windows show the estimate and the wallet). */
+export const PAID_CUTOUT = Object.freeze(["openai", "runware"]);
+export const isPaidCutout = (method) => PAID_CUTOUT.includes(method);
 /**
  * Where the ToonOut model lives (served by Foundry from the Data folder): the manifest TOONOUT_FILE names the weight
  * file (float16 weights, float32 maths) and the segment graphs. Why segments: ONNX Runtime Web keeps every buffer of a
@@ -101,7 +107,7 @@ export const PREFERRED_CUTOUT_MODEL = "gpt-image-2.5-flare";
 export const DEFAULT_CUTOUT_PROMPT = "Remove the background completely and leave it fully transparent. Keep the character exactly as it is in the image: the same pose, outline, size and position in the frame, the same colours and every strand of hair. Do not add a shadow, a glow, a frame or anything new.";
 
 /**
- * cfg.cutout: { enabled, method, model, quality, keepPixels, talkingHeads, prompt }
+ * cfg.cutout: { enabled, method, model, quality, keepPixels, talkingHeads, prompt, runwareModel }
  * `models` = the OpenAI model ids that take a transparent background (the first is the default).
  */
 export function normalizeCutoutSettings(raw, models = [], base = null) {
@@ -116,7 +122,8 @@ export function normalizeCutoutSettings(raw, models = [], base = null) {
     quality: pick(r.quality, OPENAI_QUALITIES, pick(b.quality, OPENAI_QUALITIES, "low")),
     keepPixels: typeof r.keepPixels === "boolean" ? r.keepPixels : typeof b.keepPixels === "boolean" ? b.keepPixels : true,
     talkingHeads: typeof r.talkingHeads === "boolean" ? r.talkingHeads : typeof b.talkingHeads === "boolean" ? b.talkingHeads : true,
-    prompt: typeof r.prompt === "string" && r.prompt.trim() ? r.prompt.slice(0, 4000) : typeof b.prompt === "string" && b.prompt.trim() ? b.prompt : DEFAULT_CUTOUT_PROMPT
+    prompt: typeof r.prompt === "string" && r.prompt.trim() ? r.prompt.slice(0, 4000) : typeof b.prompt === "string" && b.prompt.trim() ? b.prompt : DEFAULT_CUTOUT_PROMPT,
+    runwareModel: fitRunwareModel("cutout", r.runwareModel ?? b.runwareModel)
   };
 }
 

@@ -15,7 +15,7 @@ import { HubApp } from "./hub-app.mjs";
 import { settingGet } from "./sync/settings.mjs";
 
 /** client settings edited here (order = order in the window) */
-export const KEY_SETTINGS = Object.freeze([...PROVIDER_IDS.map((p) => `apiKey.${p}`), "apiKey.anthropic"]);
+export const KEY_SETTINGS = Object.freeze([...PROVIDER_IDS.map((p) => `apiKey.${p}`), "apiKey.anthropic", "apiKey.runware"]);
 const PREWARM = "build.prewarm";
 
 const has = (key) => game.settings.settings.has(`${MODULE_ID}.${key}`);

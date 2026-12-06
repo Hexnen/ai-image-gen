@@ -11,6 +11,8 @@ import {
   restoreOriginal, discardJob, readState, batchFinished, releaseWorker, settingsOf, steppeProblemText, forgetSteppeProbe
 } from "./upscale-flow.mjs";
 import { STEPPE } from "./steppe-core.mjs";
+import { RUNWARE, RUNWARE_LABEL } from "../runware/runware-core.mjs";
+import { getKey } from "../settings.mjs";
 import { getConfig } from "../config-store.mjs";
 import * as providers from "../providers/index.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
@@ -115,6 +117,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Dostawca wybrany silnikiem okna ("" = jak w zakładce Upscale typu). */
   #engineProvider() {
     if (this.engine === STEPPE) return STEPPE;
+    if (this.engine === RUNWARE) return RUNWARE;
     if (this.engine === "paid") { try { return getConfig(this.target.typeKey).provider || ""; } catch { return ""; } }
     return "";
   }
@@ -123,11 +126,13 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #engineOptions() {
     let typeProv = "", imageProv = "";
     try { typeProv = settingsOf(this.target).provider || ""; imageProv = getConfig(this.target.typeKey).provider || ""; } catch { /* no type */ }
-    const label = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : providers.PROVIDERS[id]?.label ?? id);
+    const label = (id) => (id === STEPPE ? L("AIIMG.Steppe.Label") : id === RUNWARE ? RUNWARE_LABEL : providers.PROVIDERS[id]?.label ?? id);
     const typeLabel = F("AIIMG.Steppe.EngineType", { v: label(typeProv || imageProv) });
     const opts = [{ value: "", label: typeLabel }];
     if (typeProv !== STEPPE) opts.push({ value: STEPPE, label: L("AIIMG.Steppe.EngineLocal") });
     else opts.push({ value: "paid", label: F("AIIMG.Steppe.EnginePaid", { v: label(imageProv) }) });
+    // Runware (2026-12-06): offered when it has a key (or is chosen); its model is the Upscale tab's Runware model (default Real-ESRGAN)
+    if (typeProv !== RUNWARE && (getKey(RUNWARE) || this.engine === RUNWARE)) opts.push({ value: RUNWARE, label: F("AIIMG.Upscale.EngineRunware", { v: RUNWARE_LABEL }) });
     if (this.engine && !opts.some((o) => o.value === this.engine)) this.engine = "";
     return opts.map((o) => ({ ...o, selected: o.value === this.engine }));
   }
@@ -163,6 +168,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const levels = isScene ? t.doc?.levels?.size ?? 1 : 1;
     const result = st?.result && (!p || st.src === p.src) ? st.result : "";
     const steppe = p?.cfg?.provider === STEPPE;
+    const noPrompt = steppe || p?.cfg?.provider === RUNWARE;   // no prompt, hint or context picture
     const steppeWhy = steppe && p.steppe && !p.steppe.ok ? steppeProblemText(p.steppe) : "";
     const estimate = !est ? "" : steppe
       ? F(job ? "AIIMG.Steppe.EstimateLeft" : "AIIMG.Steppe.Estimate", { n: est.tiles, passes: p.plan.passes, x: 2 ** p.plan.passes })
@@ -191,7 +197,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       canBatch: ready?.canBatch ?? false,
       noBatch: ready && !ready.canBatch ? L(ready.noBatchReason === "model" ? "AIIMG.Upscale.NoBatchModel" : "AIIMG.Upscale.NoBatchProvider") : "",
       mode: this.mode,
-      estimate, steppe, steppeWhy, engineOptions: this.#engineOptions(),
+      estimate, steppe, noPrompt, steppeWhy, engineOptions: this.#engineOptions(),
       ...this.#money(est),
       job: !!job,
       progress: prog ? {
@@ -250,7 +256,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
       lock: !!fd.lock, align: !!fd.align, context: !!fd.context, hint: fd.hint ?? o.hint
     });
     this.mode = fd.mode === "batch" ? "batch" : "fast";
-    if (fd.engine !== undefined) this.engine = [STEPPE, "paid"].includes(fd.engine) ? fd.engine : "";
+    if (fd.engine !== undefined) this.engine = [STEPPE, "paid", RUNWARE].includes(fd.engine) ? fd.engine : "";
     if (this.engine === STEPPE) this.mode = "fast";
   }
 

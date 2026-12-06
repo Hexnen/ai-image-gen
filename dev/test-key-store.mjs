@@ -17,7 +17,7 @@ const test = async (name, fn) => {
   catch (e) { console.error(`FAIL ${name}\n`, e); process.exitCode = 1; }
 };
 
-const FAKE = { openai: "sk-TEST-0000", gemini: "AIzaTEST-0000", openrouter: "sk-or-TEST-0000", anthropic: "sk-ant-TEST-0000" };
+const FAKE = { openai: "sk-TEST-0000", gemini: "AIzaTEST-0000", openrouter: "sk-or-TEST-0000", anthropic: "sk-ant-TEST-0000", runware: "rw-TEST-0000" };
 const PARENT = "worlds/invincible";
 
 /** Fake "data" storage with Foundry's private-directory and overwrite rules. */
@@ -169,7 +169,7 @@ await test("migration: client keys copied, read back, flag set; client copies un
   configureVault(c2.deps(srv));
   await initVault();
   for (const p of STORE_PROVIDERS) assert.equal(vaultKey(p), FAKE[p]);
-  assert.deepEqual(c2.clientKeys(), { openai: undefined, gemini: undefined, openrouter: undefined, anthropic: undefined });
+  assert.deepEqual(c2.clientKeys(), { openai: undefined, gemini: undefined, openrouter: undefined, anthropic: undefined, runware: undefined });
 });
 
 await test("bugfix H-18: a key only in this browser's copy is told apart from one in the world store", async () => {

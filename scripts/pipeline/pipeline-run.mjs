@@ -25,6 +25,7 @@ import {
   freeRetryNeedsReload, pixelKeepers, TOKEN_CROP_EDGE, normalizePipelineSettings, chainPrice, UPSCALE_REASONS, upscaleReplaceVerdict, UPSCALE_CHOICES
 } from "./pipeline-core.mjs";
 import { STEPPE } from "../upscale/steppe-core.mjs";
+import { estimateTask, sendSize, DEPTH_SEND_EDGE } from "../runware/runware-core.mjs";
 import { outputSize, MIN_GAIN, normalizeUpscaleSettings, jobProgress, paidTilesOf } from "../upscale/upscale-core.mjs";
 import { normalizeBackground } from "../background/background-core.mjs";
 import { cutoutChain, judgeFirstCut } from "../keycut/keycut-core.mjs";
@@ -83,6 +84,11 @@ function depthReadyNow(depth, onChange) {
 export function depthPriceOf(d) {
   if (d?.engine !== "generative") return 0;
   const g = d.gen ?? {};
+  // Runware's depth model: its documented price at the size sent (a 2:3 portrait, like the other estimates here)
+  if (g.provider === "runware") {
+    const z = sendSize(1024, 1536, DEPTH_SEND_EDGE);
+    return estimateTask("depth", { model: g.model, w: z.width, h: z.height }).usd;
+  }
   try {
     return estimateInfo({ provider: g.provider || "openai", model: g.model, quality: g.quality, imageSize: g.imageSize, width: 1024, height: 1024 }, g.styleRef ? 2 : 1, "sync").limit;
   } catch { return null; }
@@ -97,7 +103,7 @@ export function depthPriceOf(d) {
  */
 export async function planFor(typeKey, row = null, { onChange, size = null, overrides = {} } = {}) {
   const cfg = getConfig(typeKey);
-  const [{ settingsFor, estimateOpenai }] = await Promise.all([import("../cutout/cutout-flow.mjs")]);
+  const [{ settingsFor, estimateCutout }] = await Promise.all([import("../cutout/cutout-flow.mjs")]);
   const cs = settingsFor(typeKey);
   const prep = overrides.prep === "key" || overrides.prep === "alpha" ? overrides.prep : "";
   const cur = overrides.current?.cur ?? null;   // "Uruchom potok na obecnym portrecie": the source (current-core.mjs)
@@ -119,7 +125,7 @@ export async function planFor(typeKey, row = null, { onChange, size = null, over
     thActive: !!game.modules.get("moinens-talking-heads")?.active,
     cutoutMethod: prep || method,
     cutoutProblem: !prep && method === "toonout" ? toonoutNow(onChange) ?? "" : "",
-    cutoutPrice: method === "openai" ? estimateOpenai({ ...cs, method }, w, h) : 0,
+    cutoutPrice: estimateCutout({ ...cs, method }, w, h),
     depthEngine,
     depthReady: depthEngine === "browser" ? depthReadyNow(d, onChange) : true,
     depthPrice: depthEngine === "generative" ? depthPriceOf({ ...d, engine: "generative" }) : 0,
@@ -300,13 +306,14 @@ function handleFailure(run, s, e, t0) {
 function paidAlternative(run, id) {
   try {
     if (id === "cutout") {
-      if (!getKey("openai")) return null;
-      return { kind: "openai", price: run.ctx.altCutoutPrice ?? null };
+      const kind = run.ctx.altCutoutKind ?? "openai";
+      if (!getKey(kind)) return null;
+      return { kind, price: run.ctx.altCutoutPrice ?? null };
     }
     if (id === "depth") {
       const d = normalizeDepth(getConfig(run.typeKey).depth ?? {}, { webgpu: !!navigator.gpu });
       const price = depthPriceOf({ ...d, engine: "generative" });
-      return price ? { kind: "generative", price } : null;
+      return price ? { kind: "generative", price, ...(d.gen?.provider === "runware" ? { runware: true } : {}) } : null;
     }
   } catch { /* no estimate */ }
   return null;
@@ -496,7 +503,9 @@ const RUNNERS = {
     }
     const cs = C.settingsFor(run.typeKey);
     const img = await C.loadPicture(doc.img);
-    run.ctx.altCutoutPrice = C.estimateOpenai({ ...cs, method: "openai" }, img.naturalWidth, img.naturalHeight);
+    // the paid stand-in for a failed ToonOut: Runware when it has a key (a fraction of a cent), else OpenAI
+    run.ctx.altCutoutKind = getKey("runware") ? "runware" : "openai";
+    run.ctx.altCutoutPrice = C.estimateCutout({ ...cs, method: run.ctx.altCutoutKind }, img.naturalWidth, img.naturalHeight);
     // phase 3: a keyed / transparent picture is cut by chroma / its alpha first (free, this page's CPU); ToonOut is the
     // automatic fallback when that fails or a check fails; a paid method only after the GM's click (ctx.method)
     const chain = run.ctx.method?.cutout ? [run.ctx.method.cutout] : cutoutChain(run.prep?.kind ?? "", cs.method);
@@ -525,9 +534,9 @@ const RUNNERS = {
       set(run, s, { detail: F("AIIMG.Pipe.Note.keyFell", { why: L(`AIIMG.Pipe.KeyWhy.${j.reason}`) }) });
     }
     const last = chain[chain.length - 1];
-    const method = last === "openai" || last === "toonout" ? last : cs.method;
-    if (method === "openai") {
-      const est = C.estimateOpenai({ ...cs, method }, img.naturalWidth, img.naturalHeight);
+    const method = last === "openai" || last === "runware" || last === "toonout" ? last : cs.method;
+    if (method === "openai" || method === "runware") {
+      const est = C.estimateCutout({ ...cs, method }, img.naturalWidth, img.naturalHeight);
       if (!withinApproval(est, run.approved.cutout)) throw Object.assign(new Error("approve"), { code: "approve", price: est });
     }
     const go = () => C.runCutout(doc, {
@@ -545,7 +554,7 @@ const RUNNERS = {
     const saved = await C.saveCutout(doc, r, { talkingHeads: false });   // the bust comes last, with the depth map
     Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [], cutMethod: r.method });
     s.cost = r.cost ?? 0;
-    const base = L(r.method === "openai" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
+    const base = L(r.method === "openai" || r.method === "runware" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");
     // phase 3: say why ToonOut cut a picture painted on a key colour (the fallback)
     // "obecny portret": say that a plain picture was cut by ToonOut (no key colour found / known)
     const plainNote = run.cur?.kind === "plain" && r.method === "toonout" ? L("AIIMG.Pipe.Note.cutToonoutPlain") : base;

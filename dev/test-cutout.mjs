@@ -22,13 +22,17 @@ const ids = (l) => l.map((e) => e.id);
 
 await test("settings: defaults (ToonOut, low, keep pixels, Talking Heads on, menu on, default prompt)", () => {
   const s = normalizeCutoutSettings(undefined, ["m1", "m2"]);
-  assert.deepEqual(s, { enabled: true, method: "toonout", model: "m1", quality: "low", keepPixels: true, talkingHeads: true, prompt: DEFAULT_CUTOUT_PROMPT });
+  assert.deepEqual(s, { enabled: true, method: "toonout", model: "m1", quality: "low", keepPixels: true, talkingHeads: true, prompt: DEFAULT_CUTOUT_PROMPT, runwareModel: "runware:112@5" });
 });
 await test("settings: bad values fall back to base, then defaults; unknown model -> first transparent one", () => {
   const s = normalizeCutoutSettings({ method: "x", model: "zzz", quality: "max", enabled: false, prompt: "  " }, ["m1", "m2"], { method: "openai", quality: "high" });
   assert.equal(s.method, "openai"); assert.equal(s.model, "m1"); assert.equal(s.quality, "high"); assert.equal(s.enabled, false);
   assert.equal(s.prompt, DEFAULT_CUTOUT_PROMPT);
-  assert.deepEqual(CUTOUT_METHODS, ["toonout", "openai"]);
+  assert.deepEqual(CUTOUT_METHODS, ["toonout", "openai", "runware"]);
+  // Runware (2026-12-06): a known model id is kept, an unknown one falls back to the default (BiRefNet General)
+  assert.equal(normalizeCutoutSettings({ method: "runware", runwareModel: "runware:109@1" }, ["m1"]).runwareModel, "runware:109@1");
+  assert.equal(normalizeCutoutSettings({ method: "runware", runwareModel: "evil" }, ["m1"]).runwareModel, "runware:112@5");
+  assert.equal(normalizeCutoutSettings({ method: "runware" }, ["m1"]).method, "runware");
   assert.equal(normalizeCutoutSettings({}, ["gpt-image-2.6-flare", "gpt-image-2.5-flare"]).model, "gpt-image-2.5-flare", "verified 2.5 preferred");
 });
 await test("models: only catalog entries with transparent: true (never gpt-image-2)", () => {

@@ -22,9 +22,9 @@
   <div class="aiimg-upscale-checks">
     <label data-tooltip="AIIMG.Upscale.LockHint"><input type="checkbox" name="lock" {{#if lock}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Lock"}}</label>
     <label data-tooltip="AIIMG.Upscale.AlignHint"><input type="checkbox" name="align" {{#if align}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Align"}}</label>
-    {{#unless steppe}}<label data-tooltip="AIIMG.Upscale.ContextHint"><input type="checkbox" name="context" {{#if context}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Context"}}</label>{{/unless}}
+    {{#unless noPrompt}}<label data-tooltip="AIIMG.Upscale.ContextHint"><input type="checkbox" name="context" {{#if context}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Context"}}</label>{{/unless}}
   </div>
-  {{#unless steppe}}
+  {{#unless noPrompt}}
   <div class="form-group stacked">
     <label for="{{id}}-hint">{{localize "AIIMG.Upscale.Hint"}}</label>
     <textarea id="{{id}}-hint" name="hint" rows="2" placeholder="{{localize 'AIIMG.Upscale.HintPlaceholder'}}" {{#if busy}}disabled{{/if}}>{{hint}}</textarea>

@@ -61,10 +61,10 @@ export function runSwitches(settings, row = null) {
 /**
  * Which steps run and why the others do not. `env`:
  *   isActor, thActive              actor portrait / Talking Heads active
- *   cutoutMethod  "toonout"|"openai"|"key"|"alpha"   cutoutProblem: "" or a ToonOut reason (noModel / noWebGPU / reload)
+ *   cutoutMethod  "toonout"|"openai"|"runware"|"key"|"alpha"   cutoutProblem: "" or a ToonOut reason (noModel / noWebGPU / reload)
  *                 when toonout; "key" / "alpha" = the picture was painted on a key colour / came back transparent (phase 3:
  *                 chroma / its alpha, free, no GPU; ToonOut only as the fallback)
- *   cutoutPrice   USD of an OpenAI cutout (null = cannot estimate)
+ *   cutoutPrice   USD of a paid (OpenAI / Runware) cutout (null = cannot estimate)
  *   depthEngine   "browser"|"generative"   depthReady: true | false (model not downloaded) | null (unknown yet)
  *   depthPrice    USD of a generative map (null = cannot estimate)
  *   upscaleProblem  "" (ready or not known yet: the step checks again when it runs) | a Steppe readiness reason
@@ -83,7 +83,7 @@ export function planSteps(switches, env = {}) {
   const up = env.upscaleProblem ? UPSCALE_REASONS[env.upscaleProblem] ?? env.upscaleProblem : "";
   add("upscale", sw.upscale, !actor ? "notActor" : up);
   // cutout
-  const cutPaid = env.cutoutMethod === "openai";
+  const cutPaid = env.cutoutMethod === "openai" || env.cutoutMethod === "runware";
   const cutOwn = env.cutoutMethod === "key" || env.cutoutMethod === "alpha";
   const cutWhy = !actor ? "notActor" : cutPaid ? (env.cutoutPrice == null ? "noEstimate" : "") : cutOwn ? "" : (env.cutoutProblem || "");
   add("cutout", sw.cutout, cutWhy, cutPaid, env.cutoutPrice);

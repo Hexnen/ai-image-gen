@@ -18,7 +18,9 @@ export const DEPTH_SCHEMA = 4;
 
 /** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call). */
 export const ENGINES = Object.freeze(["browser", "generative"]);
-export const GEN_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter"]);
+/** 2026-12-06: "runware" = Runware's depth model (controlNetPreprocess, model runware:controlnet-preprocess@depth): a real
+ *  depth estimator behind a paid API, not an image model drawing a map (no prompt, quality or style example). */
+export const GEN_PROVIDERS = Object.freeze(["openai", "gemini", "openrouter", "runware"]);
 /** Default prompt of the generative engine (W6-M): the owner's prompt, verbatim. Best in the owner's tests on GPT Image 2.6
  *  Sunburst low (correlation with a ground-truth map 0.91-0.96, almost no light leaking in from the portrait). */
 export const GEN_PROMPT_DEFAULT = `Create a grayscale depth map from the input image.
@@ -186,7 +188,8 @@ export function normalizeDepth(raw, env = {}) {
   const x = r.parallax ?? {};
   const m = r.mask ?? {};
   const g = r.gen ?? {};
-  const gid = (v, dflt) => (typeof v === "string" && /^[A-Za-z0-9._:/-]{1,120}$/.test(v.trim()) ? v.trim() : dflt);
+  // "@" for Runware's AIR ids (runware:controlnet-preprocess@depth)
+  const gid = (v, dflt) => (typeof v === "string" && /^[A-Za-z0-9._:/@-]{1,120}$/.test(v.trim()) ? v.trim() : dflt);
   let gprompt = typeof g.prompt === "string" && g.prompt.trim() ? g.prompt.trim().slice(0, GEN_PROMPT_MAX) : d.gen.prompt;
   const gprovider = pick(g.provider, GEN_PROVIDERS, d.gen.provider);
   // v2 -> v3 migration (W6-M): only an UNTOUCHED old default is replaced; a missing `v` counts as old

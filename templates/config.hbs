@@ -352,7 +352,8 @@
                 {{/each}}
               </div>
               {{#if depth.isGenerative}}
-              <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.Depth.GenWarn"}}</p>
+              {{#if depth.gen.isRunware}}<p class="hint">{{localize "AIIMG.Depth.GenRunwareNote"}}</p>
+              {{else}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.Depth.GenWarn"}}</p>{{/if}}
               {{/if}}
               {{#if depth.isBrowser}}
               <p class="hint" data-role="webgpu" data-state="{{#if depth.webgpu}}yes{{else}}no{{/if}}">{{depth.webgpuText}}</p>
@@ -487,7 +488,7 @@
                 <p class="hint" id="aiimg-dprec-hint">{{localize "AIIMG.Depth.PrecisionHint"}}</p>
               </div>
 
-              {{#if depth.isGenerative}}
+              {{#if depth.isGenerative}}{{#unless depth.gen.isRunware}}
               <div class="aiimg-field">
                 <label class="aiimg-lbl" for="aiimg-dgprompt">{{localize "AIIMG.Depth.GenPrompt"}}</label>
                 <textarea id="aiimg-dgprompt" name="depth.gen.prompt" rows="10" maxlength="2000" {{#unless isGM}}disabled{{/unless}}>{{depth.gen.prompt}}</textarea>
@@ -507,7 +508,7 @@
                 </div>
                 <p class="hint" id="aiimg-dgstyle-hint">{{localize "AIIMG.Depth.GenStyleRefHint"}}</p>
               </div>
-              {{/if}}
+              {{/unless}}{{/if}}
             </section>
 
             <section class="aiimg-card" aria-labelledby="aiimg-c-dout">
@@ -657,8 +658,9 @@
             </div>
             {{/if}}
             {{#if upscale.estimate}}<p class="hint">{{upscale.estimate}}</p>{{/if}}
+            {{#if upscale.factorNote}}<p class="hint aiimg-warn">{{upscale.factorNote}}</p>{{/if}}
           </section>
-          {{#unless upscale.steppe}}
+          {{#unless upscale.noPrompt}}
           <section class="aiimg-card" aria-labelledby="aiimg-c-uprompt">
             <h3 id="aiimg-c-uprompt">{{localize "AIIMG.Upscale.Cfg.CardPrompt"}}</h3>
             <div class="aiimg-field">
@@ -755,7 +757,7 @@
               <label><input type="radio" name="cutout.method" value="{{id}}" {{#if checked}}checked{{/if}} {{#unless ../isGM}}disabled{{/unless}}> <strong>{{label}}</strong> <small class="hint">{{hint}}</small></label>
               {{/each}}
             </fieldset>
-            {{#unless cutout.isOpenai}}<p class="hint">{{localize "AIIMG.Cutout.Cfg.ModelFile"}} <code>{{cutout.modelPath}}</code></p>{{/unless}}
+            {{#if cutout.isToonout}}<p class="hint">{{localize "AIIMG.Cutout.Cfg.ModelFile"}} <code>{{cutout.modelPath}}</code></p>{{/if}}
             {{#if cutout.thActive}}
             <div class="aiimg-field">
               <label class="aiimg-check">
@@ -796,6 +798,18 @@
             </div>
             {{#if cutout.estimate}}<p class="hint">{{cutout.estimate}}</p>{{/if}}
             {{#unless cutout.hasKey}}<p class="aiimg-warn">{{localize "AIIMG.Cutout.Problem.noKey"}}</p>{{/unless}}
+          </section>
+          <section class="aiimg-card" aria-labelledby="aiimg-c-cutrunware">
+            <h3 id="aiimg-c-cutrunware">{{localize "AIIMG.Cutout.Cfg.CardRunware"}}</h3>
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-cutrwmodel">{{localize "AIIMG.Cutout.Model"}}</label>
+              <select id="aiimg-cutrwmodel" name="cutout.runwareModel" {{#unless isGM}}disabled{{/unless}}>
+                {{#each cutout.runwareModels}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              <p class="hint">{{localize "AIIMG.Cutout.Cfg.RunwareHint"}}</p>
+            </div>
+            <p class="hint">{{cutout.runwareEstimate}}</p>
+            {{#unless cutout.runwareHasKey}}<p class="aiimg-warn">{{localize "AIIMG.Cutout.Problem.noRunwareKey"}}</p>{{/unless}}
           </section>
         </div>
       </div>

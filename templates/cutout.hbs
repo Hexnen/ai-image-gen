@@ -27,7 +27,15 @@
       <select name="quality" {{#if busy}}disabled{{/if}}>{{#each qualities}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
   </div>
   <label class="aiimg-check" data-tooltip="AIIMG.Cutout.KeepPixelsHint"><input type="checkbox" name="keepPixels" {{#if keepPixels}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Cutout.KeepPixels"}}</label>
-  {{#if noKey}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Cutout.Problem.noKey"}}</p>{{/if}}
+  {{/if}}
+  {{#if isRunware}}
+  <div class="aiimg-tile-grid">
+    <label><span>{{localize "AIIMG.Cutout.Model"}}</span>
+      <select name="runwareModel" {{#if busy}}disabled{{/if}}>{{#each runwareModels}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+  </div>
+  {{/if}}
+  {{#if paid}}
+  {{#if noKey}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{noKeyText}}</p>{{/if}}
   {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid fa-coins"></i> {{estimate}}</p>{{/if}}
   <div class="aiimg-tile-wallet">{{{wallet}}}</div>
   <p class="aiimg-error aiimg-tile-limit" role="status" {{#unless limitText}}hidden{{/unless}}><i class="fa-solid fa-sack-dollar"></i> <span>{{limitText}}</span> <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>

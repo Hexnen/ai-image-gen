@@ -142,7 +142,7 @@ export function genPrep({ mode = DEFAULT_GEN_BG, applies = false, cutoutOn = fal
 export function cutoutChain(prep, typeMethod = "toonout") {
   if (prep === "key") return ["chroma", "toonout"];
   if (prep === "alpha") return ["alpha", "toonout"];
-  return [typeMethod === "openai" ? "openai" : "toonout"];
+  return [typeMethod === "openai" || typeMethod === "runware" ? typeMethod : "toonout"];
 }
 
 // ------------------------------------------------------------------ quality of a chroma cut

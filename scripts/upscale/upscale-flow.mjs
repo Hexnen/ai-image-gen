@@ -25,8 +25,10 @@ import {
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
   normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared,
   tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE, JOB_MARKER, jobMarker, upscaleJobIdsOf, busyJobIds, sweepJobDirs,
-  fromStoredJob, jobChanges
+  fromStoredJob, jobChanges, stitchPad
 } from "./upscale-core.mjs";
+import { RUNWARE, RUNWARE_LABEL, UPSCALE_TILE, fitRunwareModel, runwareModel, estimateTask } from "../runware/runware-core.mjs";
+import { runwareTask } from "../runware/runware-client.mjs";
 import { STEPPE, STEPPE_MODEL, normalizeHff, steppeTile, jobPad, browserJob } from "./steppe-core.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { serial as makeSerial, timedWrite, deletion } from "../sync/doc-write.mjs";
@@ -133,6 +135,11 @@ export function requestConfig(typeKey, up = normalizeUpscaleSettings({}), over =
     const R = requestEdge(STEPPE);
     return { cfg: { provider: STEPPE, model: STEPPE_MODEL, quality: "", imageSize: "", hff: normalizeHff(over.hff ?? up.hff), promptTemplate: "", refs: [], width: R, height: R }, R };
   }
+  // Runware (2026-12-06): an upscale model (AIR id in `model`; unknown = Real-ESRGAN), no prompt, no references
+  if (provider === RUNWARE) {
+    const R = requestEdge(RUNWARE);
+    return { cfg: { provider: RUNWARE, model: fitRunwareModel("upscale", over.model || up.model), quality: "", imageSize: "", promptTemplate: "", refs: [], width: R, height: R }, R };
+  }
   let model = over.model || up.model || (provider === base.provider ? base.model : providers.defaultModelId(provider));
   if (!providers.listModels(provider).some((m) => m.id === model)) model = providers.defaultModelId(provider);
   const quality = over.quality || up.quality || base.quality;
@@ -146,12 +153,17 @@ export function requestConfig(typeKey, up = normalizeUpscaleSettings({}), over =
 /** Koszt jednego kafla (ten sam szacunek co limity: estimateInfo().limit). */
 export function perTileEstimate(cfg, opts, mode = "fast") {
   if (cfg?.provider === STEPPE) return 0;
+  // Runware: documented price of a full UPSCALE_TILE² tile at the factor sent (edge tiles are full tiles too)
+  if (cfg?.provider === RUNWARE) return estimateTask("upscale", { model: cfg.model, w: UPSCALE_TILE, h: UPSCALE_TILE, factor: normalizeUpscaleOptions(opts).scale }).usd;
   return estimateInfo(cfg, (cfg.refs?.length ?? 0) + inputImages(opts), mode === "batch" ? "batch" : "sync").limit;
 }
 
 export function readinessFor(cfg) {
   if (cfg?.provider === STEPPE) {
     return { hasKey: true, local: true, providerLabel: L("AIIMG.Steppe.Label"), modelLabel: STEPPE_MODEL, canBatch: false, noBatchReason: "local" };
+  }
+  if (cfg?.provider === RUNWARE) {
+    return { hasKey: !!getKey(RUNWARE), providerLabel: RUNWARE_LABEL, modelLabel: runwareModel("upscale", cfg.model)?.label ?? cfg.model, canBatch: false, noBatchReason: "provider" };
   }
   return {
     hasKey: !!getKey(cfg.provider),
@@ -162,7 +174,7 @@ export function readinessFor(cfg) {
   };
 }
 
-const promptOf = (cfg, opts) => (cfg.provider === STEPPE ? "" : renderPrompt(cfg.promptTemplate, { description: upscaleDescription(opts) }).trim());
+const promptOf = (cfg, opts) => (cfg.provider === STEPPE || cfg.provider === RUNWARE ? "" : renderPrompt(cfg.promptTemplate, { description: upscaleDescription(opts) }).trim());
 
 // ---------- Steppe (w tej przeglądarce, WebGPU) ----------
 
@@ -225,7 +237,7 @@ export async function prepareUpscale(target, { opts, mode = "fast", provider = "
   const src = state?.applied && state.result === current && state.original ? state.original : current;
   const dims = await rpc("load", { url: fileUrl(src) });
   const { cfg, R } = requestConfig(t.typeKey, up, provider ? { provider } : {});
-  const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o, engine: cfg.provider === STEPPE ? STEPPE : "" });
+  const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o, engine: [STEPPE, RUNWARE].includes(cfg.provider) ? cfg.provider : "" });
   const prompt = promptOf(cfg, o);
   const resumable = !!state && sameJob(state, { src, plan, cfg, opts: o, field: t.field, prompt });
   sweepTiles(t);   // D192: tiles of finished jobs of this target (in the background, once per folder per page load)
@@ -353,7 +365,7 @@ async function finishRun(t, st, res) {
 }
 
 /** Błąd, po którym nie ma sensu wysyłać dalszych kafli (brak klucza, limit, pusty prompt). */
-const stopsRun = (e) => !!(e?.aiimgLimit || ["no-key", "empty-prompt", "bad-refs", "versions", "steppeDown", "gpuLost", "runtimeBroken", "badModel", "needsDownload"].includes(e?.code));
+const stopsRun = (e) => !!(e?.aiimgLimit || e?.stop || ["no-key", "empty-prompt", "bad-refs", "versions", "steppeDown", "gpuLost", "runtimeBroken", "badModel", "needsDownload"].includes(e?.code));
 
 /**
  * Wyślij kafle do zrobienia (Teraz). Każdy kafel = jedno executeGeneration (rezerwacja budżetu, limity, log z
@@ -378,6 +390,7 @@ export async function runTiles(t, { signal, onProgress, onStage, noDownload = fa
   const todo = todoTiles(st, { includeBatch: batchFinished(st) });
   const cfg = jobConfig(t, st);
   if (cfg.provider === STEPPE) return runSteppeTiles(t, st, plan, todo, cfg, { signal, onProgress, onStage, noDownload });
+  if (cfg.provider === RUNWARE) return runRunwareTiles(t, st, plan, todo, cfg, { signal, onProgress, concurrency });
   const prompt = promptOf(cfg, st.opts);
   const run = { stopped: null };
   onProgress?.(st, null);
@@ -474,6 +487,50 @@ async function runSteppeTiles(t, st0, plan, todo, cfg, { signal, onProgress, onS
   return finishRun(t, st0, { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted, ms: run.ms });
 }
 
+/**
+ * Runware (2026-12-06): each tile at its own resolution (native tile, no padding) as one paid `upscale` task through
+ * runware-client.mjs (key, limits, call log with caller "upscale", cost), the result saved at once under
+ * `<dir>/<t-RR-CC>.<ext>` (a resume never pays twice). A refused key / no credit stops the run; any other error marks
+ * the tile failed. Two tiles at a time (Runware recommends 2-4 concurrent requests).
+ */
+async function runRunwareTiles(t, st, plan, todo, cfg, { signal, onProgress, concurrency = TILE_CONCURRENCY } = {}) {
+  const run = { stopped: null };
+  onProgress?.(st, null);
+  let next = 0;
+  const factor = st.opts?.scale ?? st.scale;
+  const one = async (idx) => {
+    const tile = plan.tiles[idx];
+    const { send, w, h } = await rpc("tile", { url: fileUrl(st.src), rect: { x: tile.x, y: tile.y, w: tile.w, h: tile.h }, pad: 1 });
+    if (signal?.aborted || run.stopped) return;
+    let res;
+    try {
+      res = await runwareTask({
+        tool: "upscale", model: cfg.model, image: send, factor, size: { w, h },
+        estimate: estimateTask("upscale", { model: cfg.model, w, h, factor }).usd,
+        signal, caller: "upscale", docName: tileDoc(t, tile).name, docUuid: t.doc?.uuid, typeKey: st.typeKey || t.typeKey
+      });
+    } catch (e) {
+      if (e?.name === "AbortError" || signal?.aborted) return;
+      if (stopsRun(e)) { run.stopped = e; return; }
+      await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(e?.message ?? String(e), 300) })));
+      onProgress?.(readState(t), idx);
+      return;
+    }
+    try {
+      const { path } = await saveImageBlobEx(res.blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
+      await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.done, { path, cost: res.cost })));
+    } catch (e) {
+      await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(`Could not save the tile: ${e?.message ?? e}`, 300), cost: res.cost })));
+    }
+    onProgress?.(readState(t), idx);
+  };
+  const lanes = Array.from({ length: Math.max(1, Math.min(concurrency, todo.length)) }, async () => {
+    while (next < todo.length && !signal?.aborted && !run.stopped && !abandoned(t, st)) await one(todo[next++]);
+  });
+  await Promise.all(lanes);
+  return finishRun(t, st, { state: readState(t), stopped: run.stopped, cancelled: !!signal?.aborted });
+}
+
 // ---------- Batch ----------
 
 /**
@@ -546,7 +603,7 @@ export async function stitchJob(t, { onProgress, opts: over } = {}) {
   const slim = { tiles: plan.tiles, colSpans: plan.colSpans, rowSpans: plan.rowSpans, out: plan.out, gx: plan.gx };
   const r = await rpc("stitch", {
     url: fileUrl(st.src), plan: slim, urls: st.paths.map(fileUrl),
-    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92, pad: engineOf(st) === STEPPE ? jobPad(st) : 0 }
+    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92, pad: stitchPad(st, jobPad) }
   }, { onProgress });
   const { path } = await saveImageBlobEx(r.blob, { dir: upscaleDir(t), name: resultName(st.src, st.scale, st.jobId), passthrough: true });
   await updateState(t, (s) => (s?.jobId === st.jobId ? { ...s, result: path, stitched: { ms: r.ms.total, w: r.width, h: r.height, bytes: r.blob.size } } : undefined));

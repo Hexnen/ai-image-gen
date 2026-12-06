@@ -367,6 +367,19 @@ async function confirmSwap(swap, step) {
 
 /** Paid generative call: always shown with the estimate, never automatic. */
 async function confirmPaid(est) {
+  // 2026-12-06: Runware's depth model (an estimator, not an image model drawing a map): model, size sent, documented price
+  if (est.runware) {
+    const rl = [
+      F("AIIMG.DepthRun.PaidModel", { model: est.modelLabel, provider: est.providerLabel ?? est.provider, quality: "" }).replace(/,\s*$/, ""),
+      F("AIIMG.DepthRun.PaidRunwareSize", { w: est.size.width, h: est.size.height }),
+      F("AIIMG.DepthRun.PaidCost", { usd: usd(est.usd), source: L("AIIMG.DepthRun.SrcRunware") })
+    ];
+    return DialogV2.confirm({
+      window: { title: L("AIIMG.DepthRun.PaidTitle") },
+      content: `<p class="notes">${esc(L("AIIMG.DepthRun.PaidRunware"))}</p><ul>${rl.map((l) => `<li>${esc(l)}</li>`).join("")}</ul><p>${esc(L("AIIMG.DepthRun.PaidAsk"))}</p>`,
+      rejectClose: false, modal: true
+    });
+  }
   const lines = [
     F("AIIMG.DepthRun.PaidModel", { model: est.modelLabel, provider: est.provider, quality: est.provider === "gemini" ? est.imageSize : est.quality }),
     F("AIIMG.DepthRun.PaidSize", { w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height }),

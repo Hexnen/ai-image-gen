@@ -19,6 +19,16 @@ import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTo
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 const now = () => performance.now();
+/**
+ * 2026-12-06: the paid call of the Runware depth model (generative.mjs deps.runware): the picture fitted inside
+ * DEPTH_SEND_EDGE, one controlNetPreprocess task through runware-client.mjs (key, limits, call log, cost).
+ */
+async function runwareDepthCall({ model, img, estimate, name, typeKey }) {
+  const [{ runwareTask, fitForSend }, { DEPTH_SEND_EDGE }] = await Promise.all([import("../runware/runware-client.mjs"), import("../runware/runware-core.mjs")]);
+  const fit = await fitForSend(img.blob, DEPTH_SEND_EDGE);
+  return runwareTask({ tool: "depth", model, image: fit.blob, size: { w: fit.w, h: fit.h }, estimate, caller: "depth", docName: `${name} (depth)`, typeKey });
+}
+
 /** Where paid generative pictures are kept until their map is saved (W6-R); candidateFor: D235 moved to candidates.mjs. */
 export { DEPTH_CANDIDATE_DIR, candidateFor };
 /** Upload retry delays for errors that may pass (network / unknown); session and permission errors are not retried. */
@@ -292,11 +302,11 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const gdeps = deps.genDeps ?? (await (async () => {
       const F = await import("../generate-flow.mjs");
       const { estimateSettings } = await import("../ref-convert.mjs");
-      return { estimate: (cfg, refCount = 1) => F.estimateInfo(cfg, refCount, "sync"), execute: (args) => F.executeGeneration(args), prices: estimateSettings() };
+      return { estimate: (cfg, refCount = 1) => F.estimateInfo(cfg, refCount, "sync"), execute: (args) => F.executeGeneration(args), prices: estimateSettings(), runware: runwareDepthCall };
     })());
     // W6-M: optional style-example depth map (path in the Depth settings), loaded before the estimate so its size is costed
     let style = null;
-    const stylePath = depth.gen?.styleRef ?? "";
+    const stylePath = depth.gen?.provider === "runware" ? "" : depth.gen?.styleRef ?? "";   // Runware takes no style example
     if (stylePath) {
       try { style = { ...(await load(normalizeImagePath(stylePath) || stylePath)), path: stylePath }; }
       catch (e) {

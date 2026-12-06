@@ -1,5 +1,5 @@
 // Cutout window (portrait menu "Wytnij tło"): the portrait and its cutout side by side over a checkerboard, the method
-// (ToonOut in this browser, free / an OpenAI model, paid, with the estimate and the wallet like the other paid
+// (ToonOut in this browser, free / an OpenAI model or a Runware model, paid, with the estimate and the wallet like the other paid
 // actions), Cut out, then Save (writes the PNG, remembers it, and makes it the Talking Heads bust picture when that is
 // ticked). GM only. Logic: cutout-flow.mjs; settings: the type's tab "Wycinanie".
 import { MODULE_ID } from "../constants.mjs";
@@ -12,8 +12,9 @@ import * as providers from "../providers/index.mjs";
 import { TOONOUT_SIZE_MB, normalizeCutoutSettings, progressParts } from "./cutout-core.mjs";
 import { toonoutProblem } from "./toonout.mjs";
 import {
-  settingsFor, cutoutModels, estimateOpenai, hasOpenaiKey, runCutout, previewUrl, saveCutout, cutoutOf, TH_ID
+  settingsFor, cutoutModels, estimateOpenai, hasOpenaiKey, hasRunwareKey, estimateRunware, runCutout, previewUrl, saveCutout, cutoutOf, TH_ID
 } from "./cutout-flow.mjs";
+import { runwareModels } from "../runware/runware-core.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
@@ -67,7 +68,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     toonoutProblem().then((p) => { this.toonout = p; rerender(this); });   // D200: may land while the first render builds
     if (doc?.img) {
       const im = new Image();
-      im.onload = () => { this.size = { w: im.naturalWidth, h: im.naturalHeight }; if (this.s.method === "openai") rerender(this); };
+      im.onload = () => { this.size = { w: im.naturalWidth, h: im.naturalHeight }; if (this.s.method !== "toonout") rerender(this); };
       im.src = foundry.utils.getRoute(doc.img);
     }
   }
@@ -79,13 +80,16 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext() {
     const s = this.s;
     const isOpenai = s.method === "openai";
+    const isRunware = s.method === "runware";
+    const paid = isOpenai || isRunware;
     const models = cutoutModels();
-    const est = isOpenai ? estimateOpenai(s, this.size?.w ?? 1024, this.size?.h ?? 1024) : null;
+    const est = isOpenai ? estimateOpenai(s, this.size?.w ?? 1024, this.size?.h ?? 1024)
+      : isRunware ? estimateRunware(s, this.size?.w ?? 1024, this.size?.h ?? 1024) : null;
     const thActive = !!game.modules.get(TH_ID)?.active && this.doc?.documentName === "Actor";
     const rec = cutoutOf(this.doc);
     const stageText = this.#statusText();
-    const noToonout = !isOpenai && this.toonout ? L(`AIIMG.Cutout.Problem.${this.toonout}`) : "";
-    const noKey = isOpenai && !hasOpenaiKey();
+    const noToonout = !paid && this.toonout ? L(`AIIMG.Cutout.Problem.${this.toonout}`) : "";
+    const noKey = isOpenai ? !hasOpenaiKey() : isRunware && !hasRunwareKey();
     return {
       src: this.doc?.img ? foundry.utils.getRoute(this.doc.img) : "",
       srcName: fileName(this.doc?.img),
@@ -93,15 +97,18 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
       busy: !!this.busy, running: this.busy === "run",
       methods: [
         { id: "toonout", label: L("AIIMG.Cutout.Method.toonout"), hint: L("AIIMG.Cutout.Method.toonoutHintShort"), checked: !isOpenai },
-        { id: "openai", label: L("AIIMG.Cutout.Method.openai"), hint: L("AIIMG.Cutout.Method.openaiHint"), checked: isOpenai }
+        { id: "openai", label: L("AIIMG.Cutout.Method.openai"), hint: L("AIIMG.Cutout.Method.openaiHint"), checked: isOpenai },
+        { id: "runware", label: L("AIIMG.Cutout.Method.runware"), hint: L("AIIMG.Cutout.Method.runwareHint"), checked: isRunware }
       ],
-      isOpenai,
+      isOpenai, isRunware, paid,
+      noKeyText: L(isRunware ? "AIIMG.Cutout.Problem.noRunwareKey" : "AIIMG.Cutout.Problem.noKey"),
+      runwareModels: runwareModels("cutout").map((m) => ({ id: m.id, label: m.label, selected: m.id === s.runwareModel })),
       models: models.map((id) => ({ id, label: providers.getModel("openai", id)?.label ?? id, selected: id === s.model })),
       qualities: ["low", "medium", "high"].map((q) => ({ id: q, label: L(`AIIMG.Quality.${q}`), selected: q === s.quality })),
       keepPixels: s.keepPixels,
-      estimate: isOpenai && est != null ? F("AIIMG.Cutout.Estimate", { cost: money(est) }) : "",
-      ...this.#money(isOpenai ? est : 0),
-      noKey, noToonout, checking: !isOpenai && this.toonout === null,
+      estimate: paid && est != null ? F("AIIMG.Cutout.Estimate", { cost: money(est) }) : "",
+      ...this.#money(paid ? est : 0),
+      noKey, noToonout, checking: !paid && this.toonout === null,
       thActive, toTH: this.toTH,
       stageText,
       error: this.error,
@@ -116,7 +123,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
       savedNote: this.saved && !this.saved.th?.applied && this.saved.th?.reason && !["off", "notActor", "inactive"].includes(this.saved.th.reason)
         ? L(`AIIMG.Cutout.THSkip.${this.saved.th.reason}`) : "",
       current: rec ? L("AIIMG.Cutout.CurrentShort") : "",
-      canRun: !this.busy && !(isOpenai ? noKey || !models.length || this.#limit : !!this.toonout || this.toonout === null),
+      canRun: !this.busy && !(isOpenai ? noKey || !models.length || this.#limit : isRunware ? noKey || this.#limit : !!this.toonout || this.toonout === null),
       canSave: !!this.result && !this.busy && !this.saved,
       runLabel: L(this.result ? "AIIMG.Cutout.Again" : "AIIMG.Cutout.Run")
     };
@@ -141,7 +148,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const f = this.element;
     if (!f) return;
     const v = (n) => f.querySelector(`[name='${n}']:checked`)?.value ?? f.querySelector(`select[name='${n}']`)?.value;
-    const raw = { ...this.s, method: v("method") ?? this.s.method, model: v("model") ?? this.s.model, quality: v("quality") ?? this.s.quality };
+    const raw = { ...this.s, method: v("method") ?? this.s.method, model: v("model") ?? this.s.model, quality: v("quality") ?? this.s.quality, runwareModel: v("runwareModel") ?? this.s.runwareModel };
     const kp = f.querySelector("input[name='keepPixels']");
     if (kp) raw.keepPixels = kp.checked;
     const th = f.querySelector("input[name='toTH']");

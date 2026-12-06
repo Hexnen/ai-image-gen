@@ -1,4 +1,5 @@
-// Cutout (background removal) of a document's portrait: run (ToonOut in this browser or an OpenAI edit), save it as
+// Cutout (background removal) of a document's portrait: run (ToonOut in this browser, an OpenAI edit or a Runware
+// background-removal model), save it as
 // a WebP with alpha (D195; lossless PNG only when the browser cannot encode WebP), remember it on the document, and (setting "talkingHeads") make it the Talking Heads bust picture
 // with the portrait's depth map. UI: cutout-app.mjs; pure parts: cutout-core.mjs; settings: tab "Wycinanie" (cfg.cutout).
 import { MODULE_ID } from "../constants.mjs";
@@ -16,6 +17,8 @@ import {
   finishCutout, pixelsOf, TOONOUT_RES
 } from "./cutout-core.mjs";
 import { workerClient } from "../img/worker-client.mjs";
+import { RUNWARE, CUTOUT_SEND_EDGE, sendSize, estimateTask } from "../runware/runware-core.mjs";
+import { runwareTask, fitForSend } from "../runware/runware-client.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
 
 export const CUTOUT_FLAG = "cutout";
@@ -52,6 +55,20 @@ export function estimateOpenai(s, w = 1024, h = 1024) {
 }
 
 export const hasOpenaiKey = () => !!getKey("openai");
+export const hasRunwareKey = () => !!getKey(RUNWARE);
+
+/** Estimated USD of one Runware cutout of a w×h portrait (documented price at the size sent: ≤ CUTOUT_SEND_EDGE). */
+export function estimateRunware(s, w = 1024, h = 1024) {
+  const z = sendSize(w, h, CUTOUT_SEND_EDGE);
+  return estimateTask("cutout", { model: s.runwareModel, w: z.width, h: z.height }).usd;
+}
+
+/** Estimated USD of a paid cutout method (openai / runware) for a w×h portrait; 0 = free method, null = cannot estimate. */
+export function estimateCutout(s, w, h) {
+  if (s.method === "openai") return estimateOpenai(s, w, h);
+  if (s.method === RUNWARE) return estimateRunware(s, w, h);
+  return 0;
+}
 
 /**
  * The full-size pixels of a decoded <img> as an ImageBitmap decoded OFF the page's main thread (createImageBitmap of the
@@ -77,7 +94,7 @@ export async function loadPicture(path) {
 const problemError = (code) => Object.assign(new Error(L(`AIIMG.Cutout.Problem.${code}`)), { code });
 
 /**
- * Cut out the document's portrait. method: "toonout" | "openai" (default: the type's setting).
+ * Cut out the document's portrait. method: "toonout" | "openai" | "runware" (default: the type's setting).
  * @returns {Promise<{rgba:Uint8ClampedArray, w:number, h:number, method:string, cost:number, src:string, model?:string, ms:number}>}
  */
 export async function runCutout(doc, { method, settings, signal, onStage, onProgress, noDownload = false } = {}) {
@@ -104,6 +121,22 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     }
     if (signal?.aborted) throw Object.assign(new Error("Cancelled."), { name: "AbortError" });
     A = r.A; aw = ah = r.size;   // stretched onto the portrait by finishCutout
+  } else if (m === RUNWARE) {
+    // 2026-12-06: a Runware background-removal model; only its alpha is used, on the portrait's own pixels (keepPixels)
+    if (!hasRunwareKey()) throw problemError("noRunwareKey");
+    onStage?.("send");
+    const fit = await fitForSend(await (await fetch(img.src)).blob(), CUTOUT_SEND_EDGE);
+    const r = await runwareTask({
+      tool: "cutout", model: s.runwareModel, image: fit.blob, size: { w: fit.w, h: fit.h },
+      estimate: estimateTask("cutout", { model: s.runwareModel, w: fit.w, h: fit.h }).usd,
+      signal, caller: "cutout", docName: `${doc.name ?? "portrait"} cutout`, docUuid: doc.uuid, typeKey, img: src
+    });
+    cost = r.cost;
+    onStage?.("mask");
+    const back = await createImageBitmap(r.blob);
+    const got = pixelsOf(back, w, h);   // the result stretched back onto the portrait's frame
+    back.close?.();
+    A = alphaOf(got, w * h);
   } else {
     if (!hasOpenaiKey()) throw problemError("noKey");
     onStage?.("send");
@@ -129,7 +162,7 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
   // the soft edge's old background colour is cleaned from the portrait's own pixels; a repainted OpenAI picture is kept as sent
   const fin = await finishOffPage({ img, rgba: own, w, h, A, aw, ah, clean: !own });
   if (fin.problem) throw Object.assign(problemError(fin.problem), { cost });
-  return { rgba: fin.rgba, w, h, method: m, cost, src, model: m === "openai" ? s.model : "toonout", ms: performance.now() - t0 };
+  return { rgba: fin.rgba, w, h, method: m, cost, src, model: m === "openai" ? s.model : m === RUNWARE ? s.runwareModel : "toonout", ms: performance.now() - t0 };
 }
 
 // 2026-12-02 (owner: the cutout chokes the PC and Foundry): the CPU end of a cutout runs in a worker. Its arrays (hundreds of

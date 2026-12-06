@@ -81,8 +81,8 @@ await test("network error (no CORS on a wrong OpenAI key) and timeout", async ()
   assert.equal((await probeKey("openrouter", KEY, { fetchImpl: slow, timeoutMs: 20 })).state, "timeout");
 });
 
-await test("PROBES cover the three image providers and Anthropic", () => {
-  assert.deepEqual(Object.keys(PROBES).sort(), ["anthropic", "gemini", "openai", "openrouter"]);
+await test("PROBES cover the three image providers, Anthropic and Runware", () => {
+  assert.deepEqual(Object.keys(PROBES).sort(), ["anthropic", "gemini", "openai", "openrouter", "runware"]);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

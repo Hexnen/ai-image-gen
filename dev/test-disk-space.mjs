@@ -118,8 +118,8 @@ await test("flow source: clean-up wired to Use / replacing a stitched job / disc
   assert.match(tomb, /tilesToClear\(/);
   assert.match(tomb, /tombstoneFile\(f\)/);
   assert.match(fn("export function sweepTiles"), /st\?\.applied && canClearTiles\(st\)[\s\S]*sweepJobDirs\(/);
-  // runTiles / Steppe / batch still save tiles under the job folder with fixed names (resume without paying again)
-  assert.equal((s.match(/saveImageBlobEx\([^)]*dir: st\.dir, name: tile\.name, passthrough: true, exactName: true, ifExists: "reuse"/g) ?? []).length, 2);
+  // runTiles / Steppe / Runware / batch still save tiles under the job folder with fixed names (resume without paying again)
+  assert.equal((s.match(/saveImageBlobEx\([^)]*dir: st\.dir, name: tile\.name, passthrough: true, exactName: true, ifExists: "reuse"/g) ?? []).length, 3);
   const app = src("scripts/upscale/upscale-app.mjs");
   assert.match(app, /canStitch: [^\n]*!job\.tilesCleared/);
   assert.match(src("templates/upscale-dialog.hbs"), /\{\{#if tilesCleared\}\}/);
