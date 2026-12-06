@@ -25,7 +25,7 @@ const { normalizeDepth, depthDefaults, DEPTH_SCHEMA, GEN_PROMPT_DEFAULT, GEN_STY
 
 // ---------- defaults + migration ----------
 await test("default generative model is GPT Image 2.5 Sunburst at low (schema v4), and it has the Batch API", () => {
-  assert.equal(DEPTH_SCHEMA, 4);
+  assert.ok(DEPTH_SCHEMA >= 4, "v5 (2026-12-06) only adds type depth defaults");
   const g = depthDefaults().gen;
   assert.deepEqual([g.provider, g.model, g.quality], ["openai", "gpt-image-2.5-sunburst", "low"]);
   assert.equal(providers.supportsBatchFor("openai", g.model), true);
@@ -35,7 +35,7 @@ await test("default generative model is GPT Image 2.5 Sunburst at low (schema v4
 await test("v3 -> v4: only the untouched v3 default (2.6 Sunburst + low + default prompt) moves to 2.5 Sunburst", () => {
   const v3 = { v: 3, engine: "generative", gen: { provider: "openai", model: "gpt-image-2.6-sunburst", quality: "low", prompt: GEN_PROMPT_DEFAULT, styleRef: "a/b_depth.webp" } };
   const n = normalizeDepth(v3);
-  assert.equal(n.v, 4);
+  assert.equal(n.v, DEPTH_SCHEMA);
   assert.deepEqual([n.gen.model, n.gen.quality, n.gen.styleRef, n.gen.prompt], ["gpt-image-2.5-sunburst", "low", "a/b_depth.webp", GEN_PROMPT_DEFAULT]);
   assert.deepEqual(normalizeDepth(n), n, "idempotent");
   // anything the GM changed stays

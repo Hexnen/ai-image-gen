@@ -20,6 +20,9 @@ import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
+/** 2026-12-06 (owner "1 podnieś", "map 3d" comparison): the Scene map type's own depth defaults: DA-V2 Large at 770 px
+ *  (run in tiles, depth/tiles.mjs). Portraits / tokens keep the model's default (518). depth-settings.mjs schema v5. */
+export const MAP_DEPTH_DEFAULTS = Object.freeze({ resolution: 770 });
 /** Id obsługi wyników batcha (api.registerBatchApply). */
 export const UPSCALE_APPLY_ID = "moinens-ai-gen.upscale";
 /** Flaga sceny ze stanem zadania (wznawianie po błędzie / przeładowaniu, batch). */

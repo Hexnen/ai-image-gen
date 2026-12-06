@@ -53,7 +53,7 @@ test("v1 saves normalise to the current schema with generative defaults; generat
   const v1 = { v: 1, enabled: true, engine: "browser", model: "da2-small", precision: "q4f16", post: { gamma: 0.75 } };
   const n = normalizeDepth(v1);
   assert.equal(n.v, DEPTH_SCHEMA);
-  assert.equal(DEPTH_SCHEMA, 4);
+  assert.equal(DEPTH_SCHEMA, 5);
   assert.equal(n.model, "da2-small");
   assert.equal(n.precision, "q4f16");
   assert.equal(n.post.gamma, 0.75);
@@ -170,6 +170,37 @@ test("depthFromForm merges the flat depth.* fields over the previous value", () 
   assert.deepEqual(normalizeDepth(n), n);
 });
 // ---------- formatting ----------
+// ---------- v5 (2026-12-06): a type's own depth defaults (Scene map: 770 px) ----------
+test("v5: type default resolution for fresh types; portraits keep 518; small model / other models keep their own", () => {
+  const MAP = { resolution: 770 };
+  assert.equal(normalizeDepth(undefined).resolution, 518, "no type defaults (portrait, token): unchanged");
+  assert.equal(normalizeDepth({}, {}, MAP).resolution, 770);
+  assert.equal(normalizeDepth(MAP, {}, MAP).resolution, 770, "an unsaved type: its defaults are the raw value");
+  assert.equal(normalizeDepth({}, { webgpu: false }, MAP).resolution, 518, "V2 Small has no 770: its own default");
+  assert.equal(normalizeDepth({ model: "da3-mono-large-onnx" }, {}, MAP).resolution, 518, "DA3 has no 770");
+  assert.equal(normalizeDepth({ resolution: 999 }, {}, MAP).resolution, 770, "an impossible value: the type default");
+});
+test("v5 migration: an untouched pre-v5 save at 518 moves to the type's 770; a touched value stays; idempotent", () => {
+  const MAP = { resolution: 770 };
+  const v4 = normalizeDepth({ v: 4, engine: "browser", model: "da2-large", resolution: 518 });
+  v4.v = 4;                                   // as a v4 build stored it
+  assert.equal(normalizeDepth(v4, {}, MAP).resolution, 770);
+  assert.equal(normalizeDepth({ model: "da2-large", resolution: 518 }, {}, MAP).resolution, 770, "no `v` counts as old");
+  assert.equal(normalizeDepth(v4).resolution, 518, "a type without own defaults keeps 518");
+  assert.equal(normalizeDepth({ ...v4, resolution: 770 }, {}, MAP).resolution, 770);
+  // the GM picks 518 after v5: it stays (also on every later read, with or without the type defaults)
+  const set = depthFromForm({ "depth.resolution": "518" }, normalizeDepth({}, {}, MAP), {}, MAP);
+  assert.equal(set.v, 5);
+  assert.equal(set.resolution, 518);
+  assert.equal(normalizeDepth(set, {}, MAP).resolution, 518);
+  assert.equal(normalizeDepth(set).resolution, 518);
+  // a v5 770 read again without the type defaults (callers re-normalising getConfig(...).depth) keeps 770
+  const m = normalizeDepth(v4, {}, MAP);
+  assert.deepEqual(normalizeDepth(m), m);
+  assert.deepEqual(normalizeDepth(m, {}, MAP), m);
+  assert.equal(normalizeDepth({ v: 4, model: "da2-small", resolution: 518 }, {}, MAP).resolution, 518, "a small-model save is not moved");
+});
+
 test("size formatting", () => {
   assert.equal(fmtMB(669), "669 MB");
   assert.equal(fmtMB(19.1), "19.1 MB");

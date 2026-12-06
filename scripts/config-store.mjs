@@ -202,7 +202,7 @@ export function getConfig(key) {
   const cfg = { ...base, ...saved, refs: cleanRefs(saved.refs ?? (vd ? dflt.refs : undefined)) };
   Object.assign(cfg, normalizeRefOpts(cfg));
   // W6-G: depth settings (tab "Głębia") live under cfg.depth; old saves without them get the defaults.
-  cfg.depth = normalizeDepth(saved.depth ?? vd?.depth, depthEnv());
+  cfg.depth = normalizeDepth(saved.depth ?? vd?.depth, depthEnv(), vd?.depth);
   // Upscale settings (tab "Upscale") live under cfg.upscale; a registered type may bring its own defaults.
   cfg.upscale = normalizeUpscaleSettings(saved.upscale, vd?.upscale);
   // Character reference sheets (tab "Karta postaci") live under cfg.charRef: main prompt, template sheet, aspect.
@@ -259,7 +259,8 @@ export async function setConfig(key, data) {
     ...normalizeOutput(data),
     ...normalizeRefOpts(data, cleanRefs(data.refs)),
     // W6-G: a caller that sends no depth (older code paths) keeps the saved one
-    depth: normalizeDepth(data.depth ?? all()[sk(key)]?.depth, depthEnv()),
+    // v5 (2026-12-06): with the type's own depth defaults (Scene map: 770 px), also when nothing was saved yet
+    depth: normalizeDepth(data.depth ?? all()[sk(key)]?.depth ?? virtualDefaults(key)?.depth, depthEnv(), virtualDefaults(key)?.depth),
     // Upscale: same rule (no upscale sent = keep the saved one)
     upscale: normalizeUpscaleSettings(data.upscale ?? all()[sk(key)]?.upscale, virtualDefaults(key)?.upscale),
     // Karta postaci: same rule

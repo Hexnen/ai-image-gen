@@ -12,8 +12,10 @@
 export const TILE_OVERLAP = 0.25;
 /** At most this many tiles (a bigger picture gets bigger tiles). */
 export const TILE_MAX = 48;
-/** A tile is about this many times the model's own input side (2 = one model pixel per 2x2 working pixels). */
-export const TILE_FACTOR = 2;
+/** A tile is about this many times the model's own input side (2 = one model pixel per 2x2 working pixels). 2.25 since
+ *  2026-12-06: the "map 3d" comparison's geometry (3 x 2 tiles of 2.25 model sides on a 4096 x 2733 read at 770 px, seams
+ *  0.008), half the model runs of factor 2 (4 x 3) at about the same detail. */
+export const TILE_FACTOR = 2.25;
 /** Tiles start to pay off only when the picture's short side is at least this many model sides. */
 export const TILE_MIN_RATIO = 1.5;
 

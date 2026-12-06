@@ -26,7 +26,7 @@ import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade, fadeState } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
-import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT } from "./upscale/upscale-core.mjs";
+import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
@@ -161,7 +161,9 @@ Hooks.once("ready", async () => {
         // 2026-12-04: the Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); the upscale has its own prompt
         defaults: { promptTemplate: MAP_GENERATE_PROMPT, width: 2048, height: 2048, quality: "high",
           refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 },
-          upscale: { ...MAP_UPSCALE_OPTS, prompt: MAP_UPSCALE_PROMPT } }
+          upscale: { ...MAP_UPSCALE_OPTS, prompt: MAP_UPSCALE_PROMPT },
+          // 2026-12-06: scene-map depth at 770 px (an untouched pre-v5 save at 518 moves too: depth-settings.mjs v5)
+          depth: { ...MAP_DEPTH_DEFAULTS } }
       });
       registerBatchApply(UPSCALE_APPLY_ID, (a) => import("./upscale/upscale-flow.mjs").then((m) => m.applyUpscaleBatchItem(a)), {
         describe: (item) => {

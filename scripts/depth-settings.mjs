@@ -13,8 +13,12 @@
  *  model and quality. Anything the GM edited stays as it is.
  *  v4 (2026-11-24, user decision after a measured test): default model GPT Image 2.5 Sunburst at quality low (it has the
  *  Batch API: $0.0067 a map in a batch, as well aligned as 2.6 Sunburst sync at $0.0236). A save whose gen block is the
- *  untouched v3 default (2.6 Sunburst + low + the v3 default prompt) moves to the new model; anything else stays. */
-export const DEPTH_SCHEMA = 4;
+ *  untouched v3 default (2.6 Sunburst + low + the v3 default prompt) moves to the new model; anything else stays.
+ *  v5 (2026-12-06, owner "1 podnieś" after the "map 3d" comparison): a registered image type may bring its own depth
+ *  defaults (`defaults.depth`, passed to normalizeDepth as `typeDefaults`); the Scene map type runs DA-V2 Large at 770 px
+ *  (upscale-core.mjs MAP_DEPTH_DEFAULTS). A pre-v5 save of such a type whose resolution is still the model's old default
+ *  moves to the type's resolution; any other value stays. Types without own defaults (portraits, tokens) are unchanged. */
+export const DEPTH_SCHEMA = 5;
 
 /** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call).
  *  "runware" (2026-12-06, owner: Runware one choice among the depth engines, not hidden under the image models) = Runware's
@@ -75,7 +79,8 @@ export const DEPTH_MODELS = Object.freeze([
     engine: "browser", runtime: "transformers.js", licence: "CC BY-NC 4.0",
     source: "https://huggingface.co/onnx-community/depth-anything-v2-large",
     sizes: Object.freeze({ fp16: 669, q4f16: 235, fp32: 1340 }), defaultPrecision: "fp16",
-    resolutions: Object.freeze([{ px: 518, tier: "standard" }, { px: 770, tier: "high", experimental: true }]), defaultResolution: 518,
+    // 770: the Scene map default since 2026-12-06 ("map 3d" comparison: sharper than 518 in tiles, seams 0.008; live on WebGPU)
+    resolutions: Object.freeze([{ px: 518, tier: "standard" }, { px: 770, tier: "high" }]), defaultResolution: 518,
     speed: "medium", output: "disparity", note: "da2Large"
   }),
   Object.freeze({
@@ -183,9 +188,10 @@ export const precisionsOf = (model) => PRECISIONS.filter((p) => model?.sizes?.[p
 /**
  * Clamp any stored / submitted value into the schema. Unknown keys are dropped, a model that does not belong to the
  * engine is replaced by the engine's default, precision and resolution must be ones the model has, the output is
- * never lossy. Idempotent: normalizeDepth(normalizeDepth(x)) deep-equals normalizeDepth(x).
+ * never lossy. `typeDefaults` = the image type's own depth defaults (v5: only `resolution` is read). Idempotent:
+ * normalizeDepth(normalizeDepth(x, e, t), e, t) deep-equals normalizeDepth(x, e, t).
  */
-export function normalizeDepth(raw, env = {}) {
+export function normalizeDepth(raw, env = {}, typeDefaults = null) {
   const d = depthDefaults(env);
   const r = raw && typeof raw === "object" ? raw : {};
   // the first Runware build: engine "generative" + gen.provider "runware" -> engine "runware" (its model moves along; the
@@ -198,6 +204,12 @@ export function normalizeDepth(raw, env = {}) {
   if (!model || model.engine !== modelEngine) model = modelByKey(defaultModelKey(modelEngine, env));
   const precs = precisionsOf(model);
   const res = model.resolutions.map((x) => x.px);
+  // v5: the type's own default resolution when this model has it (else the model's); a pre-v5 save still at the model's
+  // default (never moved off it) takes the type's default
+  const typeRes = Number(typeDefaults?.resolution);
+  const dRes = res.includes(typeRes) ? typeRes : model.defaultResolution;
+  const savedRes = Number(r.resolution);
+  const resolution = !res.includes(savedRes) || (!(Number(r.v) >= 5) && savedRes === model.defaultResolution) ? dRes : savedRes;
   const p = r.post ?? {};
   const o = r.output ?? {};
   const x = r.parallax ?? {};
@@ -239,7 +251,7 @@ export function normalizeDepth(raw, env = {}) {
     engine,
     model: model.key,
     precision: precs.includes(r.precision) ? r.precision : model.defaultPrecision,
-    resolution: res.includes(Number(r.resolution)) ? Number(r.resolution) : model.defaultResolution,
+    resolution,
     fallback: bool(r.fallback, d.fallback),
     mask: { enabled: bool(m.enabled, d.mask.enabled), model: maskByKey(m.model) ? m.model : d.mask.model },
     post,
@@ -270,8 +282,8 @@ export function normalizeDepth(raw, env = {}) {
  * Merge the flat form fields named `depth.<path>` (FormDataExtended: checkboxes are booleans, disabled fields are
  * absent) over the previous value, then normalise. A field missing from the form keeps its previous value.
  */
-export function depthFromForm(flat, prev, env = {}) {
-  const out = structuredClone(normalizeDepth(prev, env));
+export function depthFromForm(flat, prev, env = {}, typeDefaults = null) {
+  const out = structuredClone(normalizeDepth(prev, env, typeDefaults));
   for (const [k, v] of Object.entries(flat ?? {})) {
     if (!k.startsWith("depth.")) continue;
     const path = k.slice(6).split(".");
@@ -284,7 +296,7 @@ export function depthFromForm(flat, prev, env = {}) {
     const leaf = path.at(-1);
     if (node && Object.hasOwn(node, leaf) && typeof node[leaf] !== "object") node[leaf] = v;
   }
-  return normalizeDepth(out, env);
+  return normalizeDepth(out, env, typeDefaults);
 }
 
 /** "669 MB", "1.34 GB", "19.1 MB"; null/undefined -> "". */

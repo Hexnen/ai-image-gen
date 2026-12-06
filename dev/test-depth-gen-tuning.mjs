@@ -81,10 +81,10 @@ await test("default model / quality: GPT Image 2.5 Sunburst (v4), low, sync; oth
 
 // ---------- migration ----------
 await test("migration v2 -> v4: an untouched old default prompt is replaced; untouched Flare/medium moves to Sunburst 2.5/low", () => {
-  assert.equal(DEPTH_SCHEMA, 4);
+  assert.ok(DEPTH_SCHEMA >= 4, "v5 (2026-12-06) only adds type depth defaults");
   const v2 = { v: 2, engine: "generative", gen: { provider: "openai", model: "gpt-image-2.6-flare", quality: "medium", imageSize: "1K", prompt: GEN_PROMPT_DEFAULT_V2 } };
   const n = normalizeDepth(v2);
-  assert.equal(n.v, 4);
+  assert.equal(n.v, DEPTH_SCHEMA);
   assert.equal(n.gen.prompt, OWNER_PROMPT);
   assert.deepEqual([n.gen.model, n.gen.quality, n.gen.maxLong, n.gen.styleRef], ["gpt-image-2.5-sunburst", "low", 1280, ""]);
   assert.deepEqual(normalizeDepth(n), n, "idempotent after the migration");

@@ -13,7 +13,7 @@ await test("small pictures run whole, big maps get overlapping tiles that cover 
   assert.equal(planDepthTiles(700, 700, 518), null);
   const p = planDepthTiles(2304, 4096, 518);
   assert.ok(p && p.tiles.length > 1 && p.tiles.length <= TILE_MAX);
-  assert.equal(p.side, 1036);
+  assert.equal(p.side, 1166, "2.25 model sides (TILE_FACTOR, 2026-12-06)");
   const cov = new Uint8Array(2304 * 4096);
   for (const t of p.tiles) { assert.ok(t.x >= 0 && t.y >= 0 && t.x + t.w <= 2304 && t.y + t.h <= 4096); for (let y = Math.ceil(t.y / 7) * 7; y < t.y + t.h; y += 7) for (let x = Math.ceil(t.x / 7) * 7; x < t.x + t.w; x += 7) cov[y * 2304 + x] = 1; }
   let miss = 0; for (let y = 0; y < 4096; y += 7) for (let x = 0; x < 2304; x += 7) if (!cov[y * 2304 + x]) miss++;
@@ -21,6 +21,9 @@ await test("small pictures run whole, big maps get overlapping tiles that cover 
   // a huge picture is capped at TILE_MAX tiles (bigger tiles)
   const q = planDepthTiles(16000, 16000, 252);
   assert.ok(q.tiles.length <= TILE_MAX && q.side > 504);
+  // 2026-12-06: the scene map at 770 px (MAP_DEPTH_DEFAULTS) on a 4605 x 3072 map read at 4096 = the comparison's 3 x 2 tiles
+  const m = planDepthTiles(4096, 2733, 770);
+  assert.deepEqual([m.side, m.nx, m.ny, m.tiles.length], [1733, 3, 2, 6]);
 });
 
 await test("crop, weights, fit", () => {
