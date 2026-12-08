@@ -60,6 +60,55 @@ export const PLACEHOLDER_STYLE = Object.freeze({ fill: "#93c5fd", fillAlpha: 0.3
 /** Longest label kept (a word or two; the schematic must stay readable). */
 export const LABEL_MAX = 40;
 
+// ---------- paint view and heights (central perspective, sketch-persp.mjs) ----------
+// The ONE source of truth is on the documents: a wall's / placeholder's own height is its flag (sketchWall.height /
+// sketchObject.height, grid squares; null or absent = the default of its kind), the paint mode of the scene is the scene
+// flag VIEW_FLAG {mode, strength, cx, cy}. The GM edits them by hand (sketch-config.mjs), the agent with its tools; the
+// schematic, the agent's view and the next painting all read them through readLayout.
+/** Scene flag with the sketch's paint view. */
+export const VIEW_FLAG = "sketchView";
+/** Paint modes of a sketch painting. */
+export const PAINT_MODES = Object.freeze(["flat", "perspective"]);
+/**
+ * Defaults of the perspective camera: `strength` = how far the top of a full-height wall leans outward, as a share of its
+ * distance from the centre (0.1: a wall 10 squares from the centre shows its top 1 square farther out); `cx` / `cy` = the
+ * point under the camera as a share of the scene's width / height.
+ */
+export const PERSPECTIVE_DEFAULTS = Object.freeze({ strength: 0.1, cx: 0.5, cy: 0.5 });
+export const STRENGTH_RANGE = Object.freeze([0.02, 0.3]);
+/** Highest height accepted (squares). */
+export const HEIGHT_MAX = 12;
+const numOrNaN = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+/** A height given by the GM / agent (squares), or null when none / invalid (= the default of its kind). */
+export const explicitHeight = (v) => { const n = numOrNaN(v); return Number.isFinite(n) && n >= 0 ? Math.min(HEIGHT_MAX, Math.round(n * 100) / 100) : null; };
+// Terrain (owner 2026-12-08, a motte-and-bailey castle): a ground area (layer "floor") may raise or sink the ground under
+// it: its own `elevation` (squares above the plain ground 0, absolute; negative = a ditch, moat or pit), `slope` (the width
+// of its bank inside its outline, squares) and `ramp` (true / false: a ramp or bridge whose surface runs from the ground at
+// one end to the ground at the other). null / absent = the default of its words (sketch-persp.mjs groundAt / terrainOf).
+/** Deepest / highest terrain accepted (squares) and the widest bank. */
+export const ELEVATION_MAX = 8;
+export const SLOPE_MAX = 6;
+/** An elevation given by the GM / agent (squares, signed), or null when none / invalid. */
+export const explicitElevation = (v) => { const n = numOrNaN(v); return Number.isFinite(n) ? Math.max(-ELEVATION_MAX, Math.min(ELEVATION_MAX, Math.round(n * 100) / 100)) : null; };
+/** A bank width given by the GM / agent (squares, > 0), or null. */
+export const explicitSlope = (v) => { const n = numOrNaN(v); return Number.isFinite(n) && n > 0 ? Math.min(SLOPE_MAX, Math.round(n * 100) / 100) : null; };
+/** A ramp switch given by the GM / agent (true / false; the sheet's select saves "true" / "false"), or null (= by its words). */
+export const explicitRamp = (v) => (v === true || v === "true" ? true : v === false || v === "false" ? false : null);
+/** The terrain fields of a placeholder flag that are set ({elevation?, slope?, ramp?}). */
+export function terrainFields(f = {}) {
+  const e = explicitElevation(f?.elevation), s = explicitSlope(f?.slope), r = explicitRamp(f?.ramp);
+  return { ...(e !== null ? { elevation: e } : {}), ...(s !== null ? { slope: s } : {}), ...(r !== null ? { ramp: r } : {}) };
+}
+/** A paint view {mode, strength, cx, cy} cleaned up (unknown mode -> flat; numbers clamped). */
+export function normalizeView(v = {}) {
+  const mode = PAINT_MODES.includes(v?.mode) ? v.mode : "flat";
+  const s = numOrNaN(v?.strength), cx = numOrNaN(v?.cx), cy = numOrNaN(v?.cy);
+  const cl = (x, lo, hi, d) => Math.round((Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d) * 1000) / 1000;
+  return { mode, strength: cl(s, ...STRENGTH_RANGE, PERSPECTIVE_DEFAULTS.strength), cx: cl(cx, 0, 1, PERSPECTIVE_DEFAULTS.cx), cy: cl(cy, 0, 1, PERSPECTIVE_DEFAULTS.cy) };
+}
+/** The paint view of a Scene (or plain scene data). */
+export const viewOf = (scene) => normalizeView(scene?.flags?.[MODULE_ID]?.[VIEW_FLAG] ?? {});
+
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
 const r1 = (v) => Math.round(v * 10) / 10;
 
@@ -122,7 +171,8 @@ export function objectOf(doc, documentName = doc?.documentName) {
   const f = doc?.flags?.[MODULE_ID]?.[OBJECT_FLAG];
   const layer = OBJECT_LAYERS.includes(f?.layer) ? f.layer : "object";
   const block = BLOCKS.includes(f?.block) ? f.block : defaultBlock(label, layer);
-  const base = { id: doc._id ?? doc.id ?? "", source: documentName === "Tile" ? "Tile" : "Drawing", label, layer, block, rotation: num(doc.rotation, 0), hidden: !!doc.hidden };
+  const height = explicitHeight(f?.height);
+  const base = { id: doc._id ?? doc.id ?? "", source: documentName === "Tile" ? "Tile" : "Drawing", label, layer, block, rotation: num(doc.rotation, 0), hidden: !!doc.hidden, ...(height !== null ? { height } : {}), ...terrainFields(f) };
   if (documentName === "Tile") {
     const w = num(doc.width), h = num(doc.height);
     if (!(w > 0 && h > 0)) return null;
@@ -208,7 +258,8 @@ export function defaultBlock(label = "", layer = "object") {
  *   walls:{id,kind,a:[number,number],b:[number,number]}[],
  *   lights:{id,x,y,bright,dim,color}[],                   (radii in canvas px)
  *   objects:{id,source,label,shape,x,y,w,h,rotation,points?,hidden}[],
- *   rooms:{id,label,x,y,w,h,hidden}[]}}                   (room names: flagged Drawings, ROOM_FLAG)
+ *   rooms:{id,label,x,y,w,h,hidden}[],                    (room names: flagged Drawings, ROOM_FLAG)
+ *   view:{mode,strength,cx,cy}}}                         (the paint view, VIEW_FLAG; walls / objects carry `height` when set)
  */
 export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
   const { rect, grid } = sceneFrame(scene);
@@ -220,7 +271,8 @@ export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
     const kind = wallKind(w);
     const c = list(w.c).map(Number);
     if (!kind || c.length !== 4 || (c[0] === c[2] && c[1] === c[3])) continue;
-    walls.push({ id: w._id ?? w.id ?? "", kind, a: [c[0], c[1]], b: [c[2], c[3]] });
+    const height = explicitHeight(w?.flags?.[MODULE_ID]?.[WALL_FLAG]?.height), wl = wallLabelOf(w?.flags?.[MODULE_ID]?.[WALL_FLAG]?.label);
+    walls.push({ id: w._id ?? w.id ?? "", kind, a: [c[0], c[1]], b: [c[2], c[3]], ...(height !== null ? { height } : {}), ...(wl ? { label: wl } : {}) });
   }
   const lights = [];
   for (const l of list(scene?.lights)) {
@@ -241,7 +293,7 @@ export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
     if (r) { rooms.push({ ...r, stored: true }); continue; }
     const o = objectOf(e?.data ?? {}, e?.documentName); if (o) objects.push({ ...o, stored: true });
   }
-  return { v: LAYOUT_VERSION, rect, grid, walls, lights, objects, rooms };
+  return { v: LAYOUT_VERSION, rect, grid, walls, lights, objects, rooms, view: viewOf(scene) };
 }
 
 /** Counts per kind (the dialog's summary line, the tool layer's check). */
@@ -281,8 +333,18 @@ export const pxToSquares = (layoutOrFrame, x, y) => [(num(x) - layoutOrFrame.rec
 
 // ---------- create-data builders (the same documents the GM draws by hand) ----------
 
-/** WallDocument data of a kind between two canvas points. */
-export function wallData({ a, b, kind = "wall" }) {
+/** WallDocument data of a kind between two canvas points; `height` (squares) = its own perspective height (VIEW_FLAG note). */
+export function wallData({ a, b, kind = "wall", height, label }) {
+  const d = wallDataOf({ a, b, kind });
+  const h = explicitHeight(height), wl = wallLabelOf(label);
+  if (h === null && !wl) return d;
+  return { ...d, flags: { [MODULE_ID]: { [WALL_FLAG]: { ...(d.flags?.[MODULE_ID]?.[WALL_FLAG] ?? {}), ...(h !== null ? { height: h } : {}), ...(wl ? { label: wl } : {}) } } } };
+}
+/** A wall's own word (owner 2026-12-08 "palisada nie jest opisana"): what the run is made as ("palisade", "curtain wall",
+ *  "hedge"), English, cleaned up; "" = none (a wall fitting the place). The run (connected walls of one kind) carries the
+ *  most frequent word of its pieces (sketch-render.mjs wallRuns): the GM may label one piece by hand. */
+export const wallLabelOf = (v) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
+function wallDataOf({ a, b, kind }) {
   const k = WALL_KINDS.includes(kind) ? kind : "wall";
   const c = [a[0], a[1], b[0], b[1]].map((v) => Math.round(num(v)));
   const base = { c, door: DOOR.NONE, move: SENSE.NORMAL, sight: SENSE.NORMAL, light: SENSE.NORMAL, sound: SENSE.NORMAL };
@@ -307,7 +369,7 @@ export function lightData({ x, y, bright = 2, dim = 4, color = "" }) {
  * DrawingDocument data of a placeholder: `shape` rect / ellipse (x, y, w, h: top-left and size, canvas px) or polygon
  * (`points` [[x, y], …] in canvas px), optional rotation (degrees, around the centre), the label as its text (and flag).
  */
-export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h = 0, rotation = 0, points = null, fontSize, layer = "object", block }) {
+export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h = 0, rotation = 0, points = null, fontSize, layer = "object", block, height, elevation, slope, ramp }) {
   const text = String(label ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
   if (!text) throw new Error("A placeholder needs a label.");
   const kind = OBJECT_SHAPES.includes(shape) ? shape : "rect";
@@ -323,7 +385,8 @@ export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h 
   if (!(W > 0 && H > 0)) throw new Error("A placeholder needs a size.");
   const S = PLACEHOLDER_STYLE;
   const ly = OBJECT_LAYERS.includes(layer) ? layer : "object";
-  const flag = { label: text, ...(ly !== "object" ? { layer: ly } : {}), ...(BLOCKS.includes(block) ? { block } : {}) };
+  const ht = explicitHeight(height);
+  const flag = { label: text, ...(ly !== "object" ? { layer: ly } : {}), ...(BLOCKS.includes(block) ? { block } : {}), ...(ht !== null ? { height: ht } : {}), ...terrainFields({ elevation, slope, ramp }) };
   // the GM's canvas: floor areas pale green, things overhead outline only
   const fill = ly === "floor" ? { fillType: 1, fillColor: "#9bd17a", fillAlpha: 0.25 } : ly === "overhead" ? { fillType: 0 } : { fillType: 1, fillColor: S.fill, fillAlpha: S.fillAlpha };
   return {

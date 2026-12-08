@@ -43,7 +43,7 @@ await test("tool schemas: sorted unique names, objects closed (additionalPropert
   const names = defs.map((d) => d.name);
   assert.deepEqual(names, [...names].sort());
   assert.equal(new Set(names).size, names.length);
-  assert.equal(names.length, 13);
+  assert.equal(names.length, 17);   // + set_heights, set_paint_mode, set_terrain, label_walls (TOOLS 4)
   const walk = (s, path) => {
     if (s.type === "object") {
       assert.equal(s.additionalProperties, false, `${path} must be closed`);
@@ -298,7 +298,7 @@ await test("layout + render: rooms are their own kind (never objects), drawn as 
 await test("cost: a typical message on Sonnet 5.5 is cents, Opus costs more, a warm prefix less", () => {
   const defs = T.toolDefs();
   const prefixTokens = Co.prefixTokensOf({ tools: defs, rules: Pr.SKETCH_RULES, digest: Pr.SKETCH_GUIDE });
-  assert.ok(prefixTokens > 3000 && prefixTokens < 9000, String(prefixTokens));
+  assert.ok(prefixTokens > 3000 && prefixTokens < 10000, String(prefixTokens));   // 10k since TOOLS 4 (perspective, terrain, wall words)
   const s = Co.typicalMessageCost({ model: "claude-sonnet-5-5", prefixTokens, sketchTokens: 600 });
   const o = Co.typicalMessageCost({ model: "claude-opus-5-5", prefixTokens, sketchTokens: 600 });
   const w = Co.typicalMessageCost({ model: "claude-sonnet-5-5", prefixTokens, sketchTokens: 600, warmPrefix: true });

@@ -18,7 +18,7 @@ import { readSketchAgentSettings } from "../../build/build-settings.mjs";
 import { t as tHarness } from "../../build/harness-lang.mjs";
 import { dryWiring } from "../../build/dry-transport.mjs";
 import { layoutOf, renderSchematic, sketchState } from "../sketch-flow.mjs";
-import { sceneFrame, SKETCH_FLAG } from "../sketch-layout.mjs";
+import { sceneFrame, SKETCH_FLAG, VIEW_FLAG } from "../sketch-layout.mjs";
 import { withStored } from "./stored.mjs";
 import { createSketchPack } from "./pack.mjs";
 import { createJournal } from "./journal.mjs";
@@ -105,6 +105,8 @@ function liveAdapter(scene) {
       if (live.length) await scene.deleteEmbeddedDocuments(cls, live);
     },
     snapshot: async (cls, ids) => (ids ?? []).map((id) => scene.getEmbeddedDocument(cls, id)?.toObject?.()).filter(Boolean),
+    // the paint view (set_paint_mode): the scene flag the paint window and the next painting read (sketch-layout.mjs VIEW_FLAG)
+    setView: async (v) => { await scene.update({ [`flags.${MODULE_ID}.${VIEW_FLAG}`]: v }); },
     render: async ({ marks = [] } = {}) => {
       const v = await agentView(scene, { marks });
       return { data: await base64Of(v.blob), mediaType: v.mediaType, width: v.width, height: v.height };

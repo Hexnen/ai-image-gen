@@ -14,14 +14,22 @@
 // Tool results are short texts (refs, what changed, a quick check); view_sketch adds the picture as an image block.
 // Schemas are static (cached prefix): no world data in them. Not `strict` (the strict grammar caps optional parameters;
 // these tools have many): inputs are checked here and a bad one is an ok:false result with the reason, never a throw.
-import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, BLOCK_WORDS, LABEL_MAX } from "../sketch-layout.mjs";
+import { MODULE_ID } from "../../constants.mjs";
+import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, BLOCK_WORDS, LABEL_MAX, OBJECT_FLAG, WALL_FLAG, PAINT_MODES, STRENGTH_RANGE, HEIGHT_MAX, ELEVATION_MAX, SLOPE_MAX, explicitHeight, explicitElevation, explicitSlope, normalizeView, wallLabelOf } from "../sketch-layout.mjs";
+import { wallRuns } from "../sketch-render.mjs";
+import { wallHeight, objectHeight, elevationOf, isRamp, slopeFor, terrainModel, WALL_HEIGHTS, OBJECT_HEIGHTS } from "../sketch-persp.mjs";
 import { planPieces, roomPieces, rectSides, pointSeg, dist, r2, fmtPt, fmtSpan, EPS, OPENING_KINDS, CLOSING_KINDS, HOST_KINDS, CURVE_STEP, collinear, arcPoints, ellipsePoints, smoothPoints, pathPolygon, openingPieces, openingRuns } from "./geometry.mjs";
 import { toSquares, elementLines, checkSketch, checkText, sceneHeader, NON_ENGLISH_RE } from "./check.mjs";
 import { autoFix, wallDiff } from "./autofix.mjs";
 
 // v3 (2026-12-08, after the Sonnet retest): gaps are open-passage pieces (an open-fronted room stays closed), gates in fences,
 // rounder curves, the block defaults listed, opening ends in reading order, the result tail names the top problems
-export const TOOLS_VERSION = 3;
+// v4 (2026-12-08, central perspective paint mode, sketch-persp.mjs): set_heights (an element's own height, or back to the
+// default of its kind) and set_paint_mode (flat / central perspective, lean, centre); read_sketch lists both; view_sketch
+// shows the plan in the scene's paint mode; edits keep an element's own height. Also set_terrain (raised / sunken ground
+// areas with banks, ramps and bridges between levels: sketch-persp.mjs terrainModel); read_sketch lists the terrain.
+// label_walls (owner "palisada nie jest opisana"): a wall run's own word (palisade, curtain wall), written beside it
+export const TOOLS_VERSION = 4;
 export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
 /** Kinds edit_elements may set (an existing door may become an open passage). */
 const EDIT_KINDS = Object.freeze([...WALL_KINDS_IN, "gap"]);
@@ -65,7 +73,7 @@ export function toolDefs() {
   return [
     {
       name: "add_areas",
-      description: "Add GROUND AREAS and floor coverings: road, path, plaza, square, garden, field, pond, river, water, sand, rug, carpet, stage. They lie under everything (furniture may stand on them, no overlap warnings) and block nothing. Shapes: rect / ellipse (x, y, w, h), polygon (points, smooth for organic outlines), path (points + width: a road or river along a line, smooth for curves). Label in English.",
+      description: "Add GROUND AREAS and floor coverings: road, path, plaza, square, garden, field, pond, river, water, sand, rug, carpet, stage; raised or sunken ground (mound, motte, hill, platform; ditch, moat, pit: their level comes from the word or set_terrain) and ramps or bridges between levels. They lie under everything (furniture may stand on them, no overlap warnings) and block nothing. Shapes: rect / ellipse (x, y, w, h), polygon (points, smooth for organic outlines), path (points + width: a road or river along a line, smooth for curves). Label in English.",
       input_schema: obj({
         areas: { type: "array", items: obj({ label: str(`What it is, English, 1-3 words (max ${LABEL_MAX} characters).`), shape: str("rect (default), ellipse, polygon or path.", { enum: [...AREA_SHAPES] }), ...shapeProps, width: num("Path width in squares (path only); default 2.") }, ["label"]) }
       }, ["areas"])
@@ -161,6 +169,13 @@ export function toolDefs() {
       }, ["edits"])
     },
     {
+      name: "label_walls",
+      description: "Name what a run of walls IS when not a plain wall fitting the place (palisade, curtain wall, hedge, wattle fence, dry-stone wall; English, 1-3 words): the word goes to the whole run (walls of one kind joined end to end through the given piece) and is written beside it for the painter; empty = none. The GM can edit it by hand.",
+      input_schema: obj({
+        walls: { type: "array", items: obj({ ref: str("Any wall piece of the run."), label: str(`What the run is, English (max ${LABEL_MAX} characters); empty = none.`) }, ["ref", "label"]) }
+      }, ["walls"])
+    },
+    {
       name: "read_sketch",
       description: "The whole current sketch, one line per element with its ref (what the GM message's sketch block holds, fresh). Needed only after many changes or when unsure.",
       input_schema: obj({}, [])
@@ -180,8 +195,38 @@ export function toolDefs() {
       input_schema: obj({ w: num("Width in squares (5-200)."), h: num("Height in squares (5-200).") }, ["w", "h"])
     },
     {
+      name: "set_heights",
+      description: `Heights for the CENTRAL PERSPECTIVE paint mode (set_paint_mode): every wall and object is drawn extruded to its height, its footprint where you put it and its top leaning outward from the centre. Defaults come from the kind (squares): walls, doors, windows ${WALL_HEIGHTS.wall}; low walls / fences ${WALL_HEIGHTS.low}; bars ${WALL_HEIGHTS.bars}; objects: solid ${OBJECT_HEIGHTS.solid}, low ${OBJECT_HEIGHTS.low}, none ${OBJECT_HEIGHTS.none}, rugs and flat things ${OBJECT_HEIGHTS.flat}, trees, towers, mechs, statues ${OBJECT_HEIGHTS.tall}, overhead things ${OBJECT_HEIGHTS.overhead}, ground areas 0. Set a height only where it matters (a mech 4, a tower 6, a low counter 0.5, a tall hall's walls 3); auto: true goes back to the default. The GM can change them by hand too; read_sketch lists every height that is set.`,
+      input_schema: obj({
+        heights: { type: "array", items: obj({ ref: str("The wall's or object's ref."), height: num(`Height in squares (0-${HEIGHT_MAX}).`), auto: bool("true = back to the default of its kind.") }, ["ref"]) }
+      }, ["heights"])
+    },
+    {
+      name: "set_paint_mode",
+      description: "How the GM's painting will draw the map: flat (straight from above, the default) or perspective (central perspective: one camera above a centre point, so walls and things lean outward, more the farther from it and the taller they are, and their sides toward the centre show; like a photo of a model from above). Saved on the scene (the GM sees and may change it in the paint window); view_sketch then shows the plan this way. Use perspective when the GM asks for depth, a 3D look or a perspective map.",
+      input_schema: obj({
+        mode: str("flat or perspective.", { enum: [...PAINT_MODES] }),
+        strength: num(`Perspective lean: how far a full wall's top leans outward, as a share of its distance from the centre (${STRENGTH_RANGE[0]}-${STRENGTH_RANGE[1]}; default 0.1).`),
+        cx: num("Centre under the camera, as a share of the scene's width (0-1; default 0.5)."),
+        cy: num("Centre under the camera, as a share of the scene's height (0-1; default 0.5).")
+      }, ["mode"])
+    },
+    {
+      name: "set_terrain",
+      description: `Raised / sunken ground and ramps (a castle mound, hill, platform; ditch, moat, pit; ramp, bridge). A ground area (layer floor) with an elevation: its outline is the bank's foot, the bank runs \`slope\` squares inward to a level top; what stands inside stands on it (both paint modes). elevation: squares above plain ground, absolute, negative = sunken (a mound inside a moat rises from the moat's bottom). Word defaults: motte 2.5; mound, hill 2; rampart, terrace 1; platform 0.5; ditch, moat -1; pit -1.5. A ramp (words ramp / bridge / causeway / stairs, or ramp: true) runs straight from the ground at one end to the other: put its ends ON the levels it joins. auto: true = back to the word defaults. The GM can edit these by hand.`,
+      input_schema: obj({
+        areas: { type: "array", items: obj({
+          ref: str("The ground area's (or ramp's) ref."),
+          elevation: num(`Level of its top in squares (-${ELEVATION_MAX} to ${ELEVATION_MAX}; 0 = plain ground, no terrain).`),
+          slope: num(`Width of its bank in squares (0.1-${SLOPE_MAX}; default about three quarters of the rise).`),
+          ramp: bool("true = a ramp / bridge between levels, false = not one (whatever its words)."),
+          auto: bool("true = back to the defaults of its words.")
+        }, ["ref"]) }
+      }, ["areas"])
+    },
+    {
       name: "view_sketch",
-      description: "Look at the sketch as the painter will see it (a picture like an architect's plan in greys: walls as outlined grey bands, doors and gates as light hatched slabs between two jambs in a cut of the band, windows as three thin lines in such a cut, low walls as thin double lines, dark ticked bars, purple dashed secret doors (the painter sees plain wall), grey dotted open passages (gaps), grey blue-outlined labelled objects in deeper shades where they stand on others, pale beige ground areas with a dashed green outline, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
+      description: "Look at the sketch as the painter will see it, in the scene's paint mode (in central perspective the walls and things stand extruded, footprints in place and tops leaning outward: check that nothing important hides behind a tall thing) (a picture like an architect's plan in greys: walls as outlined grey bands, doors and gates as light hatched slabs between two jambs in a cut of the band, windows as three thin lines in such a cut, low walls as thin double lines, dark ticked bars, purple dashed secret doors (the painter sees plain wall), grey dotted open passages (gaps), grey blue-outlined labelled objects in deeper shades where they stand on others, pale beige ground areas with a dashed green outline, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
       input_schema: obj({ marks: { type: "boolean", description: "Circle the check's problems; default true." } }, [])
     }
   ];
@@ -197,10 +242,50 @@ const bad = (message) => ({ ok: false, error: message, modelContent: `Not done: 
 const lbl = (s) => String(s ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
 const notEnglish = (labels) => { const l = labels.filter((x) => NON_ENGLISH_RE.test(x)); return l.length ? [`note: not English: ${l.map((x) => `"${x}"`).join(", ")}; labels and room names must be English (edit them)`] : []; };
 
-/** Squares model + the layout (for converting back to canvas px). */
+/** Squares model + the layout (for converting back to canvas px). Walls and objects carry their own `height` when set
+ *  (toSquares keeps the layout's order). */
 async function model(adapter) {
   const layout = await adapter.layout();
-  return { layout, m: toSquares(layout) };
+  const m = toSquares(layout);
+  m.walls.forEach((w, k) => { const L = layout.walls[k] ?? {}; if (L.height != null) w.height = L.height; if (L.label) w.label = L.label; });
+  m.objects.forEach((o, k) => { const L = layout.objects[k] ?? {}; for (const f of ["height", "elevation", "slope", "ramp"]) if (L[f] != null) o[f] = L[f]; });
+  m.view = layout.view ?? normalizeView();
+  Object.defineProperty(m, "layout", { value: layout, enumerable: false });
+  return { layout, m };
+}
+
+/** The paint mode and the heights set by hand / by set_heights (read_sketch; a line each). */
+function perspectiveLines(m) {
+  const v = m.view ?? normalizeView();
+  const out = [v.mode === "perspective" ? `paint mode: central perspective, lean ${v.strength}, centre ${v.cx},${v.cy} (shares of the scene)` : "paint mode: flat"];
+  for (const w of m.walls) if (w.height != null) out.push(`${w.ref} ${w.kind} height ${w.height}`);
+  for (const o of m.objects) if (o.height != null) out.push(`${o.ref} "${o.label}" height ${o.height}`);
+  return [...out, ...terrainLines(m), ...wallRunLines(m)];
+}
+
+/** The named wall runs (label_walls / the GM's wall settings): a line each with its pieces' refs. */
+function wallRunLines(m, layout = m.layout) {
+  if (!layout) return [];
+  const refOf = (w) => m.walls.find((x) => x.id === w.id)?.ref;
+  return wallRuns(layout.walls).filter((r) => r.label).map((r) => `walls "${r.label}" (${r.kind}, ${r.walls.length} piece(s): ${r.walls.slice(0, 6).map(refOf).join(" ")}${r.walls.length > 6 ? " …" : ""})`);
+}
+
+/** The terrain (raised / sunken areas, ramps), own values marked: read_sketch, set_terrain. */
+function terrainLines(m, layout = m.layout) {
+  if (!layout) return [];
+  const tm = terrainModel(layout), refOf = (o) => m.objects[layout.objects.indexOf(o)];
+  const out = [];
+  for (const t of tm.areas) {
+    const e = refOf(t.o);
+    if (!e) continue;
+    const own = [e.elevation != null ? "elevation" : "", e.slope != null ? "slope" : ""].filter(Boolean);
+    out.push(`${e.ref} "${e.label}" ${t.e > 0 ? "raised" : "sunken"} ${t.e > 0 ? "+" : ""}${t.e}, bank ${r2(t.slope)}${own.length ? ` (own ${own.join(", ")})` : " (by its words)"}`);
+  }
+  for (const r of tm.ramps) {
+    const e = refOf(r.o);
+    if (e) out.push(`${e.ref} "${e.label}" ramp ${r2(r.za)} -> ${r2(r.zb)}${e.ramp != null ? " (own)" : " (by its words)"}`);
+  }
+  return out;
 }
 
 function elementByRef(m, ref) {
@@ -347,7 +432,7 @@ const TOOLS = {
   async read_sketch(_, adapter) {
     const { m } = await model(adapter);
     const lines = elementLines(m).map(([, l]) => l);
-    return { ok: true, summary: { elements: lines.length }, modelContent: [`scene ${sceneHeader(m)}`, ...lines].join("\n") || "empty" };
+    return { ok: true, summary: { elements: lines.length }, modelContent: [`scene ${sceneHeader(m)}`, ...lines, ...perspectiveLines(m)].join("\n") || "empty" };
   },
 
   async check_sketch(_, adapter) {
@@ -551,7 +636,7 @@ const TOOLS = {
       if (type === "wall") {
         const a = P2(ed.a) ? ed.a : [e.a[0] + dx, e.a[1] + dy], b = P2(ed.b) ? ed.b : [e.b[0] + dx, e.b[1] + dy];
         const kind = EDIT_KINDS.includes(ed.kind) ? ed.kind : e.kind;
-        push("Wall", { _id: e.id, ...wallData({ a: px(...a), b: px(...b), kind }) });
+        push("Wall", { _id: e.id, ...wallData({ a: px(...a), b: px(...b), kind, height: e.height, label: e.label }) });
       } else if (type === "light") {
         const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
         const d = layout.grid.distance;
@@ -571,14 +656,14 @@ const TOOLS = {
         const rotation = isNum(ed.rotation) ? ed.rotation : e.rotation;
         if (e.shape === "polygon") {
           const pts = e.points.map((p) => [p[0] + dx, p[1] + dy]);
-          const d = placeholderData({ label, shape: "polygon", points: pts.map((p) => px(...p)), rotation, layer, block });
+          const d = placeholderData({ label, shape: "polygon", points: pts.map((p) => px(...p)), rotation, layer, block, height: e.height, elevation: e.elevation, slope: e.slope, ramp: e.ramp });
           if (e.cls !== "Tile") push("Drawing", { _id: e.id, ...d });
         } else {
           const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
           const w = isNum(ed.w) && ed.w > 0 ? ed.w : e.w, h = isNum(ed.h) && ed.h > 0 ? ed.h : e.h;
           const [X, Y] = px(x, y);
           if (e.cls === "Tile") push("Tile", { _id: e.id, x: Math.round(X), y: Math.round(Y), width: Math.round(w * S), height: Math.round(h * S), rotation, "flags.moinens-ai-gen.sketchObject.label": label, "flags.moinens-ai-gen.sketchObject.layer": layer, "flags.moinens-ai-gen.sketchObject.block": block });
-          else push("Drawing", { _id: e.id, ...placeholderData({ label, shape: e.shape, x: X, y: Y, w: w * S, h: h * S, rotation, layer, block }) });
+          else push("Drawing", { _id: e.id, ...placeholderData({ label, shape: e.shape, x: X, y: Y, w: w * S, h: h * S, rotation, layer, block, height: e.height, elevation: e.elevation, slope: e.slope, ramp: e.ramp }) });
         }
       }
       touched.add(e.ref);
@@ -635,12 +720,104 @@ const TOOLS = {
     return { ok: same, summary: { w: m2.w, h: m2.h }, modelContent: same ? `scene is now ${sceneHeader(m2)} (this replaces the header line of the sketch block above)` : `the scene did not take the new size: it is still ${sceneHeader(m2)}` };
   },
 
+  async set_heights(i, adapter, journal) {
+    const { m } = await model(adapter);
+    const list = Array.isArray(i.heights) ? i.heights : [];
+    if (!list.length) return bad("heights is empty");
+    const byCls = new Map(), done = [], notes = [];
+    const push = (cls, ch) => { (byCls.get(cls) ?? byCls.set(cls, []).get(cls)).push(ch); };
+    for (const [k, it] of list.entries()) {
+      const hit = elementByRef(m, it?.ref);
+      if (!hit || (hit.type !== "wall" && hit.type !== "object")) { notes.push(`heights[${k}]: "${it?.ref}" is no wall or object`); continue; }
+      const h = it.auto === true ? null : explicitHeight(it.height);
+      if (it.auto !== true && h === null) { notes.push(`heights[${k}] ${it.ref}: give height (0-${HEIGHT_MAX}) or auto: true`); continue; }
+      const { type, e } = hit;
+      const flag = type === "wall" ? WALL_FLAG : OBJECT_FLAG;
+      push(type === "wall" ? "Wall" : e.cls, { _id: e.id, [`flags.${MODULE_ID}.${flag}.height`]: h });
+      const def = type === "wall" ? wallHeight({ kind: e.kind }) : objectHeight({ ...e, height: null });
+      done.push(`${e.ref}${type === "object" ? ` "${e.label}"` : ` ${e.kind}`} ${h === null ? `auto (${def})` : `${h} (default ${def})`}`);
+    }
+    for (const [cls, changes] of byCls) {
+      journal?.updated(cls, await adapter.snapshot(cls, changes.map((c) => c._id)));
+      await adapter.update(cls, changes);
+    }
+    const mode = (m.view ?? normalizeView()).mode;
+    return { ok: done.length > 0, summary: { heights: done.length }, modelContent: [`heights ${done.length}: ${done.join(", ") || "-"}`, ...notes, ...(mode !== "perspective" && done.length ? ["note: the paint mode is flat; heights show only in central perspective (set_paint_mode)"] : [])].join("\n") };
+  },
+
+  async label_walls(i, adapter, journal) {
+    const { layout, m } = await model(adapter);
+    const list = Array.isArray(i.walls) ? i.walls : [];
+    if (!list.length) return bad("walls is empty");
+    const runs = wallRuns(layout.walls), changes = new Map(), notes = [], done = [];
+    for (const [k, it] of list.entries()) {
+      const hit = elementByRef(m, it?.ref);
+      if (!hit || hit.type !== "wall") { notes.push(`walls[${k}]: "${it?.ref}" is no wall`); continue; }
+      const label = wallLabelOf(it.label);
+      const run = runs.find((r) => r.walls.some((w) => w.id === hit.e.id));
+      if (!run) { notes.push(`walls[${k}] ${hit.e.ref}: an open passage has no word`); continue; }
+      for (const w of run.walls) changes.set(w.id, { _id: w.id, [`flags.${MODULE_ID}.${WALL_FLAG}.label`]: label || null });
+      done.push(`${label ? `"${label}"` : "no word"} on ${run.walls.length} ${run.kind} piece(s)`);
+    }
+    if (changes.size) {
+      journal?.updated("Wall", await adapter.snapshot("Wall", [...changes.keys()]));
+      await adapter.update("Wall", [...changes.values()]);
+    }
+    return { ok: done.length > 0, summary: { runs: done.length }, modelContent: [`wall words: ${done.join("; ") || "-"}`, ...notes].join("\n") };
+  },
+
+  async set_terrain(i, adapter, journal) {
+    const { m } = await model(adapter);
+    const list = Array.isArray(i.areas) ? i.areas : [];
+    if (!list.length) return bad("areas is empty");
+    const byCls = new Map(), notes = [];
+    let n = 0;
+    const push = (cls, ch) => { (byCls.get(cls) ?? byCls.set(cls, []).get(cls)).push(ch); };
+    for (const [k, it] of list.entries()) {
+      const hit = elementByRef(m, it?.ref);
+      if (!hit || hit.type !== "object") { notes.push(`areas[${k}]: "${it?.ref}" is no ground area or object`); continue; }
+      const { e } = hit, F = `flags.${MODULE_ID}.${OBJECT_FLAG}`, ch = { _id: e.id };
+      if (it.auto === true) Object.assign(ch, { [`${F}.elevation`]: null, [`${F}.slope`]: null, [`${F}.ramp`]: null });
+      else {
+        if (it.elevation !== undefined) {
+          const v = explicitElevation(it.elevation);
+          if (v === null) { notes.push(`areas[${k}] ${e.ref}: elevation must be a number`); continue; }
+          if ((e.layer ?? "object") !== "floor") { notes.push(`areas[${k}] ${e.ref}: only a ground area (layer floor) is raised or sunken; make it one (edit_elements layer floor) or use a height`); continue; }
+          ch[`${F}.elevation`] = v;
+        }
+        if (it.slope !== undefined) { const v = explicitSlope(it.slope); if (v === null) { notes.push(`areas[${k}] ${e.ref}: slope must be above 0`); continue; } ch[`${F}.slope`] = v; }
+        if (typeof it.ramp === "boolean") ch[`${F}.ramp`] = it.ramp;
+        if (Object.keys(ch).length === 1) { notes.push(`areas[${k}] ${e.ref}: give elevation, slope, ramp or auto: true`); continue; }
+      }
+      push(e.cls, ch);
+      n++;
+    }
+    for (const [cls, changes] of byCls) {
+      journal?.updated(cls, await adapter.snapshot(cls, changes.map((c) => c._id)));
+      await adapter.update(cls, changes);
+    }
+    const after = n ? (await model(adapter)).m : m;
+    const lines = terrainLines(after);
+    return { ok: n > 0, summary: { areas: n }, modelContent: [`terrain ${n} changed; now:`, ...(lines.length ? lines : ["no raised or sunken ground, no ramps"]), ...notes].join("\n") };
+  },
+
+  async set_paint_mode(i, adapter) {
+    if (typeof adapter.setView !== "function") return bad("the paint mode cannot be set here");
+    if (!PAINT_MODES.includes(i.mode)) return bad(`mode must be ${PAINT_MODES.join(" or ")}`);
+    const { m } = await model(adapter);
+    const v = normalizeView({ ...m.view, ...Object.fromEntries(["mode", "strength", "cx", "cy"].filter((k) => i[k] !== undefined).map((k) => [k, i[k]])) });
+    await adapter.setView(v);
+    return { ok: true, summary: { mode: v.mode }, modelContent: v.mode === "perspective" ? `paint mode: central perspective, lean ${v.strength}, centre ${v.cx},${v.cy}; view_sketch shows it` : "paint mode: flat" };
+  },
+
   async view_sketch(i, adapter) {
     if (typeof adapter.render !== "function") return bad("no picture available here");
     const { m } = await model(adapter);
     const res = checkSketch(m);
     const img = await adapter.render({ marks: i.marks !== false ? res.issues.filter((x) => x.at).slice(0, 20) : [], model: m });
-    const text = `picture ${img.width}x${img.height} px of the ${m.w} x ${m.h}-square scene; numbers on the edges are square coordinates.${i.marks !== false && res.issues.length ? ` Red circles: the check's problems (numbered as listed).\n${checkText(res, { max: 20 })}` : ""}`;
+    const pv = m.view?.mode === "perspective" ? ` Central perspective (lean ${m.view.strength}, centre ${m.view.cx},${m.view.cy}): walls and objects stand extruded to their heights, footprints in place, tops leaning outward, mid-grey sides.` : "";
+    const tv = terrainLines(m).length ? " Raised / sunken ground: light grey banks with dark hachures from the top edge down, the level after the area's word (+2 / \u22121); ramps and bridges with planks across (flat: an arrow up)." : "";
+    const text = `picture ${img.width}x${img.height} px of the ${m.w} x ${m.h}-square scene; numbers on the edges are square coordinates.${pv}${tv}${i.marks !== false && res.issues.length ? ` Red circles: the check's problems (numbered as listed).\n${checkText(res, { max: 20 })}` : ""}`;
     return {
       ok: true, summary: { width: img.width, height: img.height },
       modelContent: [{ type: "text", text }, { type: "image", source: { type: "base64", media_type: img.mediaType ?? "image/png", data: img.data } }]

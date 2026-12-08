@@ -11,6 +11,8 @@ export function registerSketch(api) {
   // every page: ground areas and things overhead get the schematic's dashed outline on the canvas (sketch-canvas.mjs)
   installSketchDashes();
   if (!game.user?.isGM) return;
+  // the "Sketch height" field in the Wall / Drawing / Tile settings (central perspective by hand; sketch-config.mjs)
+  import("./sketch-config.mjs").then((m) => m.installHeightFields()).catch((e) => console.warn("moinens-ai-gen | sketch height field", e));
   try {
     api.imageTypes.registerImageType({
       key: SKETCH_TYPE_KEY, label: "AIIMG.Sketch.TypeLabel", group: "AIIMG.Upscale.Group", owner: "moinens-ai-gen",
@@ -44,6 +46,23 @@ export function registerSketch(api) {
     paint: (scene, o) => flow().then((m) => m.paintFromSketch(sceneOf(scene), o)),
     /** Undo a painting (earlier map and the placeholders back). */
     restore: (scene) => flow().then((m) => m.restoreSketch(sceneOf(scene))),
+    /** The scene's paint view {mode: "flat" | "perspective", strength, cx, cy} (scene flag sketchView). */
+    view: (scene) => import("./sketch-layout.mjs").then((L) => L.viewOf(sceneOf(scene))),
+    /** Set the paint view (merged into the current one, cleaned up; GM). -> the view saved */
+    setView: async (scene, v = {}) => {
+      const L = await import("./sketch-layout.mjs"), sc = sceneOf(scene);
+      const view = L.normalizeView({ ...L.viewOf(sc), ...v });
+      await sc.update({ [`flags.moinens-ai-gen.${L.VIEW_FLAG}`]: view });
+      return view;
+    },
+    /** Set (squares) or clear (null) the perspective height of a wall / placeholder document (its own flag). */
+    setHeight: async (doc, height) => {
+      const [C, L] = await Promise.all([import("./sketch-config.mjs"), import("./sketch-layout.mjs")]);
+      const path = C.heightPath(doc);
+      if (!path) throw new Error("Not a sketch wall or placeholder.");
+      await doc.update({ [path]: L.explicitHeight(height) });
+      return L.explicitHeight(height);
+    },
     /** The scene's paint state (flag) or null. */
     state: (scene) => flow().then((m) => m.sketchState(sceneOf(scene))),
     /**
@@ -54,7 +73,7 @@ export function registerSketch(api) {
       open: (o = {}) => import("./agent/agent-app.mjs").then((m) => m.openSketchAgent({ scene: sceneOf(o.scene) })),
       get: () => import("./agent/agent-api.mjs").then((m) => m.getSketchAgent())
     },
-    /** Pure helpers: sketch-layout.mjs, sketch-frame.mjs, sketch-render.mjs. */
-    lib: () => Promise.all([import("./sketch-layout.mjs"), import("./sketch-frame.mjs"), import("./sketch-render.mjs")]).then(([a, b, c]) => ({ ...a, ...b, ...c }))
+    /** Pure helpers: sketch-layout.mjs, sketch-frame.mjs, sketch-render.mjs, sketch-persp.mjs. */
+    lib: () => Promise.all([import("./sketch-layout.mjs"), import("./sketch-frame.mjs"), import("./sketch-render.mjs"), import("./sketch-persp.mjs")]).then(([a, b, c, d]) => ({ ...a, ...b, ...c, ...d }))
   };
 }

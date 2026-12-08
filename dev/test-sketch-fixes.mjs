@@ -116,9 +116,9 @@ await test("4 + 8: resize_scene gives the new header; the header's scale is the 
   assert.match(textOf(await run(adapter, "read_sketch", {})), /^scene 40 x 30 squares \(1 square = 1 m\)/);
   assert.ok(!/5 ft \(1\.5 m\)/.test(Pr.SKETCH_RULES), "no fixed scale in the rules");
   assert.match(Pr.SKETCH_RULES, /header line says what one square is on this scene/);
-  assert.equal(Pr.SKETCH_RULES_VERSION, 4);
-  assert.equal(T.TOOLS_VERSION, 3);
-  assert.equal(Pk.PACK_VERSION, 304);
+  assert.equal(Pr.SKETCH_RULES_VERSION, 5);
+  assert.equal(T.TOOLS_VERSION, 4);
+  assert.equal(Pk.PACK_VERSION, 405);
 });
 
 await test("5: opening ends are reported west / north end first, whatever way the wall was drawn", async () => {

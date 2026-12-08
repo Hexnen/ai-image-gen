@@ -305,12 +305,13 @@ await test("drift: a painted picture shifted by (+6, -4) px is found; an unshift
   const walls = [{ a: [20, 20], b: [300, 20], t: 6 }, { a: [20, 20], b: [20, 220], t: 6 }, { a: [160, 20], b: [160, 150], t: 6 }, { a: [60, 150], b: [260, 150], t: 6 }, { a: [300, 20], b: [300, 220], t: 6 }];
   const ref = raster(w, h, walls);
   const painted = raster(w, h, walls.map((x) => ({ ...x, t: 9 })), { dx: 6, dy: -4, floor: 150, ink: 60, noise: 30 });
-  const d = Fr.measureDrift(ref, painted, w, h);
+  const d = Fr.measureDrift(ref, painted, w, h, { square: 24 });   // walls a quarter square thick, as in the schematic
   assert.equal(d.used, true, JSON.stringify(d));
-  assert.deepEqual([d.dx, d.dy], [6, -4]);
+  // drift v2 (2026-12-08) measures to half a pixel on blurred edges: within a pixel
+  assert.ok(Math.abs(d.dx - 6) <= 1 && Math.abs(d.dy + 4) <= 1 && Math.abs(d.scale - 1) < 0.01, JSON.stringify(d));
   const still = raster(w, h, walls.map((x) => ({ ...x, t: 9 })), { floor: 170, ink: 40, noise: 30, seed: 7 });
-  const z = Fr.measureDrift(ref, still, w, h);
-  assert.deepEqual([z.dx, z.dy, z.used], [0, 0, false]);
+  const z = Fr.measureDrift(ref, still, w, h, { square: 24 });
+  assert.ok(Math.abs(z.dx) <= 0.5 && Math.abs(z.dy) <= 0.5 && z.used === false, JSON.stringify(z));
 });
 
 await test("wiring: type registered with the sketch prompt, api.sketch, footer button, setSource exported, both languages", () => {

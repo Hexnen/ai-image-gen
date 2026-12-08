@@ -5,15 +5,15 @@
 // scene rectangle fitted inside at ONE uniform scale `k` and centred; the rest is plain padding. The returned picture is
 // cropped back by the same numbers (scaled by result px / requested px), so a wall at scene point P lands at the same
 // place in the painted map: nothing is stretched one way only unless the model returned another aspect than asked
-// (then `stretched` says so). The models still sometimes shift the whole drawing by a few px: measureDrift() measures
-// that against the schematic's walls (the upscale's frame-shift search, upscale-core.mjs estimateShift) and the flow
-// moves the picture back when the measurement is clear.
-import { estimateShift, toGray, downGray } from "../upscale/upscale-core.mjs";
-
-/** Largest shift searched, as a share of the picture's shorter side. */
-export const DRIFT_FRAC = 0.03;
-/** Drift analysis: the shorter side is brought down to about this many px (the flow already hands in ~768 px: full precision). */
-export const DRIFT_EDGE = 768;
+// (then `stretched` says so). The models still shift and scale the whole drawing: measureDrift() measures that against
+// the schematic's walls and the flow moves the picture back when the measurement is clear, and tells the GM when not.
+// v2 (2026-12-08, a real run: 3 of 7 paints 0.8-1.4 squares too high, 2 painted 4-9 % larger, all missed by a 0.6-square
+// shift-only search that reported "not used" with no warning; simply widening it chose the wrong direction once): a
+// search over SCALE and SHIFT (up to DRIFT_MAX_SQ squares) of the painted picture's wall structure (blurred gradient
+// strength: a thick painted wall's two edges merge into one ridge on the wall's line) against the schematic's blurred
+// wall lines, by normalised correlation, coarse then fine; it is used only when the best fit is clearly better than no
+// move AND clearly better than any other fit more than DRIFT_PEAK_SQ away (a second peak = an ambiguous picture).
+import { toGray } from "../upscale/upscale-core.mjs";
 /** Aspect difference (natural log) above which the result counts as stretched. */
 export const STRETCH_TOL = 0.01;
 
@@ -57,26 +57,160 @@ export function paintedSize(f, crop, maxEdge = 8192) {
   return { width: Math.max(1, Math.round(f.rect.w * q)), height: Math.max(1, Math.round(f.rect.h * q)), q };
 }
 
-/** Grey levels brought to one mean and spread (a painted floor is not white, painted walls are not black). */
-export function normalizeGray(g) {
-  let s = 0, s2 = 0;
-  for (let i = 0; i < g.length; i++) { s += g[i]; s2 += g[i] * g[i]; }
-  const m = s / (g.length || 1), sd = Math.sqrt(Math.max(1e-6, s2 / (g.length || 1) - m * m));
-  const out = new Float32Array(g.length);
-  for (let i = 0; i < g.length; i++) out[i] = 128 + ((g[i] - m) / sd) * 40;
+/** Largest drift searched, in grid squares (a real run drifted up to 1.4). */
+export const DRIFT_MAX_SQ = 2.5;
+/** Scales of the painted drawing searched (a real run painted up to 9 % larger). */
+export const DRIFT_SCALE = Object.freeze([0.9, 1.12]);
+/** Coarse search at about this many px per grid square, fine search at about DRIFT_FINE_PX. */
+export const DRIFT_COARSE_PX = 5;
+export const DRIFT_FINE_PX = 12;
+/** Both pictures' features are blurred by this share of a square (a painted wall is 0.2-0.5 squares thick). */
+export const DRIFT_BLUR_SQ = 0.15;
+/** Used only when the best fit beats no move by DRIFT_GAIN (correlation) ... */
+export const DRIFT_GAIN = 0.05;
+/** ... and beats every fit more than DRIFT_PEAK_SQ squares away from it by DRIFT_MARGIN (one clear peak). */
+export const DRIFT_MARGIN = 0.02;
+export const DRIFT_PEAK_SQ = 0.75;
+/** Weakest correlation at which the picture still follows the plan at all (below: "could not be measured"). */
+export const DRIFT_MIN_NCC = 0.08;
+/** Smaller moves are left alone (squares; scale). */
+export const DRIFT_MIN_SQ = 0.1;
+export const DRIFT_MIN_SCALE = 0.006;
+
+/** Mean of f x f blocks (f an integer >= 1). */
+function down(g, w, h, f) {
+  if (f <= 1) return { g, w, h };
+  const W = Math.max(1, Math.floor(w / f)), H = Math.max(1, Math.floor(h / f)), out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let s = 0;
+    for (let yy = 0; yy < f; yy++) { const o = (y * f + yy) * w + x * f; for (let xx = 0; xx < f; xx++) s += g[o + xx]; }
+    out[y * W + x] = s / (f * f);
+  }
+  return { g: out, w: W, h: H };
+}
+
+/** Box blur of radius r, three passes (about a Gaussian of sigma r). */
+export function blur(g, w, h, r) {
+  if (!(r >= 1)) return g;
+  let a = Float32Array.from(g), b = new Float32Array(g.length);
+  const pass = (src, dst, n, m, stride, step) => {
+    for (let j = 0; j < m; j++) {
+      const o = j * stride;
+      let s = 0, c = 0;
+      for (let i = 0; i < Math.min(r, n); i++) { s += src[o + i * step]; c++; }
+      for (let i = 0; i < n; i++) {
+        if (i + r < n) { s += src[o + (i + r) * step]; c++; }
+        if (i - r - 1 >= 0) { s -= src[o + (i - r - 1) * step]; c--; }
+        dst[o + i * step] = s / c;
+      }
+    }
+  };
+  for (let k = 0; k < 3; k++) { pass(a, b, w, h, w, 1); pass(b, a, h, w, 1, w); }
+  return a;
+}
+
+/** Gradient strength (|dx| + |dy|, central differences). */
+export function gradient(g, w, h) {
+  const out = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x;
+    out[i] = Math.abs(g[i + 1] - g[i - 1]) + Math.abs(g[i + w] - g[i - w]);
+  }
   return out;
 }
 
+/** Darkness of a walls-only reference (RGBA, dark lines on white) as 0..1. */
+export const darkness = (rgba, w, h) => { const g = toGray(rgba, w, h); for (let i = 0; i < g.length; i++) g[i] = (255 - g[i]) / 255; return g; };
+
 /**
- * How far the painted picture is shifted against the schematic. `a` = the schematic's walls (RGBA, w x h), `b` = the
- * painted crop brought to the same w x h. Both are reduced to about DRIFT_EDGE px, normalised, and searched within
- * DRIFT_FRAC of the shorter side; a shift is used only when it clearly fits better (estimateShift's own rule).
- * @returns {{dx:number, dy:number, used:boolean, gain:number}}  dx / dy in px of `a` (the picture moved by +dx, +dy)
+ * Normalised correlation of the plan features A with the picture features B sampled where the plan point p lands in the
+ * picture: q = c + s (p - c) + d (c = the centre). Points landing outside are skipped; -1 when under 30 % land inside.
  */
-export function measureDrift(a, b, w, h) {
-  const f = Math.max(1, Math.floor(Math.min(w, h) / DRIFT_EDGE));
-  let A = toGray(a, w, h), B = toGray(b, w, h), W = w, H = h;
-  if (f > 1) { const da = downGray(A, w, h, f), db = downGray(B, w, h, f); A = da.g; B = db.g; W = da.w; H = da.h; }
-  const s = estimateShift(normalizeGray(A), normalizeGray(B), W, H, Math.max(2, Math.round(Math.min(W, H) * DRIFT_FRAC)));
-  return { dx: s.dx * f, dy: s.dy * f, used: s.used, gain: s.zero > 0 ? Math.round((1 - s.err / s.zero) * 1000) / 1000 : 0 };
+export function fitScore(A, B, W, H, s, dx, dy, stride = 1) {
+  const cx = (W - 1) / 2, cy = (H - 1) / 2;
+  let n = 0, total = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+  for (let y = 0; y < H; y += stride) {
+    const qy = cy + s * (y - cy) + dy;
+    for (let x = 0; x < W; x += stride) {
+      total++;
+      const qx = cx + s * (x - cx) + dx;
+      if (qx < 0 || qy < 0 || qx > W - 1 || qy > H - 1) continue;
+      const x0 = Math.floor(qx), y0 = Math.floor(qy), x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(H - 1, y0 + 1), fx = qx - x0, fy = qy - y0;
+      const b = (B[y0 * W + x0] * (1 - fx) + B[y0 * W + x1] * fx) * (1 - fy) + (B[y1 * W + x0] * (1 - fx) + B[y1 * W + x1] * fx) * fy;
+      const a = A[y * W + x];
+      n++; sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
+    }
+  }
+  if (n < total * 0.3 || n < 16) return -1;
+  const va = saa - (sa * sa) / n, vb = sbb - (sb * sb) / n;
+  return va > 1e-9 && vb > 1e-9 ? (sab - (sa * sb) / n) / Math.sqrt(va * vb) : 0;
+}
+
+/** The plan's and the picture's features at one level (factor f, blur radius in px of that level). */
+function features(ref, paint, w, h, f, square) {
+  const A = down(ref, w, h, f), B = down(paint, w, h, f), sq = square / f;
+  const r = Math.max(1, Math.round(DRIFT_BLUR_SQ * sq));
+  return { A: blur(A.g, A.w, A.h, r), B: blur(gradient(B.g, B.w, B.h), B.w, B.h, r), W: A.w, H: A.h, sq };
+}
+
+const scales = (lo, hi, step) => { const out = []; for (let s = lo; s <= hi + 1e-9; s += step) out.push(Math.round(s * 10000) / 10000); return out; };
+
+/**
+ * How far the painted picture drifted from the plan: shift AND scale (about the picture's centre). `a` = the schematic's
+ * walls (RGBA, dark lines on white: the footprints; in perspective also the tops, lighter), `b` = the painted crop brought
+ * to the same w x h; `square` = one grid square in px of these pictures.
+ * @returns {{dx:number, dy:number, scale:number, used:boolean, confident:boolean, gain:number, margin:number, score:number}}
+ *   the picture shows plan point p at c + scale (p - c) + (dx, dy) (px of `a`); used = move it back; confident = one clear
+ *   best fit (false: the picture could not be measured, tell the GM)
+ */
+export function measureDrift(a, b, w, h, { square = Math.min(w, h) / 20 } = {}) {
+  const ref = darkness(a, w, h), paint = toGray(b, w, h);
+  const sqPx = Math.max(2, Number(square) || Math.min(w, h) / 20);
+  // coarse: every whole-px shift within DRIFT_MAX_SQ, scales in 1 % steps
+  const fc = Math.max(1, Math.round(sqPx / DRIFT_COARSE_PX));
+  const C = features(ref, paint, w, h, fc, sqPx);
+  const M = Math.ceil(DRIFT_MAX_SQ * C.sq);
+  const S = scales(DRIFT_SCALE[0], DRIFT_SCALE[1], 0.01);
+  const peaks = [];
+  let best = { score: -2 };
+  for (let dy = -M; dy <= M; dy++) for (let dx = -M; dx <= M; dx++) {
+    let top = { score: -2 };
+    for (const s of S) { const sc = fitScore(C.A, C.B, C.W, C.H, s, dx, dy, 2); if (sc > top.score) top = { score: sc, s, dx, dy }; }
+    peaks.push(top);
+    if (top.score > best.score) best = top;
+  }
+  const far = DRIFT_PEAK_SQ * C.sq;
+  const second = Math.max(-1, ...peaks.filter((p) => Math.hypot(p.dx - best.dx, p.dy - best.dy) > far).map((p) => p.score));
+  // fine: around the coarse best, half-px shifts and quarter-% scales
+  const ff = Math.max(1, Math.round(sqPx / DRIFT_FINE_PX));
+  const F = ff === fc ? C : features(ref, paint, w, h, ff, sqPx);
+  const k = fc / ff, R = Math.max(1, k);
+  let fine = { score: -2 };
+  for (let ddy = -R; ddy <= R + 1e-9; ddy += 0.5) for (let ddx = -R; ddx <= R + 1e-9; ddx += 0.5) {
+    for (const s of scales(best.s - 0.01, best.s + 0.01, 0.0025)) {
+      const dx = best.dx * k + ddx, dy = best.dy * k + ddy;
+      const sc = fitScore(F.A, F.B, F.W, F.H, s, dx, dy, 2);
+      if (sc > fine.score) fine = { score: sc, s, dx, dy };
+    }
+  }
+  const zero = fitScore(F.A, F.B, F.W, F.H, 1, 0, 0, 2);
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const dx = fine.dx * ff, dy = fine.dy * ff, scale = fine.s;
+  // a best fit on the window's edge is no measurement (the true fit may lie beyond it, or nowhere)
+  const onEdge = Math.max(Math.abs(best.dx), Math.abs(best.dy)) >= M;
+  const confident = !onEdge && best.score >= DRIFT_MIN_NCC && best.score - second >= DRIFT_MARGIN;
+  const moved = Math.hypot(dx, dy) >= DRIFT_MIN_SQ * sqPx || Math.abs(scale - 1) >= DRIFT_MIN_SCALE;
+  const gain = fine.score - zero;
+  return { dx, dy, scale, used: confident && moved && gain >= DRIFT_GAIN, confident, gain: r3(gain), margin: r3(best.score - second), score: r3(fine.score), zero: r3(zero) };
+}
+
+/**
+ * The transform that moves a drifted picture back (canvas setTransform arguments a, b, c, d, e, f for a W x H picture whose
+ * drift, measured at aW x aH, is `d`): the plan point p was painted at c + s (p - c) + t, so the picture is drawn at
+ * p = c + (q - c - t) / s.
+ */
+export function undoDrift(d, W, H, aW = W, aH = H) {
+  const s = d.scale || 1, kx = W / aW, ky = H / aH;
+  const tx = d.dx * kx, ty = d.dy * ky, cx = (W - 1) / 2, cy = (H - 1) / 2;
+  return [1 / s, 0, 0, 1 / s, cx - (cx + tx) / s, cy - (cy + ty) / s];
 }

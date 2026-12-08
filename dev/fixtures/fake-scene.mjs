@@ -32,6 +32,7 @@ export function fakeScene({ w = 20, h = 14, size = 100, pad = 100, distance = 5,
     remove: async (cls, ids) => { scene[COLL[cls]] = scene[COLL[cls]].filter((x) => !ids.includes(x._id)); },
     snapshot: async (cls, ids) => scene[COLL[cls]].filter((x) => ids.includes(x._id)).map((x) => structuredClone(x)),
     render: async () => ({ data: TINY_PNG, mediaType: "image/png", width: 640, height: 448 }),
+    setView: async (v) => { setPath(scene, `flags.moinens-ai-gen.${Ly.VIEW_FLAG}`, structuredClone(v)); },
     resize: async (W, Hh) => { scene.dimensions.sceneWidth = W * size; scene.dimensions.sceneHeight = Hh * size; return { ok: true }; }
   };
   return { scene, adapter };

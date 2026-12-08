@@ -7,11 +7,19 @@ const FP = () => foundry.applications.apps.FilePicker.implementation;
 /** Nazwy zastrzeżone przez Windows (jako katalog/plik tworzyłyby kłopoty): dostają prefiks. */
 const RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;
 
-export const slug = (s, fallback = "image") => {
-  const v = String(s ?? "").normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || fallback;
+/** Longest slug (file and folder names). */
+export const SLUG_MAX = 48;
+/** Letters NFKD does not decompose (Polish ł, Nordic ø, German ß…): spelled out, never dropped ("Mała" -> "mala"). */
+const SPELL = Object.freeze({ "ł": "l", "ø": "o", "đ": "d", "ð": "d", "ß": "ss", "æ": "ae", "œ": "oe", "þ": "th", "ı": "i", "ħ": "h", "ŀ": "l" });
+
+export const slug = (s, fallback = "image", max = SLUG_MAX) => {
+  const v = String(s ?? "").toLowerCase().replace(/[łøđðßæœþıħŀ]/g, (c) => SPELL[c]).normalize("NFKD").replace(/[̀-ͯ]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, Math.max(1, max)).replace(/-+$/, "") || fallback;
   return RESERVED.test(v) ? `_${v}` : v;
 };
+
+/** A slug with a fixed suffix ("-map", "-raw") that survives the SLUG_MAX cut: the base is cut first, never the suffix. */
+export const slugWith = (s, suffix, fallback = "image") => `${slug(s, fallback, SLUG_MAX - String(suffix).length)}${suffix}`;
 
 /** Typ obrazu po magic bytes (nie ufamy file.type ani MIME z odpowiedzi): png | jpeg | webp | gif | avif | null. */
 export function sniffMime(bytes) {

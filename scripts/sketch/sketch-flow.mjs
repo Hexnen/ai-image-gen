@@ -5,14 +5,15 @@
 // Pure parts: sketch-layout.mjs (model, builders), sketch-frame.mjs (mapping, drift), sketch-render.mjs (schematic, prompt).
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
-import { saveImageBlobEx, slug } from "../save-image.mjs";
+import { saveImageBlobEx, slug, slugWith } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
-import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, objectWallsData, onLevel, SKETCH_FLAG, OBJECT_WALL_FLAG } from "./sketch-layout.mjs";
-import { planFrame, cropRect, paintedSize, measureDrift } from "./sketch-frame.mjs";
-import { schematicOps, paintOps, sketchDescription, openingsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, LABEL_FONT } from "./sketch-render.mjs";
+import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
+import { planFrame, cropRect, paintedSize, measureDrift, undoDrift } from "./sketch-frame.mjs";
+import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, LABEL_FONT } from "./sketch-render.mjs";
+import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
 
 /** Live checks / tests: `generate` replaces api.generateImage (same arguments, resolves {path, cost}); never a paid call. */
 export const sketchTestHooks = { generate: null };
@@ -77,10 +78,12 @@ async function loadBitmap(path) {
 
 /**
  * The returned picture -> the painted map: cropped back to the scene (one scale), flattened when it came back
- * transparent, moved back when it drifted. @returns {Promise<{blob, width, height, q, transparent, drift, stretched}>}
- *   drift in scene px ({dx, dy, used, gain}); q = map px per scene px
+ * transparent, moved back (shift and scale) when it drifted. `view` = the paint view (perspective: the drift is measured
+ * on the walls' footprints and tops as drawn). @returns {Promise<{blob, width, height, q, transparent, drift, stretched}>}
+ *   drift: {dx, dy (scene px), scale, used, measured, gain, margin}; measured false = no clear measurement (tell the GM);
+ *   q = map px per scene px
  */
-export async function finishPainting(path, frame, layout) {
+export async function finishPainting(path, frame, layout, view = layout.view) {
   const bmp = await loadBitmap(path);
   const crop = cropRect(frame, bmp.width, bmp.height);
   const { width: W, height: H, q } = paintedSize(frame, crop, 8192);
@@ -106,22 +109,25 @@ export async function finishPainting(path, frame, layout) {
   // drift: the painted map against the schematic's walls, both at DRIFT_SIDE on the shorter side
   const a = Math.min(1, DRIFT_SIDE / Math.min(W, H));
   const aW = Math.max(8, Math.round(W * a)), aH = Math.max(8, Math.round(H * a));
-  const ref = drawn(layout, planFrame({ rect: layout.rect, outW: aW, outH: aH }), { wallsOnly: true }).ctx.getImageData(0, 0, aW, aH).data;
+  const aFrame = planFrame({ rect: layout.rect, outW: aW, outH: aH });
+  const ref = drawn(layout, aFrame, { wallsOnly: true, perspective: view }).ctx.getImageData(0, 0, aW, aH).data;
   const sm = new OffscreenCanvas(aW, aH), sctx = sm.getContext("2d", { willReadFrequently: true });
   sctx.drawImage(c, 0, 0, aW, aH);
-  const d = measureDrift(ref, sctx.getImageData(0, 0, aW, aH).data, aW, aH);
+  const d = measureDrift(ref, sctx.getImageData(0, 0, aW, aH).data, aW, aH, { square: layout.grid.size * aFrame.k });
   const dx = d.dx * (W / aW), dy = d.dy * (H / aH);
   if (d.used) {
-    // the picture moved by (dx, dy): draw it back; the strip left at the edge keeps the unmoved picture under it
+    // the picture moved and grew: draw it back; a strip left at the edge keeps the unmoved picture under it
     const fixed = new OffscreenCanvas(W, H), fctx = fixed.getContext("2d");
+    fctx.imageSmoothingQuality = "high";
     fctx.drawImage(c, 0, 0);
-    fctx.drawImage(c, -dx, -dy);
+    fctx.setTransform(...undoDrift(d, W, H, aW, aH));
+    fctx.drawImage(c, 0, 0);
     c = fixed;
   }
   const blob = await c.convertToBlob({ type: "image/png" });
   return {
     blob, width: W, height: H, q, transparent, partialAlpha: partial, stretched: crop.stretched,
-    drift: { dx: Math.round((dx / q) * 10) / 10, dy: Math.round((dy / q) * 10) / 10, used: d.used, gain: d.gain }
+    drift: { dx: Math.round((dx / q) * 10) / 10, dy: Math.round((dy / q) * 10) / 10, scale: Math.round(d.scale * 1000) / 1000, used: d.used, measured: d.confident, gain: d.gain, margin: d.margin }
   };
 }
 
@@ -172,7 +178,9 @@ export async function placeObjectWalls(scene, layout, levelId) {
  * Paint the scene's sketch. GM only. Opens the picker (versions, regenerate); the chosen picture becomes the level's map.
  * @param {Scene} scene
  * @param {{description?:string, count?:number, grid?:boolean, lights?:boolean, placeholders?:"remove"|"hide"|"keep",
- *   objectWalls?:boolean, signal?:AbortSignal}} [o]  objectWalls (default on): walls around solid / low objects
+ *   objectWalls?:boolean, view?:{mode?:"flat"|"perspective", strength?:number, cx?:number, cy?:number}, signal?:AbortSignal}} [o]
+ *   objectWalls (default on): walls around solid / low objects; view: the paint mode (default: the scene's own, VIEW_FLAG;
+ *   given, it is saved on the scene first, so the agent's next look and the next painting use the same)
  * @returns {Promise<{path:string, raw:string, cost:number, drift:object, transparent:number, stretched:boolean, state:object}>}
  */
 export async function paintFromSketch(scene, o = {}) {
@@ -190,22 +198,29 @@ export async function paintFromSketch(scene, o = {}) {
     const b = buriedBy("sketch", { current: (await U()).sourceOf(target), ...(await readChain(scene, target.levelId)) });
     if (b) throw err(b, `The earlier painting lies under another tool's result (${b}): undo that first.`);
   }
+  // the paint view: one source of truth on the scene (VIEW_FLAG); a view given here is saved there first
+  if (o.view && typeof o.view === "object") {
+    const v = normalizeView({ ...layout.view, ...o.view });
+    if (JSON.stringify(v) !== JSON.stringify(layout.view)) await scene.update({ [`flags.${MODULE_ID}.${VIEW_FLAG}`]: v });
+    layout.view = v;
+  }
+  const view = layout.view;
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
-  const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false });
+  const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false, perspective: view });
   const schematic = await c.convertToBlob({ type: "image/png" });
   // the accepted sketch is version 0 of the level's map history (scripts/maphistory/): before the paid call, never blocking it
   game.modules.get(MODULE_ID).api.history?.recordSketch?.(scene, layout, schematic, { levelId: target.levelId })?.catch?.((e) => console.warn(`${MODULE_ID} | sketch version`, e));
-  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout) });
+  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view, terrain: terrainText(layout), walls: wallWordsText(layout) });
   const dir = `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
     typeKey: SKETCH_TYPE_KEY, description, name: `${scene.name} (sketch)`, editImage: schematic,
     aspectRatio: layout.rect.w / layout.rect.h, count, pick: true, output: { passthrough: true },
-    saveTo: { dir, name: `${slug(scene.name, "scene")}-raw` }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
+    saveTo: { dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
   });
   if (!res?.path) throw err("noResult", "No picture came back.");
-  const fin = await finishPainting(res.path, frame, layout);
-  const { path } = await saveImageBlobEx(fin.blob, { dir, name: `${slug(scene.name, "scene")}-map`, optimize: { ...outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)), alpha: false } });
+  const fin = await finishPainting(res.path, frame, layout, view);
+  const { path } = await saveImageBlobEx(fin.blob, { dir, name: slugWith(scene.name, "-map", "scene"), optimize: { ...outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)), alpha: false } });
   // the level's map: the picture it replaces is kept for restoreSketch (a repaint keeps the ORIGINAL one)
   const Uf = await U();
   const before = sketchState(scene);
@@ -222,13 +237,17 @@ export async function paintFromSketch(scene, o = {}) {
     hidden: [...(before?.hidden ?? []).filter((h) => scene.getEmbeddedDocument(h.documentName, h.id)), ...put.hidden],
     objectWalls: objectWalls.length,
     drift: fin.drift, transparent: Math.round(fin.transparent * 1000) / 1000, stretched: fin.stretched,
-    pxPerSquare: Math.round(fin.q * layout.grid.size)
+    pxPerSquare: Math.round(fin.q * layout.grid.size),
+    // how it was painted (Map Parallax may use it: a perspective map already leans from this centre, cx / cy = shares of
+    // the scene, strength = a full wall's lean per distance; wallHeight / heights in grid squares, sketch-persp.mjs)
+    // cameraHeight (squares above the ground under the centre) = the projection p' = C + (p - C) * Hc / (Hc - z)
+    view: view.mode === "perspective" ? { ...view, wallHeight: WALL_HEIGHT, cameraHeight: Math.round(perspCamera(layout, view).Hc * 1000) / 1000 } : { mode: "flat" }
   };
   // the sketch path is for top-down maps: the scene is recorded as one (upscale, depth and AI Tile treat it so)
   await scene.update({ [`flags.${MODULE_ID}.${SCENE_MODE_FLAG}`]: "map", [`flags.${MODULE_ID}.${SKETCH_FLAG}`]: state });
   // depth for the new map when the Scene map type has depth on (free engine, never a download)
   import("../scene/scene-map.mjs").then((m) => m.ensureMapDepth({ scene, levelId: target.levelId })).catch(() => {});
-  return { path, raw: res.path, cost: res.cost ?? 0, drift: fin.drift, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
+  return { path, raw: res.path, cost: res.cost ?? 0, drift: fin.drift, driftWarn: !fin.drift.measured, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
 }
 
 /**

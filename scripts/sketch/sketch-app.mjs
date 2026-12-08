@@ -4,7 +4,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
-import { layoutCounts, layoutEmpty } from "./sketch-layout.mjs";
+import { layoutCounts, layoutEmpty, PAINT_MODES, STRENGTH_RANGE } from "./sketch-layout.mjs";
 import { SKETCH_TYPE_KEY } from "./sketch-render.mjs";
 import { PLACEHOLDER_MODES, estimateSketch, paintFromSketch, renderSchematic, restoreSketch, sketchState } from "./sketch-flow.mjs";
 
@@ -28,6 +28,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   try { est = estimateSketch(scene); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); }
   const priceLine = (e, n = 1) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage * n) }) : "");
   const st = sketchState(scene);
+  // the paint view starts as the scene's own (scene flag, the agent's set_paint_mode or an earlier painting)
+  const v0 = first.layout.view;
   const urls = [];
   const urlOf = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
   const when = st?.at ? new Date(st.at).toLocaleString(game.i18n.lang) : "";
@@ -40,6 +42,9 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · ${first.frame.outW}×${first.frame.outH} px · ${Math.round(first.square)} px / ${esc(L("AIIMG.Sketch.Square"))}</figcaption>
     </figure>
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Mode"))}</label><div class="form-fields"><select name="mode">${PAINT_MODES.map((m) => `<option value="${m}"${m === v0.mode ? " selected" : ""}>${esc(L(m === "perspective" ? "AIIMG.Sketch.ModePerspective" : "AIIMG.Sketch.ModeFlat"))}</option>`).join("")}</select></div><p class="hint">${esc(L("AIIMG.Sketch.ModeHint"))}</p></div>
+    <div class="form-group aiimg-sketch-persp"><label>${esc(L("AIIMG.Sketch.Strength"))}</label><div class="form-fields"><input type="number" name="strength" min="${STRENGTH_RANGE[0] * 100}" max="${STRENGTH_RANGE[1] * 100}" step="1" value="${Math.round(v0.strength * 100)}"></div><p class="hint">${esc(L("AIIMG.Sketch.StrengthHint"))}</p></div>
+    <div class="form-group aiimg-sketch-persp"><label>${esc(L("AIIMG.Sketch.Centre"))}</label><div class="form-fields"><input type="number" name="cx" min="0" max="100" step="1" value="${Math.round(v0.cx * 100)}"><input type="number" name="cy" min="0" max="100" step="1" value="${Math.round(v0.cy * 100)}"></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Grid"))}</label><div class="form-fields"><input type="checkbox" name="grid" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Lights"))}</label><div class="form-fields"><input type="checkbox" name="lights" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div><p class="hint">${esc(L("AIIMG.Sketch.ObjectWallsHint"))}</p></div>
@@ -48,9 +53,10 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <p class="hint aiimg-sketch-price">${priceLine(est)}</p>
     <p class="hint">${est && !est.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(est.providerLabel) }) : ""}</p>
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> ${esc(F("AIIMG.SceneMap.Settings", { type: L("AIIMG.Sketch.TypeLabel") }))}</a></p>`;
+  const viewIn = (f) => ({ mode: f.mode?.value ?? v0.mode, strength: Number(f.strength?.value) / 100, cx: Number(f.cx?.value) / 100, cy: Number(f.cy?.value) / 100 });
   const read = (b) => {
     const f = b.form.elements;
-    return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1 };
+    return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1, view: viewIn(f) };
   };
   const buttons = [{ action: "paint", label: L("AIIMG.Sketch.Run"), icon: "fa-solid fa-paintbrush", default: true, callback: (ev, b) => ({ action: "paint", ...read(b) }) }];
   // 2026-12-08: the sketch agent builds / edits the sketch from a description (sketch/agent/); this window closes
@@ -67,9 +73,13 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       let seq = 0;
       const redraw = async () => {
         const n = ++seq;
-        const r = await renderSchematic(scene, { grid: f.grid.checked, lights: f.lights.checked }).catch(() => null);
+        const r = await renderSchematic(scene, { grid: f.grid.checked, lights: f.lights.checked, perspective: viewIn(f) }).catch(() => null);
         if (r && n === seq) el.querySelector(".aiimg-sketch-preview img").src = urlOf(r.blob);
       };
+      const showPersp = () => el.querySelectorAll(".aiimg-sketch-persp").forEach((g) => { g.hidden = f.mode?.value !== "perspective"; });
+      showPersp();
+      f.mode?.addEventListener("change", () => { showPersp(); redraw(); });
+      for (const k of ["strength", "cx", "cy"]) f[k]?.addEventListener("change", redraw);
       f.grid?.addEventListener("change", redraw);
       f.lights?.addEventListener("change", redraw);
       f.count?.addEventListener("change", () => { el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(est, Math.max(1, Math.min(4, Number(f.count.value) || 1))); });
@@ -92,7 +102,10 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     return null;
   }
   ui.notifications.info(F("AIIMG.Sketch.Done", { name: esc(scene.name) }));
-  if (r.drift?.used) ui.notifications.info(F("AIIMG.Sketch.DriftFixed", { dx: r.drift.dx, dy: r.drift.dy }));
+  // drift in grid squares and size (sketch-frame.mjs measureDrift); a picture that could not be measured is said, never silent
+  const sq = first.layout.grid.size || 100, r1 = (v) => Math.round(v * 10) / 10;
+  if (r.drift?.used) ui.notifications.info(F("AIIMG.Sketch.DriftMoved", { dx: r1(r.drift.dx / sq), dy: r1(r.drift.dy / sq), pct: r1(((r.drift.scale ?? 1) - 1) * 100) }));
+  else if (r.driftWarn) ui.notifications.warn(L("AIIMG.Sketch.DriftUnmeasured"), { permanent: true });
   if (r.alphaWarn) ui.notifications.warn(F("AIIMG.Sketch.AlphaWarn", { pct: Math.round(r.transparent * 1000) / 10 }));
   if (r.stretched) ui.notifications.warn(L("AIIMG.Sketch.Stretched"));
   if (r.state?.pxPerSquare < SHARP_PX) ui.notifications.info(F("AIIMG.Sketch.LowRes", { px: r.state.pxPerSquare }));

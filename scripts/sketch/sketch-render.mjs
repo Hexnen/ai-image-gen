@@ -10,8 +10,9 @@
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
 import { toImage } from "./sketch-frame.mjs";
 import { GRID_SQUARE, pxToSquares } from "./sketch-layout.mjs";
-import { shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns } from "./agent/geometry.mjs";
+import { shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
+import { perspCamera, topOnly, prismFaces, wallBand, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
 
 export const SKETCH_TYPE_KEY = "moinens-ai-gen.sketch-map";
 
@@ -19,6 +20,7 @@ export const COLORS = Object.freeze({
   pad: "#9a9a9a",       // outside the scene (padding up to the model's proportions)
   floor: "#ffffff",
   wall: "#000000",      // a wall band's faces (and the drift reference's wall lines)
+  refTop: "#6a6a6a",    // the drift reference's wall tops (perspective paints)
   wallCore: "#bdbdbd",  // a wall band's light grey core (the wall's body: the painter gives it a material)
   door: "#e2e2e2",      // a door / gate leaf: a light slab, outlined and hatched across (never mistaken for more wall) in a cut of the wall band (a seam splits the leaves)
   seam: "#1c1c1c",      // seams, jambs and the outline of a door slab
@@ -35,6 +37,7 @@ export const COLORS = Object.freeze({
   areaText: "#24451a",
   overhead: "#0f766e",  // things overhead: dashed teal outline, no fill
   roomText: "#6e6e6e",  // room names: grey words with no outline
+  wallText: "#2e2e2e",  // a wall run's own word (palisade, curtain wall, hedge): dark italic beside the run
   light: "#ffd400",
   lightRing: "#f0a000",
   gap: "#9a9a9a"        // open passages: the agent's view only (the painter sees open floor)
@@ -50,6 +53,44 @@ export const STACK_SHADES = Object.freeze({
   floor: Object.freeze(["#f3efe4", "#e6e0cf", "#d8d0ba", "#cac0a6"])
 });
 export const shadeOf = (layer, depth) => { const s = STACK_SHADES[layer === "floor" ? "floor" : "object"]; return s[Math.min(s.length - 1, Math.max(0, depth | 0))]; };
+
+/** Perspective faces (the sides of walls and things that look toward the centre): mid greys, darker than the tops. */
+export const FACE_COLORS = Object.freeze({ wall: "#8e8e8e", low: "#9c9c9c", object: "#c2c2c2", pane: "#d9d9d9" });
+/** Wall kinds drawn as an opening in a cut of the band (kept whole in perspective). */
+const OPENING_DRAWN = Object.freeze(["door", "gate", "window"]);
+/** Terrain (sketch-persp.mjs terrainModel), neutral greys only (no marker colour the painter could copy): a RAISED bank
+ *  is pale with short dark hachures from its top edge down (the map maker's sign of a slope); a SUNKEN area is a dark
+ *  channel: a darker bank with hachures from the rim down and a dark cool-grey bottom. A ramp / bridge gets planks across
+ *  it and an arrow up it. */
+export const TERRAIN_COLORS = Object.freeze({ slope: "#e4e4e4", hachure: "#5e5e5e", sunkSlope: "#a9a9a9", sunkHachure: "#3a3a3a", sunkBottom: "#8f969c", rampSide: "#9a9a9a", plank: "#6a6a6a" });
+/** Hachures every this share of a square along a bank; ramp planks every this share along a ramp. */
+const HACHURE_STEP = 0.35, PLANK_STEP = 0.5;
+/**
+ * Wall runs (owner 2026-12-08 "palisada nie jest opisana"): connected walls of one kind (gaps never) with their word, the
+ * most frequent own word (sketch-layout.mjs wallLabelOf) among their pieces, "" = none. -> [{kind, label, walls, length}]
+ */
+export function wallRuns(walls = []) {
+  const list = walls.filter((w) => w.kind !== "gap");
+  const key = (p) => `${Math.round(p[0])},${Math.round(p[1])}`;
+  const parent = list.map((_, i) => i), find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const byEnd = new Map();
+  list.forEach((w, i) => { for (const p of [w.a, w.b]) { const k = `${w.kind}|${key(p)}`; if (byEnd.has(k)) parent[find(i)] = find(byEnd.get(k)); else byEnd.set(k, i); } });
+  const groups = new Map();
+  list.forEach((w, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)).push(w); });
+  return [...groups.values()].map((ws) => {
+    const count = new Map();
+    for (const w of ws) if (w.label) count.set(w.label, (count.get(w.label) ?? 0) + 1);
+    const label = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+    return { kind: ws[0].kind, label, walls: ws, length: ws.reduce((s, w) => s + Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), 0) };
+  });
+}
+/** "+2" / "-1" after a raised / sunken area's word (squares; the unicode minus). */
+export const elevationText = (e) => (e ? ` ${e > 0 ? "+" : "\u2212"}${Math.round(Math.abs(e) * 10) / 10}` : "");
+const levelText = (z) => (Math.abs(z) < 0.05 ? "0" : elevationText(z).trim());
+/** " +2.5 → 0" after a climbing ramp's word (its two ends' levels). */
+export const rampText = (r) => (Math.abs(r.zb - r.za) >= 0.25 ? ` ${levelText(r.za)} \u2192 ${levelText(r.zb)}` : "");
+/** Things lower than this (squares) get no faces in perspective (a rug, a puddle). */
+export const FACE_MIN = 0.1;
 
 /** Sizes as a share of one grid square in the schematic (with a floor in px so a dense map stays legible). */
 export const SIZES = Object.freeze({
@@ -87,10 +128,14 @@ const roomPoly = (r) => (r.shape === "polygon" && r.points?.length >= 3 ? r.poin
  * @param {{grid?:boolean, lights?:boolean, labels?:boolean, objects?:boolean, rooms?:boolean, wallsOnly?:boolean,
  *   minLabelPx?:number, labelScale?:number, measure?:(text:string, px:number)=>number}} [opts]
  *   rooms: room names (grey words, no outline) inside their room, at its visual centre clear of the furniture
- *   wallsOnly: walls (all kinds, black) on white, nothing else (the drift measurement's reference)
+ *   wallsOnly: walls (all kinds, black) on white, nothing else (the drift measurement's reference; in perspective also
+ *   the walls' tops in COLORS.refTop)
  *   gaps / secrets: open passages (dotted grey) and secret doors (purple dashes): the agent's view; the painter sees open
  *   floor and plain wall
  *   minLabelPx / labelScale: bigger words (the agent's own view: readable at 1,024 px); measure: the real font's width
+ *   perspective: the paint view {mode: "flat" | "perspective", strength, cx, cy} (default: layout.view); in perspective
+ *   every wall and thing is extruded to its height (sketch-persp.mjs): footprints where the sketch has them, tops leaning
+ *   out from the centre, the faces toward the centre drawn (ops "poly" with face: true)
  * @returns {{ops:object[], square:number, sizes:object, labels:Map}}  square = one grid square in schematic px
  */
 export function schematicOps(layout, frame, opts = {}) {
@@ -99,41 +144,441 @@ export function schematicOps(layout, frame, opts = {}) {
   const sz = Object.fromEntries(Object.entries(SIZES).map(([k, v]) => [k, size(S, v)]));
   const P = (x, y) => toImage(frame, x, y);
   const ops = [];
+  // central perspective (sketch-persp.mjs): o.perspective {mode, strength, cx, cy}, else the scene's own view (layout.view,
+  // VIEW_FLAG); never for the drift reference (that one is the footprints)
+  const view = o.perspective === undefined ? layout.view : o.perspective;
+  const cam = !o.wallsOnly && view?.mode === "perspective" ? perspCamera(layout, view) : null;
   ops.push({ op: "rect", x: 0, y: 0, w: frame.outW, h: frame.outH, fill: o.wallsOnly ? COLORS.floor : COLORS.pad });
   ops.push({ op: "rect", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch, fill: COLORS.floor });
   if (o.wallsOnly) {
+    // perspective: the walls' tops too, lighter (the footprints lead the drift measurement; the painted tops lean as drawn)
+    const rc = view?.mode === "perspective" ? perspCamera(layout, view) : null;
+    // on raised / sunken ground a wall's foot is where the ground lifts it (terrain, sketch-persp.mjs)
+    const rt = rc ? terrainModel(layout) : null, g = rt?.has ? (p) => rt.ground(p[0], p[1]) : () => 0;
+    const foot = (p) => { const z = g(p); return z ? P(...rc.proj(p[0], p[1], z)) : P(...p); };
+    if (rc) for (const w of layout.walls) {
+      const z = wallHeight(w);
+      if (w.kind !== "gap" && z > 0) ops.push({ op: "line", a: P(...rc.proj(...w.a, g(w.a) + z)), b: P(...rc.proj(...w.b, g(w.b) + z)), width: sz.refWall * rc.f(z), color: COLORS.refTop, cap: "round", top: true });
+    }
     // an open passage is painted as open floor: not in the drift reference either
-    for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: w.kind === "low" || w.kind === "bars" ? sz.refWall / 2 : sz.refWall, color: COLORS.wall, cap: "round" });
+    for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: foot(w.a), b: foot(w.b), width: w.kind === "low" || w.kind === "bars" ? sz.refWall / 2 : sz.refWall, color: COLORS.wall, cap: "round" });
     return { ops, square: S, sizes: sz, labels: new Map() };
   }
   // the content is clipped to the scene rectangle (a wall drawn past the scene edge must not paint the padding)
   ops.push({ op: "clip", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch });
-  if (o.grid && layout.grid.type === GRID_SQUARE && S >= 4) {
+  // the grid ruler (drawn over the ground areas and room floors)
+  const gridOps = () => {
+    if (!(o.grid && layout.grid.type === GRID_SQUARE && S >= 4)) return;
     const x0 = frame.ox, y0 = frame.oy, x1 = frame.ox + frame.cw, y1 = frame.oy + frame.ch;
     for (let i = 0; i * S <= frame.cw + 0.5; i++) ops.push({ op: "line", a: [x0 + i * S, y0], b: [x0 + i * S, y1], width: sz.grid, color: COLORS.grid, alpha: 0.55, grid: true });
     for (let j = 0; j * S <= frame.ch + 0.5; j++) ops.push({ op: "line", a: [x0, y0 + j * S], b: [x1, y0 + j * S], width: sz.grid, color: COLORS.grid, alpha: 0.55, grid: true });
-  }
+  };
   // shapes: ground areas first, then furniture by stacking level (a shape standing on another is drawn after it, a shade deeper)
   const objects = o.objects ? layout.objects : [];
   const polys = objects.map((ob) => shapePoly(ob).map(([x, y]) => P(x, y)));
   const depths = stackDepths(objects.map((ob, i) => ({ poly: polys[i], layer: ob.layer })));
   const rank = (ob) => (ob.layer === "floor" ? 0 : ob.layer === "overhead" ? 2 : 1);
+  // terrain (sketch-persp.mjs): raised / sunken ground areas and ramps; G = the ground under a point (squares; flat: 0)
+  const tm = terrainModel({ ...layout, objects });
+  const terr = new Map(tm.areas.map((t) => [t.o, t])), rampOf = new Map(tm.ramps.map((r) => [r.o, r]));
+  const G = cam && tm.has ? (x, y) => tm.ground(x, y) : () => 0;
+  // perspective: each thing's height (squares), the ground it stands on and its top (schematic px); flat: the footprint
+  // is the top. A ground area lies on the ground point by point, a raised / sunken one's top is level at its elevation,
+  // a ramp's surface runs from end to end.
+  const zs = objects.map((ob) => (cam ? objectHeight(ob) : 0));
+  const bases = objects.map((ob) => (cam && tm.has && rank(ob) !== 0 && !rampOf.has(ob) ? tm.baseOf(ob) : 0));
+  const zOf = (ob, i) => (x, y) => (rampOf.has(ob) ? rampZ(rampOf.get(ob), x, y) : rank(ob) === 0 ? G(x, y) : bases[i] + zs[i]);
+  const tops = cam ? objects.map((ob, i) => {
+    const t = terr.get(ob);
+    if (t) return t.top.map(([x, y]) => P(...cam.proj(x, y, t.e)));
+    const z = zOf(ob, i);
+    return shapePoly(ob).map(([x, y]) => P(...cam.proj(x, y, z(x, y))));
+  }) : polys;
+  const centreOf = (i) => [objects[i].x + objects[i].w / 2, objects[i].y + objects[i].h / 2];
+  const facePolys = [];
   const order = objects.map((ob, i) => i).sort((a, b) => rank(objects[a]) - rank(objects[b]) || depths[a] - depths[b] || a - b);
   const shapeOp = (ob, i) => {
     const [cx, cy] = P(ob.x + ob.w / 2, ob.y + ob.h / 2);
     const floor = ob.layer === "floor", over = ob.layer === "overhead";
     const shape = { op: "shape", kind: ob.shape, cx, cy, w: ob.w * frame.k, h: ob.h * frame.k, rotation: ob.rotation || 0, id: ob.id, layer: ob.layer ?? "object", depth: depths[i],
-      fill: over ? null : shadeOf(ob.layer, depths[i]), stroke: floor ? COLORS.areaStroke : over ? COLORS.overhead : COLORS.objStroke,
+      fill: over ? null : terr.get(ob)?.e < 0 ? TERRAIN_COLORS.sunkBottom : shadeOf(ob.layer, depths[i]), stroke: floor ? COLORS.areaStroke : over ? COLORS.overhead : COLORS.objStroke,
       width: over ? sz.objStroke * 1.4 : floor ? sz.objStroke * 0.8 : sz.objStroke, ...(floor || over ? { dash: [S * 0.18, S * 0.12] } : {}) };
     if (ob.shape === "polygon") shape.points = ob.points.map(([x, y]) => P(x, y));
+    // perspective: the projected top, as a polygon
+    if (cam) Object.assign(shape, { kind: "polygon", points: tops[i], rotation: 0, z: bases[i] + zs[i], ...(bases[i] ? { base: bases[i] } : {}) });
     return shape;
   };
-  for (const i of order) if (rank(objects[i]) < 2) ops.push(shapeOp(objects[i], i));
-  const byKind = (k) => layout.walls.filter((w) => w.kind === k);
+  // ground areas (owner 2026-12-08: a lawn around a house must not tint its rooms): the areas outside every walled room
+  // first, then each walled room's floor, then the areas inside rooms (rugs); the grid ruler over them
+  const walledRooms = (layout.rooms ?? []).filter((r) => !r.open).map((r) => roomPoly(r));
+  const inRoom = (i) => { const f = shapePoly(objects[i]); return walledRooms.some((p) => polyInside(f, p, 2)); };   // wholly inside (a lawn round a house is not)
+  // perspective with raised ground: what stands on a mound is drawn with it (sketch-persp.mjs; perspBody's units)
+  const raised = cam ? tm.areas.filter((t) => t.e > 0) : [];
+  const holderOf = (pt, self) => { let h = null; for (const t of raised) if (t.o !== self && inPoly(pt, t.foot)) h = t; return h; };
+  // a ground area is on a mound when it lies wholly on it (a moat round a motte is not); a thing when its centre does
+  const holderOfArea = (poly, self) => { let h = null; for (const t of raised) if (t.o !== self && polyInside(poly, t.foot, 2)) h = t; return h; };
+  const heldIdx = new Map(objects.map((ob, i) => [i, !raised.length ? null : rank(ob) === 0 && !rampOf.has(ob) ? holderOfArea(shapePoly(ob), ob) : holderOf(centroid(shapePoly(ob)), ob)]));
+  const heldRooms = walledRooms.map((p) => (raised.length ? holderOf(centroid(p), null) : null));
+  const roomFloorOp = (p) => ({ op: "poly", points: p.map(([x, y]) => (cam ? P(...cam.proj(x, y, G(x, y))) : P(x, y))), fill: COLORS.floor, roomFloor: true });
+  const groundOps = () => {
+    // perspective: raised areas, ramps and what lies on raised ground are units (perspBody), not ground
+    const later = (i) => cam && (rampOf.has(objects[i]) || raised.some((t) => t.o === objects[i]) || heldIdx.get(i));
+    const fl = order.filter((i) => rank(objects[i]) === 0 && !later(i)), inside = new Set(fl.filter(inRoom));
+    const outside = fl.filter((i) => !inside.has(i));
+    for (const i of outside) areaOps(i);
+    if (outside.length || (cam && raised.length)) walledRooms.forEach((p, k) => { if (!heldRooms[k]) ops.push(roomFloorOp(p)); });
+    for (const i of fl) if (inside.has(i)) areaOps(i);
+    gridOps();
+  };
+  // a ground area: plain, or raised / sunken with its bank (hachures foot -> top) and its level
+  const bankOps = (t) => {
+    const lvl = (p, z) => (cam ? P(...cam.proj(p[0], p[1], z)) : P(...p));
+    const n = t.foot.length, quads = [];
+    for (let k = 0; k < n; k++) {
+      const a = t.foot[k], b = t.foot[(k + 1) % n], c = t.top[(k + 1) % n], d = t.top[k];
+      const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      quads.push({ a, b, c, d, dist: cam ? Math.hypot(m[0] - cam.C[0], m[1] - cam.C[1]) : 0 });
+    }
+    if (cam) quads.sort((p, q) => q.dist - p.dist);
+    const ga = (p) => (cam ? tm.under(t, p[0], p[1]) : 0);
+    const hw = Math.max(1, sz.objStroke * 0.5);
+    for (const q of quads) {
+      const sunk = t.e < 0;
+      ops.push({ op: "poly", points: [lvl(q.a, ga(q.a)), lvl(q.b, ga(q.b)), lvl(q.c, t.e), lvl(q.d, t.e)], fill: sunk ? TERRAIN_COLORS.sunkSlope : TERRAIN_COLORS.slope, bank: true, sunken: sunk || undefined, id: t.o.id });
+      const L = Math.hypot(q.b[0] - q.a[0], q.b[1] - q.a[1]), m = Math.max(1, Math.round(L / (layout.grid.size * HACHURE_STEP)));
+      for (let j = 0; j < m; j++) {
+        const s = (j + 0.5) / m, f = [q.a[0] + (q.b[0] - q.a[0]) * s, q.a[1] + (q.b[1] - q.a[1]) * s], u = [q.d[0] + (q.c[0] - q.d[0]) * s, q.d[1] + (q.c[1] - q.d[1]) * s];
+        // a hachure runs from the bank's upper edge most of the way down (the map maker's sign): a mound's top edge, a
+        // ditch's rim
+        const [hi, zh, lo, zl] = t.e > 0 ? [u, t.e, f, ga(f)] : [f, ga(f), u, t.e];
+        const e2 = [hi[0] + (lo[0] - hi[0]) * 0.7, hi[1] + (lo[1] - hi[1]) * 0.7];
+        ops.push({ op: "line", a: lvl(hi, zh), b: lvl(e2, zh + (zl - zh) * 0.7), width: hw, color: t.e > 0 ? TERRAIN_COLORS.hachure : TERRAIN_COLORS.sunkHachure, cap: "round", hachure: true });
+      }
+    }
+  };
+  const areaOps = (i) => {
+    const ob = objects[i], t = terr.get(ob);
+    if (!t) { ops.push(shapeOp(ob, i)); return; }
+    if (!cam) {
+      // flat: the foot as drawn, the bank's hachures, the top's edge dashed
+      ops.push(shapeOp(ob, i));
+      bankOps(t);
+      ops.push({ op: "poly", points: t.top.map(([x, y]) => P(x, y)), fill: null, stroke: COLORS.areaStroke, width: Math.max(1, sz.objStroke * 0.6), dash: [S * 0.12, S * 0.1], terrainTop: true, id: ob.id });
+      return;
+    }
+    if (t.e > 0) { bankOps(t); ops.push(shapeOp(ob, i)); return; }
+    // sunken (perspective): seen through its rim: the bottom, then the banks that face the camera
+    ops.push({ op: "clip", points: t.foot.map(([x, y]) => P(...cam.proj(x, y, tm.under(t, x, y)))), sunken: true });
+    ops.push(shapeOp(ob, i));
+    bankOps(t);
+    ops.push({ op: "unclip" });
+  };
+  // a ramp / bridge: planks across it (and, flat, an arrow up it when it climbs)
+  const rampMarks = (r) => {
+    const o2 = r.o, along = o2.w >= o2.h, half = (along ? o2.h : o2.w) / 2, n = [-r.u[1], r.u[0]];
+    const lvl = (p) => (cam ? P(...cam.proj(p[0], p[1], rampZ(r, p[0], p[1]))) : P(...p));
+    const m = Math.max(1, Math.round(r.len / (layout.grid.size * PLANK_STEP)));
+    for (let j = 1; j < m; j++) {
+      const c = [r.a[0] + r.u[0] * r.len * j / m, r.a[1] + r.u[1] * r.len * j / m];
+      ops.push({ op: "line", a: lvl([c[0] + n[0] * half, c[1] + n[1] * half]), b: lvl([c[0] - n[0] * half, c[1] - n[1] * half]), width: Math.max(1, sz.objStroke * 0.5), color: TERRAIN_COLORS.plank, cap: "butt", plank: true });
+    }
+    if (Math.abs(r.zb - r.za) >= 0.25) {
+      const [lo, hi] = r.zb > r.za ? [r.a, r.b] : [r.b, r.a], k = 0.2;
+      const A = lvl([lo[0] + (hi[0] - lo[0]) * k, lo[1] + (hi[1] - lo[1]) * k]), B = lvl([hi[0] - (hi[0] - lo[0]) * k, hi[1] - (hi[1] - lo[1]) * k]);
+      const L = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1, u = [(B[0] - A[0]) / L, (B[1] - A[1]) / L], h = S * 0.2;
+      const w = Math.max(1.5, sz.objStroke);
+      ops.push({ op: "line", a: A, b: B, width: w, color: COLORS.areaStroke, cap: "round", rampArrow: true });
+      for (const sgn of [1, -1]) ops.push({ op: "line", a: B, b: [B[0] - u[0] * h + u[1] * h * 0.6 * sgn, B[1] - u[1] * h - u[0] * h * 0.6 * sgn], width: w, color: COLORS.areaStroke, cap: "round", rampArrow: true });
+    }
+  };
+  const flatBody = () => {
+    groundOps();
+    for (const i of order) if (rank(objects[i]) === 1) ops.push(shapeOp(objects[i], i));
+    // ramps / bridges: planks across, an arrow up a climbing one
+    for (const r of tm.ramps) rampMarks(r);
+    wallMarks(ops, layout.walls, P, sz, S, o);
+  };
+  // central perspective (sketch-persp.mjs; owner 2026-12-08 "elementy clipują przez ściany"): every wall piece and thing is
+  // one UNIT (its faces toward the centre, then its top), units drawn from the farthest from the point under the camera to
+  // the nearest (painter's order: a thing in front of a wall covers the wall's inner face, a wall in front of a thing
+  // covers it, nothing shows through a wall). Walls are cut into pieces of at most a square for that order (a long wall
+  // is near the centre at one end and far at the other); doors, gates and windows stay whole.
+  const perspBody = () => {
+    groundOps();
+    // a point `z` squares above the ground under it (walls follow the terrain piece by piece)
+    const Pz = (z) => (x, y) => P(...cam.proj(x, y, G(x, y) + z));
+    const quadOp = (q, fill, stroke, width, extra = {}) => ({ op: "poly", points: q.map(([x, y]) => P(x, y)), fill, stroke, width, ...extra });
+    const near = (poly) => { if (poly.length > 2 && inPoly(cam.C, poly)) return 0; let d = Infinity; for (let k = 0; k < poly.length; k++) d = Math.min(d, pointSeg(cam.C, poly[k], poly[(k + 1) % poly.length]).d); return d; };
+    // a quad on a face between heights z0 and z1, inset `e` along the face (canvas px)
+    const onFace = (a, b, z0, z1, e) => {
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+      const A = [a[0] + u[0] * e, a[1] + u[1] * e], B = [b[0] - u[0] * e, b[1] - u[1] * e];
+      return [cam.proj(...A, G(...A) + z0), cam.proj(...B, G(...B) + z0), cam.proj(...B, G(...B) + z1), cam.proj(...A, G(...A) + z1)];
+    };
+    const band = (w) => (w.kind === "low" ? sz.low : w.kind === "bars" ? sz.bars : sz.wall) / frame.k;
+    const sizesAt = (z) => { const f = cam.f(z); return [Object.fromEntries(Object.entries(sz).map(([k, v]) => [k, v * f])), S * f]; };
+    // wall ends shared with an opening are not lengthened (the band would run into the door's cut)
+    const key = (p) => `${Math.round(p[0])},${Math.round(p[1])}`;
+    const openEnds = new Set(layout.walls.filter((w) => OPENING_DRAWN.includes(w.kind)).flatMap((w) => [key(w.a), key(w.b)]));
+    const units = [];
+    for (const w of layout.walls) {
+      if (w.kind === "gap") continue;
+      const z = wallHeight(w), t = band(w);
+      if (!(z > 0)) continue;
+      const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
+      const n = OPENING_DRAWN.includes(w.kind) ? 1 : Math.max(1, Math.ceil(L / layout.grid.size));
+      for (let k = 0; k < n; k++) {
+        const at = (s) => [w.a[0] + (w.b[0] - w.a[0]) * s, w.a[1] + (w.b[1] - w.a[1]) * s];
+        const pc = { ...w, a: at(k / n), b: at((k + 1) / n), butt: true };
+        const endA = k === 0, endB = k === n - 1;
+        const ext = [endA && !OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(w.a)) ? t / 2 : 0, endB && !OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(w.b)) ? t / 2 : 0];
+        const foot = wallBand(pc, t, ext);
+        units.push({ d: near(foot), at: [(pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2], draw: () => wallUnit(w, pc, z, t, foot, endA, endB) });
+      }
+    }
+    const wallUnit = (w, pc, z, t, foot, endA, endB) => {
+      if (w.kind === "bars") {
+        // bars: posts from the floor to their top line every half square
+        const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, step = layout.grid.size * 0.5;
+        for (let d = endA ? 0 : step; d <= L + 0.5; d += step) {
+          const p = [pc.a[0] + (pc.b[0] - pc.a[0]) * Math.min(1, d / L), pc.a[1] + (pc.b[1] - pc.a[1]) * Math.min(1, d / L)];
+          ops.push({ op: "line", a: Pz(0)(...p), b: Pz(z)(...p), width: sz.bars, color: COLORS.bars, cap: "butt", post: true });
+        }
+      } else {
+        for (const fc of prismFaces(foot, z, cam, G)) {
+          // the ends of a piece inside a wall are no faces
+          if ((fc.i === 1 && !endB) || (fc.i === 3 && !endA)) continue;
+          facePolys.push(Object.assign(fc.quad.map(([x, y]) => P(x, y)), { wall: w }));   // (whose face: a wall word may lie on its own run's)
+          // a piece's face is filled with no outline (no seam between the pieces of one wall); its edges are lines: floor
+          // and top always, the upright edges only at the wall's real ends
+          const ew = Math.max(1, sz.wallEdge * 0.8), q = fc.quad.map(([x, y]) => P(x, y));
+          ops.push({ op: "poly", points: q, fill: w.kind === "low" ? FACE_COLORS.low : FACE_COLORS.wall, face: true, kind: w.kind });
+          const edge = (p1, p2) => ops.push({ op: "line", a: p1, b: p2, width: ew, color: COLORS.wall, cap: "round", faceEdge: true });
+          edge(q[0], q[1]); edge(q[2], q[3]);
+          const long = fc.i === 0 || fc.i === 2;
+          const atA = fc.i === 0 ? endA : fc.i === 2 ? endB : true, atB = fc.i === 0 ? endB : fc.i === 2 ? endA : true;
+          if (!long || atA) edge(q[0], q[3]);
+          if (!long || atB) edge(q[1], q[2]);
+          // the long sides of a door / gate / window show the opening in the wall's face
+          if (fc.i !== 0 && fc.i !== 2) continue;
+          if (w.kind === "door" || w.kind === "gate") {
+            const leaf = onFace(fc.a, fc.b, 0, Math.min(z, DOOR_HEIGHT), t * 0.15);
+            ops.push(quadOp(leaf, COLORS.door, COLORS.seam, Math.max(1, sz.wallEdge * 0.8), { face: true, leaf: true, kind: w.kind }));
+            const pa = P(...leaf[0]), pb = P(...leaf[1]), len = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) || 1;
+            for (const m of doorSeams(pa, pb, S, w.kind)) {
+              const s = Math.hypot(m[0] - pa[0], m[1] - pa[1]) / len;
+              const lo = [leaf[0][0] + (leaf[1][0] - leaf[0][0]) * s, leaf[0][1] + (leaf[1][1] - leaf[0][1]) * s];
+              const hi = [leaf[3][0] + (leaf[2][0] - leaf[3][0]) * s, leaf[3][1] + (leaf[2][1] - leaf[3][1]) * s];
+              ops.push({ op: "line", a: P(...lo), b: P(...hi), width: Math.max(1, sz.wallEdge), color: COLORS.seam, cap: "butt", seam: true });
+            }
+          } else if (w.kind === "window" && z > WINDOW_SPAN[0]) {
+            const pane = onFace(fc.a, fc.b, WINDOW_SPAN[0], Math.min(z, WINDOW_SPAN[1]), t * 0.3);
+            ops.push(quadOp(pane, FACE_COLORS.pane, COLORS.window, Math.max(1, sz.wallEdge * 0.7), { face: true, pane: true }));
+            const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+            ops.push({ op: "line", a: P(...mid(pane[0], pane[1])), b: P(...mid(pane[3], pane[2])), width: Math.max(1, sz.wallEdge * 0.7), color: COLORS.window, cap: "butt", mullion: true });
+          }
+        }
+      }
+      // the top: the plan's own marks for this piece at its height (a wall's end lengthened like its footprint)
+      const [szz, Sz] = sizesAt(z + G((pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2));
+      const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, u = [(pc.b[0] - pc.a[0]) / L, (pc.b[1] - pc.a[1]) / L];
+      const top = OPENING_DRAWN.includes(w.kind) || w.kind === "bars" ? pc
+        : { ...pc, a: endA && !openEnds.has(key(w.a)) ? [pc.a[0] - u[0] * t / 2, pc.a[1] - u[1] * t / 2] : pc.a, b: endB && !openEnds.has(key(w.b)) ? [pc.b[0] + u[0] * t / 2, pc.b[1] + u[1] * t / 2] : pc.b };
+      wallMarks(ops, [top], Pz(z), szz, Sz, o);
+    };
+    const rampUnit = (r, i) => {
+      // its sides that face the camera, piece by piece down to the ground under it (a bridge over a ditch), then its top
+      const step = layout.grid.size * 0.5;
+      for (const fc of prismFaces(r.foot, 1, cam)) {
+        const L = Math.hypot(fc.b[0] - fc.a[0], fc.b[1] - fc.a[1]), m = Math.max(1, Math.ceil(L / step));
+        for (let j = 0; j < m; j++) {
+          const p0 = [fc.a[0] + (fc.b[0] - fc.a[0]) * j / m, fc.a[1] + (fc.b[1] - fc.a[1]) * j / m], p1 = [fc.a[0] + (fc.b[0] - fc.a[0]) * (j + 1) / m, fc.a[1] + (fc.b[1] - fc.a[1]) * (j + 1) / m];
+          const t0 = rampZ(r, ...p0), t1 = rampZ(r, ...p1), b0 = tm.base(...p0), b1 = tm.base(...p1);
+          if (t0 - b0 < 0.05 && t1 - b1 < 0.05) continue;
+          ops.push({ op: "poly", points: [P(...cam.proj(...p0, b0)), P(...cam.proj(...p1, b1)), P(...cam.proj(...p1, t1)), P(...cam.proj(...p0, t0))], fill: TERRAIN_COLORS.rampSide, face: true, rampSide: true, id: r.o.id });
+        }
+      }
+      ops.push(shapeOp(objects[i], i));
+      rampMarks(r);
+    };
+    objects.forEach((ob, i) => {
+      const r = rank(ob), foot = shapePoly(ob);
+      const t = terr.get(ob), held = heldIdx.get(i);
+      // a raised area: its banks and top, one unit (what stands on it comes after it, below)
+      if (t && t.e > 0) { units.push({ d: near(foot), area: t, draw: () => areaOps(i) }); return; }
+      // a ramp / bridge: its sides down to the ground under it, its surface, its planks
+      if (rampOf.has(ob)) { units.push({ d: near(foot), at: centroid(foot), draw: () => rampUnit(rampOf.get(ob), i) }); return; }
+      if (r === 0) { if (held) units.push({ d: 0, onArea: held, draw: () => areaOps(i) }); return; }
+      units.push({ d: near(foot) - (r === 2 ? 1e-3 : 0), at: centroid(foot), draw: () => {
+        if (r === 1 && zs[i] >= FACE_MIN && !topOnly(ob)) {
+          // its footprint on the ground first (dashed): where it stands, the lean starts from there
+          ops.push({ op: "poly", points: foot.map(([x, y]) => (bases[i] ? P(...cam.proj(x, y, bases[i])) : P(x, y))), fill: null, stroke: COLORS.objStroke, width: Math.max(1, sz.objStroke * 0.6), dash: [S * 0.12, S * 0.08], footprint: true, id: ob.id });
+          for (const fc of prismFaces(foot, zs[i], cam, bases[i]).sort((a, b) => b.dist - a.dist)) {
+            facePolys.push(fc.quad.map(([x, y]) => P(x, y)));
+            ops.push(quadOp(fc.quad, FACE_COLORS.object, COLORS.objStroke, Math.max(1, sz.objStroke * 0.6), { face: true, id: ob.id }));
+          }
+        }
+        ops.push(shapeOp(ob, i));
+      } });
+    });
+    walledRooms.forEach((p, k) => { if (heldRooms[k]) units.push({ d: 0, onArea: heldRooms[k], draw: () => ops.push(roomFloorOp(p)) }); });
+    // what stands on raised ground is drawn after it (a tower after its mound): outer mounds first, a thing's key at most
+    // just under its mound's; ground areas and room floors on a mound right after the mound, before what stands on them
+    const keyOf = new Map();
+    for (const t of raised) {
+      const u = units.find((x) => x.area === t), h = holderOfArea(t.foot, t.o);
+      if (u && h && keyOf.has(h)) u.d = Math.min(u.d, keyOf.get(h) - 3e-3);
+      if (u) keyOf.set(t, u.d);
+    }
+    for (const u of units) {
+      if (u.onArea) { u.d = (keyOf.get(u.onArea) ?? 0) - 1e-3; continue; }
+      if (u.area || !u.at) continue;
+      const h = holderOf(u.at, null);
+      if (h && keyOf.has(h)) u.d = Math.min(u.d, keyOf.get(h) - 2e-3);
+    }
+    units.sort((a, b) => b.d - a.d);
+    for (const u of units) u.draw();
+    // where walls of one height meet, their cores join (each piece was outlined on its own)
+    const ends = new Map();
+    for (const w of layout.walls) if (["wall", "secret", "low"].includes(w.kind)) for (const p of [w.a, w.b]) { const k = `${key(p)}|${wallHeight(w)}|${w.kind === "low"}`; ends.set(k, [...(ends.get(k) ?? []), { p, w }]); }
+    for (const list of ends.values()) {
+      if (list.length < 2) continue;
+      const { p, w } = list[0], z = wallHeight(w), [szz] = sizesAt(z + G(...p));
+      const core = w.kind === "low" ? Math.max(1, szz.low - 2 * Math.max(1, szz.wallEdge * 0.8)) : Math.max(1, szz.wall - 2 * szz.wallEdge);
+      const [x, y] = Pz(z)(...p);
+      ops.push({ op: "circle", cx: x, cy: y, r: core * 0.6, fill: COLORS.wallCore, joint: true });
+    }
+  };
+  if (cam) perspBody(); else flatBody();
+  // things overhead over the walls (a gantry crane spans the hall)
+  if (!cam) for (const i of order) if (rank(objects[i]) === 2) ops.push(shapeOp(objects[i], i));
+  const dots = [];
+  if (o.lights) {
+    for (const l of layout.lights) {
+      // perspective: on the top it stands on (a lamp on a table)
+      const [x, y] = cam ? P(...cam.proj(l.x, l.y, standHeight(layout, l.x, l.y, tm))) : P(l.x, l.y);
+      ops.push({ op: "circle", cx: x, cy: y, r: sz.light, fill: COLORS.light, stroke: COLORS.lightRing, width: Math.max(1, sz.light * 0.25) });
+      dots.push({ cx: x, cy: y, r: sz.light + 1 });
+    }
+  }
+  // the words (sketch-labels.mjs): objects (small shapes first), things overhead, ground areas, then room names
+  let labels = new Map();
+  if (o.labels) {
+    const scale = Number(o.labelScale) > 0 ? Number(o.labelScale) : 1;
+    const minPx = Math.max(Number(o.minLabelPx) || 0, 9);
+    const lbl = sz.label * scale;
+    const items = [];
+    const walls = layout.walls.filter((w) => w.kind !== "gap").map((w) => { const Q = cam ? (x, y) => P(...cam.proj(x, y, G(x, y) + wallHeight(w))) : P; return { a: Q(...w.a), b: Q(...w.b) }; });
+    const area = (p) => { let s = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) s += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]); return Math.abs(s) / 2; };
+    const onTop = (i) => objects.map((ob, j) => j).filter((j) => j !== i && objects[j].layer !== "overhead" && depths[j] > depths[i] && polyInside(polys[j], polys[i], 2)).map((j) => tops[j]);
+    const objItems = objects.map((ob, i) => ({ i, ob, a: area(polys[i]) }));
+    // a raised / sunken area's word stays on its own ground: off what stands in it (a motte's keep, the mound inside a
+    // moat with its bank, a bridge over it) and off every wall face
+    const footAt = (j) => { const t = terr.get(objects[j]); return t && cam ? t.foot.map(([x, y]) => P(...cam.proj(x, y, tm.under(t, x, y)))) : polys[j]; };
+    // a raised / sunken area round another one (a moat round its motte): its word goes on the ring, not over the middle
+    const ringPoly = (i) => {
+      const t = terr.get(objects[i]);
+      const inner = tm.areas.filter((x) => x !== t && inPoly(centroid(x.foot), t.foot));
+      if (!inner.length) return tops[i];
+      const c = centroid(t.top), reach = (u, poly) => { let lo = 0, hi = 1e5; for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (inPoly([c[0] + u[0] * m, c[1] + u[1] * m], poly)) lo = m; else hi = m; } return lo; };
+      const toImg = (p) => (cam ? P(...cam.proj(p[0], p[1], t.e)) : P(...p));
+      for (const ang of [90, 270, 0, 180, 45, 135, 225, 315]) {
+        const u = [Math.cos(ang * Math.PI / 180), Math.sin(ang * Math.PI / 180)], v = [-u[1], u[0]];
+        const rOut = reach(u, t.top), rIn = Math.max(...inner.map((x) => reach(u, x.foot)));
+        const wR = rOut - rIn;
+        if (!(wR > layout.grid.size * 0.6)) continue;
+        const m = (rIn + rOut) / 2, half = Math.max(wR * 2, layout.grid.size * 2), o2 = [c[0] + u[0] * m, c[1] + u[1] * m];
+        return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([s, q]) => toImg([o2[0] + v[0] * half * s + u[0] * wR * 0.45 * q, o2[1] + v[1] * half * s + u[1] * wR * 0.45 * q]));
+      }
+      return tops[i];
+    };
+    const terrainAvoid = (i) => {
+      const foot = shapePoly(objects[i]);
+      const inner = objects.map((_, j) => j).filter((j) => j !== i && inPoly(centroid(shapePoly(objects[j])), foot));
+      return [...onTop(i), ...inner.flatMap((j) => (terr.has(objects[j]) ? [tops[j], footAt(j)] : [tops[j]])), ...facePolys,
+        ...walledRooms.filter((p) => inPoly(centroid(p), foot)).map((p) => p.map(([x, y]) => (cam ? P(...cam.proj(x, y, G(x, y))) : P(x, y))))];
+    };
+    for (const r of [...objItems.filter((x) => (x.ob.layer ?? "object") === "object").sort((x, y) => x.a - y.a || x.i - y.i),
+      ...objItems.filter((x) => x.ob.layer === "overhead"), ...objItems.filter((x) => x.ob.layer === "floor").sort((x, y) => x.a - y.a || x.i - y.i)]) {
+      const { ob, i } = r;
+      const h = ob.h * frame.k;
+      // beside its thing, a word must not cover the other things (furniture, things overhead; ground areas lie under words)
+      const others = (ob.layer ?? "object") === "floor" ? [] : objects.map((x, j) => j).filter((j) => j !== i && objects[j].layer !== "floor").map((j) => tops[j]);
+      items.push({ id: `o:${ob.id}:${i}`, text: ob.label + (terr.has(ob) ? elevationText(terr.get(ob).e) : rampOf.has(ob) ? rampText(rampOf.get(ob)) : ""), poly: terr.has(ob) ? ringPoly(i) : tops[i], px: Math.min(lbl * 1.6, Math.max(lbl, h * 0.3)), minPx: Math.max(minPx, sz.label * OBJECT_MIN_LABEL, OBJECT_MIN_PX), avoid: terr.has(ob) ? terrainAvoid(i) : onTop(i), others, inside: false,
+        color: ob.layer === "floor" ? COLORS.areaText : ob.layer === "overhead" ? COLORS.overhead : COLORS.objText, srcId: ob.id, order: i });
+    }
+    // a wall run's own word (palisade, curtain wall): dark italic beside the run's middle piece (twice along a long run)
+    const wallWordAvoid = (run) => [...facePolys.filter((f) => !run.walls.includes(f.wall)), ...walledRooms.map((p) => p.map(([x, y]) => (cam ? P(...cam.proj(x, y, G(x, y))) : P(x, y)))), ...tops.filter((_, j) => objects[j].layer === "object")];
+    // which piece carries the word: one whose OUTER side (away from the run's middle; in perspective preferably toward
+    // the camera's centre, where its faces do not lie) has two free squares inside the scene, crossing no other wall,
+    // nearest the wanted spot along the run
+    const allWalls = layout.walls.filter((w) => w.kind !== "gap");
+    const R = layout.rect, inRect = (p) => p[0] >= R.x && p[0] <= R.x + R.w && p[1] >= R.y && p[1] <= R.y + R.h;
+    wallRuns(layout.walls).filter((r) => r.label).forEach((run, k) => {
+      const n = run.length > layout.grid.size * 24 ? 2 : 1, mid = centroid(run.walls.flatMap((w) => [w.a, w.b])), sq = layout.grid.size;
+      const pieces = [];
+      let s0 = 0;
+      for (const w of run.walls) {
+        const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) || 1, u = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L], m2 = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2];
+        let nv = [-u[1], u[0]];
+        const away = (nv[0] * (m2[0] - mid[0]) + nv[1] * (m2[1] - mid[1]));
+        const toC = cam ? nv[0] * (cam.C[0] - m2[0]) + nv[1] * (cam.C[1] - m2[1]) : nv[1];
+        if (Math.abs(away) > sq * 0.25 ? away < 0 : toC < 0) nv = [-nv[0], -nv[1]];
+        const d = 0.3 * sq, D = 2.3 * sq;
+        const band = [[w.a[0] + nv[0] * d, w.a[1] + nv[1] * d], [w.b[0] + nv[0] * d, w.b[1] + nv[1] * d], [w.b[0] + nv[0] * D, w.b[1] + nv[1] * D], [w.a[0] + nv[0] * D, w.a[1] + nv[1] * D]];
+        const free = band.every(inRect) && !allWalls.some((x) => !run.walls.includes(x) && (segsCross(x.a, x.b, band[0], band[2]) || segsCross(x.a, x.b, band[1], band[3]) || segsCross(x.a, x.b, band[2], band[3])));
+        const faces = cam ? nv[0] * (cam.C[0] - m2[0]) + nv[1] * (cam.C[1] - m2[1]) < 0 : false;
+        pieces.push({ w, at: s0 + L / 2, band, free, faces, L });
+        s0 += L;
+      }
+      const taken = [];
+      for (let m = 0; m < n; m++) {
+        const want = run.length * (m + 0.5) / n;
+        // (two words on one run stay apart: at least a third of the run)
+        const cost = (p) => (p.free ? 0 : 1e9) + (p.faces ? 3 * sq : 0) + Math.abs(p.at - want) + (taken.some((t) => Math.abs(t - p.at) < run.length / 3) ? 1e8 : 0);
+        const best = [...pieces].sort((p, q) => cost(p) - cost(q))[0];
+        taken.push(best?.at);
+        if (!best) continue;
+        const w = best.w;
+        // the band lies on the ground beside the wall (perspective: at the ground there, the word is read beside the foot)
+        const Q = (x, y) => (cam ? P(...cam.proj(x, y, G(x, y))) : P(x, y));
+        // Bold italic CAPITALS in dark grey: told apart from room names (grey italic), things (bold blue), areas (green)
+        items.push({ id: `w:${w.id}:${k}:${m}`, text: run.label.toUpperCase(), poly: best.band.map(([x, y]) => Q(x, y)), px: lbl * 0.95, minPx: Math.max(minPx, sz.label * 0.85), avoid: wallWordAvoid(run), others: tops.filter((_, j) => objects[j].layer !== "floor"), inside: false, color: COLORS.wallText, italic: true, wallWord: true, srcId: w.id, order: objects.length + 1000 + k * 2 + m });
+      }
+    });
+    if (o.rooms) {
+      // a room's name stays clear of the furniture and of the outlines of things overhead (a mezzanine's dashed edge)
+      const furniture = [...tops.filter((_, i) => objects[i].layer !== "floor"), ...facePolys];
+      (layout.rooms ?? []).forEach((rm, k) => {
+        const poly = roomPoly(rm).map(([x, y]) => P(x, y));
+        const px = Math.min(lbl * 1.3, Math.max(lbl * 0.8, rm.h * frame.k * 0.12));
+        items.push({ id: `r:${rm.id}:${k}`, text: rm.label, poly, px, minPx: Math.max(minPx, sz.label * 0.5), avoid: furniture, color: COLORS.roomText, italic: true, srcId: rm.id, order: objects.length + k });
+      });
+    }
+    labels = layoutLabels(items, { walls, dots, measure: o.measure, bounds: { x0: frame.ox, y0: frame.oy, x1: frame.ox + frame.cw, y1: frame.oy + frame.ch }, wallPad: sz.wall / 2 + 1 });
+    for (const it of [...items].sort((a, b) => a.order - b.order)) {
+      const p = labels.get(it.id);
+      if (!p) continue;
+      ops.push({ op: "text", text: it.text, lines: p.lines, cx: p.cx, cy: p.cy, px: p.px, minPx: Math.min(p.px, it.minPx), maxW: p.w * 1.08 + 2, lineH: p.px * LINE_H, color: it.color, ...(it.italic ? { italic: true } : {}), ...(it.wallWord ? { wallWord: true } : {}), id: it.srcId, fits: p.fits });
+    }
+  }
+  ops.push({ op: "unclip" });
+  return { ops, square: S, sizes: sz, labels };
+}
+
+/**
+ * The wall marks of a schematic (fences, bars, wall bands, door / gate / window cuts; the agent's secret / gap marks) for
+ * `walls`, mapped by `P` (canvas -> schematic px) at the sizes `sz` / square `S`: the flat plan draws all walls once; the
+ * perspective plan draws each height's walls at their projected tops (sizes scaled with the height).
+ */
+function wallMarks(ops, walls, P, sz, S, o) {
+  const byKind = (k) => walls.filter((w) => w.kind === k);
   const edge = sz.wallEdge, core = Math.max(1, sz.wall - 2 * edge);
   // low walls / fences: a thin double line (dark faces, light core), drawn whole so the painter paints the whole run
-  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: "round", kind: "low" });
-  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: Math.max(1, sz.low - 2 * Math.max(1, edge * 0.8)), color: COLORS.wallCore, cap: "round", kind: "low", core: true });
+  // (a perspective wall piece has butt ends: it joins its neighbours with no cap over their cores)
+  const cap = (w) => (w.butt ? "butt" : "round");
+  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: cap(w), kind: "low" });
+  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: Math.max(1, sz.low - 2 * Math.max(1, edge * 0.8)), color: COLORS.wallCore, cap: cap(w), kind: "low", core: true });
   // bars: a thin dark line with short ticks across it every quarter square
   for (const w of byKind("bars")) {
     const a = P(...w.a), b = P(...w.b), L = segLen(a, b) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], n = [-u[1], u[0]], t = S * 0.09;
@@ -143,8 +588,8 @@ export function schematicOps(layout, frame, opts = {}) {
   // walls: outlined bands. All dark faces first, then all light cores (round caps), so joined walls merge into one band
   // with no face line across a corner. Secret doors are plain wall in the painter's picture.
   const solid = [...byKind("wall"), ...byKind("secret")];
-  for (const w of solid) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall, color: COLORS.wall, cap: "round", kind: "wall" });
-  for (const w of solid) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: core, color: COLORS.wallCore, cap: "round", kind: "wall", core: true });
+  for (const w of solid) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall, color: COLORS.wall, cap: cap(w), kind: "wall" });
+  for (const w of solid) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: core, color: COLORS.wallCore, cap: cap(w), kind: "wall", core: true });
   // doors, gates and windows sit in a cut of the band: the cut is cleared to floor (a neighbouring wall's round cap
   // must not fill it), framed by a jamb at each end (a short line across the band, sticking out a little on both sides:
   // the opening reads apart from the wall), then the opening's own mark
@@ -174,54 +619,6 @@ export function schematicOps(layout, frame, opts = {}) {
   if (o.secrets) for (const w of byKind("secret")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall * 1.2, color: COLORS.secret, cap: "butt", dash: [sz.wall, sz.wall] });
   // open passages (gaps): only in the agent's view, a dotted grey line (the painter gets open floor there)
   if (o.gaps) for (const w of byKind("gap")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.gap, cap: "butt", dash: [sz.low * 1.2, sz.low * 2], kind: "gap" });
-  // things overhead over the walls (a gantry crane spans the hall)
-  for (const i of order) if (rank(objects[i]) === 2) ops.push(shapeOp(objects[i], i));
-  const dots = [];
-  if (o.lights) {
-    for (const l of layout.lights) {
-      const [x, y] = P(l.x, l.y);
-      ops.push({ op: "circle", cx: x, cy: y, r: sz.light, fill: COLORS.light, stroke: COLORS.lightRing, width: Math.max(1, sz.light * 0.25) });
-      dots.push({ cx: x, cy: y, r: sz.light + 1 });
-    }
-  }
-  // the words (sketch-labels.mjs): objects (small shapes first), things overhead, ground areas, then room names
-  let labels = new Map();
-  if (o.labels) {
-    const scale = Number(o.labelScale) > 0 ? Number(o.labelScale) : 1;
-    const minPx = Math.max(Number(o.minLabelPx) || 0, 9);
-    const lbl = sz.label * scale;
-    const items = [];
-    const walls = layout.walls.filter((w) => w.kind !== "gap").map((w) => ({ a: P(...w.a), b: P(...w.b) }));
-    const area = (p) => { let s = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) s += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]); return Math.abs(s) / 2; };
-    const onTop = (i) => objects.map((ob, j) => j).filter((j) => j !== i && objects[j].layer !== "overhead" && depths[j] > depths[i] && polyInside(polys[j], polys[i], 2)).map((j) => polys[j]);
-    const objItems = objects.map((ob, i) => ({ i, ob, a: area(polys[i]) }));
-    for (const r of [...objItems.filter((x) => (x.ob.layer ?? "object") === "object").sort((x, y) => x.a - y.a || x.i - y.i),
-      ...objItems.filter((x) => x.ob.layer === "overhead"), ...objItems.filter((x) => x.ob.layer === "floor").sort((x, y) => x.a - y.a || x.i - y.i)]) {
-      const { ob, i } = r;
-      const h = ob.h * frame.k;
-      // beside its thing, a word must not cover the other things (furniture, things overhead; ground areas lie under words)
-      const others = (ob.layer ?? "object") === "floor" ? [] : objects.map((x, j) => j).filter((j) => j !== i && objects[j].layer !== "floor").map((j) => polys[j]);
-      items.push({ id: `o:${ob.id}:${i}`, text: ob.label, poly: polys[i], px: Math.min(lbl * 1.6, Math.max(lbl, h * 0.3)), minPx: Math.max(minPx, sz.label * OBJECT_MIN_LABEL, OBJECT_MIN_PX), avoid: onTop(i), others, inside: false,
-        color: ob.layer === "floor" ? COLORS.areaText : ob.layer === "overhead" ? COLORS.overhead : COLORS.objText, srcId: ob.id, order: i });
-    }
-    if (o.rooms) {
-      // a room's name stays clear of the furniture and of the outlines of things overhead (a mezzanine's dashed edge)
-      const furniture = polys;
-      (layout.rooms ?? []).forEach((rm, k) => {
-        const poly = roomPoly(rm).map(([x, y]) => P(x, y));
-        const px = Math.min(lbl * 1.3, Math.max(lbl * 0.8, rm.h * frame.k * 0.12));
-        items.push({ id: `r:${rm.id}:${k}`, text: rm.label, poly, px, minPx: Math.max(minPx, sz.label * 0.5), avoid: furniture, color: COLORS.roomText, italic: true, srcId: rm.id, order: objects.length + k });
-      });
-    }
-    labels = layoutLabels(items, { walls, dots, measure: o.measure, bounds: { x0: frame.ox, y0: frame.oy, x1: frame.ox + frame.cw, y1: frame.oy + frame.ch }, wallPad: sz.wall / 2 + 1 });
-    for (const it of [...items].sort((a, b) => a.order - b.order)) {
-      const p = labels.get(it.id);
-      if (!p) continue;
-      ops.push({ op: "text", text: it.text, lines: p.lines, cx: p.cx, cy: p.cy, px: p.px, minPx: Math.min(p.px, it.minPx), maxW: p.w * 1.08 + 2, lineH: p.px * LINE_H, color: it.color, ...(it.italic ? { italic: true } : {}), id: it.srcId, fits: p.fits });
-    }
-  }
-  ops.push({ op: "unclip" });
-  return { ops, square: S, sizes: sz, labels };
 }
 
 /** Font used for labels (any sans-serif; the label only has to be legible to the model). */
@@ -234,7 +631,11 @@ export const LABEL_FONT = "Arial, Helvetica, sans-serif";
 export function paintOps(ctx, ops) {
   for (const p of ops) {
     if (p.op === "rect") { ctx.fillStyle = p.fill; ctx.fillRect(p.x, p.y, p.w, p.h); continue; }
-    if (p.op === "clip") { ctx.save(); ctx.beginPath(); ctx.rect(p.x, p.y, p.w, p.h); ctx.clip(); continue; }
+    if (p.op === "clip") {
+      ctx.save(); ctx.beginPath();
+      if (p.points) { p.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); } else ctx.rect(p.x, p.y, p.w, p.h);
+      ctx.clip(); continue;
+    }
     if (p.op === "unclip") { ctx.restore(); continue; }
     if (p.op === "line") {
       ctx.save();
@@ -264,6 +665,16 @@ export function paintOps(ctx, ops) {
       ctx.restore();
       continue;
     }
+    if (p.op === "poly") {
+      ctx.save();
+      ctx.beginPath();
+      p.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      if (p.fill) { ctx.fillStyle = p.fill; ctx.fill(); }
+      if (p.stroke) { ctx.setLineDash?.(p.dash ?? []); ctx.strokeStyle = p.stroke; ctx.lineWidth = p.width; ctx.lineJoin = "round"; ctx.stroke(); }
+      ctx.restore();
+      continue;
+    }
     if (p.op === "circle") {
       ctx.beginPath(); ctx.arc(p.cx, p.cy, p.r, 0, Math.PI * 2);
       ctx.fillStyle = p.fill; ctx.fill();
@@ -272,7 +683,7 @@ export function paintOps(ctx, ops) {
     }
     if (p.op === "text") {
       let px = p.px;
-      const font = (n) => `${p.italic ? "italic " : "bold "}${Math.round(n)}px ${LABEL_FONT}`;
+      const font = (n) => `${p.italic ? "italic " : "bold "}${p.wallWord ? "bold " : ""}${Math.round(n)}px ${LABEL_FONT}`;
       const lines = Array.isArray(p.lines) && p.lines.length ? p.lines : [p.text];
       ctx.font = font(px);
       // laid out by sketch-labels.mjs; the real font may still run a little wider than measured: shrink to the box then
@@ -303,7 +714,7 @@ export const SKETCH_PROMPT = [
   "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
   "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
   "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
-  "VIEW: strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
+  "VIEW (unless the notes at the end ask for CENTRAL PERSPECTIVE): strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
   "A fireplace or forge is its hearth and fire pit seen from above against the wall; a well is a stone ring around a dark round hole (a roof over it is seen as roof surface from above); stairs are parallel treads seen from above; a crane, bridge or gantry is its beams and rails seen from above; vehicles, machines, robots, mechs and statues show only their roofs, heads and shoulders from above, lying flat in their shape, never standing upright facing the viewer; trees are crowns seen from above.",
   "Legend (the plan's marks are only geometry: never paint their grey tones, outlines or line style):",
   "an outlined grey band is a WALL: paint a real, solid wall of that thickness (or a little thicker) along the whole band, built of a material that fits the place (dressed or rough stone, timber, wattle and daub, plaster over brick, concrete, steel plating, rock), with visible texture, a lit top surface and crisp edges; never flat black or flat grey lines;",
@@ -334,6 +745,34 @@ export const SKETCH_PROMPT = [
  * here whenever SKETCH_PROMPT changes.
  */
 export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  // 42d77ec (v3: architect's grey plan, before the perspective mode)
+  [
+  "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
+  "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
+  "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
+  "VIEW: strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
+  "A fireplace or forge is its hearth and fire pit seen from above against the wall; a well is a stone ring around a dark round hole (a roof over it is seen as roof surface from above); stairs are parallel treads seen from above; a crane, bridge or gantry is its beams and rails seen from above; vehicles, machines, robots, mechs and statues show only their roofs, heads and shoulders from above, lying flat in their shape, never standing upright facing the viewer; trees are crowns seen from above.",
+  "Legend (the plan's marks are only geometry: never paint their grey tones, outlines or line style):",
+  "an outlined grey band is a WALL: paint a real, solid wall of that thickness (or a little thicker) along the whole band, built of a material that fits the place (dressed or rough stone, timber, wattle and daub, plaster over brick, concrete, steel plating, rock), with visible texture, a lit top surface and crisp edges; never flat black or flat grey lines;",
+  "where a band ends the wall ends: an open side stays open, never close it; a band with no cut in it has NO opening;",
+  "a cut in a wall band holding a light hatched slab between two short cross lines is a CLOSED DOOR exactly filling that stretch: paint a real closed door seen from above, made to fit the place and its wall (planked wood with iron bands in a stone or timber building, an iron-studded gate in a fortress, a steel or sliding sci-fi bulkhead with a hazard-striped frame in a hangar or ship, a panelled modern door in a modern house), its frame set into the wall; a dark seam across a slab splits it into the leaves of a double door or a wide gate; a slab in a fence is a closed fence gate of the fence's material;",
+  "a cut in a wall band holding three thin parallel lines is a CLOSED WINDOW: paint a real window seen from above set into the wall thickness: a frame (wood, stone mullions, metal) holding glass panes with a sill, the glass catching a faint reflection; in a sci-fi place a reinforced viewport;",
+  "FORBIDDEN for every door, gate and window: open or ajar leaves, swing arcs, quarter circles, leaves at an angle, gaps or empty doorways in the wall, flat coloured or flat grey strips; keep the exact count and position of doors and windows, never move, merge, remove or add any;",
+  "a thin dark double line is a LOW WALL, FENCE, HEDGE or RAILING: paint every one along its whole length, joined to its gates (a wooden fence, a dry-stone wall, a hedge or a metal railing as fits the place); a thin dark line with short cross ticks is a row of iron bars or a grate (see-through);",
+  "white is floor or open ground; grey shapes with a thin blue outline and a word are objects: the word names what to paint there, filling that shape at that size, seen from above;",
+  "pale beige shapes with a thin dashed green outline are ground areas or floor coverings (a road, plaza, garden, water, rug): paint that surface filling the shape, under whatever stands on it;",
+  "a shape drawn inside another one in a deeper shade stands on it (a bucket on a well, a table on a rug): paint the thing on top over the thing below; the shades only show what stands on what;",
+  "a dashed teal outline with no fill is something overhead (a gantry crane, a balcony, beams, a canopy): paint it from above over what lies under it, as its word says;",
+  "a grey italic word with no outline names the room it stands in (e.g. kitchen, bedroom): paint that room's floor to fit it;",
+  "yellow dots are the light sources of the scene (lamps, torches, candles, braziers, fireplaces): paint a fitting light there with a soft warm glow around it.",
+  "Furnish only what the plan names: no rugs or carpets and no extra furniture where the plan has none; small details on and around the named things (cups, candles, tools, straw, crates beside a stack of crates) are welcome.",
+  "Ground: outdoors, open ground fits the place (grass, dirt, cobbles, tarmac, sand); underground (a dungeon, cave, crypt, cellar, sewer, mine, bunker) everything outside the rooms and corridors is solid rock or packed earth, never grass, sky or open ground; inside a building, every room has a floor fitting it.",
+  "Lighting: enclosed rooms are shielded from daylight and lit only by their own light sources (no light source in a room: dim and even, never pitch black); open ground has soft, even daylight; no strong directional sunbeams, no glowing light where there is no dot, no coloured light pools beyond the dots.",
+  "The thin magenta grid is only a ruler of the game grid; the plain grey border outside the plan is padding: continue the surroundings into it.",
+  "Remove every schematic mark from the result: no grid, no words, letters or labels, no outlines, no dots, no grey blocks or bands.",
+  "Consistent scale (a person fills about one square), soft shadows, rich detail.",
+  "{description}"
+  ].join(" "),
   // fc112f0 (v2: coloured marks: orange doors, light-blue windows, black wall lines)
   [
   "The image is a schematic floor plan of a top-down battle map for a tabletop role-playing game.",
@@ -416,14 +855,56 @@ export function openingsText(layout) {
   return lines.join("\n");
 }
 
-/** The {description} field: the GM's words, the scale, the rooms, the labels on the plan, the exact openings. */
-export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [], openings = "" } = {}) {
+/**
+ * The perspective note of the {description} field (central perspective paints; "" for flat). It overrides the template's
+ * strict top-down VIEW rule, which says so ("unless the notes at the end ask for CENTRAL PERSPECTIVE").
+ */
+export function perspectiveText(view) {
+  if (view?.mode !== "perspective") return "";
+  const pc = (v) => Math.round((Number(v) || 0) * 100);
+  return ["VIEW: CENTRAL PERSPECTIVE (this replaces the strict top-down rule above): one camera high above the point",
+    `${pc(view.cx)}% across and ${pc(view.cy)}% down the map, looking straight down, like a photo of a model taken from above.`,
+    "The plan is already drawn in this perspective: every wall band and every object's outline is where its TOP is seen, and the",
+    "plain mid-grey four-sided faces between a thing's footprint and its top are its visible SIDES: the inner faces of walls (paint",
+    "the wall's material on them, with the door leaves and window panes drawn in them) and the sides of furniture, machines and",
+    "buildings, leaning outward from that point, more the farther from it and the taller the thing. Paint exactly these leaning",
+    "sides and tops; every footprint, where the sides meet the floor, stays exactly in place; things near the centre show almost",
+    "only their tops; floors, roads, water and rugs stay flat; trees show their crowns only."].join(" ");
+}
+
+/** The terrain note of the {description} (sketch-persp.mjs terrainModel): what the banks and ramps on the plan are, or "". */
+export function terrainText(layout) {
+  const tm = terrainModel(layout);
+  if (!tm.areas.length && !tm.ramps.length) return "";
+  const sq = (v) => `${Math.round(Math.abs(v) * 10) / 10} square${Math.abs(v) === 1 ? "" : "s"}`;
+  const areas = tm.areas.map((t) => `${t.o.label} (${t.e > 0 ? "raised" : "sunken"} ${sq(t.e)})`);
+  const ramps = tm.ramps.map((r) => `${r.o.label} (${Math.abs(r.zb - r.za) < 0.05 ? "level" : `climbing ${sq(r.zb - r.za)}`})`);
+  return ["TERRAIN: the light grey bands with short dark hachures are earth BANKS: slopes from an area's outline (their foot) to its",
+    "dashed or level top; paint them as steep grassy or earthen slopes, never as walls or paths.",
+    areas.length ? `Raised and sunken ground: ${areas.join(", ")}: a mound or platform stands up, a ditch, moat or pit is dug down.` : "",
+    ramps.length ? `Ramps and bridges (planks across them) between the levels: ${ramps.join(", ")}.` : "",
+    "The numbers after these words (+2, −1) are heights: never paint numbers."].filter(Boolean).join(" ");
+}
+
+/** The wall-word note of the {description} (wallRuns): which runs are named, or "". */
+export function wallWordsText(layout) {
+  const words = [...new Set(wallRuns(layout?.walls ?? []).map((r) => r.label).filter(Boolean))];
+  if (!words.length) return "";
+  return `Walls named on the plan (dark italic words beside a run of wall): ${words.join(", ")}: paint each named run as exactly that structure (its material and build), all along the run; unnamed walls are walls fitting the place. Never paint these words.`;
+}
+
+/** The {description} field: the GM's words, the scale, the rooms, the labels on the plan, the exact openings, the view, the terrain, the wall words. */
+export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [], openings = "", view = null, terrain = "", walls = "" } = {}) {
   const parts = [];
   const t = String(gm ?? "").trim();
   if (t) parts.push(`The place: ${t.replace(/[.\s]+$/, "")}.`);
   if (grid?.distance) parts.push(`One grid square is ${grid.distance} ${grid.units || "ft"}.`);
   if (rooms.length) parts.push(`Rooms named on the plan (grey words): ${rooms.join(", ")}.`);
   if (labels.length) parts.push(`Words written on the plan (paint these things, never the words): ${labels.join(", ")}.`);
+  const pv = perspectiveText(view);
+  if (pv) parts.push(pv);
+  if (terrain) parts.push(terrain);
+  if (walls) parts.push(walls);
   const out = parts.join(" ");
   return openings ? (out ? `${out}\n${openings}` : openings) : out;
 }

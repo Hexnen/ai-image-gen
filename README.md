@@ -133,8 +133,12 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
      proportions by the model's rules) at one scale and centred; the result is cropped back with the same numbers, so a
      wall at a scene point is at the same place in the picture. A result with other proportions than asked is fitted and
      the GM is warned ("walls may be off");
-   - **drift**: models sometimes shift the whole drawing by a few px; the painting is compared with the walls (the
-     upscale's frame-shift search, normalised grey levels) and moved back when the fit is clearly better;
+   - **drift** (v2): models sometimes shift or slightly rescale the whole drawing; the painting's edges (blurred gradient)
+     are correlated with the walls' FOOTPRINTS (in perspective with the projected tops too, lighter) over every shift up
+     to 2.5 squares and scales 0.90-1.12 (coarse at ~5 px per square, then half-px / quarter-% steps) and drawn back
+     (shift + scale about the centre) only when the fit is confident (best peak above a minimum, a margin over any peak
+     more than 0.75 square away, not on the window's edge) and clearly better (gain >= 0.05). When it cannot be
+     measured confidently the GM gets a lasting warning ("check the walls"); a used correction is reported in squares;
    - **transparency**: a result with alpha (multi-image edits can return a transparent background) is flattened onto its
      own average colour; above 1% transparent the GM is told;
    - the **walls, doors and lights are never touched** (they are the layout), the grid stays as it was: no separate
@@ -152,7 +156,31 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
    - the placeholders are **removed** (their data kept in the scene flag), **hidden** or **kept**; **Restore sketch** in the
      same window puts the earlier map and the shapes back. Painting again keeps the ORIGINAL earlier map for the restore
      and reuses the stored shapes.
-   Files: `ai-image-gen/sketch/<scene>/` (`-raw` = the model's picture, `-map` = the cropped map).
+   - **view** (in the window): **flat** (default, straight from above) or **central perspective**: a camera above a
+     centre point (default the scene's middle; `strength` = how far a full wall's top leans outward, share of its
+     distance, 0.02-0.3, default 0.1). The perspective comes from the LINES of the schematic: every wall and thing is
+     extruded to its height (pinhole projection `p' = C + (p - C) * Hc / (Hc - z)`), its footprint stays where the sketch
+     has it, the faces toward the centre are drawn in mid greys (door leaves and window panes in the wall faces), units
+     (wall pieces of at most a square, things, mounds) drawn far to near so nothing shows through a wall; the prompt gets a
+     CENTRAL PERSPECTIVE note. Heights (squares) come from the kind (walls 2, low walls 0.6, bars 1.2; solid things 1.6,
+     low 0.6, none 0.4, rugs 0.05, trees / towers / mechs / statues 3, overhead 1.8) unless the document has its own:
+     **Sketch height** in the Wall / Drawing / Tile settings window (`flags.moinens-ai-gen.sketchWall.height` /
+     `sketchObject.height`; empty = the default). The view is the scene flag `flags.moinens-ai-gen.sketchView = {mode,
+     strength, cx, cy}`; the painting stores `{...view, wallHeight}` in the sketch flag's `state.view` (for map-parallax
+     later). No geometry depth map is made from the sketch: the painted map differs from it (drift, painter's own
+     additions); the depth engine runs on the painted map as before.
+   - **terrain** (both views): a ground area may be raised or sunken: its outline is the foot of its bank, the bank runs
+     `slope` squares inward to a level top at `elevation` squares (absolute; negative = a ditch, moat, pit); an area inside
+     another rises from the outer one's level. Defaults by word (motte 2.5; mound, hill, plateau 2; hillock, rampart,
+     terrace 1; platform 0.5; ditch, moat, trench -1; pit -1.5). A **ramp / bridge** (ramp, bridge, causeway, stairs,
+     steps… or its own switch) runs straight from the ground at one end to the ground at the other. Everything inside
+     stands on the ground (walls piece by piece, a thing at the ground under its centre, lights on what they stand on).
+     Banks are light grey with dark hachures; the level follows the area's word ("motte +2.5"); flat paints show the top's
+     edge dashed and an arrow up a climbing ramp, perspective lifts and draws the mound as one unit (sunken areas seen
+     through their rim). By hand: **Sketch elevation**, **Sketch bank width** (ground areas) and **Sketch ramp / bridge**
+     in the Drawing / Tile settings (`sketchObject.elevation / slope / ramp`). The prompt gets a TERRAIN note.
+   Files: `ai-image-gen/sketch/<scene>/` (`-raw` = the model's picture, `-map` = the cropped map; Polish letters
+   transliterated, "Mała" -> "mala", the 48-character cut made before the suffix).
 
 Not solved by construction: the model may still leave a faint word or colour mark (the prompt lists the words so it can
 drop them) and may draw a wall slightly beside its line where the drift is not uniform (only a whole-picture shift is
@@ -178,13 +206,17 @@ rectangle's top-left corner where `units: "squares"` is given.
 - `estimate(scene?, { count? })` → `estimateGeneration` of one painting (price, size, key). No call.
 - `paint(scene?, { description, count, grid, lights, placeholders: "remove"|"hide"|"keep" })` → PAID, opens the picker;
   `{ path, raw, cost, drift, transparent, stretched, state }`. `restore(scene?)`, `state(scene?)`, `open({ scene })`.
+- `view(scene?)` / `setView(scene?, {mode, strength?, cx?, cy?})` the paint view; `setHeight(doc, height|null)` a
+  wall's / placeholder's own height.
 - `lib()` → the pure helpers (`sketch-layout.mjs`: `wallKind`, `readLayout`, `specToData`, `wallData`, `lightData`,
   `placeholderData`, `squaresToPx`, …; `sketch-frame.mjs`: `planFrame`, `toImage`, `toScene`, `cropRect`, `measureDrift`;
-  `sketch-render.mjs`: `schematicOps`, `paintOps`, `SKETCH_PROMPT`, `COLORS`).
+  `sketch-render.mjs`: `schematicOps`, `paintOps`, `SKETCH_PROMPT`, `COLORS`; `sketch-persp.mjs`: `perspCamera`,
+  `wallHeight`, `objectHeight`, `terrainModel`, `elevationOf`, `isRamp`).
 
 Scene flag `flags.moinens-ai-gen.sketch`: `{ painted, raw, previous, levelId, removed: [{documentName, data}], hidden:
-[{documentName, id}], drift, transparent, stretched, pxPerSquare, objectWalls, at }`. Tests: `dev/test-sketch.mjs`,
-`dev/test-sketch-v2.mjs`.
+[{documentName, id}], drift: {dx, dy, scale, used, measured, gain, margin}, transparent, stretched, pxPerSquare, objectWalls,
+view, at }`. Tests: `dev/test-sketch.mjs`, `dev/test-sketch-v2.mjs`, `dev/test-sketch-persp.mjs` (perspective, heights,
+terrain, drift v2, file names).
 
 ### Sketch agent (builds the sketch from a description)
 
@@ -198,7 +230,11 @@ agent answers in the GM's language and builds the sketch with tools (one tool ca
   comes from fixed word lists, `BLOCK_WORDS` in sketch-layout.mjs, listed in the tool description, and every result says
   each object's class), `add_areas` (ground areas: roads as paths with a width, plazas, gardens, water), `add_lights`,
   `edit_elements`, `remove_elements`, `read_sketch`, `view_sketch` (the schematic as the agent sees it, words at least
-  12 px), `check_sketch`, `auto_fix`.
+  12 px, in the scene's paint view), `check_sketch`, `auto_fix`, `set_paint_mode` (flat / central perspective, lean,
+  centre: the scene flag the window reads), `set_heights` (an element's own height or back to its default),
+  `set_terrain` (a ground area's elevation / bank width, a ramp switch, or back to the defaults of its words). All three
+  write the same document flags the GM edits by hand; `read_sketch` lists the paint mode, the own heights and the
+  terrain. Tools v4, rules v5.
 - Rules it follows: every label and room name in ENGLISH (the painter reads them; the check warns otherwise); organic
   layouts (round towers, polygons, curved walls and roads, rotation, varied sizes, no identical copies: the check flags
   three or more identical closed shapes); furniture density per 100 squares by room kind; lighting: interiors only by
