@@ -11,7 +11,7 @@
 // words); an object's word sits just beside its shape (on the same side of every wall, clear of other things: it reads as
 // that thing's word) at its smallest readable size. Third pass: an object's word may stick out of its shape. Nothing fits:
 // the smallest size where it covers the fewest words, marked `fits: false`. A word never leaves `bounds` (the scene).
-import { poleOf, inPoly, edgeDist, bbox, segHitsBox, polysOverlap, segsCross } from "./agent/geometry.mjs";
+import { poleOf, inPoly, edgeDist, bbox, segHitsBox, polysOverlap, segsCross, polyInside } from "./agent/geometry.mjs";
 
 export const MAX_LINES = 4;
 /** Line height as a share of the font size. */
@@ -103,6 +103,22 @@ export function candidates(poly, { max = 60 } = {}) {
   return out;
 }
 
+const ok = (p) => Array.isArray(p) && p.length >= 3;
+/** Does shape `outer` hold all of shape `inner` (and is not just the same shape)? */
+const holds = (outer, inner) => { const a = bbox(outer), b = bbox(inner); return a.x0 <= b.x0 + 1 && a.y0 <= b.y0 + 1 && a.x1 >= b.x1 - 1 && a.y1 >= b.y1 - 1 && polyInside(inner, outer, 1) && !polyInside(outer, inner, 1); };
+/**
+ * What a word keeps clear of while it sits inside its shape (fix 2026-12-08, real run: "lawn" in the kitchen, "Garage" on the car,
+ * "gantry crane" on the mech): its own `avoid` shapes, except one that holds its whole shape (a lawn under the house can't be
+ * avoided: it only pushed every room name onto the furniture), plus every other labelled shape lying inside its shape (the
+ * rooms, trees and driveway on a lawn; the mech under a gantry crane): an area's word goes onto open ground, not into a building.
+ */
+function shapesToAvoid(it, shapes) {
+  const own = it.poly;
+  const avoid = (it.avoid ?? []).filter((p) => ok(p) && !holds(p, own));
+  for (const p of shapes) if (p && p !== own && !avoid.includes(p) && holds(own, p)) avoid.push(p);
+  return avoid;
+}
+
 /**
  * @param {{id:string, text:string, poly:number[][], px:number, minPx:number, avoid?:number[][][], inside?:boolean}[]} items
  *   poly = the shape the word belongs in (schematic px); avoid = shapes the word must not cover (furniture in a room);
@@ -117,10 +133,11 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
   const placed = [];
   const out = new Map();
   const blocked = [...dots.map((d) => ({ x0: d.cx - d.r, y0: d.cy - d.r, x1: d.cx + d.r, y1: d.cy + d.r }))];
+  const allPolys = items.map((x) => (Array.isArray(x?.poly) && x.poly.length >= 3 ? x.poly : null));
   for (const it of items) {
     if (!it.text || !Array.isArray(it.poly) || it.poly.length < 3) continue;
     const cands = candidates(it.poly);
-    const avoid = (it.avoid ?? []).filter((p) => Array.isArray(p) && p.length >= 3);
+    const avoid = shapesToAvoid(it, allPolys);
     const others = (it.others ?? []).filter((p) => Array.isArray(p) && p.length >= 3);
     const inBounds = (b) => !bounds || (b.x0 >= bounds.x0 && b.y0 >= bounds.y0 && b.x1 <= bounds.x1 && b.y1 <= bounds.y1);
     const free = (b, strictAvoid) => inBounds(b) && !placed.some((q) => boxesMeet(q, b)) && !blocked.some((q) => boxesMeet(q, b))

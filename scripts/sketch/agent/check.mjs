@@ -7,6 +7,7 @@
 // join the regions on their two sides for reachability; windows do not.
 import { EPS, CLOSING_KINDS, DOOR_KINDS, PASSAGE_KINDS, HOST_KINDS, CURVE_STEP, r2, fmtPt, dist, samePt, pointSeg, segsCross, shapePoly, polysOverlap, segHitsPoly, inPoly, bbox, collinear, poleOf, ellipsePoints, polyInside, stackDepths, openingRuns } from "./geometry.mjs";
 import { pxToSquares } from "../sketch-layout.mjs";
+import { storedNamer } from "./stored.mjs";
 
 /** Raster cells per square of the room finder. */
 export const RES = 2;
@@ -70,15 +71,17 @@ export function toSquares(layout) {
   const sq = (v) => r2(v / S);
   const walls = layout.walls.map((w) => ({ id: w.id, cls: "Wall", kind: w.kind, a: P(...w.a), b: P(...w.b) }));
   const lights = layout.lights.map((l) => ({ id: l.id, cls: "AmbientLight", x: P(l.x, l.y)[0], y: P(l.x, l.y)[1], bright: sq(l.bright), dim: sq(l.dim), color: l.color }));
-  const objects = layout.objects.filter((o) => !o.stored).map((o) => {
+  // the placeholders an earlier painting put away are still the sketch (the next painting uses them): ids from stored.mjs
+  const name = storedNamer();
+  const objects = layout.objects.map((o) => {
     const [x, y] = P(o.x, o.y);
-    const out = { id: o.id, cls: o.source === "Tile" ? "Tile" : "Drawing", label: o.label, shape: o.shape, x, y, w: sq(o.w), h: sq(o.h), rotation: o.rotation || 0, layer: o.layer ?? "object", block: o.block ?? "none" };
+    const out = { id: o.stored ? name(o, "object") : o.id, cls: o.source === "Tile" ? "Tile" : "Drawing", label: o.label, shape: o.shape, x, y, w: sq(o.w), h: sq(o.h), rotation: o.rotation || 0, layer: o.layer ?? "object", block: o.block ?? "none" };
     if (o.points) out.points = o.points.map((p) => P(p[0], p[1]));
     return out;
   });
-  const rooms = (layout.rooms ?? []).filter((r) => !r.stored).map((r) => {
+  const rooms = (layout.rooms ?? []).map((r) => {
     const [x, y] = P(r.x, r.y);
-    const out = { id: r.id, cls: "Drawing", label: r.label, shape: r.shape ?? "rect", x, y, w: sq(r.w), h: sq(r.h), open: !!r.open };
+    const out = { id: r.stored ? name(r, "room") : r.id, cls: "Drawing", label: r.label, shape: r.shape ?? "rect", x, y, w: sq(r.w), h: sq(r.h), open: !!r.open };
     if (r.points) out.points = r.points.map((p) => P(p[0], p[1]));
     return out;
   });

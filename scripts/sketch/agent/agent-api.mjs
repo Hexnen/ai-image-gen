@@ -17,8 +17,9 @@ import { createSessionStore } from "../../build/session-store.mjs";
 import { readSketchAgentSettings } from "../../build/build-settings.mjs";
 import { t as tHarness } from "../../build/harness-lang.mjs";
 import { dryWiring } from "../../build/dry-transport.mjs";
-import { layoutOf, renderSchematic } from "../sketch-flow.mjs";
-import { sceneFrame } from "../sketch-layout.mjs";
+import { layoutOf, renderSchematic, sketchState } from "../sketch-flow.mjs";
+import { sceneFrame, SKETCH_FLAG } from "../sketch-layout.mjs";
+import { withStored } from "./stored.mjs";
 import { createSketchPack } from "./pack.mjs";
 import { createJournal } from "./journal.mjs";
 import { VIEW_EDGE, VIEW_MIN_LABEL_PX } from "./tools.mjs";
@@ -76,8 +77,16 @@ export async function agentView(scene, { marks = [], edge = VIEW_EDGE } = {}) {
   return { blob, width: c.width, height: c.height, mediaType: "image/png" };
 }
 
-/** The tools' scene adapter for a real Scene (target level = the viewed one, as the paint flow uses). */
+/** The tools' scene adapter for a real Scene (target level = the viewed one, as the paint flow uses); the placeholders a
+ *  painting put away are editable too (stored.mjs). */
 export function sceneAdapter(scene) {
+  return withStored(liveAdapter(scene), {
+    entries: async () => sketchState(scene)?.removed ?? [],
+    save: async (list) => { if (sketchState(scene)) await scene.update({ [`flags.${MODULE_ID}.${SKETCH_FLAG}.removed`]: list }); }
+  });
+}
+
+function liveAdapter(scene) {
   const levelId = async () => (await U()).targetFor(scene).levelId;
   const withLevel = async (data) => {
     const lv = await levelId();

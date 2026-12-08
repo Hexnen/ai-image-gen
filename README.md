@@ -221,6 +221,13 @@ agent answers in the GM's language and builds the sketch with tools (one tool ca
   into the nearest wall, gives a doorless room a door and the building an entrance (`entrance: false` keeps a vault
   sealed). Every step is checked and reverted when it makes the check worse (errors, then unreachable rooms, then
   warnings).
+- After a painting with "Remove (restorable)" the placeholders and room names it put away (kept in the scene's sketch flag)
+  are still in the agent's sketch block, with stable ids (`stored.mjs`): the next painting uses them, so the agent sees and
+  edits them too. An edit brings one back as a live placeholder with the same id (shown over the painted map until the next
+  painting), a removal drops it from the flag; Undo puts either back. Words of the schematic keep clear of the labelled
+  shapes inside their own shape (a scene-wide lawn's word lands on open ground, not in a room; a gantry crane's word off the
+  mech under it), and an avoid shape holding a word's whole shape (the lawn under a room) no longer pushes room names onto
+  the furniture (`sketch-labels.mjs`). Tests: `dev/test-sketch-realrun.mjs`.
 - Cost: each message shows its price and, after more than one, the average; the estimate before sending uses ~900
   output tokens per request and ~5 requests per message (measured on real conversations), replaced by the scene's own
   averages once it has some. The model and effort are its own settings; the caps and spending limits are the

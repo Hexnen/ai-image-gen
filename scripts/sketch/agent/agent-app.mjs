@@ -49,6 +49,8 @@ export class SketchAgentApp extends ApplicationV2 {
     this.previewUrl = null;
     this.checkInfo = "";
     this.draft = "";
+    this.sending = null;       // the text just sent, shown until the conversation has it (the first send waits on the sketch)
+    this.lastBefore = null;    // the last "before" estimate, reused while a message runs
   }
 
   get title() { return L("MAIG.SketchAgent.Title", { name: this.scene.name }); }
@@ -59,6 +61,7 @@ export class SketchAgentApp extends ApplicationV2 {
     let pending = null;
     const rerender = () => { if (pending) return; pending = setTimeout(() => { pending = null; if (this.rendered) this.render({ force: false }); }, 120); };
     this.unsub = this.session.on("*", (data, type) => {
+      if (type === "user-message" || type === "turn-start") this.sending = null;
       if (type === "request-start" && !data?.retry) { this.live ??= { usd: 0, requests: 0 }; this.live.requests = data.request; }
       if (type === "request-end") { this.live ??= { usd: 0, requests: 0 }; this.live.usd += Number(data?.usd) || 0; }
       if (["tool-end", "tool-start", "assistant-message", "turn-end", "notice", "request-start", "state", "conversation", "user-message"].includes(type)) rerender();
@@ -81,8 +84,8 @@ export class SketchAgentApp extends ApplicationV2 {
 
   async _renderHTML() {
     const s = this.session;
-    const busy = !!s?.busy;
-    const items = s ? s.transcript() : [];
+    const busy = !!s?.busy || !!this.sending;
+    const items = withSending(s ? s.transcript() : [], this.sending);
     const rows = conversationRows(items, { L: (k, d) => game.i18n.format(k, d ?? {}) });
     const log = rows.map((r) => {
       if (r.kind === "gm") return `<div class="msg gm">${r.html}</div>`;
@@ -92,7 +95,8 @@ export class SketchAgentApp extends ApplicationV2 {
       if (r.kind === "tools") return `<div class="chips">${r.tools.map((x) => `<span class="chip ${x.status}" title="${esc(x.name)}">${esc(L(`MAIG.SketchAgent.Tool.${x.name}`))}</span>`).join("")}</div>`;
       return "";
     }).join("") || `<p class="hint">${esc(L("MAIG.SketchAgent.Empty"))}</p>`;
-    const b = await this.#before();
+    // while a message runs the estimate is not needed fresh (reading the sketch again only delays the first frame)
+    const b = busy && this.lastBefore ? this.lastBefore : (this.lastBefore = await this.#before());
     const u = s?.usage?.() ?? {};
     const last = u.lastTurn;
     const costs = [
@@ -132,8 +136,8 @@ ${this.previewUrl ? `<div class="preview"><img src="" alt="${esc(L("MAIG.SketchA
 ${this.checkInfo ? `<pre class="check">${esc(this.checkInfo)}</pre>` : ""}
 <textarea name="text" placeholder="${esc(L("MAIG.SketchAgent.Placeholder"))}" ${busy ? "disabled" : ""}>${esc(this.draft)}</textarea>
 <div class="row">
-  ${busy ? `<button type="button" data-action="stop"><i class="fa-solid fa-stop" inert></i> ${esc(L("MAIG.SketchAgent.Stop"))}</button>`
-    : `<button type="button" data-action="send"><i class="fa-solid fa-paper-plane" inert></i> ${esc(L("MAIG.SketchAgent.Send"))}</button>`}
+  ${s?.busy ? `<button type="button" data-action="stop"><i class="fa-solid fa-stop" inert></i> ${esc(L("MAIG.SketchAgent.Stop"))}</button>`
+    : `<button type="button" data-action="send" ${busy ? "disabled" : ""}><i class="fa-solid fa-paper-plane" inert></i> ${esc(L("MAIG.SketchAgent.Send"))}</button>`}
   <button type="button" data-action="undo" ${canUndo ? "" : "disabled"} data-tooltip="${esc(L("MAIG.SketchAgent.UndoHint"))}"><i class="fa-solid fa-rotate-left" inert></i> ${esc(L("MAIG.SketchAgent.Undo"))}</button>
   <button type="button" data-action="newConversation" ${busy ? "disabled" : ""}><i class="fa-solid fa-plus" inert></i> ${esc(L("MAIG.SketchAgent.New"))}</button>
 </div>
@@ -164,8 +168,9 @@ ${this.checkInfo ? `<pre class="check">${esc(this.checkInfo)}</pre>` : ""}
   async #send() {
     const ta = this.element?.querySelector("textarea[name=text]");
     const text = String(ta?.value ?? this.draft).trim();
-    if (!text || this.session?.busy) return;
+    if (!text || this.session?.busy || this.sending) return;
     this.draft = "";
+    this.sending = text;
     if (ta) ta.value = "";   // _replaceHTML reads the box back into the draft
     this.live = { usd: 0, requests: 0 };
     const key = keyOf(this.scene);
@@ -173,7 +178,7 @@ ${this.checkInfo ? `<pre class="check">${esc(this.checkInfo)}</pre>` : ""}
     this.render({ force: false });
     let r = null;
     try { r = await this.session.send(text); }
-    finally { this.agent.journal.end(key); this.live = null; }
+    finally { this.agent.journal.end(key); this.live = null; this.sending = null; }
     if (r?.unsent) this.draft = r.unsent;
     this.checkInfo = "";
     if (this.previewUrl) await this.#refreshPreview();
@@ -218,6 +223,12 @@ ${this.checkInfo ? `<pre class="check">${esc(this.checkInfo)}</pre>` : ""}
     apps.delete(keyOf(this.scene));
     return super._onClose?.(options);
   }
+}
+
+/** The transcript with the message just sent at its end while the session has not shown it yet (PURE: dev/test-sketch-realrun.mjs). */
+export function withSending(items, text) {
+  if (!text || (items ?? []).some((x) => x?.role === "gm" && x.pending)) return items ?? [];
+  return [...(items ?? []), { role: "gm", text, pending: true }];
 }
 
 export { renderText };
