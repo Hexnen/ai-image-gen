@@ -136,7 +136,8 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
         timing: timing.join(" · "),
         deadline,
         count: rec.items?.length ?? 0,
-        cost: cost != null ? fmtUsd(Number(cost) || 0) : `~${fmtUsd(Number(rec.estimatedCost) || 0)}`,
+        // a running batch shows its expected price (estimatedDisplay, the price its window showed); older records: the reserved limit
+        cost: cost != null ? fmtUsd(Number(cost) || 0) : `~${fmtUsd(Number(rec.estimatedDisplay ?? rec.estimatedCost) || 0)}`,
         costReal: cost != null,
         reason: reason.text,
         // error-text: "Dostawca odrzucił klucz API. Nieudane: 2." (was "… API. (Nieudane: 2)")

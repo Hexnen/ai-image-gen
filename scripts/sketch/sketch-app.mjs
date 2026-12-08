@@ -29,10 +29,17 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   const first = await renderSchematic(scene).catch((e) => { console.error(`${MODULE_ID} | sketch schematic`, e); return null; });
   if (!first) { ui.notifications.error(F("AIIMG.Sketch.Failed", { error: "schematic" })); return null; }
   const counts = layoutCounts(first.layout);
-  // the price prices the long sketch prompt too (its text input): the description as it would go now; per run mode and model
-  // (the window's choice: the type's model by default, any model the module lists; Now or the provider's Batch API)
-  const desc0 = paintDescription(first.layout, "", styleFor(scene));
-  const estOf = (c = {}) => { try { return estimateSketch(scene, { description: desc0, ...c }); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); return null; } };
+  // the price prices the long sketch prompt too (its text input): the description as it would go NOW, from the window's own
+  // inputs (the GM's words, the art style, the paint view; preparePaint builds the same), per run mode and model (the window's
+  // choice: the type's model by default, any model the module lists; Now or the provider's Batch API). Without the window's
+  // inputs (the first price, before render): the scene's own style and view. (fix 2026-12-10: the price was built once from the
+  // style the scene had when the window opened; picking Comic kept showing the old price)
+  const descNow = (f) => {
+    if (!f) return paintDescription(first.layout, "", styleFor(scene));
+    const layout = { ...first.layout, view: normalizeView({ ...first.layout.view, ...viewIn(f) }) };
+    return paintDescription(layout, String(f.description?.value ?? "").trim(), styleFor(scene, f.style?.value ?? sceneStyleId(scene)));
+  };
+  const estOf = (c = {}, f = null) => { try { return estimateSketch(scene, { description: descNow(f), ...c }); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); return null; } };
   const est = estOf();
   const choice0 = { provider: est?.provider ?? getConfig(SKETCH_TYPE_KEY).provider, model: est?.model ?? getConfig(SKETCH_TYPE_KEY).model };
   const priceLine = (e) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage) }) : "");
@@ -109,7 +116,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
         if (JSON.stringify(v) === JSON.stringify(normalizeView(scene.getFlag?.(MODULE_ID, VIEW_FLAG) ?? {}))) return;
         await scene.update({ [`flags.${MODULE_ID}.${VIEW_FLAG}`]: v }).catch((e) => console.warn(`${MODULE_ID} | sketch view`, e));
       };
-      const viewChanged = () => { saveView(); redraw(); };
+      // the view changes the prompt (paintDescription: the view's words): repriced too (refreshRun, below)
+      const viewChanged = () => { saveView(); redraw(); refreshRun(); };
       const showPersp = () => el.querySelectorAll(".aiimg-sketch-persp").forEach((g) => { g.hidden = f.mode?.value !== "perspective"; });
       showPersp();
       f.mode?.addEventListener("change", () => { showPersp(); viewChanged(); });
@@ -121,14 +129,14 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       const refreshRun = () => {
         const n = Math.max(1, Math.min(4, Number(f.count?.value) || 1));
         const pick = parseModelChoice(f.model?.value);
-        const fast = estOf({ ...pick, count: n }), batch = fast?.canBatch ? estOf({ ...pick, count: n, mode: "batch" }) : null;
+        const fast = estOf({ ...pick, count: n }, f), batch = fast?.canBatch ? estOf({ ...pick, count: n, mode: "batch" }, f) : null;
         const radios = [...el.querySelectorAll('input[name="run"]')];
         const rb = radios.find((r) => r.value === "batch");
         let note = "";
         if (rb) {
           rb.disabled = !batch;
           if (!batch && rb.checked) { rb.checked = false; radios.find((r) => r.value === "fast").checked = true; }
-          if (!batch && fast) note = F(batchOffKey(fast.noBatchReason), { model: esc(fast.modelLabel), provider: esc(fast.providerLabel) });
+          if (!batch && fast) note = F(batchOffKey(fast.noBatchReason, "list"), { model: esc(fast.modelLabel), provider: esc(fast.providerLabel) });
         }
         for (const [m, e] of [["fast", fast], ["batch", batch]]) { const s = el.querySelector(`[data-run-price="${m}"]`); if (s) s.textContent = e ? fmtUsd(e.cost) : L("AIIMG.GenUi.ModeOff"); }
         const cur = runIn(f).mode === "batch" ? batch : fast;
@@ -142,11 +150,14 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       };
       refreshRun();
       f.count?.addEventListener("change", refreshRun);
+      // every input that changes the prompt reprices: the GM's words (as typed), the art style (below), the view (viewChanged)
+      f.description?.addEventListener("input", refreshRun);
       f.model?.addEventListener("change", refreshRun);
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", refreshRun));
       // the style is the scene's like the view: saved at once, so the next painting (and the agent's) uses it
       f.style?.addEventListener("change", () => {
         if (f.style.value !== sceneStyleId(scene)) scene.update({ [`flags.${MODULE_ID}.${STYLE_FLAG}`]: f.style.value }).catch((e) => console.warn(`${MODULE_ID} | sketch style`, e));
+        refreshRun();
       });
       el.querySelector("[data-aiimg-edit-styles]")?.addEventListener("click", async () => {
         if (!(await openStyleEditor().catch((e) => { console.error(`${MODULE_ID} | sketch styles`, e); return false; }))) return;
@@ -154,6 +165,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
         const keep = f.style.value;
         f.style.innerHTML = styleOpts();
         if ([...f.style.options].some((o) => o.value === keep)) f.style.value = keep;
+        refreshRun();   // the chosen style's text may have been edited
       });
       el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: SKETCH_TYPE_KEY })));
     }

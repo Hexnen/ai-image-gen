@@ -1503,6 +1503,7 @@
   "AIIMG.GenUi.ModeTip.fast": "Made while you wait (usually 20 s to 3 min); you see the image before it is used.",
   "AIIMG.GenUi.ModeTip.batch": "About half the price; ready within 24 h, collected while a GM with the key has the world open.",
   "AIIMG.GenUi.BatchOff.model": "{model} has no Batch mode. Choose another model under More options (e.g. GPT Image 2.5).",
+  "AIIMG.GenUi.BatchOff.modelList": "{model} has no Batch mode. Choose another model in the Model list (e.g. GPT Image 2.5).",
   "AIIMG.GenUi.BatchOff.provider": "{provider} has no Batch mode.",
   "AIIMG.GenUi.Run.fast": "Generate now",
   "AIIMG.GenUi.Run.batch": "Send batch",

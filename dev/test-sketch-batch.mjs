@@ -202,7 +202,22 @@ await test("window options: every provider's every model listed, the run's one s
   assert.match(app, /RUN_MODES\.map\(\(m\) => `<label class="aiimg-seg-opt"/);
   assert.match(app, /<input type="radio" name="run" value="\$\{m\}"/);
   assert.match(app, /rb\.disabled = !batch;/, "Batch off for a model without a Batch API");
-  assert.match(app, /F\(batchOffKey\(fast\.noBatchReason\)/, "with the reason");
+  // fix 2026-12-10: the sketch window has no "More options": its hint points at its own Model list (the generate window keeps
+  // "under More options", where its model choice is)
+  assert.match(app, /F\(batchOffKey\(fast\.noBatchReason, "list"\)/, "with the reason, pointing at the window's Model list");
+  assert.equal(MC.batchOffKey("model", "list"), "AIIMG.GenUi.BatchOff.modelList");
+  assert.equal(MC.batchOffKey("provider", "list"), "AIIMG.GenUi.BatchOff.provider");
+  assert.match(src("scripts/generate-dialog.mjs"), /F\(batchOffKey\(r\.noBatchReason\), /, "the generate window (it has More options) keeps the default");
+  assert.match(src("templates/generate.hbs"), /AIIMG\.GenUi\.More"/, "the generate window really has More options");
+  assert.doesNotMatch(app, /AIIMG\.GenUi\.More"/, "the sketch window really has none");
+  for (const l of ["en", "pl"]) {
+    const j = JSON.parse(src(`lang/${l}.json`));
+    const hint = j["AIIMG.GenUi.BatchOff.modelList"];
+    assert.ok(hint && hint.includes("{model}"), `${l} modelList`);
+    assert.doesNotMatch(hint, /More options|Więcej opcji/, `${l}: no More options in the list hint`);
+    assert.match(hint, /Model/, `${l}: names the Model list`);
+    assert.match(j["AIIMG.GenUi.BatchOff.model"], l === "en" ? /More options/ : /Więcej opcji/, `${l}: the generate window's hint unchanged`);
+  }
   assert.match(app, /refs > cur\.maxRefs \? F\("AIIMG\.Gen\.Block\.tooManyRefs"/, "too many pictures for the model: said, Paint off");
   assert.match(app, /\.\.\.runIn\(f\) \};/, "the paint gets the model and the mode");
   assert.match(app, /AIIMG\.Sketch\.BatchSentPick" : "AIIMG\.Sketch\.BatchSent"/);
@@ -253,6 +268,49 @@ await test("submit (OpenAI gpt-image-2.5-sunburst): ONE edits request per versio
   const world = JSON.stringify([...store.entries()].filter(([k]) => /\.batch/.test(k)));
   assert.ok(!/cosy inn/.test(world), "the description stays in the sending browser");
   assert.equal(history.length, 1, "the sketch sent is map-history version 0, as in Now");
+});
+
+await test("price (fix 2026-12-10): the batch record is priced like the window, prompt text included; the limit reserves more, never less", async () => {
+  // the real run: the window said $0.051, the record (and its log row) $0.044, the bill $0.053: the batch priced no prompt text
+  const rec = openaiRec;
+  assert.ok(rec, "the submit test above ran");
+  const desc = Fl.paintDescription(await Fl.layoutOf(S1), "a cosy inn", Fl.styleFor(S1));
+  const win = api.estimateGeneration({ typeKey: Rn.SKETCH_TYPE_KEY, aspectRatio: 1000 / 800, refsCount: 1, count: 2, mode: "batch", description: desc, ...openaiCfg });
+  assert.ok(Math.abs(rec.estimatedDisplay / win.cost - 1) < 0.005, `record ${rec.estimatedDisplay} vs window ${win.cost}`);
+  assert.ok(rec.estimatedCost >= rec.estimatedDisplay - 1e-12, "the reserved limit is never below the expected price");
+  // the old path (no prompt text: TEXT_TOKENS_MIN) was lower by the long prompt's text
+  const { estimateBatchCost } = await import("../scripts/batch/cost.mjs");
+  const noText = estimateBatchCost("openai", "gpt-image-2.5-sunburst", rec.items.map(() => ({ refs: [1], width: win.width, height: win.height, quality: "high" })));
+  assert.ok(rec.estimatedDisplay > noText * 1.05, `the prompt's text is priced: ${rec.estimatedDisplay} > ${noText}`);
+  // every batch handler goes through submitBatch -> estimateBatchInfo with the items' prompts (not only the sketch)
+  const b = src("scripts/batch/index.mjs");
+  assert.match(b, /const \{ limit: estimatedCost, display: estimatedDisplay \} = estimateBatchInfo\(provider, model, items\);/);
+  assert.match(b, /reserveBudget\(estimatedCost, /);
+  assert.match(b, /estimatedDisplay \/ items\.length\);/, "the submit log rows show the expected price");
+});
+
+await test("price (fix 2026-12-10): estimateBatchInfo prices each item's prompt (promptChars, else its prompt), learned or table", async () => {
+  const CL = await import("../scripts/cost-learning.mjs");
+  const it = { width: 2416, height: 1744, quality: "high", refs: [1] };
+  const p12k = "x".repeat(12800);
+  const none = CL.estimateBatchInfo("openai", "gpt-image-2.5-sunburst", [it]);
+  const withPrompt = CL.estimateBatchInfo("openai", "gpt-image-2.5-sunburst", [{ ...it, prompt: p12k }]);
+  const withChars = CL.estimateBatchInfo("openai", "gpt-image-2.5-sunburst", [{ ...it, prompt: "short", promptChars: 12800 }]);
+  assert.deepEqual(withPrompt, withChars, "promptChars wins over the prompt's length");
+  // the real run's numbers (2416x1744 high, one ref): $0.0441 without the text, billed $0.0532 with ~3,200 text tokens
+  assert.ok(Math.abs(none.display - 0.044139) < 0.0005, `no text: ${none.display}`);
+  assert.ok(Math.abs(withPrompt.display / 0.053217 - 1) < 0.05, `with the text: ${withPrompt.display} vs billed 0.053217`);
+  assert.equal(CL.estimateBatchLimit("openai", "gpt-image-2.5-sunburst", [{ ...it, prompt: p12k }]), withPrompt.limit);
+  // learned (enough logged runs): base + this prompt's text, the limit with the margin
+  const KEY = { provider: "openai", model: "gpt-image-2.5-sunburst", quality: "high", size: "2416x1744", refsCount: 1 };
+  const runs = [0.053217, 0.0532, 0.05325].map((cost, i) => ({ ...KEY, ts: `2026-12-0${i + 1}T10:00:00Z`, kind: "batch-result", status: "ok", costKind: "actual", cost, tokens: { in: 4716, img: 1518, out: 2610 } }));
+  CL.setLearned(CL.summarize(runs));
+  try {
+    const l = CL.estimateBatchInfo("openai", "gpt-image-2.5-sunburst", [{ ...it, prompt: p12k }]);
+    assert.ok(Math.abs(l.display / 0.0532 - 1) < 0.02, `learned with the text: ${l.display}`);
+    assert.ok(l.limit >= l.display * CL.LIMIT_MARGIN - 1e-12);
+    assert.ok(CL.estimateBatchInfo("openai", "gpt-image-2.5-sunburst", [{ ...it, prompt: "a" }]).display < l.display, "a short prompt costs less");
+  } finally { CL.setLearned(new Map()); }
 });
 
 await test("submit (Gemini Nano Banana 2): batchGenerateContent lines, ref1 = the schematic, the scene's aspect", async () => {
@@ -422,6 +480,71 @@ await test("other modules' batches are unchanged: no pick = the handler at once;
   const r2 = await applyBatchItem({ ...item, id: "i2", meta: { ...item.meta, saveTo: { dir: "x/y", name: "z2" } } }, new Blob([PNG], { type: "image/png" }), { id: "bX" }, null, {});
   assert.deepEqual([r2.ok, r2.candidate, r2.parked], [true, true, true]);
   assert.equal(finishPatch({ id: "bX" }, { applied: 0, failed: [], cost: 0, candidates: [{ id: "i2", path: r2.path, parked: true }] }).status, "awaiting-pick");
+});
+
+await test("window price (fix 2026-12-10): every input that changes the prompt reprices: style, the GM's words, the view; model, mode and count too", async () => {
+  // the real run: the window opened with no style ($0.051), the GM picked Comic and painted: still $0.051 (the price was built
+  // once from the style the scene had at open). A fake dialog drives the real window code (sketch-app.mjs) through its inputs.
+  const S = mkScene("SW", "Window"); scenes.set(S.id, S);
+  const m = modules.get(MODULE_ID);
+  const realEst = m.api.estimateGeneration;
+  const calls = [];
+  m.api = { ...m.api, estimateGeneration: (o) => { const e = realEst(o); calls.push({ o, e }); return e; } };
+  const node = (props = {}) => {
+    const ls = {};
+    return { ...props, listeners: ls, style: {}, addEventListener(t, fn) { (ls[t] ??= []).push(fn); }, fire(t) { for (const fn of ls[t] ?? []) fn({}); } };
+  };
+  const radios = ["fast", "batch"].map((v) => node({ value: v, checked: v === "fast", disabled: false }));
+  const f = {
+    description: node({ value: "" }), style: node({ value: "" }), mode: node({ value: "flat" }), strength: node({ value: "50" }), cx: node({ value: "50" }), cy: node({ value: "50" }),
+    grid: node({ checked: true }), lights: node({ checked: true }), objectWalls: node({ checked: true }), placeholders: node({ value: "remove" }), count: node({ value: "1" }),
+    model: node({ value: "openai|gpt-image-2.5-sunburst" }), run: { get value() { return radios.find((r) => r.checked)?.value; } }
+  };
+  const sel = {
+    form: { elements: f }, ".aiimg-sketch-preview img": node(), ".aiimg-sketch-busy": node(), 'button[data-action="paint"]': node(),
+    '[data-run-price="fast"]': node(), '[data-run-price="batch"]': node(), ".aiimg-sketch-runhint": node(), ".aiimg-sketch-price": node(), ".aiimg-sketch-block": node()
+  };
+  const el = { matches: () => false, querySelector: (s) => sel[s] ?? null, querySelectorAll: (s) => (s === 'input[name="run"]' ? radios : []) };
+  const descLen = () => calls.at(-1).o.description.length;
+  const cost = () => calls.at(-1).e.cost;
+  const seen = {};
+  const { DialogV2 } = foundry.applications.api;
+  const wait0 = DialogV2.wait;
+  DialogV2.wait = async ({ render }) => {
+    render(null, { element: el });
+    seen.flat = [descLen(), cost()];
+    // the art style: Comic adds its text to the prompt
+    f.style.value = "comic"; f.style.fire("change");
+    seen.comic = [descLen(), cost()];
+    // the GM's words, as typed
+    f.description.value = "rainy alleys at night, neon signs over the doors"; f.description.fire("input");
+    seen.words = [descLen(), cost()];
+    // the view: perspective adds its words
+    f.mode.value = "perspective"; f.mode.fire("change");
+    seen.persp = [descLen(), cost()];
+    // the run mode: Batch is priced at the batch rate, the same description
+    radios[0].checked = false; radios[1].checked = true; radios[1].fire("change");
+    seen.batchText = sel['[data-run-price="batch"]'].textContent;
+    seen.priceLine = sel[".aiimg-sketch-price"].innerHTML;
+    return null;
+  };
+  try {
+    const { openSketch } = await import("../scripts/sketch/sketch-app.mjs");
+    assert.equal(await openSketch({ scene: S }), null);
+  } finally { DialogV2.wait = wait0; m.api = { ...m.api, estimateGeneration: realEst }; }
+  assert.ok(seen.comic[0] > seen.flat[0] && seen.comic[1] > seen.flat[1], `Comic reprices: ${seen.flat} -> ${seen.comic}`);
+  assert.ok(seen.words[0] > seen.comic[0] && seen.words[1] > seen.comic[1], `the GM's words reprice: ${seen.comic} -> ${seen.words}`);
+  assert.ok(seen.persp[0] > seen.words[0] && seen.persp[1] > seen.words[1], `perspective reprices: ${seen.words} -> ${seen.persp}`);
+  // the window prices exactly what the paint would send (preparePaint builds the description the same way)
+  const L = await Fl.layoutOf(S);
+  const want = Fl.paintDescription({ ...L, view: { ...L.view, mode: "perspective", strength: 0.5, cx: 0.5, cy: 0.5 } }, "rainy alleys at night, neon signs over the doors", Fl.styleFor(S, "comic"));
+  assert.equal(calls.at(-1).o.description, want, "the description priced = the one the paint sends");
+  assert.equal(calls.at(-1).o.mode, "batch");
+  assert.ok(seen.batchText && seen.batchText.startsWith("$"), `batch price shown: ${seen.batchText}`);
+  assert.equal(S.flags[MODULE_ID]?.[(await import("../scripts/sketch/sketch-styles.mjs")).STYLE_FLAG], "comic", "the style is still saved on the scene");
+  const app = src("scripts/sketch/sketch-app.mjs");
+  assert.match(app, /f\.description\?\.addEventListener\("input", refreshRun\);/);
+  assert.match(app, /const viewChanged = \(\) => \{ saveView\(\); redraw\(\); refreshRun\(\); \};/);
 });
 
 await test("wiring: the handler and its batches-window entry (scene name, kind, Open) are registered at every start; api.sketch.paint takes the mode", () => {

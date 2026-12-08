@@ -1503,6 +1503,7 @@
   "AIIMG.GenUi.ModeTip.fast": "Powstaje od razu (zwykle 20 s – 3 min); zobaczysz obraz, zanim zostanie użyty.",
   "AIIMG.GenUi.ModeTip.batch": "Mniej więcej za pół ceny; gotowe w ciągu 24 h, odbierane, gdy świat jest otwarty u MG z kluczem.",
   "AIIMG.GenUi.BatchOff.model": "{model} nie obsługuje partii. Wybierz inny model w „Więcej opcji” (np. GPT Image 2.5).",
+  "AIIMG.GenUi.BatchOff.modelList": "{model} nie obsługuje partii. Wybierz inny model z listy „Model” (np. GPT Image 2.5).",
   "AIIMG.GenUi.BatchOff.provider": "{provider} nie obsługuje partii.",
   "AIIMG.GenUi.Run.fast": "Generuj teraz",
   "AIIMG.GenUi.Run.batch": "Wyślij partię",

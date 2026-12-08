@@ -159,7 +159,9 @@ export function batchRows(records, h = {}, now = Date.now()) {
       // R-02: a settled record costs what was booked for it (ingest), never its reserved estimate; only running work
       // shows the estimate (marked "~", and never part of any spend total)
       const booked = recCost != null && recCost > 0 ? recCost * share : 0;
-      const est = num(rec.estimatedCost) != null ? Number(rec.estimatedCost) * share : null;
+      // the expected price (estimatedDisplay, as the window showed it; older records: the reserved limit, estimatedCost)
+      const estOf = num(rec.estimatedDisplay) != null ? rec.estimatedDisplay : rec.estimatedCost;
+      const est = num(estOf) != null ? Number(estOf) * share : null;
       const cost = settled ? (booked || (recCost != null || ["cancelled", "error", "refused"].includes(state) ? 0 : null)) : (booked || est);
       const charge = !settled ? "estimate" : booked ? "spent" : cost === 0 ? "none" : "";
       // bugfix H-11: a partly failed target names only what failed (the pictures that came are in Historia)

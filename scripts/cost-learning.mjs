@@ -135,21 +135,40 @@ export async function initCostLearning() {
   return refreshLearned();
 }
 
+/** An item's prompt length: `promptChars` when given, else the length of its `prompt` (the text the batch sends). */
+const itemPromptChars = (it) => (Number.isFinite(it?.promptChars) ? it.promptChars : typeof it?.prompt === "string" ? it.prompt.length : undefined);
+
 /**
- * Cost of a batch for the LIMITS: per item the learned (batch-rate) limit value when known, else the cautious table.
- * @param {{refs?:any[], width?:number, height?:number, quality?:string, imageSize?:string, thinkingLevel?:string}[]} items
+ * Cost of a batch, the same two ways as one image (generate-flow estimateInfo, the windows' price): `display` = the expected
+ * price (what the windows show), `limit` = for the LIMITS and reservations. Per item the learned (batch-rate) price when known,
+ * else the cautious table; both price the item's prompt text (its `promptChars`, else its `prompt`'s length).
+ * (fix 2026-12-10: the batch was priced without its prompt text, a ~12,800-character sketch prompt (~3,200 text tokens) as
+ * 150 tokens: $0.044 against the window's $0.051 and a real $0.053)
+ * @param {{prompt?:string, promptChars?:number, refs?:any[], width?:number, height?:number, quality?:string, imageSize?:string,
+ *   thinkingLevel?:string}[]} items
+ * @returns {{display:number, limit:number}}
  */
-export function estimateBatchLimit(provider, model, items) {
-  let total = 0;
+export function estimateBatchInfo(provider, model, items) {
+  let display = 0, limit = 0;
   for (const it of items) {
+    const promptChars = itemPromptChars(it);
     const l = lookupLearned({
       provider, model, width: it.width, height: it.height, quality: it.quality,
       imageSize: it.imageSize, thinkingLevel: it.thinkingLevel, refsCount: it.refs?.length ?? 0
     }, "batch");
-    total += l ? learnedPrice(l, { provider, mode: "batch", promptChars: it.promptChars }).limit : estimateBatchCost(provider, model, [it]);
+    if (l) {
+      const p = learnedPrice(l, { provider, mode: "batch", promptChars });
+      display += p.display; limit += p.limit;
+    } else {
+      const t = estimateBatchCost(provider, model, [{ ...it, promptChars }]);
+      display += t; limit += t;
+    }
   }
-  return total;
+  return { display, limit };
 }
+
+/** Cost of a batch for the LIMITS (estimateBatchInfo `limit`). */
+export const estimateBatchLimit = (provider, model, items) => estimateBatchInfo(provider, model, items).limit;
 
 /** Short label for where an estimate comes from ("from 7 runs" / "table estimate"). */
 export function sourceTag(source, n) {

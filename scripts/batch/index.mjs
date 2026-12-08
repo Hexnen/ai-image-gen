@@ -4,7 +4,7 @@ import { requireUsableKey } from "../key-check.mjs";
 import { reserveBudget } from "../limits.mjs";
 import { PROVIDERS, supportsBatchFor } from "../providers/index.mjs";
 import { estimateBatchCost } from "./cost.mjs";
-import { estimateBatchLimit } from "../cost-learning.mjs";
+import { estimateBatchInfo } from "../cost-learning.mjs";
 import { newBatchId, keyTag } from "./util.mjs";
 import { normalizeError } from "../providers/util.mjs";
 import { putBatch, patchBatch, removeBatch, getBatch, localSubmits } from "./record.mjs";
@@ -67,7 +67,10 @@ export async function submitBatch({ provider, model, items, pick = false }) {
   const apiKey = requireUsableKey(getKey(provider)); // W6-B: non-ASCII key -> ApiKeyError before any upload
   if (!apiKey) throw new Error(`Brak klucza API dla ${PROVIDERS[provider].label}.`);
 
-  const estimatedCost = estimateBatchLimit(provider, model, items); // learned (with margin) when the log has real runs, else the table
+  // the same price path as the windows (estimateBatchInfo: learned when the log has real runs, else the table; each item's prompt
+  // text priced): `estimatedCost` = the limit (with margin) the budget reserves and the record keeps (pendingBatchCost, wallet);
+  // `estimatedDisplay` = the expected price the windows showed, for the submit log rows and the batch lists
+  const { limit: estimatedCost, display: estimatedDisplay } = estimateBatchInfo(provider, model, items);
   const logItems = (extra, perItemCost) => Promise.all(items.map((i) => logCall({
     provider, model, prompt: i.prompt, description: i.meta?.description,
     size: i.width && i.height ? `${i.width}x${i.height}` : undefined,
@@ -104,6 +107,7 @@ export async function submitBatch({ provider, model, items, pick = false }) {
       status: "submitting",
       createdAt: Date.now(),
       estimatedCost,
+      estimatedDisplay,
       // Blobów nie trzymamy w ustawieniach — tylko to, czego potrzebuje ingest.
       items: items.map(({ id: itemId, target, meta }) => ({ id: itemId, target: { field: "img", ...target }, meta: meta ?? {} })),
       ...(pick ? { pick: true } : {}),
@@ -165,7 +169,7 @@ export async function submitBatch({ provider, model, items, pick = false }) {
       throw new Error(`Batch ${remoteId} was created but could not be saved (${e.message}). ${cancelled ? "Cancellation was requested." : "Cancel it manually at the provider."}`);
     }
     await logItems({ kind: "batch-submit", status: "pending", route: endpoint, batchId: id, durationMs: performance.now() - t0 },
-      estimatedCost / items.length);
+      estimatedDisplay / items.length);
     return saved;
   }
 }

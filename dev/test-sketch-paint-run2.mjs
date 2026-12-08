@@ -70,7 +70,7 @@ await test("1: estimateInfo and the batch limit pass the prompt's length to the 
   const info = g.slice(g.indexOf("export function estimateInfo"), g.indexOf("export function estimateFast"));
   assert.match(info, /return \{ \.\.\.learnedPrice\(l, \{ provider: cfg\.provider, mode, promptChars \}\), source: "learned", n: l\.n \};/);
   assert.doesNotMatch(info, /l\.median/);
-  assert.match(src("scripts/cost-learning.mjs"), /learnedPrice\(l, \{ provider, mode: "batch", promptChars: it\.promptChars \}\)\.limit/);
+  assert.match(src("scripts/cost-learning.mjs"), /const p = learnedPrice\(l, \{ provider, mode: "batch", promptChars \}\);/);
   assert.match(src("scripts/api.mjs"), /"sync", \{ promptChars: prompt\.length \}\)\.display \* count/);
 });
 

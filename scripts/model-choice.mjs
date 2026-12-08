@@ -22,5 +22,10 @@ export function parseModelChoice(value) {
   return i > 0 && i < s.length - 1 ? { provider: s.slice(0, i), model: s.slice(i + 1) } : {};
 }
 
-/** The lang key that says why a run cannot be a batch (providers/index.mjs noBatchReason: "model" | "provider"). */
-export const batchOffKey = (reason) => (reason === "model" ? "AIIMG.GenUi.BatchOff.model" : "AIIMG.GenUi.BatchOff.provider");
+/**
+ * The lang key that says why a run cannot be a batch (providers/index.mjs noBatchReason: "model" | "provider"). `where` = where
+ * the window's model choice is: "more" (the generate window: under More options) or "list" (a window whose Model list is in
+ * view, e.g. the sketch window: it has no More options). (fix 2026-12-10: the sketch window pointed at a "More options" it lacks)
+ */
+export const batchOffKey = (reason, where = "more") =>
+  (reason === "model" ? (where === "list" ? "AIIMG.GenUi.BatchOff.modelList" : "AIIMG.GenUi.BatchOff.model") : "AIIMG.GenUi.BatchOff.provider");

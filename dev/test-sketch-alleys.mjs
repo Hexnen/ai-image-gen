@@ -208,8 +208,9 @@ await test("6: the paint, the paint window's preview and renderSchematic send th
 
 await test("3: the sketch window and the paint's limit price the long prompt's text (estimateGeneration description, prompt length)", () => {
   // (2026-12-09 batch: the same description priced per run mode and model)
-  assert.match(src("scripts/sketch/sketch-app.mjs"), /const desc0 = paintDescription\(first\.layout, "", styleFor\(scene\)\);/);
-  assert.match(src("scripts/sketch/sketch-app.mjs"), /estimateSketch\(scene, \{ description: desc0, \.\.\.c \}\)/);
+  // (fix 2026-12-10: the description priced is the one as it would go NOW, from the window's inputs; dev/test-sketch-batch.mjs "window price")
+  assert.match(src("scripts/sketch/sketch-app.mjs"), /if \(!f\) return paintDescription\(first\.layout, "", styleFor\(scene\)\);/);
+  assert.match(src("scripts/sketch/sketch-app.mjs"), /estimateSketch\(scene, \{ description: descNow\(f\), \.\.\.c \}\)/);
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /\.\.\.\(typeof description === "string" \? \{ description \} : \{\}\)/);
   const api = src("scripts/api.mjs");
   // second alleys run: no description = no prompt length (the learned median); the picker shows the expected price (paint-run2 tests)
