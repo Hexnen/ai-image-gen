@@ -66,8 +66,30 @@ export function perspCamera(layout, view = {}) {
   const far = Math.max(...[[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => Math.hypot(x - C[0], y - C[1]))) / sq;
   const Hc = Math.max((WALL_HEIGHT * (1 + v.strength)) / v.strength, WALL_HEIGHT + (WALL_HEIGHT * far) / LEAN_MAX);
   const f = (z) => Hc / (Hc - Math.min(z, Hc * 0.9));   // below the ground (a ditch): f < 1, toward the centre
-  const proj = (x, y, z) => { const k = f(z); return [C[0] + (x - C[0]) * k, C[1] + (y - C[1]) * k]; };
-  return { C, Hc, sq, f, proj, view: v };
+  // the plain pinhole (the lean cap, Map Parallax's cameraHeight)
+  const pin = (x, y, z) => { const k = f(z); return [C[0] + (x - C[0]) * k, C[1] + (y - C[1]) * k]; };
+  // the picture is the scene rectangle (the painted map is cropped to it): a lean is softly limited, per axis, to the room
+  // left between a footprint and the scene's edge (fix 2026-12-08, second real test: the walls on the scene border had their
+  // tops cut off at the picture's edge). Far from the edge nothing changes; a wall ON the border stands upright.
+  const edge = EDGE_KEEP * sq, x0 = r.x, x1 = r.x + r.w, y0 = r.y, y1 = r.y + r.h;
+  const fit = (p, c, lo, hi, k) => {
+    const lean = (p - c) * (k - 1);
+    if (!(lean !== 0)) return p;
+    if (p < lo || p > hi) return p;   // a footprint past the edge (a band's end) leans no farther out
+    const room = Math.max(0, lean > 0 ? hi - p - edge : p - lo - edge);
+    return p + edgeLean(lean, room);
+  };
+  const proj = (x, y, z) => { const k = f(z); return k <= 1 ? [C[0] + (x - C[0]) * k, C[1] + (y - C[1]) * k] : [fit(x, C[0], x0, x1, k), fit(y, C[1], y0, y1, k)]; };
+  return { C, Hc, sq, f, proj, pin, view: v };
+}
+
+/** Room kept between a leaning top and the scene's edge (squares). */
+export const EDGE_KEEP = 0.15;
+/** A lean (signed) softly limited to `room` (>= 0): about the lean while it is small against the room, never more than the room. */
+export function edgeLean(lean, room) {
+  if (!(room > 0)) return 0;
+  const a = Math.abs(lean), q = a / room;
+  return Math.sign(lean) * a / Math.pow(1 + q ** 4, 0.25);
 }
 
 /** Twice the signed area (y down: > 0 = clockwise on screen). */

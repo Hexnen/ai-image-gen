@@ -390,7 +390,7 @@ await test("edit_elements: layer and blocking change; English warning on a Polis
 
 await test("agent guide: English labels, organic shapes, resize first, ambiguity, density and lighting rules, the new tools", () => {
   const all = Pr.SKETCH_RULES + Pr.SKETCH_GUIDE;
-  for (const w of ["always ENGLISH", "ORGANIC", "identical copies", "resize_scene", "ambiguous wish", "per 100 squares", "lit only by their own light sources", "auto_fix", "add_areas", "overhead", "gate", "bars", "the GM's language"]) assert.ok(all.includes(w), w);
+  for (const w of ["always ENGLISH", "ORGANIC", "identical copies", "resize_scene", "ambiguous wish", "per 100 squares", "lit only by their own light sources", "auto_fix", "add_areas", "overhead", "gate", "bars", "SAME LANGUAGE AS THE GM'S LATEST MESSAGE"]) assert.ok(all.includes(w), w);
   assert.ok(!/Polish: "stół"/.test(all), "no Polish label examples any more");
   for (const n of ["add_areas", "auto_fix"]) assert.ok(T.TOOL_NAMES.includes(n));
 });

@@ -84,8 +84,12 @@ function boxInside(b, poly) {
   return !poly.some((p) => p[0] > b.x0 && p[0] < b.x1 && p[1] > b.y0 && p[1] < b.y1);
 }
 
-/** Candidate centres inside a polygon: its pole first, then a grid of inner points by clearance (most room first). */
-export function candidates(poly, { max = 60 } = {}) {
+/**
+ * Candidate centres inside a polygon: its pole first, then a grid of inner points by clearance (most room first). All of them
+ * by default (fix 2026-12-08, second real test: a landing pad round a ship kept only its 60 roomiest points, all inside the
+ * ship, and its word fell back into the ship's corridor though the pad's margins were wide open).
+ */
+export function candidates(poly, { max = Infinity } = {}) {
   const pole = poleOf(poly);
   const out = [pole.p];
   const b = bbox(poly), n = 12;
@@ -138,10 +142,12 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
     if (!it.text || !Array.isArray(it.poly) || it.poly.length < 3) continue;
     const cands = candidates(it.poly);
     const avoid = shapesToAvoid(it, allPolys);
+    const avoidBox = avoid.map((p) => bbox(p));
+    const covers = (b) => { const bp = boxPoly(b); let n = 0; for (let k = 0; k < avoid.length; k++) if (boxesMeet(avoidBox[k], b) && polysOverlap(bp, avoid[k])) n++; return n; };
     const others = (it.others ?? []).filter((p) => Array.isArray(p) && p.length >= 3);
     const inBounds = (b) => !bounds || (b.x0 >= bounds.x0 && b.y0 >= bounds.y0 && b.x1 <= bounds.x1 && b.y1 <= bounds.y1);
     const free = (b, strictAvoid) => inBounds(b) && !placed.some((q) => boxesMeet(q, b)) && !blocked.some((q) => boxesMeet(q, b))
-      && !walls.some((w) => segHitsBox(w.a, w.b, grow(b, wallPad))) && (!strictAvoid || !avoid.some((p) => polysOverlap(boxPoly(b), p)));
+      && !walls.some((w) => segHitsBox(w.a, w.b, grow(b, wallPad))) && (!strictAvoid || !covers(b));
     // beside its shape: on the shape's side of every wall (never across a wall from it) and on no other thing
     const pole = cands[0];
     const attached = (cx, cy, b) => !walls.some((w) => segsCross(pole, [cx, cy], w.a, w.b)) && !others.some((p) => polysOverlap(boxPoly(b), p));
@@ -180,7 +186,8 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
       let best = shapes(1, px);
       for (let n = 2; n <= MAX_LINES; n++) { const c = shapes(n, px); if (c.w < best.w) best = c; }
       const at = outside ? cands.concat(beside(it.poly, best.w, best.h)) : cands;
-      const cost = ([cx, cy]) => { const b = boxAt(cx, cy, best.w, best.h); return placed.filter((q) => boxesMeet(q, b)).length * 4 + blocked.filter((q) => boxesMeet(q, b)).length + walls.filter((w) => segHitsBox(w.a, w.b, b)).length; };
+      // (what it must keep clear of counts too: a word on the furniture or in a building it avoids is worse than one on a line)
+      const cost = ([cx, cy]) => { const b = boxAt(cx, cy, best.w, best.h); return placed.filter((q) => boxesMeet(q, b)).length * 4 + blocked.filter((q) => boxesMeet(q, b)).length + walls.filter((w) => segHitsBox(w.a, w.b, b)).length + covers(b) * 3 + (inBounds(b) ? 0 : 8); };
       let [cx, cy] = at[0], c0 = cost(at[0]);
       for (const p of at) { const c = cost(p); if (c < c0) { c0 = c; [cx, cy] = p; } }
       hit = { lines: best.lines, px, cx, cy, w: best.w, h: best.h, fits: false, box: boxAt(cx, cy, best.w, best.h) };

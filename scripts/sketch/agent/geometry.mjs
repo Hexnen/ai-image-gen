@@ -71,8 +71,7 @@ export function shapePoly(o, inset = 0) {
       pts = pts.map(([x, y]) => [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c]);
     }
     if (!inset) return pts;
-    const c = centroid(pts);
-    return pts.map((p) => { const d = dist(p, c) || 1; const k = Math.max(0, (d - inset) / d); return [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k]; });
+    return insetPoly(pts, inset);
   }
   const w = Math.max(0.01, o.w - 2 * inset), h = Math.max(0.01, o.h - 2 * inset);
   const x = o.x + (o.w - w) / 2, y = o.y + (o.h - h) / 2;
@@ -83,6 +82,53 @@ export function shapePoly(o, inset = 0) {
     const a = (i / 16) * Math.PI * 2, u = Math.cos(a) * w / 2, v = Math.sin(a) * h / 2;
     out.push([cx + u * Math.cos(r) - v * Math.sin(r), cy + u * Math.sin(r) + v * Math.cos(r)]);
   }
+  return out;
+}
+
+/**
+ * A polygon moved `d` inward, edge by edge (mitred corners, capped): a terrain area's level top inside its bank. (Fix
+ * 2026-12-08, real run: a ring ditch is a path polygon round a bailey; scaling toward the centroid moved its INNER edge
+ * the wrong way.) An edge that runs back along another edge (the seam of a closed path's ring, pathPolygon) stays put, so
+ * a ring stays a ring. When the result is not a clean shape inside the polygon (a thin concave arm), the old scaling toward
+ * the centroid is used.
+ */
+export function insetPoly(pts, d) {
+  const n = pts.length;
+  const scaled = () => { const c = centroid(pts); return pts.map((p) => { const L = dist(p, c) || 1; const k = Math.max(0, (L - d) / L); return [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k]; }); };
+  if (n < 3 || !(d > 0)) return pts.map((p) => [p[0], p[1]]);
+  let s = 0;
+  for (let i = 0; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; s += a[0] * b[1] - b[0] * a[1]; }
+  if (Math.abs(s) < 1e-12) return scaled();
+  const sgn = s > 0 ? 1 : -1;   // y down: s > 0 = clockwise on screen; the inward normal of edge (a -> b) is sgn * (-dy, dx)
+  const same = (p, q) => Math.abs(p[0] - q[0]) < 1e-6 && Math.abs(p[1] - q[1]) < 1e-6;
+  const edges = [];
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n], L = dist(a, b);
+    const seam = pts.some((p, j) => same(p, b) && same(pts[(j + 1) % n], a));
+    edges.push({ a, b, L, off: seam ? 0 : d, nrm: L > 1e-9 ? [sgn * -(b[1] - a[1]) / L, sgn * (b[0] - a[0]) / L] : [0, 0] });
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const e1 = edges[(i - 1 + n) % n], e2 = edges[i], v = pts[i];
+    const p1 = [e1.a[0] + e1.nrm[0] * e1.off, e1.a[1] + e1.nrm[1] * e1.off], u1 = e1.L > 1e-9 ? [(e1.b[0] - e1.a[0]) / e1.L, (e1.b[1] - e1.a[1]) / e1.L] : null;
+    const p2 = [e2.a[0] + e2.nrm[0] * e2.off, e2.a[1] + e2.nrm[1] * e2.off], u2 = e2.L > 1e-9 ? [(e2.b[0] - e2.a[0]) / e2.L, (e2.b[1] - e2.a[1]) / e2.L] : null;
+    let q = null;
+    if (u1 && u2) {
+      const den = u1[0] * u2[1] - u1[1] * u2[0];
+      if (Math.abs(den) > 1e-6) { const t = ((p2[0] - p1[0]) * u2[1] - (p2[1] - p1[1]) * u2[0]) / den; q = [p1[0] + u1[0] * t, p1[1] + u1[1] * t]; }
+    }
+    if (!q) { const e = u2 ? e2 : e1; q = [v[0] + e.nrm[0] * e.off, v[1] + e.nrm[1] * e.off]; }
+    // a mitre at a sharp corner is capped (it would shoot far across the shape)
+    const m = dist(q, v), cap = 3 * d;
+    if (m > cap) q = [v[0] + (q[0] - v[0]) * cap / m, v[1] + (q[1] - v[1]) * cap / m];
+    out.push(q);
+  }
+  // a clean result: same winding, and every moved corner inside the polygon
+  let s2 = 0;
+  for (let i = 0; i < n; i++) { const a = out[i], b = out[(i + 1) % n]; s2 += a[0] * b[1] - b[0] * a[1]; }
+  if (Math.sign(s2) !== Math.sign(s) || Math.abs(s2) > Math.abs(s)) return scaled();
+  // (a corner on a seam lies on the seam's line: no inside test there)
+  for (let i = 0; i < n; i++) if (edges[i].off && edges[(i - 1 + n) % n].off && !same(out[i], pts[i]) && !inPoly(out[i], pts)) return scaled();
   return out;
 }
 
@@ -153,8 +199,8 @@ export function subtractIntervals([t0, t1], cuts, tol = EPS) {
 /**
  * Merge new pieces into the existing walls of the sketch.
  * @param {{id:string, kind:string, a:number[], b:number[]}[]} existing  walls already there (squares)
- * @param {{a:number[], b:number[], kind:string}[]} pieces   new pieces, applied in order; kind "gap" = an open passage
- * @returns {{create:{a,b,kind}[], remove:string[], skipped:number, cut:string[]}}
+ * @param {{a:number[], b:number[], kind:string, label?:string, height?:number}[]} pieces   new pieces, applied in order; kind "gap" = an open passage
+ * @returns {{create:{a,b,kind,label?,height?}[], remove:string[], skipped:number, cut:string[]}}
  *   remove: ids of existing walls that an opening cut (their remainder is in `create`); skipped: filler pieces already covered
  */
 export function planPieces(existing, pieces, tol = EPS) {
@@ -167,6 +213,9 @@ export function planPieces(existing, pieces, tol = EPS) {
     const L = dist(a, b);
     if (L <= tol) continue;
     const kind = String(pc.kind ?? "wall");
+    // a wall's own word and height go with its pieces (a vault door named at build time; a palisade cut by a gate keeps its word)
+    const own = { ...(pc.label ? { label: pc.label } : {}), ...(pc.height != null ? { height: pc.height } : {}) };
+    const ownOf = (w) => ({ ...(w.label ? { label: w.label } : {}), ...(w.height != null ? { height: w.height } : {}) });
     const onLine = work.filter((w) => collinear(a, b, w.a, w.b, tol)).map((w) => {
       const s0 = along(a, b, w.a), s1 = along(a, b, w.b);
       return { w, s0: Math.min(s0, s1), s1: Math.max(s0, s1) };
@@ -174,18 +223,18 @@ export function planPieces(existing, pieces, tol = EPS) {
     if (!OPENING_KINDS.includes(kind)) {
       const parts = subtractIntervals([0, L], onLine.map((x) => [x.s0, x.s1]).sort((p, q) => p[0] - q[0]), tol);
       if (!parts.length) { skipped++; continue; }
-      for (const [p0, p1] of parts) work.push({ id: `+${tmp++}`, kind, a: at(a, b, p0), b: at(a, b, p1) });
+      for (const [p0, p1] of parts) work.push({ id: `+${tmp++}`, kind, a: at(a, b, p0), b: at(a, b, p1), ...own });
       continue;
     }
     // an opening: cut what lies on its span, keep the rest of the cut pieces, put the opening in
     for (const x of onLine) {
       work = work.filter((w) => w !== x.w);
       if (x.w.real) removed.add(x.w.id);
-      for (const [p0, p1] of subtractIntervals([x.s0, x.s1], [[0, L]], tol)) work.push({ id: `+${tmp++}`, kind: x.w.kind, a: at(a, b, p0), b: at(a, b, p1) });
+      for (const [p0, p1] of subtractIntervals([x.s0, x.s1], [[0, L]], tol)) work.push({ id: `+${tmp++}`, kind: x.w.kind, a: at(a, b, p0), b: at(a, b, p1), ...ownOf(x.w) });
     }
-    work.push({ id: `+${tmp++}`, kind, a, b });
+    work.push({ id: `+${tmp++}`, kind, a, b, ...own });
   }
-  const create = work.filter((w) => !w.real).map((w) => ({ a: w.a.map(r2), b: w.b.map(r2), kind: w.kind }));
+  const create = work.filter((w) => !w.real).map((w) => ({ a: w.a.map(r2), b: w.b.map(r2), kind: w.kind, ...(w.label ? { label: w.label } : {}), ...(w.height != null ? { height: w.height } : {}) }));
   return { create, remove: [...removed], cut: [...removed], skipped };
 }
 
@@ -279,24 +328,34 @@ export function smoothPoints(points, { closed = false, step = 0.75 } = {}) {
   return out;
 }
 
-/** A path of `width` along a polyline (a road, a river, a trail) as one polygon outline (mitred joins, flat ends). */
-export function pathPolygon(points, width) {
-  const P = points.map((p) => [Number(p[0]), Number(p[1])]).filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > 1e-6);
+/**
+ * A path of `width` along a polyline (a road, a river, a trail) as one polygon outline (mitred joins, flat ends).
+ * closed (or a polyline whose last point is its first: fix 2026-12-08, a ring ditch round a bailey had a notch at its
+ * flat ends): a RING, joined all round, as one outline: the outer edge, a seam across to the inner edge, the inner edge
+ * back and the seam again (the seam has no width, so the ring is filled all round; insetPoly keeps it).
+ */
+export function pathPolygon(points, width, { closed = false } = {}) {
+  let P = points.map((p) => [Number(p[0]), Number(p[1])]).filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > 1e-6);
+  const ring = (closed || (P.length >= 4 && dist(P[0], P.at(-1)) <= 1e-6)) && P.length >= 3;
+  if (ring && dist(P[0], P.at(-1)) <= 1e-6) P = P.slice(0, -1);
   const h = Math.max(0.05, Number(width) || 1) / 2;
-  if (P.length < 2) return [];
+  if (P.length < 2 || (ring && P.length < 3)) return [];
+  const n = P.length;
   const normal = (a, b) => { const L = dist(a, b) || 1; return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; };
   const left = [], right = [];
-  for (let i = 0; i < P.length; i++) {
-    const n0 = i > 0 ? normal(P[i - 1], P[i]) : null, n1 = i < P.length - 1 ? normal(P[i], P[i + 1]) : null;
-    let n = n0 && n1 ? [n0[0] + n1[0], n0[1] + n1[1]] : (n0 ?? n1);
-    const L = Math.hypot(n[0], n[1]) || 1;
-    n = [n[0] / L, n[1] / L];
+  for (let i = 0; i < n; i++) {
+    const prev = ring ? P[(i - 1 + n) % n] : P[i - 1], next = ring ? P[(i + 1) % n] : P[i + 1];
+    const n0 = prev ? normal(prev, P[i]) : null, n1 = next ? normal(P[i], next) : null;
+    let nv = n0 && n1 ? [n0[0] + n1[0], n0[1] + n1[1]] : (n0 ?? n1);
+    const L = Math.hypot(nv[0], nv[1]) || 1;
+    nv = [nv[0] / L, nv[1] / L];
     // mitre length, capped (a hairpin would shoot far out)
-    const cos = n0 && n1 ? Math.max(0.35, n[0] * n1[0] + n[1] * n1[1]) : 1;
+    const cos = n0 && n1 ? Math.max(0.35, nv[0] * n1[0] + nv[1] * n1[1]) : 1;
     const m = h / cos;
-    left.push([r2(P[i][0] + n[0] * m), r2(P[i][1] + n[1] * m)]);
-    right.push([r2(P[i][0] - n[0] * m), r2(P[i][1] - n[1] * m)]);
+    left.push([r2(P[i][0] + nv[0] * m), r2(P[i][1] + nv[1] * m)]);
+    right.push([r2(P[i][0] - nv[0] * m), r2(P[i][1] - nv[1] * m)]);
   }
+  if (ring) return [...left, left[0], right[0], ...right.slice(1).reverse(), right[0]];
   return [...left, ...right.reverse()];
 }
 

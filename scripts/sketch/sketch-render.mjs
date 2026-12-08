@@ -118,6 +118,16 @@ export function doorSeams(a, b, square, kind = "door") {
   return out;
 }
 
+/**
+ * The ground under a wall piece `pc` ({a, b}, canvas px) as (x, y) => squares: the ground under the nearest point of its
+ * CENTRE LINE (fix 2026-12-08, second real test: a gatehouse wall on a ditch's rim had its two faces on different ground,
+ * kinked); both sides of the band at a point along it share that point's ground. `G` = the scene's ground (x, y) => squares.
+ */
+export function lineGround(pc, G) {
+  const L2 = (pc.b[0] - pc.a[0]) ** 2 + (pc.b[1] - pc.a[1]) ** 2 || 1;
+  return (x, y) => { const t = Math.max(0, Math.min(1, ((x - pc.a[0]) * (pc.b[0] - pc.a[0]) + (y - pc.a[1]) * (pc.b[1] - pc.a[1])) / L2)); return G(pc.a[0] + (pc.b[0] - pc.a[0]) * t, pc.a[1] + (pc.b[1] - pc.a[1]) * t); };
+}
+
 /** The room's outline in canvas px (rect, ellipse ring, polygon). */
 const roomPoly = (r) => (r.shape === "polygon" && r.points?.length >= 3 ? r.points : r.shape === "ellipse" ? ellipsePoints({ x: r.x, y: r.y, w: r.w, h: r.h, step: Math.max(r.w, r.h) / 24 }) : [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]]);
 
@@ -310,11 +320,12 @@ export function schematicOps(layout, frame, opts = {}) {
     const quadOp = (q, fill, stroke, width, extra = {}) => ({ op: "poly", points: q.map(([x, y]) => P(x, y)), fill, stroke, width, ...extra });
     const near = (poly) => { if (poly.length > 2 && inPoly(cam.C, poly)) return 0; let d = Infinity; for (let k = 0; k < poly.length; k++) d = Math.min(d, pointSeg(cam.C, poly[k], poly[(k + 1) % poly.length]).d); return d; };
     // a quad on a face between heights z0 and z1, inset `e` along the face (canvas px)
-    const onFace = (a, b, z0, z1, e) => {
+    const onFace = (a, b, z0, z1, e, g = G) => {
       const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
       const A = [a[0] + u[0] * e, a[1] + u[1] * e], B = [b[0] - u[0] * e, b[1] - u[1] * e];
-      return [cam.proj(...A, G(...A) + z0), cam.proj(...B, G(...B) + z0), cam.proj(...B, G(...B) + z1), cam.proj(...A, G(...A) + z1)];
+      return [cam.proj(...A, g(...A) + z0), cam.proj(...B, g(...B) + z0), cam.proj(...B, g(...B) + z1), cam.proj(...A, g(...A) + z1)];
     };
+
     const band = (w) => (w.kind === "low" ? sz.low : w.kind === "bars" ? sz.bars : sz.wall) / frame.k;
     const sizesAt = (z) => { const f = cam.f(z); return [Object.fromEntries(Object.entries(sz).map(([k, v]) => [k, v * f])), S * f]; };
     // wall ends shared with an opening are not lengthened (the band would run into the door's cut)
@@ -345,7 +356,8 @@ export function schematicOps(layout, frame, opts = {}) {
           ops.push({ op: "line", a: Pz(0)(...p), b: Pz(z)(...p), width: sz.bars, color: COLORS.bars, cap: "butt", post: true });
         }
       } else {
-        for (const fc of prismFaces(foot, z, cam, G)) {
+        const gw = tm.has ? lineGround(pc, G) : G;
+        for (const fc of prismFaces(foot, z, cam, gw)) {
           // the ends of a piece inside a wall are no faces
           if ((fc.i === 1 && !endB) || (fc.i === 3 && !endA)) continue;
           facePolys.push(Object.assign(fc.quad.map(([x, y]) => P(x, y)), { wall: w }));   // (whose face: a wall word may lie on its own run's)
@@ -362,7 +374,7 @@ export function schematicOps(layout, frame, opts = {}) {
           // the long sides of a door / gate / window show the opening in the wall's face
           if (fc.i !== 0 && fc.i !== 2) continue;
           if (w.kind === "door" || w.kind === "gate") {
-            const leaf = onFace(fc.a, fc.b, 0, Math.min(z, DOOR_HEIGHT), t * 0.15);
+            const leaf = onFace(fc.a, fc.b, 0, Math.min(z, DOOR_HEIGHT), t * 0.15, gw);
             ops.push(quadOp(leaf, COLORS.door, COLORS.seam, Math.max(1, sz.wallEdge * 0.8), { face: true, leaf: true, kind: w.kind }));
             const pa = P(...leaf[0]), pb = P(...leaf[1]), len = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) || 1;
             for (const m of doorSeams(pa, pb, S, w.kind)) {
@@ -372,7 +384,7 @@ export function schematicOps(layout, frame, opts = {}) {
               ops.push({ op: "line", a: P(...lo), b: P(...hi), width: Math.max(1, sz.wallEdge), color: COLORS.seam, cap: "butt", seam: true });
             }
           } else if (w.kind === "window" && z > WINDOW_SPAN[0]) {
-            const pane = onFace(fc.a, fc.b, WINDOW_SPAN[0], Math.min(z, WINDOW_SPAN[1]), t * 0.3);
+            const pane = onFace(fc.a, fc.b, WINDOW_SPAN[0], Math.min(z, WINDOW_SPAN[1]), t * 0.3, gw);
             ops.push(quadOp(pane, FACE_COLORS.pane, COLORS.window, Math.max(1, sz.wallEdge * 0.7), { face: true, pane: true }));
             const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
             ops.push({ op: "line", a: P(...mid(pane[0], pane[1])), b: P(...mid(pane[3], pane[2])), width: Math.max(1, sz.wallEdge * 0.7), color: COLORS.window, cap: "butt", mullion: true });
@@ -414,7 +426,7 @@ export function schematicOps(layout, frame, opts = {}) {
           // its footprint on the ground first (dashed): where it stands, the lean starts from there
           ops.push({ op: "poly", points: foot.map(([x, y]) => (bases[i] ? P(...cam.proj(x, y, bases[i])) : P(x, y))), fill: null, stroke: COLORS.objStroke, width: Math.max(1, sz.objStroke * 0.6), dash: [S * 0.12, S * 0.08], footprint: true, id: ob.id });
           for (const fc of prismFaces(foot, zs[i], cam, bases[i]).sort((a, b) => b.dist - a.dist)) {
-            facePolys.push(fc.quad.map(([x, y]) => P(x, y)));
+            facePolys.push(Object.assign(fc.quad.map(([x, y]) => P(x, y)), { obj: i }));
             ops.push(quadOp(fc.quad, FACE_COLORS.object, COLORS.objStroke, Math.max(1, sz.objStroke * 0.6), { face: true, id: ob.id }));
           }
         }
@@ -430,11 +442,15 @@ export function schematicOps(layout, frame, opts = {}) {
       if (u && h && keyOf.has(h)) u.d = Math.min(u.d, keyOf.get(h) - 3e-3);
       if (u) keyOf.set(t, u.d);
     }
+    // (fix 2026-12-08, second real test: everything on a motte got the same key and the stable sort drew the keep's bed over
+    // its south wall) a thing on a mound keeps its own far-to-near order among the things there: squeezed into the slot
+    // just under its mound's key, larger distance = drawn first
+    const onMound = (d) => 2e-3 + 0.9e-3 / (1 + Math.max(0, d));
     for (const u of units) {
       if (u.onArea) { u.d = (keyOf.get(u.onArea) ?? 0) - 1e-3; continue; }
       if (u.area || !u.at) continue;
       const h = holderOf(u.at, null);
-      if (h && keyOf.has(h)) u.d = Math.min(u.d, keyOf.get(h) - 2e-3);
+      if (h && keyOf.has(h) && u.d > keyOf.get(h) - 2e-3) u.d = keyOf.get(h) - onMound(u.d);
     }
     units.sort((a, b) => b.d - a.d);
     for (const u of units) u.draw();
@@ -504,7 +520,10 @@ export function schematicOps(layout, frame, opts = {}) {
       const h = ob.h * frame.k;
       // beside its thing, a word must not cover the other things (furniture, things overhead; ground areas lie under words)
       const others = (ob.layer ?? "object") === "floor" ? [] : objects.map((x, j) => j).filter((j) => j !== i && objects[j].layer !== "floor").map((j) => tops[j]);
-      items.push({ id: `o:${ob.id}:${i}`, text: ob.label + (terr.has(ob) ? elevationText(terr.get(ob).e) : rampOf.has(ob) ? rampText(rampOf.get(ob)) : ""), poly: terr.has(ob) ? ringPoly(i) : tops[i], px: Math.min(lbl * 1.6, Math.max(lbl, h * 0.3)), minPx: Math.max(minPx, sz.label * OBJECT_MIN_LABEL, OBJECT_MIN_PX), avoid: terr.has(ob) ? terrainAvoid(i) : onTop(i), others, inside: false,
+      // perspective: no word on a wall's or another thing's side face either (fix 2026-12-08, second real test: "sidewalk" was
+      // written over a projected wall face; only the flat wall lines were avoided)
+      const faces = facePolys.filter((f) => f.obj !== i);
+      items.push({ id: `o:${ob.id}:${i}`, text: ob.label + (terr.has(ob) ? elevationText(terr.get(ob).e) : rampOf.has(ob) ? rampText(rampOf.get(ob)) : ""), poly: terr.has(ob) ? ringPoly(i) : tops[i], px: Math.min(lbl * 1.6, Math.max(lbl, h * 0.3)), minPx: Math.max(minPx, sz.label * OBJECT_MIN_LABEL, OBJECT_MIN_PX), avoid: terr.has(ob) ? terrainAvoid(i) : [...onTop(i), ...faces], others, inside: false,
         color: ob.layer === "floor" ? COLORS.areaText : ob.layer === "overhead" ? COLORS.overhead : COLORS.objText, srcId: ob.id, order: i });
     }
     // a wall run's own word (palisade, curtain wall): dark italic beside the run's middle piece (twice along a long run)

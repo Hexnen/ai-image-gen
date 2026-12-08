@@ -6,7 +6,9 @@
 // window; a low wall / fence never closes a room). Regions = rooms; the one with the ring = outside. Doors and secret doors
 // join the regions on their two sides for reachability; windows do not.
 import { EPS, CLOSING_KINDS, DOOR_KINDS, PASSAGE_KINDS, HOST_KINDS, CURVE_STEP, r2, fmtPt, dist, samePt, pointSeg, segsCross, shapePoly, polysOverlap, segHitsPoly, inPoly, bbox, collinear, poleOf, ellipsePoints, polyInside, stackDepths, openingRuns } from "./geometry.mjs";
-import { pxToSquares } from "../sketch-layout.mjs";
+import { pxToSquares, normalizeView } from "../sketch-layout.mjs";
+import { terrainModel } from "../sketch-persp.mjs";
+import { wallRuns } from "../sketch-render.mjs";
 import { storedNamer } from "./stored.mjs";
 
 /** Raster cells per square of the room finder. */
@@ -69,7 +71,8 @@ export function toSquares(layout) {
   const S = layout.grid.size;
   const P = (x, y) => pxToSquares(layout, x, y).map(r2);
   const sq = (v) => r2(v / S);
-  const walls = layout.walls.map((w) => ({ id: w.id, cls: "Wall", kind: w.kind, a: P(...w.a), b: P(...w.b) }));
+  // an element's own height / wall word / terrain fields (the GM's or set_heights' / label_walls' / set_terrain's) come along
+  const walls = layout.walls.map((w) => ({ id: w.id, cls: "Wall", kind: w.kind, a: P(...w.a), b: P(...w.b), ...(w.height != null ? { height: w.height } : {}), ...(w.label ? { label: w.label } : {}) }));
   const lights = layout.lights.map((l) => ({ id: l.id, cls: "AmbientLight", x: P(l.x, l.y)[0], y: P(l.x, l.y)[1], bright: sq(l.bright), dim: sq(l.dim), color: l.color }));
   // the placeholders an earlier painting put away are still the sketch (the next painting uses them): ids from stored.mjs
   const name = storedNamer();
@@ -77,6 +80,7 @@ export function toSquares(layout) {
     const [x, y] = P(o.x, o.y);
     const out = { id: o.stored ? name(o, "object") : o.id, cls: o.source === "Tile" ? "Tile" : "Drawing", label: o.label, shape: o.shape, x, y, w: sq(o.w), h: sq(o.h), rotation: o.rotation || 0, layer: o.layer ?? "object", block: o.block ?? "none" };
     if (o.points) out.points = o.points.map((p) => P(p[0], p[1]));
+    for (const f of ["height", "elevation", "slope", "ramp"]) if (o[f] != null) out[f] = o[f];
     return out;
   });
   const rooms = (layout.rooms ?? []).map((r) => {
@@ -87,7 +91,47 @@ export function toSquares(layout) {
   });
   const ids = shortIds([...walls, ...lights, ...objects, ...rooms].map((e) => e.id));
   for (const e of [...walls, ...lights, ...objects, ...rooms]) e.ref = ids.short(e.id);
-  return { w: sq(layout.rect.w), h: sq(layout.rect.h), distance: layout.grid.distance, units: layout.grid.units, walls, lights, objects, rooms, ids };
+  const m = { w: sq(layout.rect.w), h: sq(layout.rect.h), distance: layout.grid.distance, units: layout.grid.units, walls, lights, objects, rooms, ids, view: layout.view ?? normalizeView() };
+  Object.defineProperty(m, "layout", { value: layout, enumerable: false });
+  return m;
+}
+
+/**
+ * What the element lines do not say (fix 2026-12-08: the GM messages' sketch block lacked them, only read_sketch had them):
+ * the paint mode, the heights set by hand or by set_heights, the terrain (raised / sunken areas, ramps; by word or own) and
+ * the named wall runs. -> [[key, line]] (keys stable per element, so the sheet sync sends only what changed)
+ */
+export function extraLines(m) {
+  const v = m.view ?? normalizeView(), layout = m.layout;
+  const out = [["view", v.mode === "perspective" ? `paint mode: central perspective, lean ${v.strength}, centre ${v.cx},${v.cy} (shares of the scene)` : "paint mode: flat"]];
+  for (const w of m.walls) if (w.height != null) out.push([`h:${w.id}`, `${w.ref} ${w.kind} height ${w.height}`]);
+  for (const o of m.objects) if (o.height != null) out.push([`h:${o.id}`, `${o.ref} "${o.label}" height ${o.height}`]);
+  return [...out, ...terrainLines(m, layout), ...wallRunLines(m, layout)];
+}
+
+/** The terrain (raised / sunken areas, ramps), own values marked: [[key, line]] (read_sketch, set_terrain, the sketch block). */
+export function terrainLines(m, layout = m.layout) {
+  if (!layout) return [];
+  const tm = terrainModel(layout), refOf = (o) => m.objects[layout.objects.indexOf(o)];
+  const out = [];
+  for (const t of tm.areas) {
+    const e = refOf(t.o);
+    if (!e) continue;
+    const own = [e.elevation != null ? "elevation" : "", e.slope != null ? "slope" : ""].filter(Boolean);
+    out.push([`t:${e.id}`, `${e.ref} "${e.label}" ${t.e > 0 ? "raised" : "sunken"} ${t.e > 0 ? "+" : ""}${t.e}, bank ${r2(t.slope)}${own.length ? ` (own ${own.join(", ")})` : " (by its words)"}`]);
+  }
+  for (const r of tm.ramps) {
+    const e = refOf(r.o);
+    if (e) out.push([`t:${e.id}`, `${e.ref} "${e.label}" ramp ${r2(r.za)} -> ${r2(r.zb)}${e.ramp != null ? " (own)" : " (by its words)"}`]);
+  }
+  return out;
+}
+
+/** The named wall runs (label_walls / the GM's wall settings): a line each with its pieces' refs. -> [[key, line]] */
+export function wallRunLines(m, layout = m.layout) {
+  if (!layout) return [];
+  const refOf = (w) => m.walls.find((x) => x.id === w.id)?.ref;
+  return wallRuns(layout.walls).filter((r) => r.label).map((r) => [`run:${r.walls[0].id}`, `walls "${r.label}" (${r.kind}, ${r.walls.length} piece(s): ${r.walls.slice(0, 6).map(refOf).join(" ")}${r.walls.length > 6 ? " …" : ""})`]);
 }
 
 /** The scene line (sketch block header, read_sketch, resize_scene): size and the real size of one square, from the grid. */

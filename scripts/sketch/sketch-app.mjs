@@ -4,7 +4,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
-import { layoutCounts, layoutEmpty, PAINT_MODES, STRENGTH_RANGE } from "./sketch-layout.mjs";
+import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, STRENGTH_RANGE, VIEW_FLAG } from "./sketch-layout.mjs";
 import { SKETCH_TYPE_KEY } from "./sketch-render.mjs";
 import { PLACEHOLDER_MODES, estimateSketch, paintFromSketch, renderSchematic, restoreSketch, sketchState } from "./sketch-flow.mjs";
 
@@ -39,7 +39,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     ${st ? `<p class="hint aiimg-sketch-painted"><i class="fa-solid fa-paintbrush" inert></i> ${esc(F("AIIMG.Sketch.Painted", { date: when }))}</p>` : ""}
     <figure class="aiimg-sketch-preview" style="margin:0 0 .5em;text-align:center">
       <img alt="${esc(L("AIIMG.Sketch.Preview"))}" style="max-width:100%;max-height:300px;border:1px solid var(--color-border, #888);background:#fff">
-      <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · ${first.frame.outW}×${first.frame.outH} px · ${Math.round(first.square)} px / ${esc(L("AIIMG.Sketch.Square"))}</figcaption>
+      <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · ${first.frame.outW}×${first.frame.outH} px · ${Math.round(first.square)} px / ${esc(L("AIIMG.Sketch.Square"))}<span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
     </figure>
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Mode"))}</label><div class="form-fields"><select name="mode">${PAINT_MODES.map((m) => `<option value="${m}"${m === v0.mode ? " selected" : ""}>${esc(L(m === "perspective" ? "AIIMG.Sketch.ModePerspective" : "AIIMG.Sketch.ModeFlat"))}</option>`).join("")}</select></div><p class="hint">${esc(L("AIIMG.Sketch.ModeHint"))}</p></div>
@@ -71,15 +71,30 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       // set here, not in the content: the dialog's HTML is cleaned and drops blob: sources
       el.querySelector(".aiimg-sketch-preview img").src = urlOf(first.blob);
       let seq = 0;
+      // (fix 2026-12-08, second real test: a preview takes seconds and showed nothing meanwhile) the old picture is dimmed
+      // and the caption says it is being redrawn until the newest one is in
+      const img = el.querySelector(".aiimg-sketch-preview img"), busy = el.querySelector(".aiimg-sketch-busy");
+      const setBusy = (on) => { if (busy) busy.hidden = !on; if (img) img.style.opacity = on ? "0.45" : ""; };
       const redraw = async () => {
         const n = ++seq;
+        setBusy(true);
         const r = await renderSchematic(scene, { grid: f.grid.checked, lights: f.lights.checked, perspective: viewIn(f) }).catch(() => null);
-        if (r && n === seq) el.querySelector(".aiimg-sketch-preview img").src = urlOf(r.blob);
+        if (n !== seq) return;
+        if (r) img.src = urlOf(r.blob);
+        setBusy(false);
       };
+      // the paint view is the scene's (VIEW_FLAG, one source of truth): a change here is saved at once, as the hint says, so
+      // the sketch agent and the next painting see it even when the GM closes without painting
+      const saveView = async () => {
+        const v = normalizeView(viewIn(f));
+        if (JSON.stringify(v) === JSON.stringify(normalizeView(scene.getFlag?.(MODULE_ID, VIEW_FLAG) ?? {}))) return;
+        await scene.update({ [`flags.${MODULE_ID}.${VIEW_FLAG}`]: v }).catch((e) => console.warn(`${MODULE_ID} | sketch view`, e));
+      };
+      const viewChanged = () => { saveView(); redraw(); };
       const showPersp = () => el.querySelectorAll(".aiimg-sketch-persp").forEach((g) => { g.hidden = f.mode?.value !== "perspective"; });
       showPersp();
-      f.mode?.addEventListener("change", () => { showPersp(); redraw(); });
-      for (const k of ["strength", "cx", "cy"]) f[k]?.addEventListener("change", redraw);
+      f.mode?.addEventListener("change", () => { showPersp(); viewChanged(); });
+      for (const k of ["strength", "cx", "cy"]) f[k]?.addEventListener("change", viewChanged);
       f.grid?.addEventListener("change", redraw);
       f.lights?.addEventListener("change", redraw);
       f.count?.addEventListener("change", () => { el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(est, Math.max(1, Math.min(4, Number(f.count.value) || 1))); });

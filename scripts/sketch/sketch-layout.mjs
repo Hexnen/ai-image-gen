@@ -441,7 +441,7 @@ export function specToData(frame, spec = {}, { units = "px" } = {}) {
   const L = (v) => (sq ? num(v) * frame.grid.size : num(v));
   const D = (v) => (sq ? num(v) * frame.grid.distance : num(v));
   return {
-    Wall: (spec.walls ?? []).map((w) => wallData({ a: P(...w.a), b: P(...w.b), kind: w.kind })),
+    Wall: (spec.walls ?? []).map((w) => wallData({ a: P(...w.a), b: P(...w.b), kind: w.kind, height: w.height, label: w.label })),
     // default: bright 2 squares, dim 4 squares
     AmbientLight: (spec.lights ?? []).map((l) => {
       const [x, y] = P(l.x, l.y);

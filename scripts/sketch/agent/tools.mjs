@@ -19,7 +19,7 @@ import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx
 import { wallRuns } from "../sketch-render.mjs";
 import { wallHeight, objectHeight, elevationOf, isRamp, slopeFor, terrainModel, WALL_HEIGHTS, OBJECT_HEIGHTS } from "../sketch-persp.mjs";
 import { planPieces, roomPieces, rectSides, pointSeg, dist, r2, fmtPt, fmtSpan, EPS, OPENING_KINDS, CLOSING_KINDS, HOST_KINDS, CURVE_STEP, collinear, arcPoints, ellipsePoints, smoothPoints, pathPolygon, openingPieces, openingRuns } from "./geometry.mjs";
-import { toSquares, elementLines, checkSketch, checkText, sceneHeader, NON_ENGLISH_RE } from "./check.mjs";
+import { toSquares, elementLines, checkSketch, checkText, sceneHeader, NON_ENGLISH_RE, extraLines, terrainLines } from "./check.mjs";
 import { autoFix, wallDiff } from "./autofix.mjs";
 
 // v3 (2026-12-08, after the Sonnet retest): gaps are open-passage pieces (an open-fronted room stays closed), gates in fences,
@@ -29,7 +29,11 @@ import { autoFix, wallDiff } from "./autofix.mjs";
 // shows the plan in the scene's paint mode; edits keep an element's own height. Also set_terrain (raised / sunken ground
 // areas with banks, ramps and bridges between levels: sketch-persp.mjs terrainModel); read_sketch lists the terrain.
 // label_walls (owner "palisada nie jest opisana"): a wall run's own word (palisade, curtain wall), written beside it
-export const TOOLS_VERSION = 4;
+// v5 (2026-12-08, second real test): a wall's word given where it is built (add_walls / add_openings / add_room openings
+// `label`: a chain-link fence, bulletproof glass, a vault door reach the painter) and kept when a gate cuts the run; a path
+// whose last point is its first is a closed RING (no notch); polygon / path points with no shape are taken as that shape;
+// check_sketch / auto_fix remind of the one look; the sketch block itself carries heights, terrain and wall words (check.mjs)
+export const TOOLS_VERSION = 5;
 export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
 /** Kinds edit_elements may set (an existing door may become an open passage). */
 const EDIT_KINDS = Object.freeze([...WALL_KINDS_IN, "gap"]);
@@ -43,6 +47,8 @@ export const MAX_PER_CALL = 120;
 export const MAX_PIECES = 400;
 /** How far (squares) from a wall an opening's point may be. */
 export const SNAP_TO_WALL = 0.6;
+/** The check cannot see the picture (fix 2026-12-08: a real run never looked): its results end with this reminder. */
+export const LOOK_NOTE = "The check cannot see how the picture reads (words, overlaps, leaning walls): view_sketch once before you answer, unless you looked after your last change.";
 /** Longest edge of the picture view_sketch returns (px): about 1,400 input tokens at most. */
 export const VIEW_EDGE = 1024;
 /** Words in view_sketch: at least this many px (the painter's schematic keeps its own sizes). */
@@ -56,18 +62,20 @@ const obj = (properties, required = [], description) => ({ type: "object", addit
 
 /** Tool definitions (sorted by name; static). */
 export function toolDefs() {
+  const wallWord = str(`Optional: what this is when not a plain one of its kind (vault door, blast door, bulletproof glass, chain-link fence, palisade, hedge; English, max ${LABEL_MAX} characters): written beside it for the painter, like label_walls.`);
   const opening = obj({
     side: str("Rectangular rooms: side n (top), e (right), s (bottom), w (left); then `at`.", { enum: ["n", "e", "s", "w"] }),
     at: num("With side: squares from the side's start (its west end for n/s, its north end for e/w) to where the opening begins. Default: centred."),
     x: num("Instead of side/at (any room shape): a point on the room's outline (squares, absolute); the opening is centred there."),
     y: num("See x."),
     width: num("Width in squares; default 1 (double door 2, gate 2-8)."),
-    kind: str("door (default), secret, window, gap (an open passage with no door: an open front, an archway; nothing blocks it, the room still counts as closed), gate (wide gate, bulkhead, blast door), bars (a barred stretch).", { enum: [...OPEN_IN] })
+    kind: str("door (default), secret, window, gap (an open passage with no door: an open front, an archway; nothing blocks it, the room still counts as closed), gate (wide gate, bulkhead, blast door), bars (a barred stretch).", { enum: [...OPEN_IN] }),
+    label: wallWord
   });
   const shapeProps = {
     x: num("Left edge (squares; rect / ellipse)."), y: num("Top edge (squares)."), w: num("Width (squares)."), h: num("Height (squares)."),
     rotation: num("Degrees clockwise around the centre; default 0."),
-    points: { type: "array", items: pt, description: "Polygon corners / path points (squares, absolute)." },
+    points: { type: "array", items: pt, description: "Polygon corners / path points (squares, absolute). A path whose last point repeats its first is a closed ring (a moat round a bailey)." },
     smooth: bool("Polygon / path: a smooth curve through the points instead of straight edges.")
   };
   return [
@@ -105,7 +113,7 @@ export function toolDefs() {
       name: "add_openings",
       description: "Put doors, secret doors, windows, gates, barred stretches or open passages INTO existing walls (straight or curved), low walls and fences too (a gate in a village fence): give a point on (or within 0.6 squares of) a wall; the opening is centred there along that wall and the wall is split around it. The result gives each opening's absolute ends, or says it is already there.",
       input_schema: obj({
-        openings: { type: "array", items: obj({ x: num("Point on the wall (squares)."), y: num("Point on the wall (squares)."), width: num("Width in squares; default 1."), kind: str("door (default), secret, window, gap, gate (wide), bars.", { enum: [...OPEN_IN] }) }, ["x", "y"]) }
+        openings: { type: "array", items: obj({ x: num("Point on the wall (squares)."), y: num("Point on the wall (squares)."), width: num("Width in squares; default 1."), kind: str("door (default), secret, window, gap, gate (wide), bars.", { enum: [...OPEN_IN] }), label: wallWord }, ["x", "y"]) }
       }, ["openings"])
     },
     {
@@ -130,13 +138,14 @@ export function toolDefs() {
           items: obj({
             points: { type: "array", items: pt, description: "Corners in order, at least 2." },
             kind: str("wall (default), low (low wall, fence, hedge, railing), bars (cell bars, grate: see-through), window, door, secret, gate.", { enum: [...WALL_KINDS_IN] }),
-            closed: bool("Join the last point back to the first."),
-            smooth: bool("A smooth curve through the points (short straight pieces).")
+            closed: bool("Join the last point back to the first (also when the last point repeats the first)."),
+            smooth: bool("A smooth curve through the points (short straight pieces)."),
+            label: wallWord
           }, ["points"])
         },
         arcs: {
           type: "array",
-          items: obj({ x: num("Centre x (squares)."), y: num("Centre y."), r: num("Radius (squares)."), from: num("Start angle, degrees (0 = east, 90 = south)."), to: num("End angle, degrees."), kind: str("Kind, as for lines.", { enum: [...WALL_KINDS_IN] }) }, ["x", "y", "r"])
+          items: obj({ x: num("Centre x (squares)."), y: num("Centre y."), r: num("Radius (squares)."), from: num("Start angle, degrees (0 = east, 90 = south)."), to: num("End angle, degrees."), kind: str("Kind, as for lines.", { enum: [...WALL_KINDS_IN] }), label: wallWord }, ["x", "y", "r"])
         }
       }, [])
     },
@@ -147,7 +156,7 @@ export function toolDefs() {
     },
     {
       name: "check_sketch",
-      description: "Check the architecture: closed areas (rooms) with their size and doors, rooms with no way in, walls ending free (gaps), doors not set in a wall, objects across walls, in doorways or overlapping, lights on walls, labels that are not English, identical copies, anything outside the scene. Free; run it after building and fix every ERROR.",
+      description: "Check the architecture: closed areas (rooms) with their size and doors, rooms with no way in, walls ending free (gaps), doors not set in a wall, objects across walls, in doorways or overlapping, lights on walls, labels that are not English, identical copies, anything outside the scene. Free; run it after building and fix every ERROR. It cannot see how the picture reads: view_sketch once before answering.",
       input_schema: obj({}, [])
     },
     {
@@ -170,7 +179,7 @@ export function toolDefs() {
     },
     {
       name: "label_walls",
-      description: "Name what a run of walls IS when not a plain wall fitting the place (palisade, curtain wall, hedge, wattle fence, dry-stone wall; English, 1-3 words): the word goes to the whole run (walls of one kind joined end to end through the given piece) and is written beside it for the painter; empty = none. The GM can edit it by hand.",
+      description: "Name what a run of walls IS when not a plain one of its kind (palisade, curtain wall, hedge, chain-link fence, bulletproof glass, vault door, blast door; English, 1-3 words): the word goes to the whole run (walls of one kind joined end to end through the given piece) and is written beside it for the painter; empty = none. The GM can edit it by hand.",
       input_schema: obj({
         walls: { type: "array", items: obj({ ref: str("Any wall piece of the run."), label: str(`What the run is, English (max ${LABEL_MAX} characters); empty = none.`) }, ["ref", "label"]) }
       }, ["walls"])
@@ -242,51 +251,15 @@ const bad = (message) => ({ ok: false, error: message, modelContent: `Not done: 
 const lbl = (s) => String(s ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
 const notEnglish = (labels) => { const l = labels.filter((x) => NON_ENGLISH_RE.test(x)); return l.length ? [`note: not English: ${l.map((x) => `"${x}"`).join(", ")}; labels and room names must be English (edit them)`] : []; };
 
-/** Squares model + the layout (for converting back to canvas px). Walls and objects carry their own `height` when set
- *  (toSquares keeps the layout's order). */
+/** Squares model + the layout (for converting back to canvas px). Walls and objects carry their own height / word / terrain
+ *  fields when set (check.mjs toSquares keeps the layout's order). */
 async function model(adapter) {
   const layout = await adapter.layout();
-  const m = toSquares(layout);
-  m.walls.forEach((w, k) => { const L = layout.walls[k] ?? {}; if (L.height != null) w.height = L.height; if (L.label) w.label = L.label; });
-  m.objects.forEach((o, k) => { const L = layout.objects[k] ?? {}; for (const f of ["height", "elevation", "slope", "ramp"]) if (L[f] != null) o[f] = L[f]; });
-  m.view = layout.view ?? normalizeView();
-  Object.defineProperty(m, "layout", { value: layout, enumerable: false });
-  return { layout, m };
+  return { layout, m: toSquares(layout) };
 }
 
-/** The paint mode and the heights set by hand / by set_heights (read_sketch; a line each). */
-function perspectiveLines(m) {
-  const v = m.view ?? normalizeView();
-  const out = [v.mode === "perspective" ? `paint mode: central perspective, lean ${v.strength}, centre ${v.cx},${v.cy} (shares of the scene)` : "paint mode: flat"];
-  for (const w of m.walls) if (w.height != null) out.push(`${w.ref} ${w.kind} height ${w.height}`);
-  for (const o of m.objects) if (o.height != null) out.push(`${o.ref} "${o.label}" height ${o.height}`);
-  return [...out, ...terrainLines(m), ...wallRunLines(m)];
-}
-
-/** The named wall runs (label_walls / the GM's wall settings): a line each with its pieces' refs. */
-function wallRunLines(m, layout = m.layout) {
-  if (!layout) return [];
-  const refOf = (w) => m.walls.find((x) => x.id === w.id)?.ref;
-  return wallRuns(layout.walls).filter((r) => r.label).map((r) => `walls "${r.label}" (${r.kind}, ${r.walls.length} piece(s): ${r.walls.slice(0, 6).map(refOf).join(" ")}${r.walls.length > 6 ? " …" : ""})`);
-}
-
-/** The terrain (raised / sunken areas, ramps), own values marked: read_sketch, set_terrain. */
-function terrainLines(m, layout = m.layout) {
-  if (!layout) return [];
-  const tm = terrainModel(layout), refOf = (o) => m.objects[layout.objects.indexOf(o)];
-  const out = [];
-  for (const t of tm.areas) {
-    const e = refOf(t.o);
-    if (!e) continue;
-    const own = [e.elevation != null ? "elevation" : "", e.slope != null ? "slope" : ""].filter(Boolean);
-    out.push(`${e.ref} "${e.label}" ${t.e > 0 ? "raised" : "sunken"} ${t.e > 0 ? "+" : ""}${t.e}, bank ${r2(t.slope)}${own.length ? ` (own ${own.join(", ")})` : " (by its words)"}`);
-  }
-  for (const r of tm.ramps) {
-    const e = refOf(r.o);
-    if (e) out.push(`${e.ref} "${e.label}" ramp ${r2(r.za)} -> ${r2(r.zb)}${e.ramp != null ? " (own)" : " (by its words)"}`);
-  }
-  return out;
-}
+/** The paint mode, own heights, terrain and wall runs (read_sketch; a line each; the sketch block has the same, check.mjs). */
+const perspectiveLines = (m) => extraLines(m).map(([, l]) => l);
 
 function elementByRef(m, ref) {
   const id = m.ids.resolve(ref);
@@ -366,33 +339,55 @@ const alreadyOpen = (walls, piece) => !walls.some((w) => HOST_KINDS.includes(w.k
 
 /** A line spec -> its points (smooth: through a curve). */
 const linePoints = (ln) => (ln.smooth && ln.points.length >= 3 ? smoothPoints(ln.points, { closed: !!ln.closed, step: 0.75 }) : ln.points);
+/** A polyline whose last point repeats its first is closed (the repeat dropped: a smooth ring has no kink there). */
+const closedLine = (ln) => (ln.points.length >= 4 && dist(ln.points[0], ln.points.at(-1)) <= 1e-6 ? { ...ln, points: ln.points.slice(0, -1), closed: true } : ln);
 /** Pieces of a polyline / ring. */
-function polyPieces(points, kind, closed) {
+function polyPieces(points, kind, closed, label = "") {
   const seq = closed && points.length > 2 ? [...points, points[0]] : points;
   const out = [];
-  for (let j = 0; j + 1 < seq.length; j++) out.push({ a: seq[j], b: seq[j + 1], kind });
+  for (let j = 0; j + 1 < seq.length; j++) out.push({ a: seq[j], b: seq[j + 1], kind, ...(label ? { label } : {}) });
   return out;
 }
+
+/**
+ * The shape an item means (fix 2026-12-08, real run: an add_areas polygon sent without `shape` failed its whole batch): the
+ * given one; with none, points and no x / y / w / h mean a polygon (a path when a width is given to an area); else rect.
+ */
+function impliedShape(o, what) {
+  if (o?.shape) return o.shape;
+  const box = [o?.x, o?.y, o?.w, o?.h].some(isNum);
+  if (!box && Array.isArray(o?.points) && o.points.length >= 2) return what === "areas" && (isNum(o.width) || o.points.length < 3) ? "path" : "polygon";
+  return "rect";
+}
+
+/** Pieces with a wall word (an empty / missing word: unchanged). */
+const labelled = (pieces, label) => { const l = wallLabelOf(label); return l ? pieces.map((pc) => ({ ...pc, label: l })) : pieces; };
 
 /** One object / area item -> the squares spec for specToData, or an error text. */
 function shapeSpec(o, k, { layer, block, what }) {
   const label = lbl(o?.label);
   if (!label) return `${what}[${k}]: label is required`;
   const rotation = isNum(o.rotation) ? o.rotation : 0;
-  if (o.shape === "path") {
+  const shapeIn = impliedShape(o, what);
+  if (shapeIn === "path") {
     if (!Array.isArray(o.points) || o.points.length < 2 || !o.points.every(P2)) return `${what}[${k}] "${label}": a path needs 2+ points`;
-    const line = o.smooth && o.points.length >= 3 ? smoothPoints(o.points, { step: 0.75 }) : o.points;
-    const poly = pathPolygon(line, isNum(o.width) && o.width > 0 ? o.width : 2);
+    // a path whose last point is its first is a ring (a moat round a bailey): closed, smoothed all round
+    const ring = o.points.length >= 4 && dist(o.points[0], o.points.at(-1)) <= 1e-6;
+    const pts = ring ? o.points.slice(0, -1) : o.points;
+    const line = o.smooth && pts.length >= 3 ? smoothPoints(pts, { step: 0.75, closed: ring }) : pts;
+    const poly = pathPolygon(line, isNum(o.width) && o.width > 0 ? o.width : 2, { closed: ring });
     if (poly.length < 3) return `${what}[${k}] "${label}": the path is too short`;
     return { label, shape: "polygon", points: poly, rotation: 0, layer, block };
   }
-  const shape = OBJECT_SHAPES.includes(o.shape) ? o.shape : "rect";
+  const shape = OBJECT_SHAPES.includes(shapeIn) ? shapeIn : "rect";
   if (shape === "polygon") {
     if (!Array.isArray(o.points) || o.points.length < 3 || !o.points.every(P2)) return `${what}[${k}] "${label}": a polygon needs 3+ points`;
-    const points = o.smooth ? smoothPoints(o.points, { closed: true, step: 0.75 }) : o.points;
+    // a polygon's corners repeating the first at the end: the same ring
+    const corners = o.points.length >= 4 && dist(o.points[0], o.points.at(-1)) <= 1e-6 ? o.points.slice(0, -1) : o.points;
+    const points = o.smooth ? smoothPoints(corners, { closed: true, step: 0.75 }) : corners;
     return { label, shape, points, rotation, layer, block };
   }
-  if (![o.x, o.y, o.w, o.h].every(isNum) || !(o.w > 0 && o.h > 0)) return `${what}[${k}] "${label}": x, y, w, h are required (w, h > 0)`;
+  if (![o.x, o.y, o.w, o.h].every(isNum) || !(o.w > 0 && o.h > 0)) return `${what}[${k}] "${label}": x, y, w, h are required (w, h > 0)${Array.isArray(o.points) ? `, or shape polygon${what === "areas" ? " / path" : ""} for points` : ""}`;
   return { label, shape, x: o.x, y: o.y, w: o.w, h: o.h, rotation, layer, block };
 }
 
@@ -414,10 +409,11 @@ async function addShapes(list, adapter, journal, { what, layerOf, blockOf }) {
   const { layout, m } = await model(adapter);
   if (!list.length) return bad(`${what} is empty`);
   if (list.length > MAX_PER_CALL) return bad(`at most ${MAX_PER_CALL} ${what} per call`);
-  const objects = [];
+  const objects = [], assumed = [];
   for (const [k, o] of list.entries()) {
     const sp = shapeSpec(o, k, { layer: layerOf(o), block: blockOf(o), what });
     if (typeof sp === "string") return bad(sp);
+    if (!o.shape && impliedShape(o, what) !== "rect") assumed.push(`${what}[${k}] "${sp.label}": no shape given, taken as ${impliedShape(o, what)}`);
     objects.push(sp);
   }
   const before = checkSketch(m);
@@ -425,7 +421,7 @@ async function addShapes(list, adapter, journal, { what, layerOf, blockOf }) {
   // every object says its blocking class (and whether the label chose it), so the defaults are never a surprise
   const asked = new Map(out.made.map((id, k) => [id, objects[k]?.block]));
   const ls = out.m.objects.filter((o) => out.refs.has(o.ref)).map((o) => `${o.ref} "${o.label}"${o.layer !== "object" ? ` [${o.layer}]` : ` blocks ${o.block}${BLOCKS.includes(asked.get(o.id)) ? "" : " (default)"}`}`);
-  return { ok: true, summary: { objects: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, ...notEnglish(objects.map((o) => o.label)), quickCheck(out.m, out.refs, before)].join("\n") };
+  return { ok: true, summary: { objects: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, ...assumed, ...notEnglish(objects.map((o) => o.label)), quickCheck(out.m, out.refs, before)].join("\n") };
 }
 
 const TOOLS = {
@@ -438,7 +434,7 @@ const TOOLS = {
   async check_sketch(_, adapter) {
     const { m } = await model(adapter);
     const res = checkSketch(m);
-    return { ok: true, summary: { errors: res.errors, warnings: res.warnings, rooms: res.rooms.length }, check: { errors: res.errors, warnings: res.warnings, rooms: res.rooms, issues: res.issues }, modelContent: checkText(res) };
+    return { ok: true, summary: { errors: res.errors, warnings: res.warnings, rooms: res.rooms.length }, check: { errors: res.errors, warnings: res.warnings, rooms: res.rooms, issues: res.issues }, modelContent: `${checkText(res)}\n${LOOK_NOTE}` };
   },
 
   async add_room(i, adapter, journal) {
@@ -476,11 +472,11 @@ const TOOLS = {
         if (!rect || shape !== "rect") { notes.push(`openings[${k}]: side/at works on rect rooms only; give x, y`); continue; }
         const rp = roomPieces(rect, { sides: [], openings: [{ side: o.side, at: o.at, width, kind }] });
         if (rp.errors.length) return bad(rp.errors.join("; ").replace("openings[0]", `openings[${k}]`));
-        opPieces.push(...rp.pieces);
+        opPieces.push(...labelled(rp.pieces, o.label));
       } else if (isNum(o?.x) && isNum(o?.y)) {
         const hit = openingPieces([...outline, ...m.walls.filter((w) => CLOSING_KINDS.includes(w.kind))], [o.x, o.y], { width, kind, snap: SNAP_TO_WALL });
         if (!hit) { notes.push(`openings[${k}] at ${fmtPt([o.x, o.y])}: not on the room's outline (within ${SNAP_TO_WALL}), skipped`); continue; }
-        opPieces.push(...hit.pieces);
+        opPieces.push(...labelled(hit.pieces, o.label));
       } else return bad(`openings[${k}]: give side (+ at) or x, y`);
     }
     if (outline.length + opPieces.length > MAX_PIECES) return bad(`at most ${MAX_PIECES} wall pieces per call`);
@@ -516,13 +512,14 @@ const TOOLS = {
       const pts = Array.isArray(ln?.points) ? ln.points : [];
       if (pts.length < 2 || !pts.every(P2)) return bad(`lines[${k}].points needs 2+ [x, y] pairs`);
       const kind = WALL_KINDS_IN.includes(ln.kind) ? ln.kind : "wall";
-      pieces.push(...polyPieces(linePoints({ ...ln, points: pts }), kind, !!ln.closed));
+      const cl = closedLine({ ...ln, points: pts });
+      pieces.push(...polyPieces(linePoints(cl), kind, !!cl.closed, wallLabelOf(ln.label)));
     }
     for (const [k, a] of arcs.entries()) {
       if (![a?.x, a?.y, a?.r].every(isNum) || !(a.r > 0)) return bad(`arcs[${k}]: x, y and r > 0 are required`);
       const kind = WALL_KINDS_IN.includes(a.kind) ? a.kind : "wall";
       const ap = arcPoints({ x: a.x, y: a.y, r: a.r, from: isNum(a.from) ? a.from : 0, to: isNum(a.to) ? a.to : 360, step: CURVE_STEP });
-      pieces.push(...polyPieces(ap.points, kind, ap.closed));
+      pieces.push(...polyPieces(ap.points, kind, ap.closed, wallLabelOf(a.label)));
     }
     if (pieces.length > MAX_PIECES) return bad(`at most ${MAX_PIECES} pieces per call`);
     const before = checkSketch(m);
@@ -560,7 +557,7 @@ const TOOLS = {
       seen.add(key);
       if (hit.d > 0.05) notes.push(`openings[${k}]: moved ${r2(hit.d)} onto wall ${hit.wall.ref}`);
       if (Math.abs(hit.width - width) > 0.05) notes.push(`openings[${k}]: ${r2(hit.width)} squares wide (the curve's pieces)`);
-      pieces.push(...hit.pieces);
+      pieces.push(...labelled(hit.pieces, o.label));
     }
     if (!pieces.length) return { ok: notes.some((x) => /already there/.test(x)), summary: { openings: 0 }, modelContent: ["no opening made", ...notes].join("\n") };
     const before = checkSketch(m);
@@ -616,7 +613,7 @@ const TOOLS = {
       ok: true, summary: { changed },
       modelContent: [`auto_fix: ${changed ? `${diff.update.length} wall(s) moved, ${diff.remove.length} replaced, ${diff.create.length} new piece(s)` : "nothing changed"}`,
         ...fix.steps.filter((s) => s.n || s.step === "entrance").map((s) => `${s.step}: ${s.kept ? "" : "(not kept) "}${s.msg}`),
-        `check: ${res.errors} error(s), ${res.warnings} warning(s) (was ${fix.before.errors}/${fix.before.warnings})`, ...(refs.size ? [] : [])].join("\n")
+        `check: ${res.errors} error(s), ${res.warnings} warning(s) (was ${fix.before.errors}/${fix.before.warnings})`, LOOK_NOTE].join("\n")
     };
   },
 
@@ -797,7 +794,7 @@ const TOOLS = {
       await adapter.update(cls, changes);
     }
     const after = n ? (await model(adapter)).m : m;
-    const lines = terrainLines(after);
+    const lines = terrainLines(after).map(([, l]) => l);
     return { ok: n > 0, summary: { areas: n }, modelContent: [`terrain ${n} changed; now:`, ...(lines.length ? lines : ["no raised or sunken ground, no ramps"]), ...notes].join("\n") };
   },
 

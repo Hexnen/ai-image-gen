@@ -112,7 +112,7 @@ await test("perspective: footprints stay put, tops lean outward with height and 
   const cam = Ps.perspCamera(L, L.view);
   near(cam.C[0], 100 + 10 * 100); near(cam.C[1], 100 + 7 * 100);
   // a full wall's top leans by `strength` of its distance
-  const [x] = cam.proj(100 + 2 * 100, cam.C[1], Ps.WALL_HEIGHT);
+  const [x] = cam.pin(100 + 2 * 100, cam.C[1], Ps.WALL_HEIGHT);
   near(cam.C[0] - x, 800 * 1.1, 1e-6);
   near(cam.proj(...cam.C, 2)[0], cam.C[0], 1e-9, "the centre does not move");
   assert.ok(cam.f(1) > 1 && cam.f(1) < cam.f(2));
@@ -211,7 +211,7 @@ await test("agent: set_paint_mode saves the view on the scene (the window and th
   assert.equal(Ly.readLayout(scene).objects.find((o) => o.label === "wardrobe").height, undefined);
   assert.equal((await T.runSketchTool("set_heights", { heights: [{ ref: ref("wardrobe") }] }, { adapter })).ok, false, "no height, no auto");
   assert.ok(T.TOOL_NAMES.includes("set_heights") && T.TOOL_NAMES.includes("set_paint_mode"));
-  assert.equal(T.TOOLS_VERSION, 4);
+  assert.equal(T.TOOLS_VERSION, 5);
   assert.match(src("scripts/sketch/agent/agent-api.mjs"), /setView: async/);
 });
 
@@ -360,7 +360,7 @@ await test("lean cap: on a big scene the camera rises so a full wall at the fart
   scene.flags = { [MOD]: { [Ly.VIEW_FLAG]: { mode: "perspective", strength: 0.3 } } };
   const L = Ly.readLayout(scene), cam = Ps.perspCamera(L, L.view);
   const corner = [L.rect.x, L.rect.y], D = Math.hypot(corner[0] - cam.C[0], corner[1] - cam.C[1]);
-  const [x, y] = cam.proj(...corner, Ps.WALL_HEIGHT);
+  const [x, y] = cam.pin(...corner, Ps.WALL_HEIGHT);
   near(Math.hypot(x - corner[0], y - corner[1]) / L.grid.size, Ps.LEAN_MAX, 1e-6);
   assert.ok(D / L.grid.size > 30);
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /cameraHeight: Math\.round\(perspCamera\(layout, view\)\.Hc/);

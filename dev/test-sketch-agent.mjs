@@ -260,7 +260,7 @@ await test("snapshot: header + one line per element keyed by id; a later change 
   const s1 = Pk.sketchSnapshot(await adapter.layout(), scene.uuid);
   assert.match(s1.text, /^<sheet doc="Scene\.fake\d+" kind="sketch">/);
   assert.match(s1.text, /scene 20 x 14 squares/);
-  assert.equal(s1.lines.size, 1 + 4 + 1);
+  assert.equal(s1.lines.size, 1 + 4 + 1 + 1);   // + the paint mode line (check.mjs extraLines)
   const d1 = SY.decideSheetBlock(null, s1);
   await run(adapter, "add_lights", { lights: [{ x: 2, y: 2 }] });
   const s2 = Pk.sketchSnapshot(await adapter.layout(), scene.uuid);
