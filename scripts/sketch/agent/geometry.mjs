@@ -5,18 +5,31 @@
 // a wall never get two walls on top of each other, and a door put into a wall cuts that wall (the wall is split around it):
 //   - a filler piece (wall, low, window when `fill`) only fills the part of its line no existing piece covers;
 //   - an opening (door, secret, window, gap) replaces whatever lies on its span (the cut pieces are re-created around it;
-//     "gap" leaves the span empty).
+//     a "gap" is a piece too: an open passage that blocks nothing, sketch-layout.mjs wallData).
 
 /** Tolerance in squares: points closer than this are one point; a piece shorter than this is dropped. */
 export const EPS = 0.04;
 export const OPENING_KINDS = Object.freeze(["door", "secret", "window", "gap", "gate", "bars"]);
-/** Kinds that close a room (a low wall / fence does not; bars do: a cell behind bars is closed, see-through). */
-export const CLOSING_KINDS = Object.freeze(["wall", "door", "secret", "window", "gate", "bars"]);
-/** Kinds one walks through (they join the areas on their two sides). */
+/** Kinds that close a room (a low wall / fence does not; bars do: a cell behind bars is closed, see-through; a gap is an open
+ *  passage that blocks nothing but marks the room's edge: an open-fronted smithy or an archway still bounds its room). */
+export const CLOSING_KINDS = Object.freeze(["wall", "door", "secret", "window", "gate", "bars", "gap"]);
+/** Kinds one walks through with a door leaf (doors, secret doors, gates). */
 export const DOOR_KINDS = Object.freeze(["door", "secret", "gate"]);
+/** Kinds that join the areas on their two sides (doors + open passages). */
+export const PASSAGE_KINDS = Object.freeze([...DOOR_KINDS, "gap"]);
+/** Kinds an opening may be set in (everything closing, and low walls: a gate in a village fence). */
+export const HOST_KINDS = Object.freeze([...CLOSING_KINDS, "low"]);
+/** Chord length (squares) of round rooms and arcs: short enough that a 5-square hut reads round (31 chords), long enough
+ *  that a door spans whole chords. */
+export const CURVE_STEP = 0.5;
 
 export const r2 = (v) => Math.round(Number(v) * 100) / 100;
 export const fmtPt = (p) => `${r2(p[0])},${r2(p[1])}`;
+/** A span "a->b" with its ends in reading order (west end first; on a north-south line the north end first). */
+export const fmtSpan = (a, b) => {
+  const first = a[0] < b[0] - 1e-6 || (Math.abs(a[0] - b[0]) <= 1e-6 && a[1] <= b[1]);
+  return first ? `${fmtPt(a)}->${fmtPt(b)}` : `${fmtPt(b)}->${fmtPt(a)}`;
+};
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
 const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
@@ -140,7 +153,7 @@ export function subtractIntervals([t0, t1], cuts, tol = EPS) {
 /**
  * Merge new pieces into the existing walls of the sketch.
  * @param {{id:string, kind:string, a:number[], b:number[]}[]} existing  walls already there (squares)
- * @param {{a:number[], b:number[], kind:string}[]} pieces   new pieces, applied in order; kind "gap" = an opening with nothing in it
+ * @param {{a:number[], b:number[], kind:string}[]} pieces   new pieces, applied in order; kind "gap" = an open passage
  * @returns {{create:{a,b,kind}[], remove:string[], skipped:number, cut:string[]}}
  *   remove: ids of existing walls that an opening cut (their remainder is in `create`); skipped: filler pieces already covered
  */
@@ -170,7 +183,7 @@ export function planPieces(existing, pieces, tol = EPS) {
       if (x.w.real) removed.add(x.w.id);
       for (const [p0, p1] of subtractIntervals([x.s0, x.s1], [[0, L]], tol)) work.push({ id: `+${tmp++}`, kind: x.w.kind, a: at(a, b, p0), b: at(a, b, p1) });
     }
-    if (kind !== "gap") work.push({ id: `+${tmp++}`, kind, a, b });
+    work.push({ id: `+${tmp++}`, kind, a, b });
   }
   const create = work.filter((w) => !w.real).map((w) => ({ a: w.a.map(r2), b: w.b.map(r2), kind: w.kind }));
   return { create, remove: [...removed], cut: [...removed], skipped };
@@ -300,16 +313,19 @@ export function edgeDist(p, poly) {
  * -> {p:[x,y], d} (d = distance to the nearest edge)
  */
 export function poleOf(poly, { cells = 24 } = {}) {
-  const b = bbox(poly);
-  let best = { p: centroid(poly), d: inPoly(centroid(poly), poly) ? edgeDist(centroid(poly), poly) : -1 };
+  const b = bbox(poly), c = centroid(poly);
+  let best = { p: c, d: inPoly(c, poly) ? edgeDist(c, poly) : -1 };
   let x0 = b.x0, y0 = b.y0, w = b.x1 - b.x0, h = b.y1 - b.y0;
+  // equal clearance (a long rect, a road, a trapezoid: a whole middle line ties): the point nearest the centroid, not the
+  // first one found (that was the left end: area words sat off-centre)
+  const tol = Math.max(w, h) * 1e-6;
   for (let round = 0; round < 3; round++) {
     const sx = w / cells, sy = h / cells;
     for (let i = 0; i <= cells; i++) for (let j = 0; j <= cells; j++) {
       const p = [x0 + i * sx, y0 + j * sy];
       if (!inPoly(p, poly)) continue;
       const d = edgeDist(p, poly);
-      if (d > best.d) best = { p, d };
+      if (d > best.d + tol || (d >= best.d - tol && dist(p, c) < dist(best.p, c))) best = { p, d };
     }
     x0 = best.p[0] - sx * 2; y0 = best.p[1] - sy * 2; w = sx * 4; h = sy * 4;
   }
@@ -344,7 +360,8 @@ export function openingPieces(walls, p, { width = 1, kind = "door", snap = 0.6 }
   const dir = (s) => { const l = dist(s.a, s.b) || 1; return [(s.b[0] - s.a[0]) / l, (s.b[1] - s.a[1]) / l]; };
   const run = [w];
   let total = L;
-  const ends = [[w.a, w], [w.b, w]];
+  // grow first toward the end the point is nearer (a point on a chord's corner gets the two chords meeting there: centred)
+  const ends = near.t < 0.5 ? [[w.a, w], [w.b, w]] : [[w.b, w], [w.a, w]];
   let guard = 0;
   while (total < width * 0.9 && guard++ < 40) {
     let grew = false;
@@ -359,6 +376,29 @@ export function openingPieces(walls, p, { width = 1, kind = "door", snap = 0.6 }
     if (!grew) break;
   }
   return { pieces: run.map((s) => ({ a: s.a.map(r2), b: s.b.map(r2), kind })), at: near.q.map(r2), d: near.d, wall: w, width: r2(total) };
+}
+
+/**
+ * Openings as the reader counts them: pieces of one kind joined end to end along a curve (a door in a round hut spans two
+ * half-square chords) are ONE opening. -> runs: [{kind, pieces:[wall…], a, b}] (a, b = the run's free ends), in input order.
+ */
+export function openingRuns(walls) {
+  const dirOf = (s) => { const l = dist(s.a, s.b) || 1; return [(s.b[0] - s.a[0]) / l, (s.b[1] - s.a[1]) / l]; };
+  const parent = walls.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let i = 0; i < walls.length; i++) for (let j = i + 1; j < walls.length; j++) {
+    const A = walls[i], B = walls[j];
+    if (A.kind !== B.kind || !OPENING_KINDS.includes(A.kind)) continue;
+    const shared = [A.a, A.b].some((p) => samePt(p, B.a) || samePt(p, B.b));
+    if (shared && Math.abs(dot(dirOf(A), dirOf(B))) > Math.cos((40 * Math.PI) / 180)) parent[find(j)] = find(i);
+  }
+  const groups = new Map();
+  walls.forEach((w, i) => { if (!OPENING_KINDS.includes(w.kind)) return; const r = find(i); groups.set(r, [...(groups.get(r) ?? []), w]); });
+  return [...groups.values()].map((pieces) => {
+    const ends = pieces.flatMap((w) => [w.a, w.b]).filter((p, _, all) => all.filter((q) => samePt(p, q)).length === 1);
+    const [a, b] = ends.length === 2 ? ends : [pieces[0].a, pieces.at(-1).b];
+    return { kind: pieces[0].kind, pieces, a, b };
+  });
 }
 
 /** Does segment ab touch the axis-aligned box {x0, y0, x1, y1}? */

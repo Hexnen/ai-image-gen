@@ -187,9 +187,11 @@ GM only. **From sketch** → **Agent** opens a chat per scene: the GM describes 
 agent answers in the GM's language and builds the sketch with tools (one tool call at a time, every change undoable):
 
 - `resize_scene` (first, on a new scene), `add_room` (rect / ellipse / polygon rooms with openings by side or by absolute
-  point; `walls: false` = a name only), `add_walls` (polylines, smooth curves, arcs), `add_openings` (doors, secret
-  doors, windows, gaps, gates, bars into existing walls, also curved ones), `add_objects` (layer object / overhead,
-  blocking class), `add_areas` (ground areas: roads as paths with a width, plazas, gardens, water), `add_lights`,
+  point; `walls: false` = a name only; an opening of kind `gap` over a side = an open-fronted building), `add_walls`
+  (polylines, smooth curves, arcs), `add_openings` (doors, secret doors, windows, gaps, gates, bars into existing walls,
+  also curved ones and low walls: a gate in a fence), `add_objects` (layer object / overhead, blocking class: the default
+  comes from fixed word lists, `BLOCK_WORDS` in sketch-layout.mjs, listed in the tool description, and every result says
+  each object's class), `add_areas` (ground areas: roads as paths with a width, plazas, gardens, water), `add_lights`,
   `edit_elements`, `remove_elements`, `read_sketch`, `view_sketch` (the schematic as the agent sees it, words at least
   12 px), `check_sketch`, `auto_fix`.
 - Rules it follows: every label and room name in ENGLISH (the painter reads them; the check warns otherwise); organic
@@ -197,9 +199,19 @@ agent answers in the GM's language and builds the sketch with tools (one tool ca
   three or more identical closed shapes); furniture density per 100 squares by room kind; lighting: interiors only by
   their own light sources, open ground by daylight; an ambiguous wish gets one interpretation, named in the answer.
 - `check_sketch` (free, deterministic): rooms (closed areas, size, doors, reachability, entrance), free wall ends, doors
-  not in a wall or too wide (a gate is never "too wide"), objects across walls / in doorways / overlapping (ground areas
-  and things overhead never count; a thing standing on another is stacking, not overlap), lights on walls, pockets
-  (only those holding something), non-English labels, identical copies.
+  not in a wall or too wide (a gate is never "too wide"; a gate in a fence is set in a wall), objects across walls, poking
+  into a wall line, in doorways or overlapping (ground areas and things overhead never count; a thing standing on another
+  is stacking, not overlap), lights on walls, pockets (only those holding something), non-English labels, identical
+  copies; a *hint* (no warning) when the sketch fills under 30 % of a big scene. A light on a table, a tree over a
+  sidewalk or a path ending short of a road are never flagged (owner's ruling: a check must not curb the model). Every
+  tool result ends with the totals and the text of the first problems (those about the new elements, then up to 3 more).
+- Gaps (open passages) are wall documents that block nothing (`flags.moinens-ai-gen.sketchWall.kind = "gap"`): the room
+  behind an open front or an archway still counts as closed; the painter's schematic shows open floor there, the agent's
+  view a dotted grey line. Round rooms and arcs use half-square chords; a door on a curve spans whole chords and counts
+  (and is listed for the painter) as one door. The scale is the scene grid's (the sketch block's header line).
+- The GM's canvas draws ground areas and things overhead with the schematic's dashed outline (`sketch-canvas.mjs`, a
+  `refreshDrawing` hook). A saved "Map from sketch" prompt template equal to an earlier default is replaced by the current
+  default at start (`LEGACY_SKETCH_PROMPTS`); a GM's own template is kept.
 - `auto_fix` (free, deterministic): straightens near-axis walls, welds ends closer than 0.25 squares, seats loose doors
   into the nearest wall, gives a doorless room a door and the building an entrance (`entrance: false` keeps a vault
   sealed). Every step is checked and reverted when it makes the check worse (errors, then unreachable rooms, then
@@ -207,7 +219,7 @@ agent answers in the GM's language and builds the sketch with tools (one tool ca
 - Cost: each message shows its price and, after more than one, the average; the estimate before sending uses ~900
   output tokens per request and ~5 requests per message (measured on real conversations), replaced by the scene's own
   averages once it has some. The model and effort are its own settings; the caps and spending limits are the
-  character builder's. Tests: `dev/test-sketch-agent.mjs`, `dev/test-sketch-v2.mjs` (a scripted fake model, never a
+  character builder's. Tests: `dev/test-sketch-agent.mjs`, `dev/test-sketch-v2.mjs`, `dev/test-sketch-fixes.mjs` (a scripted fake model, never a
   paid call).
 
 ## Privacy & limits

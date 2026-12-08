@@ -6,7 +6,7 @@
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
 import { toImage } from "./sketch-frame.mjs";
 import { GRID_SQUARE, pxToSquares } from "./sketch-layout.mjs";
-import { shapePoly, stackDepths, ellipsePoints, polyInside } from "./agent/geometry.mjs";
+import { shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
 
 export const SKETCH_TYPE_KEY = "moinens-ai-gen.sketch-map";
@@ -31,7 +31,8 @@ export const COLORS = Object.freeze({
   overhead: "#0f766e",  // things overhead: dashed teal outline, no fill
   roomText: "#6e6e6e",  // room names: grey words with no outline
   light: "#ffd400",
-  lightRing: "#f0a000"
+  lightRing: "#f0a000",
+  gap: "#9a9a9a"        // open passages: the agent's view only (the painter sees open floor)
 });
 
 /**
@@ -54,7 +55,11 @@ export const SIZES = Object.freeze({
 const size = (S, [frac, min]) => Math.max(min, S * frac);
 
 /** Default options: the grid ruler and the light dots on. */
-export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true });
+export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true, gaps: false });
+/** An object's word never shrinks below this share of the label size nor below OBJECT_MIN_PX schematic px (a smaller word
+ *  goes beside its thing instead: a word the painter cannot read is worse than one beside its shape). */
+export const OBJECT_MIN_LABEL = 0.7;
+export const OBJECT_MIN_PX = 13;
 
 const segLen = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 /** Seams across a door bar: one in the middle of a double door (longer than 1.5 squares), one between every leaf of a gate (leaves ~2 squares). */
@@ -89,7 +94,8 @@ export function schematicOps(layout, frame, opts = {}) {
   ops.push({ op: "rect", x: 0, y: 0, w: frame.outW, h: frame.outH, fill: o.wallsOnly ? COLORS.floor : COLORS.pad });
   ops.push({ op: "rect", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch, fill: COLORS.floor });
   if (o.wallsOnly) {
-    for (const w of layout.walls) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: w.kind === "low" || w.kind === "bars" ? sz.low : sz.wall, color: COLORS.wall, cap: "round" });
+    // an open passage is painted as open floor: not in the drift reference either
+    for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: w.kind === "low" || w.kind === "bars" ? sz.low : sz.wall, color: COLORS.wall, cap: "round" });
     return { ops, square: S, sizes: sz, labels: new Map() };
   }
   // the content is clipped to the scene rectangle (a wall drawn past the scene edge must not paint the padding)
@@ -133,6 +139,8 @@ export function schematicOps(layout, frame, opts = {}) {
     for (const m of doorSeams(a, b, S, w.kind)) ops.push({ op: "line", a: [m[0] - n[0] * h, m[1] - n[1] * h], b: [m[0] + n[0] * h, m[1] + n[1] * h], width: Math.max(1, sz.wall * 0.4), color: COLORS.seam, cap: "butt", seam: true });
   }
   for (const w of byKind("secret")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall * 2.2, color: COLORS.secret, cap: "butt", dash: [sz.wall * 2, sz.wall * 2] });
+  // open passages (gaps): only in the agent's view, a dotted grey line (the painter gets open floor there)
+  if (o.gaps) for (const w of byKind("gap")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.gap, cap: "butt", dash: [sz.low * 1.2, sz.low * 2], kind: "gap" });
   // things overhead over the walls (a gantry crane spans the hall)
   for (const i of order) if (rank(objects[i]) === 2) ops.push(shapeOp(objects[i], i));
   const dots = [];
@@ -150,7 +158,7 @@ export function schematicOps(layout, frame, opts = {}) {
     const minPx = Math.max(Number(o.minLabelPx) || 0, 9);
     const lbl = sz.label * scale;
     const items = [];
-    const walls = layout.walls.map((w) => ({ a: P(...w.a), b: P(...w.b) }));
+    const walls = layout.walls.filter((w) => w.kind !== "gap").map((w) => ({ a: P(...w.a), b: P(...w.b) }));
     const area = (p) => { let s = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) s += (p[j][0] + p[i][0]) * (p[j][1] - p[i][1]); return Math.abs(s) / 2; };
     const onTop = (i) => objects.map((ob, j) => j).filter((j) => j !== i && objects[j].layer !== "overhead" && depths[j] > depths[i] && polyInside(polys[j], polys[i], 2)).map((j) => polys[j]);
     const objItems = objects.map((ob, i) => ({ i, ob, a: area(polys[i]) }));
@@ -158,18 +166,21 @@ export function schematicOps(layout, frame, opts = {}) {
       ...objItems.filter((x) => x.ob.layer === "overhead"), ...objItems.filter((x) => x.ob.layer === "floor").sort((x, y) => x.a - y.a || x.i - y.i)]) {
       const { ob, i } = r;
       const h = ob.h * frame.k;
-      items.push({ id: `o:${ob.id}:${i}`, text: ob.label, poly: polys[i], px: Math.min(lbl * 1.6, Math.max(lbl, h * 0.3)), minPx: Math.max(minPx, sz.label * 0.55), avoid: onTop(i), inside: false,
+      // beside its thing, a word must not cover the other things (furniture, things overhead; ground areas lie under words)
+      const others = (ob.layer ?? "object") === "floor" ? [] : objects.map((x, j) => j).filter((j) => j !== i && objects[j].layer !== "floor").map((j) => polys[j]);
+      items.push({ id: `o:${ob.id}:${i}`, text: ob.label, poly: polys[i], px: Math.min(lbl * 1.6, Math.max(lbl, h * 0.3)), minPx: Math.max(minPx, sz.label * OBJECT_MIN_LABEL, OBJECT_MIN_PX), avoid: onTop(i), others, inside: false,
         color: ob.layer === "floor" ? COLORS.areaText : ob.layer === "overhead" ? COLORS.overhead : COLORS.objText, srcId: ob.id, order: i });
     }
     if (o.rooms) {
-      const furniture = objects.map((ob, i) => i).filter((i) => objects[i].layer !== "overhead").map((i) => polys[i]);
+      // a room's name stays clear of the furniture and of the outlines of things overhead (a mezzanine's dashed edge)
+      const furniture = polys;
       (layout.rooms ?? []).forEach((rm, k) => {
         const poly = roomPoly(rm).map(([x, y]) => P(x, y));
         const px = Math.min(lbl * 1.3, Math.max(lbl * 0.8, rm.h * frame.k * 0.12));
         items.push({ id: `r:${rm.id}:${k}`, text: rm.label, poly, px, minPx: Math.max(minPx, sz.label * 0.5), avoid: furniture, color: COLORS.roomText, italic: true, srcId: rm.id, order: objects.length + k });
       });
     }
-    labels = layoutLabels(items, { walls, dots, measure: o.measure });
+    labels = layoutLabels(items, { walls, dots, measure: o.measure, bounds: { x0: frame.ox, y0: frame.oy, x1: frame.ox + frame.cw, y1: frame.oy + frame.ch }, wallPad: sz.wall / 2 + 1 });
     for (const it of [...items].sort((a, b) => a.order - b.order)) {
       const p = labels.get(it.id);
       if (!p) continue;
@@ -276,6 +287,48 @@ export const SKETCH_PROMPT = [
   "{description}"
 ].join(" ");
 
+/**
+ * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
+ * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
+ * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
+ * here whenever SKETCH_PROMPT changes.
+ */
+export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  // d18e930 (first version)
+  [
+    "The image is a schematic floor plan of a top-down battle map for a tabletop role-playing game.",
+    "Paint it as a finished, detailed battle map seen straight from above (orthographic, strict 90-degree top-down view, no perspective, no horizon), keeping the layout exactly:",
+    "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
+    "Legend: thick black lines are walls (paint solid walls exactly along them, the same thickness or slightly thicker); orange bars are doors in those walls;",
+    "light-blue bars are windows; purple dashes over a wall mark a secret door: paint it as ordinary wall; thin grey lines are low walls, fences or railings;",
+    "white is floor or open ground; blue outlined shapes with a word are objects or areas: the word (often Polish) names what to paint there, filling that shape at that size;",
+    "yellow dots are light sources (lamps, torches, candles, braziers): paint a fitting light there with its warm glow;",
+    "the thin magenta grid is only a ruler of the game grid; the plain grey border outside the plan is padding: continue the surroundings into it.",
+    "Remove every schematic mark from the result: no grid, no words, letters or labels, no legend colours, no blue outlines, no dots.",
+    "Consistent scale (a person fills about one square), even lighting with soft shadows, rich detail.",
+    "{description}"
+  ].join(" "),
+  // 664bab5 (room names)
+  [
+    "The image is a schematic floor plan of a top-down battle map for a tabletop role-playing game.",
+    "Paint it as a finished, detailed battle map seen straight from above (orthographic, strict 90-degree top-down view, no perspective, no horizon), keeping the layout exactly:",
+    "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
+    "Legend: thick black lines are walls (paint solid walls exactly along them, the same thickness or slightly thicker); orange bars are doors in those walls;",
+    "light-blue bars are windows; purple dashes over a wall mark a secret door: paint it as ordinary wall; thin grey lines are low walls, fences or railings;",
+    "white is floor or open ground; blue outlined shapes with a word are objects or areas: the word (often Polish) names what to paint there, filling that shape at that size;",
+    "a grey italic word with no outline names the room it stands in (e.g. kitchen, bedroom): paint that room's floor and furnishings to fit it;",
+    "yellow dots are light sources (lamps, torches, candles, braziers): paint a fitting light there with its warm glow;",
+    "the thin magenta grid is only a ruler of the game grid; the plain grey border outside the plan is padding: continue the surroundings into it.",
+    "Remove every schematic mark from the result: no grid, no words, letters or labels, no legend colours, no blue outlines, no dots.",
+    "Consistent scale (a person fills about one square), even lighting with soft shadows, rich detail.",
+    "{description}"
+  ].join(" ")
+]);
+const normTpl = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
+const LEGACY_SET = new Set(LEGACY_SKETCH_PROMPTS.map(normTpl));
+/** Is the template an earlier default (whitespace-insensitive)? */
+export const isLegacySketchPrompt = (t) => LEGACY_SET.has(normTpl(t));
+
 /** Max lines of the openings list (a huge castle still keeps the prompt short; the picture shows the rest). */
 export const OPENINGS_MAX = 60;
 
@@ -287,8 +340,9 @@ export const OPENINGS_MAX = 60;
 export function openingsText(layout) {
   const f = (x, y) => pxToSquares(layout, x, y).map((v) => Math.round(v * 100) / 100).join(",");
   const S = layout.grid.size;
-  const ws = (layout.walls ?? []).filter((w) => ["door", "gate", "window"].includes(w.kind))
-    .map((w) => ({ w, a: f(...w.a), b: f(...w.b), len: Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) / S }));
+  // one entry per opening: the chords of a door on a curve are one door (from its first to its last end)
+  const ws = openingRuns((layout.walls ?? []).filter((w) => ["door", "gate", "window"].includes(w.kind)))
+    .map((r) => ({ w: r, a: f(...r.a), b: f(...r.b), len: r.pieces.reduce((s, w) => s + Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), 0) / S }));
   if (!ws.length) return "";
   const doors = ws.filter((x) => x.w.kind !== "window").length, windows = ws.length - doors;
   const lines = [`Exact openings (grid squares, origin top-left of the map, x east, y south): ${doors} door${doors === 1 ? "" : "s"}, ${windows} window${windows === 1 ? "" : "s"}. Render exactly these, at exactly these positions, all shut. Every other stretch of wall is solid.`];

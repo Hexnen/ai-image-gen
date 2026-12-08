@@ -67,7 +67,7 @@ await test("prompts: no sheet tag in system parts (the transport refuses one), t
 
 // ---------- geometry ----------
 
-await test("planner: a shared wall is reused, never doubled; a door cuts the wall it lies on; gap leaves it open", () => {
+await test("planner: a shared wall is reused, never doubled; a door cuts the wall it lies on; a gap is an open-passage piece", () => {
   const ex = [{ id: "w1", kind: "wall", a: [5, 0], b: [5, 6] }];
   const p1 = G.planPieces(ex, [{ a: [5, 0], b: [5, 6], kind: "wall" }]);
   assert.equal(p1.create.length, 0); assert.equal(p1.skipped, 1);
@@ -77,8 +77,7 @@ await test("planner: a shared wall is reused, never doubled; a door cuts the wal
   assert.deepEqual(p3.remove, ["w1"]);
   assert.deepEqual(p3.create.map((w) => `${w.kind} ${w.a}-${w.b}`).sort(), ["door 5,2-5,3", "wall 5,0-5,2", "wall 5,3-5,6"]);
   const p4 = G.planPieces(ex, [{ a: [5, 2], b: [5, 3], kind: "gap" }]);
-  assert.equal(p4.create.filter((w) => w.kind === "gap").length, 0);
-  assert.equal(p4.create.length, 2);
+  assert.deepEqual(p4.create.map((w) => `${w.kind} ${w.a}-${w.b}`).sort(), ["gap 5,2-5,3", "wall 5,0-5,2", "wall 5,3-5,6"]);
   // a room's own door on a side planned in the same call
   const rp = G.roomPieces({ x: 0, y: 0, w: 4, h: 3 }, { openings: [{ side: "s", at: 1, width: 1, kind: "door" }] });
   const p5 = G.planPieces([], rp.pieces);

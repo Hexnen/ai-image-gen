@@ -226,7 +226,8 @@ await test("schematic: the agent's view keeps every word at least the asked size
   const small = Rn.schematicOps(lay, f).ops.filter((p) => p.op === "text");
   const view = Rn.schematicOps(lay, f, { minLabelPx: 12, labelScale: 1.15 }).ops.filter((p) => p.op === "text");
   assert.ok(view.every((t) => t.px >= 12), JSON.stringify(view.map((t) => t.px)));
-  assert.ok(small.some((t) => t.px < 12), "the painter's schematic keeps its own sizes");
+  // the painter's schematic keeps its own sizes (objects' words have their own floor there: sketch-render OBJECT_MIN_PX)
+  assert.ok(small.some((t) => t.px < view.find((v) => v.text === t.text).px - 0.5), "the painter's schematic keeps its own sizes");
   const room = lay.rooms[0], name = view.find((t) => t.text === "workshop");
   assert.ok(G.inPoly(Fr.toScene(f, name.cx, name.cy), room.points), "inside the L");
 });
@@ -256,7 +257,7 @@ await test("add_room: polygon and round rooms, absolute openings in the result, 
   const { adapter } = fakeScene({ w: 30, h: 20 });
   let r = await run(adapter, "add_room", { name: "great hall", shape: "polygon", points: [[2, 2], [14, 2], [14, 8], [10, 12], [2, 12]], openings: [{ x: 8, y: 12, width: 2 }, { x: 12, y: 10, kind: "window" }] });
   assert.ok(r.ok, textOf(r));
-  assert.match(textOf(r), /openings: door (7,12->9,12|9,12->7,12) \(\w+\); window /);
+  assert.match(textOf(r), /openings: window 11\.65,10\.35->12\.35,9\.65 \(\w+\); door 7,12->9,12 \(\w+\)/, "ends in reading order, sorted by place");
   r = await run(adapter, "add_room", { name: "tower", shape: "ellipse", x: 18, y: 2, w: 8, h: 8, openings: [{ x: 18, y: 6 }] });
   assert.match(textOf(r), /openings: door /);
   r = await run(adapter, "add_room", { name: "market square", x: 16, y: 12, w: 10, h: 6, walls: false });
@@ -280,7 +281,7 @@ await test("add_openings: absolute ends, 'already there' for a repeat, a gap is 
   r = await run(adapter, "add_openings", { openings: [{ x: 5, y: 7 }] });
   assert.match(textOf(r), /already there/); assert.match(textOf(r), /no opening made/);
   r = await run(adapter, "add_openings", { openings: [{ x: 1, y: 3, kind: "gap" }] });
-  assert.match(textOf(r), /gap 1,2\.5->1,3\.5 opened/);
+  assert.match(textOf(r), /gap 1,2\.5->1,3\.5 \(\w+\)/);
   r = await run(adapter, "add_openings", { openings: [{ x: 1, y: 3, kind: "gap" }] });
   assert.match(textOf(r), /already there/);
   await run(adapter, "add_walls", { arcs: [{ x: 15, y: 7, r: 3 }] });

@@ -12,11 +12,11 @@ const setPath = (o, path, v) => { const ks = path.split("."); let x = o; for (co
 export const TINY_PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]), Buffer.from([0, 0, 2, 128, 0, 0, 1, 192, 8, 6, 0, 0, 0])]).toString("base64");
 
 /** A scene w x h squares (size px per square, pad px of padding) and its adapter. */
-export function fakeScene({ w = 20, h = 14, size = 100, pad = 100 } = {}) {
+export function fakeScene({ w = 20, h = 14, size = 100, pad = 100, distance = 5, units = "ft" } = {}) {
   const scene = {
     uuid: `Scene.fake${++idSeq}`, name: "Karczma",
-    dimensions: { sceneX: pad, sceneY: pad, sceneWidth: w * size, sceneHeight: h * size, size, distance: 5 },
-    grid: { size, distance: 5, units: "ft", type: 1 },
+    dimensions: { sceneX: pad, sceneY: pad, sceneWidth: w * size, sceneHeight: h * size, size, distance },
+    grid: { size, distance, units, type: 1 },
     walls: [], lights: [], drawings: [], tiles: []
   };
   const adapter = {

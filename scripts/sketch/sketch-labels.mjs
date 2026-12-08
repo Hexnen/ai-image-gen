@@ -6,11 +6,12 @@
 // layoutLabels(items, {walls, dots, measure}) places items in the given order (callers pass objects first: their words
 // must sit inside small shapes, then things overhead, then ground areas, then rooms). For each item, at its preferred size
 // and then smaller sizes, every wrapping (1..MAX_LINES lines) is tried at the candidate centres (the shape's pole first,
-// then inner points by clearance); the first box that lies inside the shape, crosses no wall, covers no light dot, no
-// placed label and nothing in `avoid` wins. Second pass: a room's name may cover furniture (not words); an object's word
-// may stick out of its shape or sit just beside it. Nothing fits: the smallest size where it covers the fewest words,
-// marked `fits: false`.
-import { poleOf, inPoly, edgeDist, bbox, segHitsBox, polysOverlap } from "./agent/geometry.mjs";
+// then inner points by clearance, the most central first among equals); the first box that lies inside the shape, crosses no
+// wall, covers no light dot, no placed label and nothing in `avoid` wins. Second pass: a room's name may cover furniture (not
+// words); an object's word sits just beside its shape (on the same side of every wall, clear of other things: it reads as
+// that thing's word) at its smallest readable size. Third pass: an object's word may stick out of its shape. Nothing fits:
+// the smallest size where it covers the fewest words, marked `fits: false`. A word never leaves `bounds` (the scene).
+import { poleOf, inPoly, edgeDist, bbox, segHitsBox, polysOverlap, segsCross } from "./agent/geometry.mjs";
 
 export const MAX_LINES = 4;
 /** Line height as a share of the font size. */
@@ -72,6 +73,7 @@ function beside(poly, w, h) {
 }
 
 const boxAt = (cx, cy, w, h) => ({ x0: cx - w / 2 - PAD, y0: cy - h / 2 - PAD, x1: cx + w / 2 + PAD, y1: cy + h / 2 + PAD });
+const grow = (b, k) => (k ? { x0: b.x0 - k, y0: b.y0 - k, x1: b.x1 + k, y1: b.y1 + k } : b);
 const boxesMeet = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 const boxPoly = (b) => [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
 
@@ -92,7 +94,11 @@ export function candidates(poly, { max = 60 } = {}) {
     const p = [b.x0 + ((b.x1 - b.x0) * i) / n, b.y0 + ((b.y1 - b.y0) * j) / n];
     if (inPoly(p, poly)) pts.push({ p, d: edgeDist(p, poly) });
   }
-  pts.sort((x, y) => y.d - x.d || x.p[1] - y.p[1] || x.p[0] - y.p[0]);
+  // most room first; among (nearly) equal clearance the point nearest the pole (a word in a wide rug or road sits in its
+  // middle, not at its left end, when the pole itself is taken by a light dot or a thing on it)
+  const near = (p) => Math.hypot(p[0] - pole.p[0], p[1] - pole.p[1]);
+  const q = (d) => Math.round(d * 2) / 2;
+  pts.sort((x, y) => q(y.d) - q(x.d) || near(x.p) - near(y.p) || x.p[1] - y.p[1] || x.p[0] - y.p[0]);
   for (const q of pts) { if (out.length >= max) break; out.push(q.p); }
   return out;
 }
@@ -101,10 +107,13 @@ export function candidates(poly, { max = 60 } = {}) {
  * @param {{id:string, text:string, poly:number[][], px:number, minPx:number, avoid?:number[][][], inside?:boolean}[]} items
  *   poly = the shape the word belongs in (schematic px); avoid = shapes the word must not cover (furniture in a room);
  *   inside false = the word may stick out of its shape (never used for rooms)
- * @param {{walls?:{a:number[], b:number[]}[], dots?:{cx:number, cy:number, r:number}[], measure?:(text:string, px:number)=>number}} [o]
+ *   others = shapes a word placed beside its own shape must not cover (the other things)
+ * @param {{walls?:{a:number[], b:number[]}[], dots?:{cx:number, cy:number, r:number}[], measure?:(text:string, px:number)=>number,
+ *   bounds?:{x0:number, y0:number, x1:number, y1:number}, wallPad?:number}} [o]  wallPad: extra clearance from wall lines (px: half
+ *   the drawn wall and the word's halo, so a word never touches a wall)
  * @returns {Map<string, {lines:string[], px:number, cx:number, cy:number, w:number, h:number, fits:boolean}>}
  */
-export function layoutLabels(items, { walls = [], dots = [], measure = approxWidth } = {}) {
+export function layoutLabels(items, { walls = [], dots = [], measure = approxWidth, bounds = null, wallPad = 0 } = {}) {
   const placed = [];
   const out = new Map();
   const blocked = [...dots.map((d) => ({ x0: d.cx - d.r, y0: d.cy - d.r, x1: d.cx + d.r, y1: d.cy + d.r }))];
@@ -112,8 +121,13 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
     if (!it.text || !Array.isArray(it.poly) || it.poly.length < 3) continue;
     const cands = candidates(it.poly);
     const avoid = (it.avoid ?? []).filter((p) => Array.isArray(p) && p.length >= 3);
-    const free = (b, strictAvoid) => !placed.some((q) => boxesMeet(q, b)) && !blocked.some((q) => boxesMeet(q, b))
-      && !walls.some((w) => segHitsBox(w.a, w.b, b)) && (!strictAvoid || !avoid.some((p) => polysOverlap(boxPoly(b), p)));
+    const others = (it.others ?? []).filter((p) => Array.isArray(p) && p.length >= 3);
+    const inBounds = (b) => !bounds || (b.x0 >= bounds.x0 && b.y0 >= bounds.y0 && b.x1 <= bounds.x1 && b.y1 <= bounds.y1);
+    const free = (b, strictAvoid) => inBounds(b) && !placed.some((q) => boxesMeet(q, b)) && !blocked.some((q) => boxesMeet(q, b))
+      && !walls.some((w) => segHitsBox(w.a, w.b, grow(b, wallPad))) && (!strictAvoid || !avoid.some((p) => polysOverlap(boxPoly(b), p)));
+    // beside its shape: on the shape's side of every wall (never across a wall from it) and on no other thing
+    const pole = cands[0];
+    const attached = (cx, cy, b) => !walls.some((w) => segsCross(pole, [cx, cy], w.a, w.b)) && !others.some((p) => polysOverlap(boxPoly(b), p));
     let hit = null;
     const sizes = [];
     for (let px = it.px; px > it.minPx * 1.001; px *= SHRINK) sizes.push(px);
@@ -121,18 +135,20 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
     const outside = it.inside === false;
     const shapes = (n, px) => { const lines = wrapLines(it.text, n, measure, px); return { lines, w: Math.max(...lines.map((l) => measure(l, px))), h: lines.length * px * LINE_H }; };
     // pass 1: inside the shape, clear of everything. pass 2: a room's name may cover furniture (never a word); an object's
-    // word may stick out of its shape or sit just beside it
-    for (const pass of [1, 2]) {
+    // word sits just beside its shape. pass 3: an object's word may stick out of its shape
+    for (const pass of outside ? [1, 2, 3] : [1, 2]) {
       for (const px of sizes) {
+        // beside the shape only at about the smallest size (a word bigger than its thing reads as a heading)
+        if (pass === 2 && outside && px > it.minPx * 1.2) continue;
         for (let n = 1; n <= MAX_LINES && !hit; n++) {
           const { lines, w, h } = shapes(n, px);
           if (lines.length < n && n > 1) break;
-          // beside the shape only at about the smallest size (a word bigger than its thing reads as a heading)
-          const at = pass === 2 && outside && px <= it.minPx * 1.2 ? cands.concat(beside(it.poly, w, h)) : cands;
+          const at = pass === 2 && outside ? beside(it.poly, w, h) : cands;
           for (const [cx, cy] of at) {
             const b = boxAt(cx, cy, w, h);
-            if (!(pass === 2 && outside) && !boxInside(b, it.poly)) continue;
+            if (!outside || pass === 1 ? !boxInside(b, it.poly) : false) continue;
             if (!free(b, pass === 1 || outside)) continue;
+            if (pass === 2 && outside && !attached(cx, cy, b)) continue;
             hit = { lines, px, cx, cy, w, h, fits: pass === 1, box: b };
             break;
           }

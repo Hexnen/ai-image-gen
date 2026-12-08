@@ -1,12 +1,15 @@
 // 2026-12-08 "Mapa ze szkicu": the image type and `api.sketch` (GM only). Everything heavy is loaded on demand.
 // api.sketch is the layout API a tool layer (the planned Claude agent that builds the sketch) drives; README "Map from
 // a sketch". Pure parts (readLayout, builders, schematic ops, mapping) are re-exported for it as `api.sketch.lib`.
-import { SKETCH_TYPE_KEY, SKETCH_PROMPT } from "./sketch-render.mjs";
+import { SKETCH_TYPE_KEY, SKETCH_PROMPT, isLegacySketchPrompt } from "./sketch-render.mjs";
+import { installSketchDashes } from "./sketch-canvas.mjs";
 
 export const SKETCH_API_VERSION = 1;
 
 /** ready (GM): register the "Map from sketch" type (its Image tab: provider, model, size, quality, prompt, style refs). */
 export function registerSketch(api) {
+  // every page: ground areas and things overhead get the schematic's dashed outline on the canvas (sketch-canvas.mjs)
+  installSketchDashes();
   if (!game.user?.isGM) return;
   try {
     api.imageTypes.registerImageType({
@@ -16,6 +19,10 @@ export function registerSketch(api) {
         output: { maxEdge: 4096, format: "webp", quality: 0.92 } }
     });
   } catch (e) { console.error("moinens-ai-gen | sketch type", e); }
+  // a saved template equal to an earlier default becomes the current default (its legend knew fewer marks); own ones stay
+  import("../config-store.mjs").then((cs) => cs.patchSavedConfig(SKETCH_TYPE_KEY, (s) => (isLegacySketchPrompt(s.promptTemplate) ? { promptTemplate: SKETCH_PROMPT } : null)))
+    .then((done) => done && console.info("moinens-ai-gen | Map from sketch: old default prompt template replaced by the new default"))
+    .catch((e) => console.warn("moinens-ai-gen | sketch prompt migration", e));
   const flow = () => import("./sketch-flow.mjs");
   const sceneOf = (s) => s ?? globalThis.canvas?.scene ?? null;
   api.sketch = {

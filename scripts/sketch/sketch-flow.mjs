@@ -193,6 +193,8 @@ export async function paintFromSketch(scene, o = {}) {
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
   const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false });
   const schematic = await c.convertToBlob({ type: "image/png" });
+  // the accepted sketch is version 0 of the level's map history (scripts/maphistory/): before the paid call, never blocking it
+  game.modules.get(MODULE_ID).api.history?.recordSketch?.(scene, layout, schematic, { levelId: target.levelId })?.catch?.((e) => console.warn(`${MODULE_ID} | sketch version`, e));
   const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout) });
   const dir = `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;

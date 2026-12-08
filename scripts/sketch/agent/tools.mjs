@@ -14,13 +14,19 @@
 // Tool results are short texts (refs, what changed, a quick check); view_sketch adds the picture as an image block.
 // Schemas are static (cached prefix): no world data in them. Not `strict` (the strict grammar caps optional parameters;
 // these tools have many): inputs are checked here and a bad one is an ok:false result with the reason, never a throw.
-import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, LABEL_MAX } from "../sketch-layout.mjs";
-import { planPieces, roomPieces, rectSides, pointSeg, dist, r2, fmtPt, EPS, OPENING_KINDS, CLOSING_KINDS, collinear, arcPoints, ellipsePoints, smoothPoints, pathPolygon, openingPieces } from "./geometry.mjs";
-import { toSquares, elementLines, checkSketch, checkText, NON_ENGLISH_RE } from "./check.mjs";
+import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, BLOCK_WORDS, LABEL_MAX } from "../sketch-layout.mjs";
+import { planPieces, roomPieces, rectSides, pointSeg, dist, r2, fmtPt, fmtSpan, EPS, OPENING_KINDS, CLOSING_KINDS, HOST_KINDS, CURVE_STEP, collinear, arcPoints, ellipsePoints, smoothPoints, pathPolygon, openingPieces, openingRuns } from "./geometry.mjs";
+import { toSquares, elementLines, checkSketch, checkText, sceneHeader, NON_ENGLISH_RE } from "./check.mjs";
 import { autoFix, wallDiff } from "./autofix.mjs";
 
-export const TOOLS_VERSION = 2;
+// v3 (2026-12-08, after the Sonnet retest): gaps are open-passage pieces (an open-fronted room stays closed), gates in fences,
+// rounder curves, the block defaults listed, opening ends in reading order, the result tail names the top problems
+export const TOOLS_VERSION = 3;
 export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
+/** Kinds edit_elements may set (an existing door may become an open passage). */
+const EDIT_KINDS = Object.freeze([...WALL_KINDS_IN, "gap"]);
+/** Problems of the whole sketch named in a tool result's tail besides those about the new elements. */
+export const TAIL_OTHERS = 3;
 const OPEN_IN = Object.freeze(["door", "secret", "window", "gap", "gate", "bars"]);
 const AREA_SHAPES = Object.freeze(["rect", "ellipse", "polygon", "path"]);
 /** Most elements one call may add (a guard against a runaway call; the model can call again). */
@@ -48,7 +54,7 @@ export function toolDefs() {
     x: num("Instead of side/at (any room shape): a point on the room's outline (squares, absolute); the opening is centred there."),
     y: num("See x."),
     width: num("Width in squares; default 1 (double door 2, gate 2-8)."),
-    kind: str("door (default), secret, window, gap (open passage), gate (wide gate, bulkhead, blast door), bars (a barred stretch).", { enum: [...OPEN_IN] })
+    kind: str("door (default), secret, window, gap (an open passage with no door: an open front, an archway; nothing blocks it, the room still counts as closed), gate (wide gate, bulkhead, blast door), bars (a barred stretch).", { enum: [...OPEN_IN] })
   });
   const shapeProps = {
     x: num("Left edge (squares; rect / ellipse)."), y: num("Top edge (squares)."), w: num("Width (squares)."), h: num("Height (squares)."),
@@ -73,7 +79,7 @@ export function toolDefs() {
     },
     {
       name: "add_objects",
-      description: "Add labelled placeholders for furniture and features (table, bed, fireplace, bar counter, well, stairs, statue, crane…): the English label (1-3 words) tells the painter what to paint, at that size and shape. Rectangles and ellipses: x, y = top-left corner, w, h = size (squares), rotation. Polygons: points (smooth for organic outlines). layer: object (default); overhead for things above the floor (gantry crane, balcony, mezzanine edge, beams, canopy); floor = use add_areas instead. block (walls made around it when painted): solid (pillar, statue, wagon, tall shelf: blocks movement and sight), low (table, crates, bed, counter: blocks movement only), none; default chosen from the label. Keep each inside one room, clear of doors; a thing standing on another (a bucket on a well, a lamp on a table) lies wholly inside it.",
+      description: `Add labelled placeholders for furniture and features (table, bed, fireplace, bar counter, well, stairs, statue, crane…): the English label (1-3 words) tells the painter what to paint, at that size and shape. Rectangles and ellipses: x, y = top-left corner, w, h = size (squares), rotation. Polygons: points (smooth for organic outlines). layer: object (default); overhead for things above the floor (gantry crane, balcony, mezzanine edge, beams, canopy); floor = use add_areas instead. block (walls made around it when painted): solid (blocks movement and sight), low (blocks movement only), none. Default from the label: none for ${BLOCK_WORDS.none.join(", ")}; else low for ${BLOCK_WORDS.low.join(", ")}; else solid for ${BLOCK_WORDS.solid.join(", ")}; anything else none. The result shows each object's block; set block when the default is wrong. Keep each inside one room, clear of doors; a thing standing on another (a bucket on a well, a lamp on a table) lies wholly inside it.`,
       input_schema: obj({
         objects: {
           type: "array",
@@ -89,14 +95,14 @@ export function toolDefs() {
     },
     {
       name: "add_openings",
-      description: "Put doors, secret doors, windows, gates, barred stretches or open passages INTO existing walls (straight or curved): give a point on (or within 0.6 squares of) a wall; the opening is centred there along that wall and the wall is split around it. The result gives each opening's absolute ends, or says it is already there.",
+      description: "Put doors, secret doors, windows, gates, barred stretches or open passages INTO existing walls (straight or curved), low walls and fences too (a gate in a village fence): give a point on (or within 0.6 squares of) a wall; the opening is centred there along that wall and the wall is split around it. The result gives each opening's absolute ends, or says it is already there.",
       input_schema: obj({
         openings: { type: "array", items: obj({ x: num("Point on the wall (squares)."), y: num("Point on the wall (squares)."), width: num("Width in squares; default 1."), kind: str("door (default), secret, window, gap, gate (wide), bars.", { enum: [...OPEN_IN] }) }, ["x", "y"]) }
       }, ["openings"])
     },
     {
       name: "add_room",
-      description: "Build one room: its walls, its openings and its English name written inside it. shape rect (x, y, w, h; `sides` limits the walls), ellipse (x, y, w, h: a round room or tower) or polygon (points: any outline, L-shapes, chamfered corners). walls: false = the name only, no walls (a named part of an open hall, an outdoor square, a room whose walls you drew with add_walls). Walls already on a line (a neighbour's shared wall) are reused, never doubled; an opening on a shared wall cuts it. Openings: {side, at} on a rect, or {x, y} = an absolute point on the outline for any shape. The result gives every opening's absolute ends.",
+      description: "Build one room: its walls, its openings and its English name written inside it. shape rect (x, y, w, h; `sides` limits the walls), ellipse (x, y, w, h: a round room or tower) or polygon (points: any outline, L-shapes, chamfered corners). walls: false = the name only, no walls (a named part of an open hall, an outdoor square, a room whose walls you drew with add_walls). Walls already on a line (a neighbour's shared wall) are reused, never doubled; an opening on a shared wall cuts it. Openings: {side, at} on a rect, or {x, y} = an absolute point on the outline for any shape; kind gap over a whole side makes an open-fronted building (smithy, shrine, stable, market stall). The result gives every opening's absolute ends.",
       input_schema: obj({
         name: str("Room name in English (hall, kitchen…); empty for a corridor without a name."),
         shape: str("rect (default), ellipse or polygon.", { enum: [...OBJECT_SHAPES] }),
@@ -147,7 +153,7 @@ export function toolDefs() {
             dx: num("Move right by (squares)."), dy: num("Move down by (squares)."),
             x: num("New left edge / light x."), y: num("New top edge / light y."), w: num("New width."), h: num("New height."),
             rotation: num("New rotation (objects)."), label: str("New label / room name (English)."),
-            kind: str("New wall kind.", { enum: [...WALL_KINDS_IN] }), a: pt, b: pt,
+            kind: str("New wall kind (gap = an open passage).", { enum: [...EDIT_KINDS] }), a: pt, b: pt,
             layer: str("New object layer.", { enum: [...OBJECT_LAYERS] }), block: str("New blocking class.", { enum: [...BLOCKS] }),
             bright: num("Light bright radius."), dim: num("Light dim radius."), color: str("Light colour #rrggbb.")
           }, ["ref"])
@@ -175,7 +181,7 @@ export function toolDefs() {
     },
     {
       name: "view_sketch",
-      description: "Look at the sketch as the painter will see it (a picture: black walls, orange doors and gates, blue windows, dark ticked bars, purple dashed secret doors, blue labelled objects in deeper shades where they stand on others, pale green ground areas, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
+      description: "Look at the sketch as the painter will see it (a picture: black walls, orange doors and gates, blue windows, dark ticked bars, purple dashed secret doors, grey dotted open passages (gaps), blue labelled objects in deeper shades where they stand on others, pale green ground areas, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
       input_schema: obj({ marks: { type: "boolean", description: "Circle the check's problems; default true." } }, [])
     }
   ];
@@ -207,13 +213,19 @@ function elementByRef(m, ref) {
   return null;
 }
 
-/** The check after a change, as a short tail: totals (and what they were before) + problems touching the given refs. */
+/**
+ * The check after a change, as a short tail: totals (and what they were before), the problems touching the given refs, and
+ * the first TAIL_OTHERS of the rest (errors first) with their text, so the model needs no check_sketch call to read them.
+ */
 function quickCheck(m2, refs, before = null) {
   const res = checkSketch(m2);
+  const line = (x) => `${x.level === "error" ? "ERROR" : "warn"} ${x.code}: ${x.msg}`;
   const mine = res.issues.filter((x) => x.refs.some((r) => refs.has(r)));
-  const lines = mine.slice(0, 6).map((x) => `${x.level === "error" ? "ERROR" : "warn"}: ${x.msg}`);
+  const rest = res.issues.filter((x) => !mine.includes(x));
   const was = before && (before.errors !== res.errors || before.warnings !== res.warnings) ? ` (was ${before.errors}/${before.warnings})` : "";
-  return [`check: ${res.errors} error(s), ${res.warnings} warning(s) in the whole sketch${was}${mine.length ? `; about these ${mine.length}:` : ""}`, ...lines].join("\n");
+  const out = [`check: ${res.errors} error(s), ${res.warnings} warning(s) in the whole sketch${was}${mine.length ? `; about these ${mine.length}:` : ""}`, ...mine.slice(0, 6).map(line)];
+  if (rest.length) out.push(`${mine.length ? "elsewhere" : "the problems"}${rest.length > TAIL_OTHERS ? ` (first ${TAIL_OTHERS} of ${rest.length}; check_sketch lists all)` : ""}:`, ...rest.slice(0, TAIL_OTHERS).map(line));
+  return out.join("\n");
 }
 
 /** Create the documents of a squares spec; returns new refs and the fresh model. */
@@ -236,16 +248,17 @@ async function applyPlan(adapter, layout, plan, journal) {
     journal?.removed("Wall", await adapter.snapshot("Wall", plan.remove));
     await adapter.remove("Wall", plan.remove);
   }
-  const walls = plan.create.filter((w) => w.kind !== "gap");
-  return createSpec(adapter, layout, { walls }, journal);
+  return createSpec(adapter, layout, { walls: plan.create }, journal);
 }
 
-const wallLine = (m, refs, kinds = null) => m.walls.filter((w) => refs.has(w.ref) && (!kinds || kinds.includes(w.kind))).map((w) => `${w.ref} ${w.kind} ${fmtPt(w.a)}->${fmtPt(w.b)}`);
-/** The openings a change made, absolute: "door 4,7->5,7 (ref)"; gaps (nothing created) from the planned pieces. */
-function openingLines(m2, refs, planned) {
-  const made = m2.walls.filter((w) => refs.has(w.ref) && OPENING_KINDS.includes(w.kind)).map((w) => `${w.kind} ${fmtPt(w.a)}->${fmtPt(w.b)} (${w.ref})`);
-  const gaps = planned.filter((p) => p.kind === "gap").map((p) => `gap ${fmtPt(p.a)}->${fmtPt(p.b)} opened (no wall there now)`);
-  return [...made, ...gaps];
+const wallLine = (m, refs, kinds = null) => m.walls.filter((w) => refs.has(w.ref) && (!kinds || kinds.includes(w.kind))).map((w) => `${w.ref} ${w.kind} ${fmtSpan(w.a, w.b)}`);
+/** The openings a change made, absolute, ends in reading order, sorted by place: "door 4,7->5,7 (ref)"; a door on a curve
+ *  (several chords) is one line with all its refs. */
+function openingLines(m2, refs) {
+  const key = (w) => [Math.min(w.a[1], w.b[1]), Math.min(w.a[0], w.b[0])];
+  return openingRuns(m2.walls.filter((w) => refs.has(w.ref) && OPENING_KINDS.includes(w.kind)))
+    .sort((p, q) => key(p)[0] - key(q)[0] || key(p)[1] - key(q)[1])
+    .map((r) => `${r.kind} ${fmtSpan(r.a, r.b)} (${r.pieces.map((w) => w.ref).join("+")})`);
 }
 
 /** Is a span already an opening of this kind (an existing wall of the kind covers it)? -> the wall or null */
@@ -263,7 +276,8 @@ function openAtPoint(walls, wall, p, width) {
   const piece = { a: [r2(p[0] - ux * width / 2), r2(p[1] - uy * width / 2)], b: [r2(p[0] + ux * width / 2), r2(p[1] + uy * width / 2)] };
   return alreadyOpen(walls, piece) ? piece : null;
 }
-const alreadyOpen = (walls, piece) =>!walls.some((w) => CLOSING_KINDS.concat("low").includes(w.kind) && collinear(w.a, w.b, piece.a, piece.b) && pointSeg([(piece.a[0] + piece.b[0]) / 2, (piece.a[1] + piece.b[1]) / 2], w.a, w.b).d <= EPS);
+/** No blocking piece on the span (a sketch made before gaps were pieces: the gap is simply no wall). */
+const alreadyOpen = (walls, piece) => !walls.some((w) => HOST_KINDS.includes(w.kind) && w.kind !== "gap" && collinear(w.a, w.b, piece.a, piece.b) && pointSeg([(piece.a[0] + piece.b[0]) / 2, (piece.a[1] + piece.b[1]) / 2], w.a, w.b).d <= EPS);
 
 /** A line spec -> its points (smooth: through a curve). */
 const linePoints = (ln) => (ln.smooth && ln.points.length >= 3 ? smoothPoints(ln.points, { closed: !!ln.closed, step: 0.75 }) : ln.points);
@@ -323,7 +337,9 @@ async function addShapes(list, adapter, journal, { what, layerOf, blockOf }) {
   }
   const before = checkSketch(m);
   const out = await createSpec(adapter, layout, { objects }, journal);
-  const ls = out.m.objects.filter((o) => out.refs.has(o.ref)).map((o) => `${o.ref} "${o.label}"${o.layer !== "object" ? ` [${o.layer}]` : ""}${o.block !== "none" ? ` blocks ${o.block}` : ""}`);
+  // every object says its blocking class (and whether the label chose it), so the defaults are never a surprise
+  const asked = new Map(out.made.map((id, k) => [id, objects[k]?.block]));
+  const ls = out.m.objects.filter((o) => out.refs.has(o.ref)).map((o) => `${o.ref} "${o.label}"${o.layer !== "object" ? ` [${o.layer}]` : ` blocks ${o.block}${BLOCKS.includes(asked.get(o.id)) ? "" : " (default)"}`}`);
   return { ok: true, summary: { objects: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, ...notEnglish(objects.map((o) => o.label)), quickCheck(out.m, out.refs, before)].join("\n") };
 }
 
@@ -331,7 +347,7 @@ const TOOLS = {
   async read_sketch(_, adapter) {
     const { m } = await model(adapter);
     const lines = elementLines(m).map(([, l]) => l);
-    return { ok: true, summary: { elements: lines.length }, modelContent: [`scene ${m.w} x ${m.h} squares (1 square = ${m.distance} ${m.units}); x right, y down, 0,0 = top-left`, ...lines].join("\n") || "empty" };
+    return { ok: true, summary: { elements: lines.length }, modelContent: [`scene ${sceneHeader(m)}`, ...lines].join("\n") || "empty" };
   },
 
   async check_sketch(_, adapter) {
@@ -355,7 +371,7 @@ const TOOLS = {
       if (![x, y, w, h].every(isNum) || !(w >= 1 && h >= 1)) return bad("x, y, w, h must be numbers, w and h at least 1");
       rect = { x, y, w, h };
       if (walls) {
-        if (shape === "ellipse") outline = polyPieces(ellipsePoints({ ...rect, step: 1 }), "wall", true);
+        if (shape === "ellipse") outline = polyPieces(ellipsePoints({ ...rect, step: CURVE_STEP }), "wall", true);
         else {
           const sides = Array.isArray(i.sides) && i.sides.length ? i.sides.filter((s) => ["n", "e", "s", "w"].includes(s)) : ["n", "e", "s", "w"];
           const rp = roomPieces(rect, { sides, openings: [] });
@@ -391,10 +407,11 @@ const TOOLS = {
       const spec = shape === "polygon" ? { label: name, shape, points, open: !walls } : { label: name, shape, ...rect, open: !walls };
       const r = await createSpec(adapter, layout, { rooms: [spec] }, journal);
       m2 = r.m; roomRef = [...r.refs][0] ?? "";
-      for (const ref of r.refs) out.refs.add(ref);
+      // the new document may lengthen older short refs (two ids sharing 5 characters): refs again from the ids, in the fresh model
+      out.refs = new Set([...out.made, ...r.made].map((id) => m2.ids.short(id)));
     }
     const wallsMade = m2.walls.filter((w) => out.refs.has(w.ref)).length;
-    const ops = openingLines(m2, out.refs, opPieces);
+    const ops = openingLines(m2, out.refs);
     const reused = plan.skipped ? `; ${plan.skipped} piece(s) already had walls (reused)` : "";
     const cut = plan.cut.length ? `; cut ${plan.cut.length} existing wall(s) for openings` : "";
     const where = shape === "polygon" ? `polygon ${points.map(fmtPt).join(" ")}` : `${shape === "ellipse" ? "ellipse " : ""}x ${rect.x} y ${rect.y} w ${rect.w} h ${rect.h}`;
@@ -419,7 +436,7 @@ const TOOLS = {
     for (const [k, a] of arcs.entries()) {
       if (![a?.x, a?.y, a?.r].every(isNum) || !(a.r > 0)) return bad(`arcs[${k}]: x, y and r > 0 are required`);
       const kind = WALL_KINDS_IN.includes(a.kind) ? a.kind : "wall";
-      const ap = arcPoints({ x: a.x, y: a.y, r: a.r, from: isNum(a.from) ? a.from : 0, to: isNum(a.to) ? a.to : 360, step: 1 });
+      const ap = arcPoints({ x: a.x, y: a.y, r: a.r, from: isNum(a.from) ? a.from : 0, to: isNum(a.to) ? a.to : 360, step: CURVE_STEP });
       pieces.push(...polyPieces(ap.points, kind, ap.closed));
     }
     if (pieces.length > MAX_PIECES) return bad(`at most ${MAX_PIECES} pieces per call`);
@@ -427,7 +444,7 @@ const TOOLS = {
     const plan = planPieces(m.walls, pieces);
     const out = await applyPlan(adapter, layout, plan, journal);
     const n = out.m.walls.filter((w) => out.refs.has(w.ref)).length;
-    const ops = openingLines(out.m, out.refs, pieces);
+    const ops = openingLines(out.m, out.refs);
     const ls = n <= 24 ? wallLine(out.m, out.refs) : [`(${n} pieces; read_sketch lists them)`];
     return { ok: true, summary: { walls: n }, modelContent: [`${n} new piece(s)${plan.skipped ? `, ${plan.skipped} already there` : ""}${plan.cut.length ? `, cut ${plan.cut.length} existing` : ""}`, ...ls, ...(ops.length && n > 24 ? [`openings: ${ops.join("; ")}`] : []), quickCheck(out.m, out.refs, before)].join("\n") };
   },
@@ -436,7 +453,7 @@ const TOOLS = {
     const { layout, m } = await model(adapter);
     const list = Array.isArray(i.openings) ? i.openings : [];
     if (!list.length) return bad("openings is empty");
-    const hosts = m.walls.filter((w) => CLOSING_KINDS.includes(w.kind) || w.kind === "low");
+    const hosts = m.walls.filter((w) => HOST_KINDS.includes(w.kind));
     const pieces = [], notes = [], seen = new Set();
     for (const [k, o] of list.entries()) {
       if (!isNum(o?.x) || !isNum(o?.y)) return bad(`openings[${k}]: x and y are required numbers`);
@@ -447,10 +464,10 @@ const TOOLS = {
       const a = hit.pieces[0].a, b = hit.pieces.at(-1).b;
       // a gap asked for again: the point now sits in the open passage on the wall's line, so the nearest wall end is beside it
       const open = kind === "gap" && hit.d > 0.05 && openAtPoint(m.walls, hit.wall, [o.x, o.y], width);
-      if (open) { notes.push(`openings[${k}]: gap ${fmtPt(open.a)}->${fmtPt(open.b)} already there, nothing changed`); continue; }
-      if (kind === "gap" ? hit.pieces.every((pc) => alreadyOpen(m.walls, pc)) : hit.pieces.every((pc) => alreadyThere(m.walls, pc))) {
-        const w = kind === "gap" ? null : alreadyThere(m.walls, hit.pieces[0]);
-        notes.push(`openings[${k}]: ${kind} ${fmtPt(a)}->${fmtPt(b)} already there${w ? ` (${w.ref})` : ""}, nothing changed`);
+      if (open) { notes.push(`openings[${k}]: gap ${fmtSpan(open.a, open.b)} already there, nothing changed`); continue; }
+      if (hit.pieces.every((pc) => alreadyThere(m.walls, pc)) || (kind === "gap" && hit.pieces.every((pc) => alreadyOpen(m.walls, pc)))) {
+        const w = alreadyThere(m.walls, hit.pieces[0]);
+        notes.push(`openings[${k}]: ${kind} ${fmtSpan(a, b)} already there${w ? ` (${w.ref})` : ""}, nothing changed`);
         continue;
       }
       const key = `${kind} ${fmtPt(a)} ${fmtPt(b)}`;
@@ -464,7 +481,7 @@ const TOOLS = {
     const before = checkSketch(m);
     const plan = planPieces(m.walls, pieces);
     const out = await applyPlan(adapter, layout, plan, journal);
-    const ops = openingLines(out.m, out.refs, pieces);
+    const ops = openingLines(out.m, out.refs);
     return { ok: true, summary: { openings: ops.length }, modelContent: [`${ops.length} opening(s); cut ${plan.cut.length} wall(s)`, ...ops, ...notes, quickCheck(out.m, out.refs, before)].join("\n") };
   },
 
@@ -533,7 +550,7 @@ const TOOLS = {
       const dx = isNum(ed.dx) ? ed.dx : 0, dy = isNum(ed.dy) ? ed.dy : 0;
       if (type === "wall") {
         const a = P2(ed.a) ? ed.a : [e.a[0] + dx, e.a[1] + dy], b = P2(ed.b) ? ed.b : [e.b[0] + dx, e.b[1] + dy];
-        const kind = WALL_KINDS_IN.includes(ed.kind) ? ed.kind : e.kind;
+        const kind = EDIT_KINDS.includes(ed.kind) ? ed.kind : e.kind;
         push("Wall", { _id: e.id, ...wallData({ a: px(...a), b: px(...b), kind }) });
       } else if (type === "light") {
         const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
@@ -612,7 +629,10 @@ const TOOLS = {
     if (m.walls.length || m.objects.length || m.lights.length || m.rooms.length) return bad("the sketch is not empty (resizing would shift it); ask the GM to resize the scene in its settings");
     const r = await adapter.resize(w, h);
     if (r && r.ok === false) return bad(r.reason ?? "refused");
-    return { ok: true, summary: { w, h }, modelContent: `scene is now ${w} x ${h} squares` };
+    // the sketch block's header still shows the old size until the next GM message: the fresh header replaces it
+    const { m: m2 } = await model(adapter);
+    const same = Math.abs(m2.w - w) < 0.01 && Math.abs(m2.h - h) < 0.01;
+    return { ok: same, summary: { w: m2.w, h: m2.h }, modelContent: same ? `scene is now ${sceneHeader(m2)} (this replaces the header line of the sketch block above)` : `the scene did not take the new size: it is still ${sceneHeader(m2)}` };
   },
 
   async view_sketch(i, adapter) {

@@ -11,7 +11,7 @@
 //      then to the outside; away from corners; the middle of the wall first);
 //   4. entrance: a building with no door from outside gets one, in the room whose name reads like an entrance (hall, entry,
 //      tavern, shop…), else the largest room (optional: a cellar or a vault may stay sealed).
-import { EPS, CLOSING_KINDS, DOOR_KINDS, r2, fmtPt, dist, samePt, pointSeg, planPieces } from "./geometry.mjs";
+import { EPS, CLOSING_KINDS, PASSAGE_KINDS, HOST_KINDS, r2, fmtPt, dist, samePt, pointSeg, planPieces } from "./geometry.mjs";
 import { checkSketch, MIN_ROOM } from "./check.mjs";
 
 /** How close (squares) two wall ends must be to be merged, and how far off axis a wall may be to be straightened. */
@@ -93,8 +93,9 @@ function tidy(walls) {
 // ---------- step 2: doors set in no wall ----------
 function snapDoors(walls) {
   let W = copyWalls(walls), n = 0;
-  const free = (d) => [d.a, d.b].some((p) => !W.some((o) => o !== d && CLOSING_KINDS.includes(o.kind) && pointSeg(p, o.a, o.b).d <= EPS));
-  for (const d of W.filter((w) => DOOR_KINDS.includes(w.kind) && free(w))) {
+  // a gate in a fence (low wall) is set in a wall: never moved
+  const free = (d) => [d.a, d.b].some((p) => !W.some((o) => o !== d && HOST_KINDS.includes(o.kind) && pointSeg(p, o.a, o.b).d <= EPS));
+  for (const d of W.filter((w) => PASSAGE_KINDS.includes(w.kind) && free(w))) {
     const L = dist(d.a, d.b) || 1, u = [(d.b[0] - d.a[0]) / L, (d.b[1] - d.a[1]) / L];
     const mid = [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2];
     const host = W.filter((o) => o !== d && (o.kind === "wall" || o.kind === "bars") && dist(o.a, o.b) >= L - EPS).map((o) => {

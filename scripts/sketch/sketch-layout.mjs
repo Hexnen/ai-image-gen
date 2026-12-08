@@ -35,9 +35,10 @@ export const SKETCH_FLAG = "sketch";
 export const OBJECT_FLAG = "sketchObject";
 /** Drawing flag marking a room name: {label} (rect = the room's extent). */
 export const ROOM_FLAG = "sketchRoom";
-export const WALL_KINDS = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
+export const WALL_KINDS = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate", "gap"]);
 export const OBJECT_SHAPES = Object.freeze(["rect", "ellipse", "polygon"]);
-/** Wall flag telling kinds apart whose Foundry data is the same as another's: {kind: "bars" | "gate"}. */
+/** Wall flag telling kinds apart whose Foundry data is the same as another's: {kind: "bars" | "gate" | "gap"} (a gap = an
+ *  open passage: a wall that blocks nothing, kept so the open side of a smithy or an archway still bounds its room). */
 export const WALL_FLAG = "sketchWall";
 /** Wall flag of the walls painting puts around solid / low objects: {of: placeholder id, block}. */
 export const OBJECT_WALL_FLAG = "sketchObjectWall";
@@ -67,6 +68,7 @@ export function wallKind(w) {
   const door = num(w?.door, DOOR.NONE);
   const fk = w?.flags?.[MODULE_ID]?.[WALL_FLAG]?.kind;
   if (fk === "gate" && door === DOOR.DOOR) return "gate";
+  if (fk === "gap" && door === DOOR.NONE) return "gap";
   if (fk === "bars" && door === DOOR.NONE && num(w?.move, SENSE.NORMAL) !== SENSE.NONE) return "bars";
   if (door === DOOR.SECRET) return "secret";
   if (door === DOOR.DOOR) return "door";
@@ -173,17 +175,27 @@ export function roomOf(doc) {
 }
 
 /**
- * Default blocking class from the layer and the (English) label: floor areas and things overhead block nothing; tall
- * solid things (pillar, statue, wagon, shelves…) are "solid"; furniture one could climb or hide behind (table, crates,
- * bed, counter…) is "low"; anything else "none". The agent may set its own.
+ * Default blocking class from the layer and the (English) label: floor areas and things overhead block nothing; then the
+ * word lists below, in this order: a NONE word wins ("bar stool", "table lamp"), then LOW ("tool cart", "stack of crates"),
+ * then SOLID; any other label is "none". The agent's add_objects description lists the same words (one source) and every
+ * tool result says the class each object got.
  */
-export const SOLID_RE = /\b(pillars?|columns?|statues?|obelisks?|monoliths?|wagons?|carts?|carriages?|shelf|shelves|shelving|bookcases?|bookshelf|bookshelves|wardrobes?|cabinets?|lockers?|racks?|boulders?|rocks?|trees?|trunk|stalagmites?|furnace|forge|kiln|oven|machines?|generators?|reactors?|engines?|mechs?|tanks?|silos?|totems?|stacks?|piles?|tower|chimney|wall\s?segment)\b/i;
-export const LOW_RE = /\b(tables?|desks?|counters?|bars?|crates?|boxes|box|barrels?|kegs?|chests?|beds?|bunks?|cots?|benches?|pews?|altars?|wells?|anvils?|workbench(es)?|consoles?|terminals?|troughs?|stalls?|sofas?|couches?|thrones?|fountains?|planters?|hedges?|bushes?|sacks?|carts? of|tool carts?|drums?)\b/i;
+export const BLOCK_WORDS = Object.freeze({
+  none: Object.freeze(["stairs", "steps", "staircase", "ladder", "ramp", "chair", "stool", "rug", "carpet", "mat", "lamp", "lantern", "candle", "torch", "bucket", "trapdoor", "hatch", "puddle"]),
+  low: Object.freeze(["table", "desk", "counter", "bar", "crate", "box", "barrel", "keg", "chest", "bed", "bunk", "cot", "bench", "pew", "altar", "well", "anvil", "workbench", "console", "terminal", "trough", "stall", "sofa", "couch", "throne", "fountain", "planter", "hedge", "bush", "sack", "drum", "stove", "fireplace", "hearth", "brazier", "fire pit", "tool cart", "pallet"]),
+  solid: Object.freeze(["pillar", "column", "statue", "obelisk", "monolith", "wagon", "cart", "carriage", "shelf", "shelves", "shelving", "bookcase", "bookshelf", "wardrobe", "cabinet", "locker", "rack", "boulder", "rock", "tree", "trunk", "stalagmite", "furnace", "forge", "kiln", "oven", "machine", "generator", "reactor", "engine", "mech", "tank", "silo", "totem", "stack", "pile", "tower", "chimney", "wall segment"])
+});
+/** A word list -> one regex (whole words; plural -s / -es / -ies accepted). */
+const wordsRe = (words) => new RegExp(`\\b(?:${words.map((w) => w.replace(/\s+/g, "\\s?").replace(/f$/, "(?:f|ves)")).join("|")})(?:s|es)?\\b`, "i");
+export const NONE_RE = wordsRe(BLOCK_WORDS.none);
+export const LOW_RE = wordsRe(BLOCK_WORDS.low);
+export const SOLID_RE = wordsRe(BLOCK_WORDS.solid);
 export function defaultBlock(label = "", layer = "object") {
   if (layer !== "object") return "none";
   const t = String(label);
-  if (SOLID_RE.test(t)) return "solid";
+  if (NONE_RE.test(t)) return "none";
   if (LOW_RE.test(t)) return "low";
+  if (SOLID_RE.test(t)) return "solid";
   return "none";
 }
 
@@ -236,6 +248,7 @@ export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
 export function layoutCounts(layout) {
   const c = { walls: 0, doors: 0, secret: 0, windows: 0, low: 0, lights: layout?.lights?.length ?? 0, objects: layout?.objects?.length ?? 0, rooms: layout?.rooms?.length ?? 0 };
   for (const w of layout?.walls ?? []) {
+    if (w.kind === "gap") continue;   // an open passage: nothing to count
     if (w.kind === "door" || w.kind === "gate") c.doors++; else if (w.kind === "secret") c.secret++; else if (w.kind === "window") c.windows++;
     else if (w.kind === "low" || w.kind === "bars") c.low++; else c.walls++;
   }
@@ -280,6 +293,8 @@ export function wallData({ a, b, kind = "wall" }) {
   // bars / grate: see-through, light and sound pass, movement blocked; a gate is a door (told apart by the flag)
   if (k === "bars") return { ...base, sight: SENSE.NONE, light: SENSE.NONE, sound: SENSE.NONE, flags: { [MODULE_ID]: { [WALL_FLAG]: { kind: "bars" } } } };
   if (k === "gate") return { ...base, door: DOOR.DOOR, flags: { [MODULE_ID]: { [WALL_FLAG]: { kind: "gate" } } } };
+  // an open passage: nothing blocked (Foundry ignores it), told apart by the flag
+  if (k === "gap") return { ...base, move: SENSE.NONE, sight: SENSE.NONE, light: SENSE.NONE, sound: SENSE.NONE, flags: { [MODULE_ID]: { [WALL_FLAG]: { kind: "gap" } } } };
   return base;
 }
 
