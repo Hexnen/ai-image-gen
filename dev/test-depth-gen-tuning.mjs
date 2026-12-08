@@ -76,7 +76,8 @@ await test("default model / quality: GPT Image 2.5 Sunburst (v4), low, sync; oth
   const g = genDepthConfig(normalizeDepth({ gen: { provider: "gemini", model: "gemini-3.1-flash-image" } }), { width: 1024, height: 1024 });
   assert.equal(g.model, "gemini-3.1-flash-image");
   // other provider without a model -> that provider's first model (Sunburst is OpenAI-only)
-  assert.equal(genDepthConfig({ gen: { provider: "gemini" } }, { width: 8, height: 8 }).model, providers.getModel("gemini", "gemini-nano-banana-2.1") ? "gemini-nano-banana-2.1" : g.model);
+  assert.equal(genDepthConfig({ gen: { provider: "gemini" } }, { width: 8, height: 8 }).model, providers.defaultModelId("gemini"));
+  assert.equal(providers.defaultModelId("gemini"), "gemini-nano-banana-3");
 });
 
 // ---------- migration ----------

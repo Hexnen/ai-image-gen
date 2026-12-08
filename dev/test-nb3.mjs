@@ -49,10 +49,11 @@ function mockFetch(respond) {
 }
 
 // ---------- catalogue ----------
-await test("catalogue: Nano Banana 3 next to 2.1 (default for Gemini unchanged), 1K..8K, thinking minimal/medium/high, alpha, 14 refs", () => {
+await test("catalogue: Nano Banana 3 is the default Gemini model (owner 2026-12-08), before 2.1, 1K..8K, thinking minimal/medium/high, alpha, 14 refs", () => {
   const m = M.getModel("gemini", NB3);
   assert.ok(m);
-  assert.equal(M.defaultModelId("gemini"), "gemini-nano-banana-2.1", "the default model is a separate decision");
+  assert.equal(M.defaultModelId("gemini"), NB3, "owner 2026-12-08: NB3 is the default model for Gemini");
+  assert.deepEqual(M.MODELS.gemini.slice(0, 2).map((x) => x.id), [NB3, "gemini-nano-banana-2.1"]);
   assert.deepEqual(m.sizes, ["1K", "2K", "4K", "8K"]);
   assert.equal(m.defaultSize, "1K");
   assert.deepEqual(m.thinking, ["minimal", "medium", "high"]);

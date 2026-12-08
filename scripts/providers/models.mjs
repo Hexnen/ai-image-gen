@@ -115,17 +115,8 @@ export const MODELS = {
       qualities: OPENAI_QUALITIES_25, defaultQuality: "medium", presets: PRESETS_25, maxRefs: 16,
     },
   ],
+  // Gemini: the FIRST entry (Nano Banana 3, owner 2026-12-08) is the default for new Gemini types and provider switches.
   gemini: [
-    {
-      id: "gemini-nano-banana-2.1", label: "Nano Banana 2.1",
-      api: "interactions", // dokumentacja pokazuje tylko Interactions API; fallback → generateContent
-      tier: "nb21", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
-      thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
-      aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
-      price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
-      batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567 },
-      tokens: { "1K": 1120, "2K": 1680, "4K": 3767 },
-    },
     {
       // Nano Banana 3 (2026-12-08; AI Studio model page + pricing page, Vertex guide): Interactions API and generateContent, Batch
       // API yes, no free tier, input limit 131,072 tokens. Same token rates as 2.1 ($1.50 in / $7.50 text+thinking / $30 image
@@ -142,6 +133,16 @@ export const MODELS = {
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402 },
       batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567, "8K": 0.1701 },
       tokens: { "1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340 },
+    },
+    {
+      id: "gemini-nano-banana-2.1", label: "Nano Banana 2.1",
+      api: "interactions", // dokumentacja pokazuje tylko Interactions API; fallback → generateContent
+      tier: "nb21", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
+      thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
+      aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
+      price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
+      batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567 },
+      tokens: { "1K": 1120, "2K": 1680, "4K": 3767 },
     },
     {
       id: "gemini-3.1-flash-image", label: "Nano Banana 2", api: "generateContent",

@@ -79,7 +79,7 @@ if (cs) {
   await test("retired GPT Image saves move to the default Flare (2.6), per provider", () => {
     assert.equal(cs.replacementModel("openai", "gpt-image-1"), "gpt-image-2.6-flare");
     assert.equal(cs.replacementModel("openrouter", "openai/gpt-image-1-mini"), "openai/gpt-image-2.6-flare");
-    assert.equal(cs.replacementModel("gemini", "gemini-2.0-image"), "gemini-nano-banana-2.1");
+    assert.equal(cs.replacementModel("gemini", "gemini-2.0-image"), "gemini-nano-banana-3");
     store["Macro|x"] = { provider: "openai", model: "gpt-image-1.5" };
     const c = cs.getConfig("Macro.x");
     assert.equal(c.model, "gpt-image-2.6-flare");
