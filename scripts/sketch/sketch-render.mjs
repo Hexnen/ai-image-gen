@@ -8,9 +8,9 @@
 // never sees secret doors (plain wall). The prompt's legend names exactly these marks: change one, change the other.
 // schematicOps() turns a layout (sketch-layout.mjs) into a list of drawing operations in schematic px; paintOps() runs
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
-import { toImage } from "./sketch-frame.mjs";
+import { toImage, planFrame } from "./sketch-frame.mjs";
 import { GRID_SQUARE, pxToSquares } from "./sketch-layout.mjs";
-import { shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
+import { bbox, shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
 import { perspCamera, topOnly, prismFaces, wallBand, wallSteps, stepInFront, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
 
@@ -66,22 +66,41 @@ export const TERRAIN_COLORS = Object.freeze({ slope: "#e4e4e4", hachure: "#5e5e5
 /** Hachures every this share of a square along a bank; ramp planks every this share along a ramp. */
 const HACHURE_STEP = 0.35, PLANK_STEP = 0.5;
 /**
- * Wall runs (owner 2026-12-08 "palisada nie jest opisana"): connected walls of one kind (gaps never) with their word, the
- * most frequent own word (sketch-layout.mjs wallLabelOf) among their pieces, "" = none. -> [{kind, label, walls, length}]
+ * Wall runs (owner 2026-12-08 "palisada nie jest opisana"): walls of one kind (gaps never) joined end to end that carry the
+ * SAME word -> [{kind, label, walls, length}] ("" = no word). A word stays on the pieces it was given to (fix 2026-12-09,
+ * real edit test: "armored hull" on a ship's outer walls spread through every T-junction onto the inner partitions and was
+ * printed in the galley): an unnamed piece takes a word only from a piece it CONTINUES STRAIGHT, joined at a point where no
+ * other wall meets (so the GM may name one piece of a straight run by hand); never round a corner or across a junction.
  */
 export function wallRuns(walls = []) {
   const list = walls.filter((w) => w.kind !== "gap");
   const key = (p) => `${Math.round(p[0])},${Math.round(p[1])}`;
+  const at = new Map();   // end point -> pieces meeting there (any kind)
+  list.forEach((w, i) => { for (const p of [w.a, w.b]) { const k = key(p); (at.get(k) ?? at.set(k, []).get(k)).push(i); } });
+  const dir = (w) => { const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) || 1; return [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L]; };
+  const straight = (i, j) => { const u = dir(list[i]), v = dir(list[j]); return Math.abs(u[0] * v[1] - u[1] * v[0]) < 0.02; };
+  const label = list.map((w) => w.label || "");
+  // straight continuations: breadth first from the named pieces, through two-piece joints of one kind on one line
+  const queue = list.map((_, i) => i).filter((i) => label[i]);
+  while (queue.length) {
+    const i = queue.shift();
+    for (const p of [list[i].a, list[i].b]) {
+      const here = at.get(key(p));
+      if (here.length !== 2) continue;
+      const j = here[0] === i ? here[1] : here[0];
+      if (j === i || label[j] || list[j].kind !== list[i].kind || !straight(i, j)) continue;
+      label[j] = label[i];
+      queue.push(j);
+    }
+  }
   const parent = list.map((_, i) => i), find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const byEnd = new Map();
-  list.forEach((w, i) => { for (const p of [w.a, w.b]) { const k = `${w.kind}|${key(p)}`; if (byEnd.has(k)) parent[find(i)] = find(byEnd.get(k)); else byEnd.set(k, i); } });
+  list.forEach((w, i) => { for (const p of [w.a, w.b]) { const k = `${w.kind}|${label[i]}|${key(p)}`; if (byEnd.has(k)) parent[find(i)] = find(byEnd.get(k)); else byEnd.set(k, i); } });
   const groups = new Map();
-  list.forEach((w, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)).push(w); });
-  return [...groups.values()].map((ws) => {
-    const count = new Map();
-    for (const w of ws) if (w.label) count.set(w.label, (count.get(w.label) ?? 0) + 1);
-    const label = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
-    return { kind: ws[0].kind, label, walls: ws, length: ws.reduce((s, w) => s + Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), 0) };
+  list.forEach((w, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)).push(i); });
+  return [...groups.values()].map((ix) => {
+    const ws = ix.map((i) => list[i]);
+    return { kind: ws[0].kind, label: label[ix[0]], walls: ws, length: ws.reduce((s, w) => s + Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), 0) };
   });
 }
 /** "+2" / "-1" after a raised / sunken area's word (squares; the unicode minus). */
@@ -89,6 +108,9 @@ export const elevationText = (e) => (e ? ` ${e > 0 ? "+" : "\u2212"}${Math.round
 const levelText = (z) => (Math.abs(z) < 0.05 ? "0" : elevationText(z).trim());
 /** " +2.5 → 0" after a climbing ramp's word (its two ends' levels). */
 export const rampText = (r) => (Math.abs(r.zb - r.za) >= 0.25 ? ` ${levelText(r.za)} \u2192 ${levelText(r.zb)}` : "");
+/** Perspective view feedback (schematicOps `hidden`): a thing at least this share hidden, a room or ground area this share
+ *  and at least HIDDEN_AREA_MIN squares of it. */
+export const HIDDEN_THING = 0.5, HIDDEN_AREA = 0.35, HIDDEN_AREA_MIN = 4;
 /** Things lower than this (squares) get no faces in perspective (a rug, a puddle). */
 export const FACE_MIN = 0.1;
 
@@ -146,7 +168,10 @@ const roomPoly = (r) => (r.shape === "polygon" && r.points?.length >= 3 ? r.poin
  *   perspective: the paint view {mode: "flat" | "perspective", strength, cx, cy} (default: layout.view); in perspective
  *   every wall and thing is extruded to its height (sketch-persp.mjs): footprints where the sketch has them, tops leaning
  *   out from the centre, the faces toward the centre drawn (ops "poly" with face: true)
- * @returns {{ops:object[], square:number, sizes:object, labels:Map}}  square = one grid square in schematic px
+ * @returns {{ops:object[], square:number, sizes:object, labels:Map, hidden:object[]}}  square = one grid square in schematic px;
+ *   hidden (perspective): [{type: "object" | "room", id, label, share, by}] things at least half and rooms at least a third
+ *   hidden in the picture (under taller things' tops and sides, or wall sides), `by` = what hides most of it
+
  */
 export function schematicOps(layout, frame, opts = {}) {
   const o = { ...RENDER_DEFAULTS, ...opts };
@@ -172,7 +197,7 @@ export function schematicOps(layout, frame, opts = {}) {
     }
     // an open passage is painted as open floor: not in the drift reference either
     for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: foot(w.a), b: foot(w.b), width: w.kind === "low" || w.kind === "bars" ? sz.refWall / 2 : sz.refWall, color: COLORS.wall, cap: "round" });
-    return { ops, square: S, sizes: sz, labels: new Map() };
+    return { ops, square: S, sizes: sz, labels: new Map(), hidden: [] };
   }
   // the content is clipped to the scene rectangle (a wall drawn past the scene edge must not paint the padding)
   ops.push({ op: "clip", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch });
@@ -508,6 +533,50 @@ export function schematicOps(layout, frame, opts = {}) {
     }
   };
   if (cam) perspBody(); else flatBody();
+  // perspective: what the leaning walls and tall things hide (view feedback for the agent, never a check warning)
+  const hidden = cam ? hiddenShares() : [];
+  function hiddenShares() {
+    const topZ = (j) => bases[j] + zs[j];
+    const coverers = [
+      ...facePolys.map((f) => ({ poly: f, box: bbox(f), z: f.wall ? wallHeight(f.wall) : topZ(f.obj), wall: f.wall ?? null, obj: f.wall ? null : f.obj })),
+      ...objects.map((ob, j) => (rank(ob) === 1 && !rampOf.has(ob) && zs[j] > FACE_MIN ? { poly: tops[j], box: bbox(tops[j]), z: topZ(j), wall: null, obj: j, top: true } : null)).filter(Boolean)
+    ];
+    const inBox = (p, b) => p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1;
+    // a share of points of a footprint (squares grid inside it) whose spot in the picture lies under a coverer
+    const share = (poly, spot, covers) => {
+      const b = bbox(poly), n = 7, by = new Map();
+      let all = 0, hit = 0;
+      for (let a = 0; a < n; a++) for (let c = 0; c < n; c++) {
+        const p = [b.x0 + (b.x1 - b.x0) * (a + 0.5) / n, b.y0 + (b.y1 - b.y0) * (c + 0.5) / n];
+        if (!inPoly(p, poly)) continue;
+        all++;
+        const q = spot(p), k = coverers.find((x) => covers(x, p) && inBox(q, x.box) && inPoly(q, x.poly));
+        if (k) { hit++; const name = k.wall ? "walls" : objects[k.obj].label; by.set(name, (by.get(name) ?? 0) + 1); }
+      }
+      const sq2 = layout.grid.size ** 2;
+      let A = 0;
+      for (let k = 0, l = poly.length - 1; k < poly.length; l = k++) A += (poly[l][0] + poly[k][0]) * (poly[l][1] - poly[k][1]);
+      return { share: all ? hit / all : 0, squares: all ? (hit / all) * Math.abs(A) / 2 / sq2 : 0, by: [...by].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "" };
+    };
+    const out = [];
+    const LIMIT = Number(globalThis.__SKETCH_HIDDEN_LIMIT__) || 1;
+    objects.forEach((ob, i) => {
+      if (rank(ob) === 2 || rampOf.has(ob) || terr.has(ob)) return;
+      // a thing is hidden by what stands taller than its own top there (a tower's leaning top over a car); a ground area
+      // (an alley, a road) by the sides of walls and tall things
+      const r = rank(ob) === 1
+        ? share(shapePoly(ob), (p) => P(...cam.proj(p[0], p[1], topZ(i))), (x) => x.obj !== i && x.z > topZ(i) + 0.05)
+        : share(shapePoly(ob), (p) => P(...cam.proj(p[0], p[1], G(p[0], p[1]))), (x) => !x.top && x.z > 1);
+      if (rank(ob) === 1 ? r.share >= HIDDEN_THING * LIMIT : r.share >= HIDDEN_AREA * LIMIT && r.squares >= HIDDEN_AREA_MIN * LIMIT) out.push({ type: rank(ob) === 1 ? "object" : "area", id: ob.id, label: ob.label, share: Math.round(r.share * 100) / 100, by: r.by });
+    });
+    (layout.rooms ?? []).forEach((rm) => {
+      if (rm.open || !rm.label) return;
+      // a room's floor is hidden by wall sides and by the sides of tall things (not by the furniture's tops)
+      const r = share(roomPoly(rm), (p) => P(...cam.proj(p[0], p[1], G(p[0], p[1]))), (x) => !x.top && x.z > 1);
+      if (r.share >= HIDDEN_AREA * LIMIT && r.squares >= HIDDEN_AREA_MIN * LIMIT) out.push({ type: "room", id: rm.id, label: rm.label, share: Math.round(r.share * 100) / 100, by: r.by });
+    });
+    return out;
+  }
   // things overhead over the walls (a gantry crane spans the hall)
   if (!cam) for (const i of order) if (rank(objects[i]) === 2) ops.push(shapeOp(objects[i], i));
   const dots = [];
@@ -536,9 +605,12 @@ export function schematicOps(layout, frame, opts = {}) {
     // a raised / sunken area round another one (a moat round its motte): its word goes on the ring, not over the middle
     const ringPoly = (i) => {
       const t = terr.get(objects[i]);
-      const inner = tm.areas.filter((x) => x !== t && inPoly(centroid(x.foot), t.foot));
-      if (!inner.length) return tops[i];
-      const c = centroid(t.top), reach = (u, poly) => { let lo = 0, hi = 1e5; for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (inPoly([c[0] + u[0] * m, c[1] + u[1] * m], poly)) lo = m; else hi = m; } return lo; };
+      // only round an area that holds the middle (a motte inside its moat): a ring outline has no middle of its own (its
+      // word went into the courtyard), and a strip of a ditch with a bridge on it is no ring (its word went 10 squares off)
+      const c = centroid(t.top);
+      const inner = tm.areas.filter((x) => x !== t && inPoly(centroid(x.foot), t.foot) && inPoly(c, x.foot));
+      if (!inner.length || !inPoly(c, t.foot)) return tops[i];
+      const reach = (u, poly) => { let lo = 0, hi = 1e5; for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (inPoly([c[0] + u[0] * m, c[1] + u[1] * m], poly)) lo = m; else hi = m; } return lo; };
       const toImg = (p) => (cam ? P(...cam.proj(p[0], p[1], t.e)) : P(...p));
       for (const ang of [90, 270, 0, 180, 45, 135, 225, 315]) {
         const u = [Math.cos(ang * Math.PI / 180), Math.sin(ang * Math.PI / 180)], v = [-u[1], u[0]];
@@ -585,11 +657,16 @@ export function schematicOps(layout, frame, opts = {}) {
         const away = (nv[0] * (m2[0] - mid[0]) + nv[1] * (m2[1] - mid[1]));
         const toC = cam ? nv[0] * (cam.C[0] - m2[0]) + nv[1] * (cam.C[1] - m2[1]) : nv[1];
         if (Math.abs(away) > sq * 0.25 ? away < 0 : toC < 0) nv = [-nv[0], -nv[1]];
-        const d = 0.3 * sq, D = 2.3 * sq;
-        const band = [[w.a[0] + nv[0] * d, w.a[1] + nv[1] * d], [w.b[0] + nv[0] * d, w.b[1] + nv[1] * d], [w.b[0] + nv[0] * D, w.b[1] + nv[1] * D], [w.a[0] + nv[0] * D, w.a[1] + nv[1] * D]];
-        const free = band.every(inRect) && !allWalls.some((x) => !run.walls.includes(x) && (segsCross(x.a, x.b, band[0], band[2]) || segsCross(x.a, x.b, band[1], band[3]) || segsCross(x.a, x.b, band[2], band[3])));
+        // the word's band hugs the wall (fix 2026-12-09, real edit test: "heavy steel vault door" sat 1.5 squares into the
+        // next room, wrapped onto 3 lines in a band as wide as its 2-square gate): close to the wall and reaching past a
+        // short piece's ends, so the word lies along the wall on one line; layoutLabels places it nearest the piece
+        const d = 0.25 * sq, D = 3 * sq, ext = Math.max(0, (4 * sq - L) / 2);
+        const A = [w.a[0] - u[0] * ext, w.a[1] - u[1] * ext], B = [w.b[0] + u[0] * ext, w.b[1] + u[1] * ext];
+        const strip = (p, q) => [[p[0] + nv[0] * d, p[1] + nv[1] * d], [q[0] + nv[0] * d, q[1] + nv[1] * d], [q[0] + nv[0] * D, q[1] + nv[1] * D], [p[0] + nv[0] * D, p[1] + nv[1] * D]];
+        const own = strip(w.a, w.b), band = strip(A, B);
+        const free = own.every(inRect) && !allWalls.some((x) => !run.walls.includes(x) && (segsCross(x.a, x.b, own[0], own[2]) || segsCross(x.a, x.b, own[1], own[3]) || segsCross(x.a, x.b, own[2], own[3])));
         const faces = cam ? nv[0] * (cam.C[0] - m2[0]) + nv[1] * (cam.C[1] - m2[1]) < 0 : false;
-        pieces.push({ w, at: s0 + L / 2, band, free, faces, L });
+        pieces.push({ w, at: s0 + L / 2, band: band.map((p) => (inRect(p) ? p : [Math.min(R.x + R.w, Math.max(R.x, p[0])), Math.min(R.y + R.h, Math.max(R.y, p[1]))])), free, faces, L });
         s0 += L;
       }
       const taken = [];
@@ -604,7 +681,7 @@ export function schematicOps(layout, frame, opts = {}) {
         // the band lies on the ground beside the wall (perspective: at the ground there, the word is read beside the foot)
         const Q = (x, y) => (cam ? P(...cam.proj(x, y, G(x, y))) : P(x, y));
         // Bold italic CAPITALS in dark grey: told apart from room names (grey italic), things (bold blue), areas (green)
-        items.push({ id: `w:${w.id}:${k}:${m}`, text: run.label.toUpperCase(), poly: best.band.map(([x, y]) => Q(x, y)), px: lbl * 0.95, minPx: Math.max(minPx, sz.label * 0.85), avoid: wallWordAvoid(run), others: tops.filter((_, j) => objects[j].layer !== "floor"), inside: false, color: COLORS.wallText, italic: true, wallWord: true, srcId: w.id, order: objects.length + 1000 + k * 2 + m });
+        items.push({ id: `w:${w.id}:${k}:${m}`, text: run.label.toUpperCase(), poly: best.band.map(([x, y]) => Q(x, y)), near: [Q(...w.a), Q(...w.b)], px: lbl * 0.95, minPx: Math.max(minPx, sz.label * 0.85), avoid: wallWordAvoid(run), others: tops.filter((_, j) => objects[j].layer !== "floor"), inside: false, color: COLORS.wallText, italic: true, wallWord: true, srcId: w.id, order: objects.length + 1000 + k * 2 + m });
       }
     });
     if (o.rooms) {
@@ -624,7 +701,7 @@ export function schematicOps(layout, frame, opts = {}) {
     }
   }
   ops.push({ op: "unclip" });
-  return { ops, square: S, sizes: sz, labels };
+  return { ops, square: S, sizes: sz, labels, hidden };
 }
 
 /**
@@ -947,11 +1024,18 @@ export function terrainText(layout) {
     "The numbers after these words (+2, −1) are heights: never paint numbers."].filter(Boolean).join(" ");
 }
 
+/** What the scene's paint view hides (schematicOps `hidden`; flat: nothing). Pure: no words laid out, no picture. */
+export function perspectiveHidden(layout, view = layout?.view) {
+  if (view?.mode !== "perspective") return [];
+  const frame = planFrame({ rect: layout.rect, outW: 1024, outH: Math.max(64, Math.round(1024 * layout.rect.h / Math.max(1, layout.rect.w))) });
+  return schematicOps(layout, frame, { perspective: view, labels: false, grid: false, lights: false }).hidden;
+}
+
 /** The wall-word note of the {description} (wallRuns): which runs are named, or "". */
 export function wallWordsText(layout) {
   const words = [...new Set(wallRuns(layout?.walls ?? []).map((r) => r.label).filter(Boolean))];
   if (!words.length) return "";
-  return `Walls named on the plan (dark italic words beside a run of wall): ${words.join(", ")}: paint each named run as exactly that structure (its material and build), all along the run; unnamed walls are walls fitting the place. Never paint these words.`;
+  return `Walls named on the plan (dark italic words beside a run of wall): ${words.join(", ")}: paint each named run as exactly that structure (its material and build), all along that run and nowhere else; unnamed walls are walls fitting the place. Never paint these words.`;
 }
 
 /** The {description} field: the GM's words, the scale, the rooms, the labels on the plan, the exact openings, the view, the terrain, the wall words. */

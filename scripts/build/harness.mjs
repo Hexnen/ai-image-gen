@@ -130,6 +130,21 @@ export function proposalMarker(states) {
   if (!due.length) return null;
   return due.map((x) => `<proposal id="${safeId(x.id)}" status="${PROPOSAL_STATUSES.includes(x.status) ? x.status : "pending"}"/>`).join("\n");
 }
+/**
+ * A pack's per-message note (pack.turnNote(gmText) -> string): its own text block right AFTER the GM's words, kept in the
+ * history (append-only). A rule the model must keep on every answer (the reply's language and form) is restated at the
+ * end of each GM message, where the model reads it last (fix 2026-12-09, real edit test: the answer followed the
+ * conversation's FIRST language and broke the form rules in 7 of 8 replies, all stated once in the system prompt).
+ * Never shown in the transcript as GM text.
+ */
+export const TURN_NOTE_TAG = "turn_note";
+const TURN_NOTE = /^\s*<turn_note>[\s\S]*<\/turn_note>\s*$/;   // TURN_NOTE_TAG
+/** The note block of a pack for a GM message, or null (no hook, empty, or a hook that throws). */
+export function turnNoteBlock(pack, text) {
+  let note = "";
+  try { note = typeof pack?.turnNote === "function" ? String(pack.turnNote(String(text ?? "")) ?? "").trim() : ""; } catch { note = ""; }
+  return note ? { type: "text", text: `<${TURN_NOTE_TAG}>${note.replace(new RegExp(`</?${TURN_NOTE_TAG}>`, "g"), "")}</${TURN_NOTE_TAG}>` } : null;
+}
 const PROPOSAL_MARK = /^\s*(?:<proposal\s+id="[^"]*"\s+status="[^"]*"\s*\/>\s*)+$/i;   // a whole marker block, never GM text
 const PROPOSAL_LINE = /<proposal\s+id="([^"]*)"\s+status="([^"]*)"\s*\/>/gi;
 
@@ -169,6 +184,31 @@ export function isEmptyAnswer(content) {
   return content.every((b) => !b || b.type === "thinking" || b.type === "redacted_thinking" || (b.type === "text" && !String(b.text ?? "").trim()));
 }
 
+/** True when the API refused the request because a replayed thinking block belongs to another prefix (preserved thinking). */
+export function isThinkingBindingError(e) {
+  return e?.status === 400 || e?.kind === "request"
+    ? /bound to a different conversation|invalid `?signature`? in `?(redacted_)?thinking`? block/i.test(String(e?.detail ?? e?.message ?? ""))
+    : false;
+}
+
+/**
+ * The messages as sent: every thinking / redacted_thinking block of messages[0..from) removed (text and tool_use blocks
+ * stay). Thinking blocks are bound to the system prompt, the tools and the history before them; when a module update
+ * changes the rules or the tools, the old blocks would make every request a 400 ("bound to a different conversation").
+ * Removing a LEADING run of thinking blocks is allowed by the API and the stored history is never edited: the boundary
+ * (record.thinkingFrom) only moves forward, so the stripped prefix is the same on every later request.
+ */
+export function stripThinkingBefore(messages, from) {
+  const n = Math.max(0, Math.min(Number(from) || 0, messages?.length ?? 0));
+  if (!n) return messages;
+  const isThink = (b) => b?.type === "thinking" || b?.type === "redacted_thinking";
+  return messages.map((m, i) => {
+    if (i >= n || m?.role !== "assistant" || !Array.isArray(m.content) || !m.content.some(isThink)) return m;
+    const content = m.content.filter((b) => !isThink(b));
+    return { ...m, content: content.length ? content : [{ type: "text", text: "(no text)" }] };
+  });
+}
+
 /** tool_use blocks of the last message when it is an assistant message whose tools were never answered. */
 export function unansweredToolUses(messages) {
   const last = messages?.[messages.length - 1];
@@ -184,7 +224,7 @@ function newRecord({ key, worldId, doc, pack, settings, now }) {
     createdAt: now, updatedAt: now,
     messages: [], timeline: [], turns: [],
     usage: { ...anthropic.emptyUsage(), usd: 0, requests: 0 },
-    lastPromptTokens: 0, lastRequestAt: 0, prefixFp: null, sheet: null, snapshotFingerprint: null, unansweredReason: null,
+    lastPromptTokens: 0, lastRequestAt: 0, prefixFp: null, thinkingFrom: 0, sheet: null, snapshotFingerprint: null, unansweredReason: null,
     pendingProposal: null, lastRunId: null, options: {}, proposalStates: [], shelvedProposals: [],
     heldToolResults: null   // W3-4: tool_result blocks of a turn ended on submit, sent at the start of the next GM message
   };
@@ -667,20 +707,31 @@ export class Session {
       // proposal state (P1-H): its own text block right before the GM's words (after the sheet block), messages only
       marker = proposalMarker(this.record.proposalStates);
       if (marker) gmBlocks.splice(gmBlocks.length - 1, 0, { type: "text", text: marker });
+      const note = turnNoteBlock(pack, msg);
+      if (note) gmBlocks.push(note);
       content.push(...gmBlocks);
       gmMsg = { role: "user", content };
 
       let consecutiveInvalid = 0, identical = 0, lastSig = null;
       let fixRound = false;   // W5-B-1: at most one fix round per GM message
+      let bindingRetried = false; // one strip-and-retry per GM message for a thinking block bound to another prefix
       for (;;) {
         if (signal.aborted) { reason = "stopped"; break; }
         if (turn.requests >= s.maxRequests) { reason = "cap"; cap = "requests"; break; }
-        const req = h.tr.buildMessagesRequest({
+        const build = () => h.tr.buildMessagesRequest({
           apiKey, model: this.record.model, effort: this.record.effort, tools, system,
-          messages: committed ? this.record.messages : [...this.record.messages, plain(gmMsg)], prefixTtl: s.cacheTtl
+          messages: stripThinkingBefore(committed ? this.record.messages : [...this.record.messages, plain(gmMsg)], this.record.thinkingFrom),
+          prefixTtl: s.cacheTtl
         });
+        let req = build();
         const fp = h.tr.prefixFingerprint(req);
-        if (this.record.prefixFp && this.record.prefixFp !== fp && turn.requests === 0) this.#notice("prefixChanged", "info");
+        if (this.record.prefixFp && this.record.prefixFp !== fp) {
+          // the rules or the tools changed (module update): the thinking blocks already in the history are bound to the old
+          // prefix; they are left out of every later request (the stored history stays as it was)
+          if (turn.requests === 0) this.#notice("prefixChanged", "info");
+          this.record.thinkingFrom = this.record.messages.length;
+          req = build();
+        }
         this.record.prefixFp = fp;
         const est = this.#estimate(req.body, this.record.model, { fp, prefixTtl: s.cacheTtl });
         if (s.maxCostPerMessage > 0 && turn.usd + est > s.maxCostPerMessage) { reason = "cap"; cap = "cost"; capEst = est; break; }
@@ -710,6 +761,13 @@ export class Session {
           await this.#book(turn, { usage: fc.usage, usd: fc.usd, model: this.record.model, durationMs: e?.durationMs ?? 0, status: cancelled ? "cancelled" : "error", error: cancelled ? "cancelled" : `${e?.kind ?? "error"}: ${e?.detail ?? e?.message ?? e}`, request: turn.requests, promptText: turn.requests === 1 ? msg : "" });
           release();
           if (cancelled) { reason = "stopped"; break; }
+          // a thinking block the API still refuses (a record from before thinkingFrom, or a change the fingerprint does not
+          // see): drop the thinking of the whole history once and send again (the documented strip-and-retry recovery)
+          if (isThinkingBindingError(e) && !bindingRetried && (this.record.thinkingFrom ?? 0) < this.record.messages.length) {
+            bindingRetried = true;
+            this.record.thinkingFrom = this.record.messages.length;
+            continue;
+          }
           reason = "error";
           error = { kind: e?.kind ?? "error", detail: h.redact(e?.detail ?? e?.message ?? String(e)), retryAfter: e?.retryAfter ?? null };
           this.#notice("error", "error", { kind: error.kind, detail: error.detail || "-" });
@@ -942,6 +1000,7 @@ export function transcriptOf(record) {
           const s = String(b.text ?? "");
           const sm = /^\s*<(sheet_unchanged|sheet_update|sheet)\b/i.exec(s);
           if (sm) items.push({ role: "sheet", kind: sm[1] === "sheet" ? "full" : sm[1] === "sheet_update" ? "update" : "unchanged" });
+          else if (TURN_NOTE.test(s)) continue;
           else if (PROPOSAL_MARK.test(s)) { for (const pm of s.matchAll(PROPOSAL_LINE)) items.push({ role: "proposal-marker", proposalId: pm[1], status: pm[2] }); }
           else items.push({ role: "gm", text: s });
         }

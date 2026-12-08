@@ -155,8 +155,8 @@ await test("3: check_sketch warns about a solid thing in front of a window (book
 await test("3: the rules and the check tool name it; versions bumped", () => {
   assert.match(Pr.SKETCH_GUIDE, /1 square in front of windows for anything solid/);
   assert.match(T.toolDefs().find((t) => t.name === "check_sketch").description, /solid ones hiding windows/);
-  assert.equal(Pr.SKETCH_RULES_VERSION, 7);
-  assert.equal(T.TOOLS_VERSION, 6);
+  assert.equal(Pr.SKETCH_RULES_VERSION, 8);
+  assert.equal(T.TOOLS_VERSION, 7);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

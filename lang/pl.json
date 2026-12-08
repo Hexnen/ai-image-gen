@@ -2383,7 +2383,7 @@
   "AIIMG.Sketch.RampYes": "Tak",
   "AIIMG.Sketch.RampNo": "Nie",
   "AIIMG.Sketch.WallWord": "Opis muru w szkicu",
-  "AIIMG.Sketch.WallWordHint": "Czym jest ten ciąg murów, po angielsku (palisade, curtain wall, hedge…): wpisany obok niego na planie, żeby malarz go namalował. Wystarczy jeden odcinek ciągu. Puste: mur pasujący do miejsca.",
+  "AIIMG.Sketch.WallWordHint": "Czym jest ten mur, po angielsku (palisade, curtain wall, hedge…): wpisany obok niego na planie, żeby malarz go namalował. Obejmuje też odcinki przedłużające ten w linii prostej, nigdy za rogiem ani za skrzyżowaniem. Puste: mur pasujący do miejsca.",
   "AIIMG.Sketch.LowRes": "{px} px na pole: Upscale (zakładka Sceny) wyostrzy mapę.",
   "AIIMG.Sketch.Failed": "Mapa nie powstała: {error}",
   "AIIMG.Sketch.Err.empty": "Najpierw narysuj na scenie ściany albo kształty z podpisem.",

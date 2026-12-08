@@ -35,7 +35,7 @@ export function heightField(doc, documentName = doc?.documentName) {
   const path = heightPath(doc, documentName);
   if (!path) return "";
   if (documentName === "Wall") {
-    // and its run's word (palisade, curtain wall): one piece is enough, the run takes the most frequent word of its pieces
+    // and its run's word (palisade, curtain wall): it covers this piece and the pieces continuing it in a straight line (sketch-render.mjs wallRuns)
     const word = wallLabelOf(doc?.flags?.[MODULE_ID]?.[WALL_FLAG]?.label);
     return numberGroup("Height", path, heightOf(doc, documentName), 0, HEIGHT_MAX) + `<div class="form-group aiimg-sketch-height">
     <label>${esc(L("AIIMG.Sketch.WallWord"))}</label>

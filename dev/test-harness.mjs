@@ -2,7 +2,7 @@
 // Scripted fake model behind a stub fetch emitting real SSE, fake IndexedDB, fake limits / log. No network, no real key.
 // Run from the module folder: node dev/test-harness.mjs
 import assert from "node:assert/strict";
-import { createHarness, transcriptOf, unansweredToolUses, errorSignature, toolResultContent, isEmptyAnswer, HISTORY_TOKEN_CAP, MAX_TOOL_RESULT_CHARS, MAX_SHELVED_PROPOSALS } from "../scripts/build/harness.mjs";
+import { createHarness, transcriptOf, unansweredToolUses, errorSignature, toolResultContent, isEmptyAnswer, HISTORY_TOKEN_CAP, MAX_TOOL_RESULT_CHARS, MAX_SHELVED_PROPOSALS, stripThinkingBefore, isThinkingBindingError, turnNoteBlock, TURN_NOTE_TAG } from "../scripts/build/harness.mjs";
 import { createSessionStore, HistoryEditError, assertAppendOnly } from "../scripts/build/session-store.mjs";
 import { decideSheetBlock, pairsOf, diffPairs, foldPairs, encodeHeld, decodeHeld, SUPERSEDES, UNCHANGED_BLOCK } from "../scripts/build/sheet-sync.mjs";
 import { prefixBytes, buildMessagesRequest } from "../scripts/anthropic/index.mjs";
@@ -1365,6 +1365,84 @@ await test("W6-B: pasted key with NBSP / zero-width / newline is normalised and 
     assert.equal(pw.skipped, "bad-key");
     assert.equal(g.calls.length, 0, "no pre-warm fetch either");
   }
+});
+
+// ------------------------------------------------------------------------------------------- 2026-12-09 real edit test
+
+const thinkingIn = (msgs) => msgs.flatMap((m, i) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === "thinking" || b.type === "redacted_thinking").map(() => i) : []));
+
+await test("module update (rules / tools changed): the old conversation goes on; thinking of the earlier history is left out of every later request, the stored history is untouched", async () => {
+  const rules = { text: "RULES v1\n".repeat(40) };
+  const pack = makePack({ extra: { staticPrompt: async () => ({ rulesDigest: rules.text, catalogIndex: "", fingerprint: "x" }) } });
+  const fetchImpl = fakeModel([reply({ text: "one" }), reply({ text: "two" }), reply({ text: "three" })]);
+  const { deps } = makeDeps({ pack, fetchImpl });
+  const s = await createHarness(deps).openSession(ACTOR);
+  const notices = [];
+  s.on("notice", (n) => notices.push(n?.code));
+  await s.send("first");
+  assert.deepEqual(thinkingIn(fetchImpl.calls[0].body.messages), []);
+  const stored1 = JSON.stringify(s.messages.slice(0, 2));
+  assert.deepEqual(thinkingIn(s.messages), [1], "the answer's thinking is stored");
+  rules.text = "RULES v2\n".repeat(40);   // the module was updated between two messages
+  const r2 = await s.send("second");
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  assert.equal(fetchImpl.calls.length, 2, "no failed request first");
+  assert.deepEqual(thinkingIn(fetchImpl.calls[1].body.messages), [], "old blocks are bound to the old prefix: never sent again");
+  assert.equal(JSON.stringify(s.messages.slice(0, 2)), stored1, "the stored history is append-only");
+  assert.ok(notices.includes("prefixChanged"), JSON.stringify(notices));
+  // the next message (no change): the second answer's thinking goes along, the first answer's stays out (a leading run)
+  await s.send("third");
+  assert.deepEqual(thinkingIn(fetchImpl.calls[2].body.messages), [3]);
+  assert.equal(fetchImpl.calls[2].body.messages[1].content.find((b) => b.type === "text").text, "one", "the text of old answers is kept");
+});
+
+await test("a thinking block the API refuses as bound to another conversation: the turn strips the history's thinking once and sends again", async () => {
+  const bound = { status: 400, body: { type: "error", error: { type: "invalid_request_error", message: "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation." } } };
+  const fetchImpl = fakeModel([reply({ text: "one" }), bound, reply({ text: "two" })]);
+  const s = await createHarness(makeDeps({ pack: makePack(), fetchImpl }).deps).openSession(ACTOR);
+  await s.send("first");
+  const r = await s.send("second");
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(fetchImpl.calls.length, 3);
+  assert.deepEqual(thinkingIn(fetchImpl.calls[1].body.messages), [1], "the first try sent it");
+  assert.deepEqual(thinkingIn(fetchImpl.calls[2].body.messages), [], "the retry did not");
+  assert.equal(allText(s.messages.at(-1)), "two");
+  // a second refusal in the same turn, or any other 400, is no reason to retry
+  const g = fakeModel([reply({ text: "one" }), { status: 400, body: { type: "error", error: { type: "invalid_request_error", message: "max_tokens: too large" } } }]);
+  const s2 = await createHarness(makeDeps({ pack: makePack(), fetchImpl: g }).deps).openSession(ACTOR2);
+  await s2.send("first");
+  const r2 = await s2.send("second");
+  assert.equal(r2.ok, false); assert.equal(g.calls.length, 2);
+  const b = fakeModel([reply({ text: "one" }), bound, bound, reply({ text: "x" })]);
+  const s3 = await createHarness(makeDeps({ pack: makePack(), fetchImpl: b }).deps).openSession({ ...ACTOR, uuid: "Actor.ccc333" });
+  await s3.send("first");
+  const r3 = await s3.send("second");
+  assert.equal(r3.ok, false); assert.equal(b.calls.length, 3);
+});
+
+await test("stripThinkingBefore / isThinkingBindingError: pure helpers", () => {
+  const msgs = [{ role: "user", content: [{ type: "text", text: "a" }] }, { role: "assistant", content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "text", text: "b" }, { type: "tool_use", id: "t", name: "x", input: {} }] }, { role: "assistant", content: [{ type: "redacted_thinking", data: "x" }] }];
+  assert.deepEqual(stripThinkingBefore(msgs, 0), msgs);
+  const out = stripThinkingBefore(msgs, 3);
+  assert.deepEqual(out[1].content.map((b) => b.type), ["text", "tool_use"]);
+  assert.deepEqual(out[2].content, [{ type: "text", text: "(no text)" }], "never an empty message");
+  assert.equal(msgs[1].content.length, 3, "the input is not changed");
+  assert.equal(isThinkingBindingError({ kind: "request", detail: "Invalid `signature` in `thinking` block. The block is bound to a different conversation." }), true);
+  assert.equal(isThinkingBindingError({ kind: "request", detail: "max_tokens" }), false);
+});
+
+await test("a pack's turn note: its own block after the GM's words, kept in the history, never shown as GM text", async () => {
+  const pack = makePack({ extra: { turnNote: (t) => `Answer in ${/ł/.test(t) ? "Polish" : "English"}.` } });
+  const fetchImpl = fakeModel([reply({ text: "ok" })]);
+  const s = await createHarness(makeDeps({ pack, fetchImpl }).deps).openSession(ACTOR);
+  await s.send("Zmień łuk");
+  const last = fetchImpl.calls[0].body.messages[0].content;
+  assert.equal(last.at(-2).text, "Zmień łuk");
+  assert.equal(last.at(-1).text, `<${TURN_NOTE_TAG}>Answer in Polish.</${TURN_NOTE_TAG}>`);
+  assert.equal(JSON.stringify(s.messages[0].content.at(-1)), JSON.stringify(last.at(-1)), "stored as sent");
+  assert.deepEqual(s.transcript().filter((x) => x.role === "gm").map((x) => x.text), ["Zmień łuk"]);
+  assert.equal(turnNoteBlock({}, "x"), null);
+  assert.equal(turnNoteBlock({ turnNote: () => { throw new Error("x"); } }, "x"), null);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", SOME FAILED" : ""}`);

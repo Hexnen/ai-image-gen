@@ -298,7 +298,7 @@ await test("layout + render: rooms are their own kind (never objects), drawn as 
 await test("cost: a typical message on Sonnet 5.5 is cents, Opus costs more, a warm prefix less", () => {
   const defs = T.toolDefs();
   const prefixTokens = Co.prefixTokensOf({ tools: defs, rules: Pr.SKETCH_RULES, digest: Pr.SKETCH_GUIDE });
-  assert.ok(prefixTokens > 3000 && prefixTokens < 10000, String(prefixTokens));   // 10k since TOOLS 4 (perspective, terrain, wall words)
+  assert.ok(prefixTokens > 3000 && prefixTokens < 11000, String(prefixTokens));   // 10k since TOOLS 4 (perspective, terrain, wall words); 11k since TOOLS 7 / RULES 8 (edit rules, ring moat)
   const s = Co.typicalMessageCost({ model: "claude-sonnet-5-5", prefixTokens, sketchTokens: 600 });
   const o = Co.typicalMessageCost({ model: "claude-opus-5-5", prefixTokens, sketchTokens: 600 });
   const w = Co.typicalMessageCost({ model: "claude-sonnet-5-5", prefixTokens, sketchTokens: 600, warmPrefix: true });

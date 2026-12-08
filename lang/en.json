@@ -2383,7 +2383,7 @@
   "AIIMG.Sketch.RampYes": "Yes",
   "AIIMG.Sketch.RampNo": "No",
   "AIIMG.Sketch.WallWord": "Sketch wall word",
-  "AIIMG.Sketch.WallWordHint": "What this run of walls is, in English (palisade, curtain wall, hedge…): written beside it on the plan so the painter paints it. One piece of the run is enough. Empty: a wall fitting the place.",
+  "AIIMG.Sketch.WallWordHint": "What this wall is, in English (palisade, curtain wall, hedge…): written beside it on the plan so the painter paints it. It also covers the pieces that continue this one in a straight line, never round a corner or past a junction. Empty: a wall fitting the place.",
   "AIIMG.Sketch.LowRes": "{px} px per square: Upscale (Scenes tab) makes it sharper.",
   "AIIMG.Sketch.Failed": "Map not painted: {error}",
   "AIIMG.Sketch.Err.empty": "Draw walls or labelled shapes on the scene first.",

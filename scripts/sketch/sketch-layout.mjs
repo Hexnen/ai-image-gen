@@ -340,9 +340,23 @@ export function wallData({ a, b, kind = "wall", height, label }) {
   if (h === null && !wl) return d;
   return { ...d, flags: { [MODULE_ID]: { [WALL_FLAG]: { ...(d.flags?.[MODULE_ID]?.[WALL_FLAG] ?? {}), ...(h !== null ? { height: h } : {}), ...(wl ? { label: wl } : {}) } } } };
 }
+/**
+ * The UPDATE of an existing wall to a kind between two canvas points (fix 2026-12-09, real edit test: a bars run changed to
+ * "window" kept its stored bars flag, because an update merges flags, and still read as bars; the same for gate -> door,
+ * gap -> wall). The kind flag is always written (null when the new kind has none); height / label only when given
+ * (undefined = leave what the wall has).
+ */
+export function wallUpdateData({ a, b, kind = "wall", height, label }) {
+  const { flags, ...d } = wallDataOf({ a, b, kind });
+  const F = `flags.${MODULE_ID}.${WALL_FLAG}`;
+  const out = { ...d, [`${F}.kind`]: flags?.[MODULE_ID]?.[WALL_FLAG]?.kind ?? null };
+  if (height !== undefined) out[`${F}.height`] = explicitHeight(height);
+  if (label !== undefined) out[`${F}.label`] = wallLabelOf(label) || null;
+  return out;
+}
 /** A wall's own word (owner 2026-12-08 "palisada nie jest opisana"): what the run is made as ("palisade", "curtain wall",
- *  "hedge"), English, cleaned up; "" = none (a wall fitting the place). The run (connected walls of one kind) carries the
- *  most frequent word of its pieces (sketch-render.mjs wallRuns): the GM may label one piece by hand. */
+ *  "hedge"), English, cleaned up; "" = none (a wall fitting the place). A word stays on its pieces and on the pieces that
+ *  continue them in a straight line (sketch-render.mjs wallRuns): the GM may label one piece of a straight run by hand. */
 export const wallLabelOf = (v) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
 function wallDataOf({ a, b, kind }) {
   const k = WALL_KINDS.includes(kind) ? kind : "wall";

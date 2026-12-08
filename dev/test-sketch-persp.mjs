@@ -211,7 +211,7 @@ await test("agent: set_paint_mode saves the view on the scene (the window and th
   assert.equal(Ly.readLayout(scene).objects.find((o) => o.label === "wardrobe").height, undefined);
   assert.equal((await T.runSketchTool("set_heights", { heights: [{ ref: ref("wardrobe") }] }, { adapter })).ok, false, "no height, no auto");
   assert.ok(T.TOOL_NAMES.includes("set_heights") && T.TOOL_NAMES.includes("set_paint_mode"));
-  assert.equal(T.TOOLS_VERSION, 6);
+  assert.equal(T.TOOLS_VERSION, 7);
   assert.match(src("scripts/sketch/agent/agent-api.mjs"), /setView: async/);
 });
 
@@ -366,17 +366,24 @@ await test("lean cap: on a big scene the camera rises so a full wall at the fart
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /cameraHeight: Math\.round\(perspCamera\(layout, view\)\.Hc/);
 });
 
-await test("wall words: a run takes its pieces' most frequent word, written beside it (both views), told to the painter; the GM's field and label_walls write the same flag", async () => {
+await test("wall words: a word stays on the pieces given (2026-12-09: never round a corner), written beside them (both views), told to the painter; the GM's field and label_walls write the same flag", async () => {
   const { scene, adapter } = motte({ view: { mode: "flat" } });
   const rs = (await T.runSketchTool("read_sketch", {}, { adapter })).modelContent;
   const lowRef = rs.split("\n").find((l) => / low /.test(l)).split(" ")[0];
   const north = rs.split("\n").find((l) => / wall 16,4 -> 28,4/.test(l)).split(" ")[0];
   const r = await T.runSketchTool("label_walls", { walls: [{ ref: lowRef, label: "timber palisade" }, { ref: north, label: "curtain wall" }, { ref: "nope", label: "x" }] }, { adapter });
   assert.equal(r.ok, true, r.modelContent);
-  assert.match(r.modelContent, /"curtain wall" on 4 wall piece\(s\)/);
+  assert.match(r.modelContent, new RegExp(`"curtain wall" on ${north}`));
+  assert.match(r.modelContent, /"nope" is no wall/);
   let L = Ly.readLayout(scene);
-  assert.equal(L.walls.filter((w) => w.label === "curtain wall").length, 4, "the whole run");
-  assert.match((await T.runSketchTool("read_sketch", {}, { adapter })).modelContent, /walls "curtain wall" \(wall, 4 piece/);
+  assert.equal(L.walls.filter((w) => w.label === "curtain wall").length, 1, "only the piece given (the corners stop it)");
+  assert.match((await T.runSketchTool("read_sketch", {}, { adapter })).modelContent, /walls "curtain wall" \(wall, 1 piece/);
+  // the whole ring: every piece listed
+  const ringRefs = rs.split("\n").filter((l) => / wall (16|28),(4|20) -> /.test(l)).map((l) => l.split(" ")[0]);
+  assert.equal(ringRefs.length, 4);
+  await T.runSketchTool("label_walls", { walls: [{ refs: ringRefs, label: "curtain wall" }] }, { adapter });
+  L = Ly.readLayout(scene);
+  assert.equal(L.walls.filter((w) => w.label === "curtain wall").length, 4);
   for (const view of [{ mode: "flat" }, { mode: "perspective" }]) {
     const ops = Rn.schematicOps(L, frameOf(L), { perspective: view }).ops;
     const words = ops.filter((o) => o.op === "text" && o.wallWord).map((o) => o.text);
@@ -386,11 +393,11 @@ await test("wall words: a run takes its pieces' most frequent word, written besi
   assert.match(Rn.wallWordsText(L), /curtain wall, timber palisade|timber palisade, curtain wall/);
   assert.equal(Rn.wallWordsText(Ly.readLayout(room().scene)), "");
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /walls: wallWordsText\(layout\)/);
-  // by hand: one piece's word is the run's when it is the most frequent; the field edits the same flag
+  // by hand: the field edits the same flag
   const w0 = scene.walls.find((w) => w._id === L.walls.find((x) => x.label === "curtain wall").id);
   const fld = Cf.heightField(w0, "Wall");
   assert.ok(fld.includes(`name="flags.${MOD}.${Ly.WALL_FLAG}.label"`) && fld.includes('value="curtain wall"'), fld);
-  await T.runSketchTool("label_walls", { walls: [{ ref: north, label: "" }] }, { adapter });
+  await T.runSketchTool("label_walls", { walls: [{ refs: ringRefs, label: "" }] }, { adapter });
   L = Ly.readLayout(scene);
   assert.ok(!L.walls.some((w) => w.label === "curtain wall"));
   w0.flags[MOD][Ly.WALL_FLAG].label = "stone wall";

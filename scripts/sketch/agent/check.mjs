@@ -26,6 +26,8 @@ export const SCENE_BIG = 400;
 export const MIN_ROOM = 0.9;
 /** Clear space kept in front of a door on both sides (squares). */
 export const DOOR_CLEAR = 0.5;
+/** A placeholder named as an opening (a door, gate, portcullis, hatch, bulkhead), not as something beside one (a door mat). */
+export const OPENING_THING = /\b(door|doors|gate|gates|portcullis|hatch|bulkhead|doorway)\b(?!\s*(mat|stop|bell|knocker))/i;
 /** Clear space kept in front of a window on both sides by things that block sight (block solid: a bookshelf, a wardrobe, a
  *  filing cabinet; squares). A low thing (a desk, a bench) may stand under a window (fix 2026-12-08, third look at the bank:
  *  a bookshelf and a filing cabinet half a square from a window hid it in every paint mode). */
@@ -334,6 +336,12 @@ export function checkSketch(m) {
       ...(o.block === "solid" ? windows.map((d) => [d, WINDOW_CLEAR, "object.window", ` and hides it (keep ${WINDOW_CLEAR} square clear in front of a window, or use a low thing there)`]) : [])];
     for (const [d, k, code, why] of blocks) {
       if (hit === d || !polysOverlap(small, frontZone(d, k))) continue;
+      // a door drawn as a thing in its own doorway (fix 2026-12-09, real edit test: a "steel vault door" placeholder in
+      // front of the vault's gate, its word taken off the gate): a second door that blocks the first, in any place
+      if (code === "object.door" && OPENING_THING.test(o.label)) {
+        issues.push(issue("error", "object.opening", `object "${o.label}" (${o.ref}) is ${d.kind} ${d.ref} drawn again as a thing in its doorway: remove it and give the ${d.kind} its word instead (label_walls)`, [o.ref, d.ref], [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2]));
+        continue;
+      }
       issues.push(issue("warn", code, `object "${o.label}" (${o.ref}) stands in front of ${d.kind} ${d.ref}${why}`, [o.ref, d.ref], [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2]));
     }
     void i;

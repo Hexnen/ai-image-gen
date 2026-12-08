@@ -15,8 +15,8 @@
 // Schemas are static (cached prefix): no world data in them. Not `strict` (the strict grammar caps optional parameters;
 // these tools have many): inputs are checked here and a bad one is an ok:false result with the reason, never a throw.
 import { MODULE_ID } from "../../constants.mjs";
-import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, BLOCK_WORDS, LABEL_MAX, OBJECT_FLAG, WALL_FLAG, PAINT_MODES, STRENGTH_RANGE, HEIGHT_MAX, ELEVATION_MAX, SLOPE_MAX, explicitHeight, explicitElevation, explicitSlope, normalizeView, wallLabelOf } from "../sketch-layout.mjs";
-import { wallRuns } from "../sketch-render.mjs";
+import { specToData, wallUpdateData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, BLOCK_WORDS, LABEL_MAX, OBJECT_FLAG, WALL_FLAG, PAINT_MODES, STRENGTH_RANGE, HEIGHT_MAX, ELEVATION_MAX, SLOPE_MAX, explicitHeight, explicitElevation, explicitSlope, normalizeView, wallLabelOf } from "../sketch-layout.mjs";
+import { wallRuns, perspectiveHidden } from "../sketch-render.mjs";
 import { wallHeight, objectHeight, elevationOf, isRamp, slopeFor, terrainModel, WALL_HEIGHTS, OBJECT_HEIGHTS } from "../sketch-persp.mjs";
 import { planPieces, roomPieces, rectSides, pointSeg, dist, r2, fmtPt, fmtSpan, EPS, OPENING_KINDS, CLOSING_KINDS, HOST_KINDS, CURVE_STEP, collinear, arcPoints, ellipsePoints, smoothPoints, pathPolygon, openingPieces, openingRuns } from "./geometry.mjs";
 import { toSquares, elementLines, checkSketch, checkText, sceneHeader, NON_ENGLISH_RE, extraLines, terrainLines } from "./check.mjs";
@@ -34,7 +34,9 @@ import { autoFix, wallDiff } from "./autofix.mjs";
 // whose last point is its first is a closed RING (no notch); polygon / path points with no shape are taken as that shape;
 // check_sketch / auto_fix remind of the one look; the sketch block itself carries heights, terrain and wall words (check.mjs)
 // v6 (2026-12-08, third look at the bank): check_sketch names solid things hiding a window (object.window)
-export const TOOLS_VERSION = 6;
+// v7 (2026-12-09, real edit test): label_walls words only the listed pieces (ref / refs; straight continuations follow, never
+// a junction); edit_elements changing a wall's kind clears the old bars / gate / gap flag (a "window" stayed bars)
+export const TOOLS_VERSION = 7;
 export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
 /** Kinds edit_elements may set (an existing door may become an open passage). */
 const EDIT_KINDS = Object.freeze([...WALL_KINDS_IN, "gap"]);
@@ -82,7 +84,7 @@ export function toolDefs() {
   return [
     {
       name: "add_areas",
-      description: "Add GROUND AREAS and floor coverings: road, path, plaza, square, garden, field, pond, river, water, sand, rug, carpet, stage; raised or sunken ground (mound, motte, hill, platform; ditch, moat, pit: their level comes from the word or set_terrain) and ramps or bridges between levels. They lie under everything (furniture may stand on them, no overlap warnings) and block nothing. Shapes: rect / ellipse (x, y, w, h), polygon (points, smooth for organic outlines), path (points + width: a road or river along a line, smooth for curves). Label in English.",
+      description: "Add GROUND AREAS and floor coverings: road, path, plaza, square, garden, field, pond, river, water, sand, rug, carpet, stage; raised or sunken ground (mound, motte, hill, platform; ditch, moat, pit: their level comes from the word or set_terrain) and ramps or bridges between levels. They lie under everything (furniture may stand on them, no overlap warnings) and block nothing. Shapes: rect / ellipse (x, y, w, h), polygon (points, smooth for organic outlines), path (points + width: a road or river along a line, smooth for curves). A moat or ditch round something is ONE closed ring: a path along its middle line whose last point repeats its first, width = the ditch's width (never strips side by side, never a polygon with a slit). Label in English.",
       input_schema: obj({
         areas: { type: "array", items: obj({ label: str(`What it is, English, 1-3 words (max ${LABEL_MAX} characters).`), shape: str("rect (default), ellipse, polygon or path.", { enum: [...AREA_SHAPES] }), ...shapeProps, width: num("Path width in squares (path only); default 2.") }, ["label"]) }
       }, ["areas"])
@@ -180,9 +182,9 @@ export function toolDefs() {
     },
     {
       name: "label_walls",
-      description: "Name what a run of walls IS when not a plain one of its kind (palisade, curtain wall, hedge, chain-link fence, bulletproof glass, vault door, blast door; English, 1-3 words): the word goes to the whole run (walls of one kind joined end to end through the given piece) and is written beside it for the painter; empty = none. The GM can edit it by hand.",
+      description: "Name what walls ARE when not a plain one of their kind (palisade, curtain wall, armored hull, hedge, chain-link fence, bulletproof glass, vault door, blast door; English, 1-3 words), written beside them for the painter. The word goes ONLY on the pieces you list (give every piece it belongs to: a ship's outer hull, not its inner partitions) and on pieces that continue one of them in a straight line with no other wall meeting there; empty label = remove the word from those pieces. The GM can edit it by hand.",
       input_schema: obj({
-        walls: { type: "array", items: obj({ ref: str("Any wall piece of the run."), label: str(`What the run is, English (max ${LABEL_MAX} characters); empty = none.`) }, ["ref", "label"]) }
+        walls: { type: "array", items: obj({ ref: str("A wall piece."), refs: { type: "array", items: { type: "string" }, description: "More wall pieces that get the same word." }, label: str(`What these walls are, English (max ${LABEL_MAX} characters); empty = none.`) }, ["label"]) }
       }, ["walls"])
     },
     {
@@ -257,6 +259,19 @@ const notEnglish = (labels) => { const l = labels.filter((x) => NON_ENGLISH_RE.t
 async function model(adapter) {
   const layout = await adapter.layout();
   return { layout, m: toSquares(layout) };
+}
+
+/**
+ * What the perspective view hides (fix 2026-12-09, real edit test: walls at 8 hid an office's floor and a keep at 7 its
+ * interior, and the agent called it "looks right"): measured, so the agent need not judge it from the picture. Facts only,
+ * no check warning; "" when nothing is hidden or the view is flat.
+ */
+export function hiddenText(layout) {
+  let list = [];
+  try { list = perspectiveHidden(layout); } catch { list = []; }
+  if (!list.length) return "";
+  const what = list.map((h) => `${h.type === "room" ? "room " : h.type === "area" ? "area " : ""}"${h.label}" ${Math.round(h.share * 100)}% hidden by ${h.by === "walls" ? "wall sides" : `"${h.by}"`}`);
+  return `Hidden in this perspective (the painting will not show these parts): ${what.join("; ")}. Never call such a view right: if something that matters for play is hidden by heights or a view you set in this message, lower them (set_heights) or move the centre (set_paint_mode); if the GM set them, tell the GM instead of changing them.`;
 }
 
 /** The paint mode, own heights, terrain and wall runs (read_sketch; a line each; the sketch block has the same, check.mjs). */
@@ -603,7 +618,7 @@ const TOOLS = {
     if (diff.remove.length) { journal?.removed("Wall", await adapter.snapshot("Wall", diff.remove)); await adapter.remove("Wall", diff.remove); }
     if (diff.update.length) {
       journal?.updated("Wall", await adapter.snapshot("Wall", diff.update.map((u) => u.id)));
-      await adapter.update("Wall", diff.update.map((u) => ({ _id: u.id, ...wallData({ a: px(u.a), b: px(u.b), kind: u.kind }) })));
+      await adapter.update("Wall", diff.update.map((u) => ({ _id: u.id, ...wallUpdateData({ a: px(u.a), b: px(u.b), kind: u.kind }) })));
     }
     let refs = new Set();
     if (diff.create.length) refs = (await createSpec(adapter, layout, { walls: diff.create }, journal)).refs;
@@ -634,7 +649,7 @@ const TOOLS = {
       if (type === "wall") {
         const a = P2(ed.a) ? ed.a : [e.a[0] + dx, e.a[1] + dy], b = P2(ed.b) ? ed.b : [e.b[0] + dx, e.b[1] + dy];
         const kind = EDIT_KINDS.includes(ed.kind) ? ed.kind : e.kind;
-        push("Wall", { _id: e.id, ...wallData({ a: px(...a), b: px(...b), kind, height: e.height, label: e.label }) });
+        push("Wall", { _id: e.id, ...wallUpdateData({ a: px(...a), b: px(...b), kind, height: e.height, label: e.label }) });
       } else if (type === "light") {
         const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
         const d = layout.grid.distance;
@@ -744,24 +759,43 @@ const TOOLS = {
   },
 
   async label_walls(i, adapter, journal) {
-    const { layout, m } = await model(adapter);
+    const { m } = await model(adapter);
     const list = Array.isArray(i.walls) ? i.walls : [];
     if (!list.length) return bad("walls is empty");
-    const runs = wallRuns(layout.walls), changes = new Map(), notes = [], done = [];
+    // fix 2026-12-09 (real edit test): the word goes on the listed pieces only (it used to spread over every wall joined to
+    // them, T-junctions included, so a ship's hull word landed on its inner partitions)
+    const changes = new Map(), notes = [], done = [], given = new Map();
     for (const [k, it] of list.entries()) {
-      const hit = elementByRef(m, it?.ref);
-      if (!hit || hit.type !== "wall") { notes.push(`walls[${k}]: "${it?.ref}" is no wall`); continue; }
-      const label = wallLabelOf(it.label);
-      const run = runs.find((r) => r.walls.some((w) => w.id === hit.e.id));
-      if (!run) { notes.push(`walls[${k}] ${hit.e.ref}: an open passage has no word`); continue; }
-      for (const w of run.walls) changes.set(w.id, { _id: w.id, [`flags.${MODULE_ID}.${WALL_FLAG}.label`]: label || null });
-      done.push(`${label ? `"${label}"` : "no word"} on ${run.walls.length} ${run.kind} piece(s)`);
+      const label = wallLabelOf(it?.label);
+      const refs = [...(it?.ref ? [it.ref] : []), ...(Array.isArray(it?.refs) ? it.refs : [])];
+      if (!refs.length) { notes.push(`walls[${k}]: give ref or refs`); continue; }
+      const pieces = [];
+      for (const r of refs) {
+        const hit = elementByRef(m, r);
+        if (!hit || hit.type !== "wall") { notes.push(`walls[${k}]: "${r}" is no wall`); continue; }
+        if (hit.e.kind === "gap") { notes.push(`walls[${k}] ${hit.e.ref}: an open passage has no word`); continue; }
+        changes.set(hit.e.id, { _id: hit.e.id, [`flags.${MODULE_ID}.${WALL_FLAG}.label`]: label || null });
+        given.set(hit.e.id, label);
+        pieces.push(hit.e.ref);
+      }
+      if (pieces.length) done.push(`${label ? `"${label}"` : "no word"} on ${pieces.join(" ")}`);
     }
     if (changes.size) {
       journal?.updated("Wall", await adapter.snapshot("Wall", [...changes.keys()]));
       await adapter.update("Wall", [...changes.values()]);
     }
-    return { ok: done.length > 0, summary: { runs: done.length }, modelContent: [`wall words: ${done.join("; ") || "-"}`, ...notes].join("\n") };
+    // what the plan shows now: a piece cleared here may still show a word it continues straight from
+    const after = changes.size ? await model(adapter) : { layout: null, m };
+    if (after.layout) {
+      const refOf = new Map(after.m.walls.map((w) => [w.id, w.ref]));
+      for (const run of wallRuns(after.layout.walls)) {
+        const kept = run.walls.filter((w) => given.has(w.id) && given.get(w.id) !== run.label);
+        if (kept.length) notes.push(`${kept.map((w) => refOf.get(w.id)).join(" ")} still show "${run.label}": they continue a piece that has it in a straight line (clear that piece too)`);
+        const more = run.label ? run.walls.filter((w) => !w.label && !given.has(w.id)) : [];
+        if (more.length && run.walls.some((w) => given.get(w.id) === run.label)) notes.push(`"${run.label}" also covers ${more.map((w) => refOf.get(w.id)).join(" ")} (continuing straight)`);
+      }
+    }
+    return { ok: done.length > 0, summary: { pieces: changes.size }, modelContent: [`wall words: ${done.join("; ") || "-"}`, ...notes].join("\n") };
   },
 
   async set_terrain(i, adapter, journal) {
@@ -810,12 +844,14 @@ const TOOLS = {
 
   async view_sketch(i, adapter) {
     if (typeof adapter.render !== "function") return bad("no picture available here");
-    const { m } = await model(adapter);
+    const { layout, m } = await model(adapter);
     const res = checkSketch(m);
+    const hid = hiddenText(layout);
     const img = await adapter.render({ marks: i.marks !== false ? res.issues.filter((x) => x.at).slice(0, 20) : [], model: m });
     const pv = m.view?.mode === "perspective" ? ` Central perspective (lean ${m.view.strength}, centre ${m.view.cx},${m.view.cy}): walls and objects stand extruded to their heights, footprints in place, tops leaning outward, mid-grey sides.` : "";
     const tv = terrainLines(m).length ? " Raised / sunken ground: light grey banks with dark hachures from the top edge down, the level after the area's word (+2 / \u22121); ramps and bridges with planks across (flat: an arrow up)." : "";
-    const text = `picture ${img.width}x${img.height} px of the ${m.w} x ${m.h}-square scene; numbers on the edges are square coordinates.${pv}${tv}${i.marks !== false && res.issues.length ? ` Red circles: the check's problems (numbered as listed).\n${checkText(res, { max: 20 })}` : ""}`;
+    const text = `picture ${img.width}x${img.height} px of the ${m.w} x ${m.h}-square scene; numbers on the edges are square coordinates.${pv}${tv}${hid ? `
+${hid}` : ""}${i.marks !== false && res.issues.length ? ` Red circles: the check's problems (numbered as listed).\n${checkText(res, { max: 20 })}` : ""}`;
     return {
       ok: true, summary: { width: img.width, height: img.height },
       modelContent: [{ type: "text", text }, { type: "image", source: { type: "base64", media_type: img.mediaType ?? "image/png", data: img.data } }]

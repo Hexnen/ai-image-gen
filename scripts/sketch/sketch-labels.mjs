@@ -116,6 +116,11 @@ export function candidates(poly, { max = Infinity } = {}) {
   return out;
 }
 
+/** Candidate centres sorted by distance to segment [a, b] (nearest first; ties keep their order). */
+function nearFirst(cands, [a, b]) {
+  return cands.map((p, k) => ({ p, k, d: pointSeg(p, a, b).d })).sort((x, y) => x.d - y.d || x.k - y.k).map((x) => x.p);
+}
+
 const ok = (p) => Array.isArray(p) && p.length >= 3;
 /** Does shape `outer` hold all of shape `inner` (and is not just the same shape)? */
 const holds = (outer, inner) => { const a = bbox(outer), b = bbox(inner); return a.x0 <= b.x0 + 1 && a.y0 <= b.y0 + 1 && a.x1 >= b.x1 - 1 && a.y1 >= b.y1 - 1 && polyInside(inner, outer, 1) && !polyInside(outer, inner, 1); };
@@ -137,6 +142,7 @@ function shapesToAvoid(it, shapes) {
  *   poly = the shape the word belongs in (schematic px); avoid = shapes the word must not cover (furniture in a room);
  *   inside false = the word may stick out of its shape (never used for rooms)
  *   others = shapes a word placed beside its own shape must not cover (the other things)
+ *   near = [a, b] (a wall piece, schematic px): the word goes as close to it as it fits (a wall's own word)
  * @param {{walls?:{a:number[], b:number[]}[], dots?:{cx:number, cy:number, r:number}[], measure?:(text:string, px:number)=>number,
  *   bounds?:{x0:number, y0:number, x1:number, y1:number}, wallPad?:number}} [o]  wallPad: extra clearance from wall lines (px: half
  *   the drawn wall and the word's halo, so a word never touches a wall)
@@ -149,7 +155,9 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
   const allPolys = items.map((x) => (Array.isArray(x?.poly) && x.poly.length >= 3 ? x.poly : null));
   for (const it of items) {
     if (!it.text || !Array.isArray(it.poly) || it.poly.length < 3) continue;
-    const cands = candidates(it.poly);
+    // near (a wall's word): the spots nearest that wall piece first, and never "beside" the band (that was 2+ squares off)
+    const near = Array.isArray(it.near) && it.near.length === 2 ? it.near : null;
+    const cands = near ? nearFirst(candidates(it.poly), near) : candidates(it.poly);
     const avoid = shapesToAvoid(it, allPolys);
     const avoidBox = avoid.map((p) => bbox(p));
     const covers = (b) => { const bp = boxPoly(b); let n = 0; for (let k = 0; k < avoid.length; k++) if (boxesMeet(avoidBox[k], b) && polysOverlap(bp, avoid[k])) n++; return n; };
@@ -181,7 +189,7 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
     const shapes = (n, px) => { const lines = wrapLines(it.text, n, measure, px); return { lines, w: Math.max(...lines.map((l) => measure(l, px))), h: lines.length * px * LINE_H }; };
     // pass 1: inside the shape, clear of everything. pass 2: a room's name may cover furniture (never a word); an object's
     // word sits just beside its shape. pass 3: an object's word may stick out of its shape
-    for (const pass of outside ? [1, 2, 3] : [1, 2]) {
+    for (const pass of outside ? (near ? [1, 3] : [1, 2, 3]) : [1, 2]) {
       for (const px of sizes) {
         // beside the shape only at about the smallest size (a word bigger than its thing reads as a heading)
         if (pass === 2 && outside && px > it.minPx * 1.2) continue;

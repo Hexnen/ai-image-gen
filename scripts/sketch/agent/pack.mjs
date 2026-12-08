@@ -4,7 +4,7 @@
 // generic sheet-sync sends only what changed: the GM's hand edits included). PURE: the scene comes in through adapterFor.
 import { toolDefs, runSketchTool, TOOLS_VERSION } from "./tools.mjs";
 import { toSquares, elementLines, sceneHeader, extraLines } from "./check.mjs";
-import { SKETCH_RULES, SKETCH_GUIDE, SKETCH_RULES_VERSION } from "./prompt.mjs";
+import { SKETCH_RULES, SKETCH_GUIDE, SKETCH_RULES_VERSION, turnNote } from "./prompt.mjs";
 import { estimateTokens, fnv1a } from "../../anthropic/index.mjs";
 import { serial } from "../../sync/doc-write.mjs";
 
@@ -36,6 +36,8 @@ export function createSketchPack({ adapterFor, journal = null, keyOf = (s) => s?
     id: PACK_ID, version: PACK_VERSION, label: "Sketch agent",
     staticPrompt: async () => ({ rules: SKETCH_RULES, rulesDigest: SKETCH_GUIDE, catalogIndex: "", fingerprint: `${PACK_ID}-${PACK_VERSION}` }),
     tools: () => defs,
+    // the answer's language and form, restated at the end of every GM message (harness.mjs turnNoteBlock)
+    turnNote,
     runTool: (name, input, { doc } = {}) => queueOf(doc)(() => runSketchTool(name, input, { adapter: adapterFor(doc), journal: journal?.recorder?.(keyOf(doc)) ?? null })),
     snapshot: async (doc) => sketchSnapshot(await adapterFor(doc).layout(), doc?.uuid ?? "")
   };

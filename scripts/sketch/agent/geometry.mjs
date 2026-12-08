@@ -63,7 +63,12 @@ export function rectCorners({ x, y, w, h, rotation = 0 }) {
 /** Polygon of a placeholder (squares): rect / ellipse (16-gon) with rotation, or its points. `inset` shrinks it (squares). */
 export function shapePoly(o, inset = 0) {
   if (o.shape === "polygon" && Array.isArray(o.points) && o.points.length >= 3) {
-    let pts = o.points.map((p) => [p[0], p[1]]);
+    // a corner repeated right after itself (a closing point equal to the first: real run 2026-12-08, a keyhole ring ditch)
+    // is one corner: its zero-length edge had no direction and slanted the inset top
+    const same = (p, q) => Math.abs(p[0] - q[0]) < 1e-9 && Math.abs(p[1] - q[1]) < 1e-9;
+    let pts = o.points.map((p) => [p[0], p[1]]).filter((p, i, a) => i === 0 || !same(p, a[i - 1]));
+    if (pts.length > 3 && same(pts[0], pts.at(-1))) pts.pop();
+    if (pts.length < 3) pts = o.points.map((p) => [p[0], p[1]]);
     const rot = (Number(o.rotation) || 0) * Math.PI / 180;
     if (rot) {
       // a rotated polygon turns around its box centre (as the schematic and Foundry draw it)
@@ -117,7 +122,8 @@ export function insetPoly(pts, d) {
       const den = u1[0] * u2[1] - u1[1] * u2[0];
       if (Math.abs(den) > 1e-6) { const t = ((p2[0] - p1[0]) * u2[1] - (p2[1] - p1[1]) * u2[0]) / den; q = [p1[0] + u1[0] * t, p1[1] + u1[1] * t]; }
     }
-    if (!q) { const e = u2 ? e2 : e1; q = [v[0] + e.nrm[0] * e.off, v[1] + e.nrm[1] * e.off]; }
+    // parallel edges (a straight corner, or a seam running on along an edge: a keyhole ring's slit): the moved edge's line
+    if (!q) { const e = u2 && (e2.off || !u1) ? e2 : u1 ? e1 : e2; q = [v[0] + e.nrm[0] * e.off, v[1] + e.nrm[1] * e.off]; }
     // a mitre at a sharp corner is capped (it would shoot far across the shape)
     const m = dist(q, v), cap = 3 * d;
     if (m > cap) q = [v[0] + (q[0] - v[0]) * cap / m, v[1] + (q[1] - v[1]) * cap / m];
