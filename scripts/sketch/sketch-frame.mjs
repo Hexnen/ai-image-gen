@@ -14,6 +14,12 @@
 // wall lines, by normalised correlation, coarse then fine; it is used only when the best fit is clearly better than no
 // move AND clearly better than any other fit more than DRIFT_PEAK_SQ away (a second peak = an ambiguous picture).
 // v3 (2026-12-09): the coarse level only proposes fits, the fine level decides (measureDrift).
+// v4 (2026-12-09, a Comic perspective paint read as 4.5 % larger and moved back, though it lay on its schematic within a
+// fifth of a square): the reference is the schematic the painter got without its words, rulers and lights (sketch-render
+// DRIFT_REF), edges against edges; the walls-only reference (footprints, tops lighter) let a painted picture's other
+// strong lines (the kerb under a row of walls, the outer ink line of a wall top) pull the fit 3 % larger. Each proposal
+// climbs to its fit at the fine level, the scale counts in a fit's cost, and a moved picture never leaves the unmoved one
+// at its edges (driftEdges).
 import { toGray } from "../upscale/upscale-core.mjs";
 /** Aspect difference (natural log) above which the result counts as stretched. */
 export const STRETCH_TOL = 0.01;
@@ -65,7 +71,7 @@ export const DRIFT_SCALE = Object.freeze([0.9, 1.12]);
 /** Coarse search at about this many px per grid square, fine search at about DRIFT_FINE_PX. */
 export const DRIFT_COARSE_PX = 5;
 export const DRIFT_FINE_PX = 12;
-/** Both pictures' features are blurred by this share of a square (a painted wall is 0.2-0.5 squares thick). */
+/** Both pictures' edges are blurred by this share of a square (a painted wall is 0.2-0.5 squares thick). */
 export const DRIFT_BLUR_SQ = 0.15;
 /** Used only when the best fit beats no move by DRIFT_GAIN (correlation) ... */
 export const DRIFT_GAIN = 0.05;
@@ -120,9 +126,6 @@ export function gradient(g, w, h) {
   return out;
 }
 
-/** Darkness of a walls-only reference (RGBA, dark lines on white) as 0..1. */
-export const darkness = (rgba, w, h) => { const g = toGray(rgba, w, h); for (let i = 0; i < g.length; i++) g[i] = (255 - g[i]) / 255; return g; };
-
 /**
  * Normalised correlation of the plan features A with the picture features B sampled where the plan point p lands in the
  * picture: q = c + s (p - c) + d (c = the centre). Points landing outside are skipped; -1 when under 30 % land inside.
@@ -147,37 +150,60 @@ export function fitScore(A, B, W, H, s, dx, dy, stride = 1) {
   return va > 1e-9 && vb > 1e-9 ? (sab - (sa * sb) / n) / Math.sqrt(va * vb) : 0;
 }
 
-/** The plan's and the picture's features at one level (factor f, blur radius in px of that level). */
+/** The schematic's and the picture's features at one level (factor f): both the same, their blurred edges (v4). */
 function features(ref, paint, w, h, f, square) {
   const A = down(ref, w, h, f), B = down(paint, w, h, f), sq = square / f;
   const r = Math.max(1, Math.round(DRIFT_BLUR_SQ * sq));
-  return { A: blur(A.g, A.w, A.h, r), B: blur(gradient(B.g, B.w, B.h), B.w, B.h, r), W: A.w, H: A.h, sq };
+  const edges = (L) => blur(gradient(L.g, L.w, L.h), L.w, L.h, r);
+  return { A: edges(A), B: edges(B), W: A.w, H: A.h, sq };
 }
 
 const scales = (lo, hi, step) => { const out = []; for (let s = lo; s <= hi + 1e-9; s += step) out.push(Math.round(s * 10000) / 10000); return out; };
 
 /** v3: this many best coarse fits (at least DRIFT_PEAK_SQ apart), and always "no move", are measured again finely. */
 export const DRIFT_CANDIDATES = 6;
-/** v3: a fit is ranked by its fine score less this much per grid square it moves the picture. */
+/** v3: a fit is ranked by its fine score less this much per grid square it moves the picture (v4: its farthest corner). */
 export const DRIFT_SHIFT_COST = 0.02;
 
-/** The best fit at the fine level near (dx0, dy0, s0) of that level: shifts in `step` px within +-R px, scales in `sStep`
- *  within +-1 %. */
-function refine(F, s0, dx0, dy0, R, step = 0.5, sStep = 0.0025) {
-  let best = { score: -2 };
-  for (let ddy = -R; ddy <= R + 1e-9; ddy += step) for (let ddx = -R; ddx <= R + 1e-9; ddx += step) {
-    for (const s of scales(s0 - 0.01, s0 + 0.01, sStep)) {
-      const sc = fitScore(F.A, F.B, F.W, F.H, s, dx0 + ddx, dy0 + ddy, 2);
-      if (sc > best.score) best = { score: sc, s, dx: dx0 + ddx, dy: dy0 + ddy };
+/** v4: the fine climb's steps (px of the fine level, scale), coarse to fine, and its most moves per step size. */
+const CLIMB = Object.freeze([[2, 0.01], [1, 0.005], [0.5, 0.0025]]);
+const CLIMB_MOVES = 40;
+
+/**
+ * v4: from a proposal (fine px, scale), climb to the nearest best fit at the fine level: of the 26 neighbours (shift and scale
+ * one step up or down, alone or together) move to the best while it is better, then halve the steps. Not limited to a window
+ * around the proposal (v3 searched only +-1 coarse px and +-1 % scale there, and a coarse level 1 % or a third of a square off
+ * the true fit, common along the scale-and-shift ridge, could never reach it), only to the search's own bounds.
+ */
+function climb(F, p, lim) {
+  const memo = new Map();
+  const at = (s, dx, dy) => {
+    s = Math.min(lim.s1, Math.max(lim.s0, s)); dx = Math.min(lim.m, Math.max(-lim.m, dx)); dy = Math.min(lim.m, Math.max(-lim.m, dy));
+    const key = `${s.toFixed(5)} ${dx} ${dy}`;
+    let v = memo.get(key);
+    if (!v) memo.set(key, (v = { s, dx, dy, score: fitScore(F.A, F.B, F.W, F.H, s, dx, dy, 2) }));
+    return v;
+  };
+  let cur = at(p.s, Math.round(p.dx * 2) / 2, Math.round(p.dy * 2) / 2);
+  for (const [st, ss] of CLIMB) {
+    for (let n = 0; n < CLIMB_MOVES; n++) {
+      let next = cur;
+      for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) for (const c of [-1, 0, 1]) {
+        if (!a && !b && !c) continue;
+        const q = at(cur.s + a * ss, cur.dx + b * st, cur.dy + c * st);
+        if (q.score > next.score + 1e-9) next = q;
+      }
+      if (next === cur) break;
+      cur = next;
     }
   }
-  return best;
+  return { ...cur };
 }
 
 /**
- * How far the painted picture drifted from the plan: shift AND scale (about the picture's centre). `a` = the schematic's
- * walls (RGBA, dark lines on white: the footprints; in perspective also the tops, lighter), `b` = the painted crop brought
- * to the same w x h; `square` = one grid square in px of these pictures.
+ * How far the painted picture drifted from the plan: shift AND scale (about the picture's centre). `a` = the schematic as the
+ * painter got it, without words, rulers and lights (RGBA; sketch-render DRIFT_REF, in the paint view), `b` = the painted crop
+ * brought to the same w x h; `square` = one grid square in px of these pictures. Both are compared by their edges.
  * v3 (2026-12-09, second alleys paint run: 2 of 6 visibly aligned paints read as 2.7 and 2.8 squares off, scale 1.11, "could
  * not be measured", a lasting warning each): the coarse level (about 5 px a square) only PROPOSES fits: its few best distinct
  * ones and "no move" are each measured again at the fine level (whole px first, then the best and its strongest rival far from
@@ -185,12 +211,13 @@ function refine(F, s0, dx0, dy0, R, step = 0.5, sStep = 0.0025) {
  * into a false peak can no longer outvote the fine measurement. A fit is ranked by its score less DRIFT_SHIFT_COST per square
  * it moves the picture (two real runs, 24 paints: every true drift within 1.4 squares), so a far fit must be clearly better
  * than a near one to be believed. Checked on 23 real pairs (2026-12-09); three are fixtures of dev/test-sketch-paint-run2.mjs.
+ * v4: see the file's head; checked on 25 real pairs (the replay in dev/test-sketch-drift4.mjs's head), fixtures there.
  * @returns {{dx:number, dy:number, scale:number, used:boolean, confident:boolean, gain:number, margin:number, score:number}}
  *   the picture shows plan point p at c + scale (p - c) + (dx, dy) (px of `a`); used = move it back; confident = one clear
  *   best fit (false: the picture could not be measured, tell the GM)
  */
 export function measureDrift(a, b, w, h, { square = Math.min(w, h) / 20 } = {}) {
-  const ref = darkness(a, w, h), paint = toGray(b, w, h);
+  const ref = toGray(a, w, h), paint = toGray(b, w, h);
   const sqPx = Math.max(2, Number(square) || Math.min(w, h) / 20);
   // coarse: every whole-px shift within DRIFT_MAX_SQ, scales in 1 % steps; the best scale per shift
   const fc = Math.max(1, Math.round(sqPx / DRIFT_COARSE_PX));
@@ -203,33 +230,37 @@ export function measureDrift(a, b, w, h, { square = Math.min(w, h) / 20 } = {}) 
     for (const s of S) { const sc = fitScore(C.A, C.B, C.W, C.H, s, dx, dy, 2); if (sc > top.score) top = { score: sc, s, dx, dy }; }
     peaks.push(top);
   }
-  // the proposals: the best coarse fits at least DRIFT_PEAK_SQ apart, and no move
+  // the proposals: the best coarse fits at least DRIFT_PEAK_SQ apart, and always no move (v4: also when a proposal near it
+  // has another scale: the v3 check looked at the shift only)
   const far = DRIFT_PEAK_SQ * C.sq;
   const picks = [];
   for (const p of [...peaks].sort((x, y) => y.score - x.score)) {
     if (picks.length >= DRIFT_CANDIDATES) break;
     if (picks.every((q) => Math.hypot(p.dx - q.dx, p.dy - q.dy) > far)) picks.push(p);
   }
-  if (picks.every((q) => Math.hypot(q.dx, q.dy) > far)) picks.push({ s: 1, dx: 0, dy: 0, score: -2 });
-  // fine: each proposal measured again around itself (half-px shifts, quarter-% scales); the fine scores decide
+  picks.push({ s: 1, dx: 0, dy: 0, score: -2 });
+  // fine: each proposal climbs to its best fit at the fine level; the fine scores decide
   const ff = Math.max(1, Math.round(sqPx / DRIFT_FINE_PX));
   const F = ff === fc ? C : features(ref, paint, w, h, ff, sqPx);
-  const k = fc / ff, R = Math.max(1, k);
-  // a fit further away must be clearly better (the real models drift about a square): ranked by score less a cost per square
-  const ranked = (p) => Object.assign(p, { rank: p.score - (DRIFT_SHIFT_COST * Math.hypot(p.dx, p.dy)) / F.sq });
-  const order = (list) => list.sort((x, y) => y.rank - x.rank);
-  // every proposal in whole px and half-% scales first, then the best and its strongest rival far from it in full detail
-  const rough = order(picks.map((p) => ranked({ ...refine(F, p.s, p.dx * k, p.dy * k, R, 1, 0.005), coarse: p })));
+  const k = fc / ff;
+  const lim = { s0: DRIFT_SCALE[0], s1: DRIFT_SCALE[1], m: M * k };
+  // a fit that moves the picture further must be clearly better (the real models drift about a square): ranked by score less
+  // a cost per square its farthest corner moves (v4: the scale counts too; on a flat ridge of scale and shift, where a 6 %
+  // larger fit scored 0.017 above no move on a visibly aligned paint, the nearer fit is the reading)
+  const hw = (F.W - 1) / 2, hh = (F.H - 1) / 2;
+  const reach = (p) => Math.max(...[[-hw, -hh], [hw, -hh], [-hw, hh], [hw, hh]].map(([x, y]) => Math.hypot(p.dx + (p.s - 1) * x, p.dy + (p.s - 1) * y)));
+  const ranked = (p) => Object.assign(p, { rank: p.score - (DRIFT_SHIFT_COST * reach(p)) / F.sq });
+  const fits = picks.map((p) => ranked(climb(F, { s: p.s, dx: p.dx * k, dy: p.dy * k }, lim))).sort((x, y) => y.rank - x.rank);
+  const best = fits[0];
+  // the strongest rival: the best fit that ended far from it (proposals that climbed to the same fit are one)
   const farF = DRIFT_PEAK_SQ * F.sq;
-  const rival = rough.slice(1).find((p) => Math.hypot(p.dx - rough[0].dx, p.dy - rough[0].dy) > farF);
-  const detail = (p) => ranked({ ...refine(F, p.s, p.dx, p.dy, 1), coarse: p.coarse });
-  const best = detail(rough[0]);
-  const second = rival ? detail(rival).rank : -1;
+  const rival = fits.slice(1).find((p) => Math.hypot(p.dx - best.dx, p.dy - best.dy) > farF);
+  const second = rival ? rival.rank : -1;
   const zero = fitScore(F.A, F.B, F.W, F.H, 1, 0, 0, 2);
   const r3 = (v) => Math.round(v * 1000) / 1000;
   const dx = best.dx * ff, dy = best.dy * ff, scale = best.s;
   // a best fit on the window's edge is no measurement (the true fit may lie beyond it, or nowhere)
-  const onEdge = Math.max(Math.abs(best.coarse.dx), Math.abs(best.coarse.dy)) >= M;
+  const onEdge = Math.max(Math.abs(best.dx), Math.abs(best.dy)) >= lim.m;
   const confident = !onEdge && best.score >= DRIFT_MIN_NCC && best.rank - second >= DRIFT_MARGIN;
   const moved = Math.hypot(dx, dy) >= DRIFT_MIN_SQ * sqPx || Math.abs(scale - 1) >= DRIFT_MIN_SCALE;
   const gain = best.score - zero;
@@ -245,4 +276,27 @@ export function undoDrift(d, W, H, aW = W, aH = H) {
   const s = d.scale || 1, kx = W / aW, ky = H / aH;
   const tx = d.dx * kx, ty = d.dy * ky, cx = (W - 1) / 2, cy = (H - 1) / 2;
   return [1 / s, 0, 0, 1 / s, cx - (cx + tx) / s, cy - (cy + ty) / s];
+}
+
+/**
+ * v4 (2026-12-09, a real Comic perspective paint moved back 3 % smaller: the unmoved picture showed in the strips the moved
+ * one left at the edges, a doubled north wall and a doubled road along two sides): the moved picture's whole px in a W x H map
+ * drawn with undoDrift(), [x0, x1) x [y0, y1), and the copies (drawImage source and target rectangles of the map itself) that
+ * draw its outermost whole column / row out over each strip it leaves: the sides first, then the top and bottom over the whole
+ * width (the corners). The edge is stretched, never another part of the picture shown: nothing is doubled. Pure.
+ * @returns {{x0:number, y0:number, x1:number, y1:number, copies:number[][]}}  copies: [sx, sy, sw, sh, dx, dy, dw, dh]
+ */
+export function driftEdges(d, W, H, aW = W, aH = H) {
+  const [a, , , e, tx, ty] = undoDrift(d, W, H, aW, aH);
+  const cl = (v, hi) => Math.min(hi, Math.max(0, v));
+  // a px is whole when it lies inside the moved picture by one px more (the smoothing blends the picture's own edge px)
+  const x0 = cl(Math.ceil(tx) + 1, W), y0 = cl(Math.ceil(ty) + 1, H), x1 = cl(Math.floor(a * W + tx) - 1, W), y1 = cl(Math.floor(e * H + ty) - 1, H);
+  const copies = [];
+  if (x1 - x0 < 1 || y1 - y0 < 1) return { x0, y0, x1, y1, copies };
+  const rows = y1 - y0;
+  if (x0 > 0) copies.push([x0, y0, 1, rows, 0, y0, x0, rows]);
+  if (x1 < W) copies.push([x1 - 1, y0, 1, rows, x1, y0, W - x1, rows]);
+  if (y0 > 0) copies.push([0, y0, W, 1, 0, 0, W, y0]);
+  if (y1 < H) copies.push([0, y1 - 1, W, 1, 0, y1, W, H - y1]);
+  return { x0, y0, x1, y1, copies };
 }

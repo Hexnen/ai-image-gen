@@ -207,17 +207,16 @@ await test("schematic: padding, floor, clip, grid lines per square, walls before
   near(rot.cx, cx, 1e-9); near(rot.cy, cy, 1e-9);
 });
 
-await test("schematic: options (no grid, no lights, walls only for the drift reference); no grid on a gridless scene", () => {
+await test("schematic: options (no grid, no lights; the drift reference = the painter's schematic without words, ruler, lights); no grid on a gridless scene", () => {
   const a = Rn.schematicOps(L, F0, { grid: false, lights: false }).ops;
   assert.equal(a.filter((o) => o.grid).length, 0);
   assert.equal(a.filter((o) => o.op === "circle").length, 0);
-  const w = Rn.schematicOps(L, F0, { wallsOnly: true }).ops;
-  assert.ok(w.every((o) => o.op === "rect" || (o.op === "line" && o.color === Rn.COLORS.wall)));
-  assert.equal(w.filter((o) => o.op === "line").length, L.walls.length);
-  // the drift reference keeps its thin v2 lines (the painter's bands are thicker; the reference is the wall's centre)
-  const S0 = 100 * F0.k;
-  assert.ok(w.filter((o) => o.op === "line").every((o) => Math.abs(o.width - Math.max(3, S0 * 0.07)) < 1e-9 || Math.abs(o.width - Math.max(3, S0 * 0.07) / 2) < 1e-9));
-  assert.equal(w[0].fill, Rn.COLORS.floor, "no grey padding in the reference");
+  // v4 drift reference (2026-12-09): everything the painter paints where it is drawn, nothing it never paints there
+  const paint = Rn.schematicOps(L, F0, { ...Rn.RENDER_DEFAULTS, grid: Rn.PAINT_GRID }).ops, w = Rn.schematicOps(L, F0, Rn.DRIFT_REF).ops;
+  assert.ok(paint.some((o) => o.op === "text") && paint.some((o) => o.grid) && paint.some((o) => o.op === "circle"), "the painter's schematic has words, ruler, lights");
+  assert.ok(!w.some((o) => o.op === "text" || o.grid || o.op === "circle"), "the reference has none");
+  const same = (o) => JSON.stringify(o);
+  assert.deepEqual(w.map(same), paint.filter((o) => !(o.op === "text" || o.grid || o.op === "circle")).map(same), "the rest is the painter's schematic op for op");
   const gl = Rn.schematicOps({ ...L, grid: { ...L.grid, type: 0 } }, F0).ops;
   assert.equal(gl.filter((o) => o.grid).length, 0);
 });

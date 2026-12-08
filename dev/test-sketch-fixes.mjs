@@ -74,7 +74,7 @@ await test("2: an open-fronted room (gap over a side) stays closed; the gap is a
   const gapLine = (o) => o.ops.filter((p) => p.op === "line" && !p.grid).length;
   assert.equal(gapLine(opsOf(lay, 1600, 1600, { gaps: true })) - gapLine(opsOf(lay, 1600, 1600)), 1);
   assert.ok(opsOf(lay, 1600, 1600, { gaps: true }).ops.some((p) => p.kind === "gap" && p.dash));
-  assert.equal(opsOf(lay, 1600, 1600, { wallsOnly: true }).ops.filter((p) => p.op === "line").length, m.walls.length - 1);
+  assert.equal(gapLine(opsOf(lay, 1600, 1600, Rn.DRIFT_REF)), gapLine(opsOf(lay, 1600, 1600, { ...Rn.DRIFT_REF, gaps: true })) - 1);
   assert.ok(!/gap|18,20\.5/.test(Rn.openingsText(lay)));
   assert.equal(Ly.layoutCounts(lay).walls, m.walls.length - 1);
   // asked again: already there

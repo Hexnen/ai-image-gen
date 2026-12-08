@@ -12,8 +12,8 @@ import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain, settleHistory } from "../scene/map-chain.mjs";
 import { layoutFile, layoutFingerprint } from "../maphistory/map-history-core.mjs";
 import { readLayout, layoutEmpty, labelList, roomList, viewClass, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
-import { planFrame, cropRect, paintedSize, measureDrift, undoDrift } from "./sketch-frame.mjs";
-import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, LABEL_FONT } from "./sketch-render.mjs";
+import { planFrame, cropRect, paintedSize, measureDrift, undoDrift, driftEdges } from "./sketch-frame.mjs";
+import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, DRIFT_REF, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
 import { STYLE_FLAG, STYLES_SETTING, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
 
@@ -147,22 +147,26 @@ export async function finishPainting(path, frame, layout, view = layout.view) {
     fx.drawImage(c, 0, 0);
     c = flat; ctx = fx;
   }
-  // drift: the painted map against the schematic's walls, both at DRIFT_SIDE on the shorter side
+  // drift: the painted map against the schematic the painter got (without its words, ruler and lights: DRIFT_REF), both at
+  // DRIFT_SIDE on the shorter side
   const a = Math.min(1, DRIFT_SIDE / Math.min(W, H));
   const aW = Math.max(8, Math.round(W * a)), aH = Math.max(8, Math.round(H * a));
   const aFrame = planFrame({ rect: layout.rect, outW: aW, outH: aH });
-  const ref = drawn(layout, aFrame, { wallsOnly: true, perspective: view }).ctx.getImageData(0, 0, aW, aH).data;
+  const ref = drawn(layout, aFrame, { ...DRIFT_REF, perspective: view }).ctx.getImageData(0, 0, aW, aH).data;
   const sm = new OffscreenCanvas(aW, aH), sctx = sm.getContext("2d", { willReadFrequently: true });
   sctx.drawImage(c, 0, 0, aW, aH);
   const d = measureDrift(ref, sctx.getImageData(0, 0, aW, aH).data, aW, aH, { square: layout.grid.size * aFrame.k });
   const dx = d.dx * (W / aW), dy = d.dy * (H / aH);
   if (d.used) {
-    // the picture moved and grew: draw it back; a strip left at the edge keeps the unmoved picture under it
+    // the picture moved and grew: draw it back; a strip it leaves at an edge gets its own outermost row / column drawn out
+    // (driftEdges; the unmoved picture under it doubled the walls along the edge)
     const fixed = new OffscreenCanvas(W, H), fctx = fixed.getContext("2d");
     fctx.imageSmoothingQuality = "high";
-    fctx.drawImage(c, 0, 0);
     fctx.setTransform(...undoDrift(d, W, H, aW, aH));
     fctx.drawImage(c, 0, 0);
+    fctx.setTransform(1, 0, 0, 1, 0, 0);
+    fctx.imageSmoothingEnabled = false;
+    for (const copy of driftEdges(d, W, H, aW, aH).copies) fctx.drawImage(fixed, ...copy);
     c = fixed;
   }
   const blob = await c.convertToBlob({ type: "image/png" });

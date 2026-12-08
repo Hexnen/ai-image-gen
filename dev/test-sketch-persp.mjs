@@ -130,8 +130,8 @@ await test("perspective: footprints stay put, tops lean outward with height and 
   assert.ok(!r.ops.some((o) => o.op === "poly" && o.face && o.id === tree.id), "a tree is a crown: no sides");
   const flat = Rn.schematicOps(L, frameOf(L), { perspective: { mode: "flat" } });
   assert.ok(!flat.ops.some((o) => o.op === "poly" && o.face), "flat override: no faces");
-  const ref = Rn.schematicOps(L, frameOf(L), { wallsOnly: true });
-  assert.ok(ref.ops.some((o) => o.top) && ref.ops.filter((o) => o.op === "line" && !o.top).length === L.walls.length);
+  // the drift reference (v4) is that same perspective drawing: faces and all
+  assert.ok(Rn.schematicOps(L, frameOf(L), Rn.DRIFT_REF).ops.some((o) => o.op === "poly" && o.face), "faces in the drift reference");
 });
 
 await test("perspective order: a wall between the camera and a thing covers it; a thing in front of a wall covers the wall's face", () => {
@@ -287,12 +287,10 @@ await test("terrain in perspective: banks drawn with hachures, the tower lifted 
   assert.ok(off < 1, `the palisade's top at ground + its height (${off})`);
   const clip = at((o) => o.op === "clip" && o.sunken), ditch = at((o) => o.op === "shape" && o.id === "ditch");
   assert.ok(clip >= 0 && ditch > clip && ops.slice(ditch).some((o) => o.op === "unclip"), "the ditch inside its rim");
-  // the drift reference: the palisade's foot where the ground lifts it
-  const ref = Rn.schematicOps(L, fr, { wallsOnly: true }).ops.filter((o) => o.op === "line" && !o.top);
-  const g0 = Ps.terrainModel(L).ground(650, 650);
-  assert.ok(g0 > 0.5, `the palisade's end stands on the bank (${g0})`);
-  const foot = toS(...cam.proj(650, 650, g0));
-  assert.ok(ref.some((o) => Math.hypot(o.a[0] - foot[0], o.a[1] - foot[1]) < 1), "lifted foot in the reference");
+  // the drift reference (v4: the painter's schematic without words): the palisade lifted there too
+  const ref = Rn.schematicOps(L, fr, Rn.DRIFT_REF).ops;
+  const offRef = Math.min(...ref.filter((o) => o.op === "line" && o.kind === "low" && !o.core).map((o) => Math.hypot((o.a[0] + o.b[0]) / 2 - want[0], (o.a[1] + o.b[1]) / 2 - want[1])));
+  assert.ok(offRef < 1, `the palisade's top lifted in the reference (${offRef})`);
   // the words carry the level
   const words = ops.filter((o) => o.op === "text").map((o) => o.text);
   assert.ok(words.includes("motte +2.5") && words.includes("ditch \u22121"), words.join("|"));
@@ -466,7 +464,7 @@ await test("drift: undoDrift draws the drifted picture back (a plan point lands 
 await test("drift wiring: the flow measures with the square size and the paint view, undoes shift + scale, says when it could not measure", () => {
   const flow = src("scripts/sketch/sketch-flow.mjs"), app = src("scripts/sketch/sketch-app.mjs");
   assert.match(flow, /\{ square: layout\.grid\.size \* aFrame\.k \}/);
-  assert.match(flow, /wallsOnly: true, perspective: view/);
+  assert.match(flow, /drawn\(layout, aFrame, \{ \.\.\.DRIFT_REF, perspective: view \}\)/);
   assert.match(flow, /setTransform\(\.\.\.undoDrift\(/);
   assert.match(flow, /driftWarn: !fin\.drift\.measured/);
   assert.match(app, /AIIMG\.Sketch\.DriftUnmeasured/);

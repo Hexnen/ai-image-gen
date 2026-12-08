@@ -19,8 +19,7 @@ export const SKETCH_TYPE_KEY = "moinens-ai-gen.sketch-map";
 export const COLORS = Object.freeze({
   pad: "#9a9a9a",       // outside the scene (padding up to the model's proportions)
   floor: "#ffffff",
-  wall: "#000000",      // a wall band's faces (and the drift reference's wall lines)
-  refTop: "#6a6a6a",    // the drift reference's wall tops (perspective paints)
+  wall: "#000000",      // a wall band's faces
   wallCore: "#bdbdbd",  // a wall band's light grey core (the wall's body: the painter gives it a material)
   door: "#e2e2e2",      // a door / gate leaf: a light slab, outlined and hatched across (never mistaken for more wall) in a cut of the wall band (a seam splits the leaves)
   seam: "#1c1c1c",      // seams, jambs and the outline of a door slab
@@ -131,13 +130,18 @@ export const FACE_MIN = 0.1;
 export const SIZES = Object.freeze({
   // v3: a wall is a band about a fifth of a square thick (a real wall's thickness on a battle map), its faces wallEdge
   // thick; doors and windows sit in a cut of that band (the same thickness: "flush in the wall")
-  wall: [0.2, 6], wallEdge: [0.035, 1.5], refWall: [0.07, 3], low: [0.08, 3], bars: [0.03, 2], grid: [0.012, 1], objStroke: [0.03, 2],
+  wall: [0.2, 6], wallEdge: [0.035, 1.5], low: [0.08, 3], bars: [0.03, 2], grid: [0.012, 1], objStroke: [0.03, 2],
   light: [0.11, 4], label: [0.32, 10]
 });
 const size = (S, [frac, min]) => Math.max(min, S * frac);
 
 /** Default options: the grid lines and the light dots on (the agent's own view reads squares off the grid lines). */
 export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true, gaps: false, secrets: false });
+/**
+ * The drift measurement's reference (sketch-frame.mjs measureDrift, v4 2026-12-09): the schematic the painter gets, without
+ * what is never painted where it is drawn (words, the ruler, the light dots): walls, faces, openings, things, ground areas.
+ */
+export const DRIFT_REF = Object.freeze({ ...RENDER_DEFAULTS, grid: false, labels: false, rooms: false, lights: false });
 /**
  * The grid of the schematic the PAINTER gets (fix 2026-12-09, alleys test of the art styles: the Ink painting kept faint lines
  * one square apart on the roofs): only short ruler ticks along the scene's edges, never lines across the plan, so no grid can
@@ -184,11 +188,9 @@ const roomPoly = (r) => (r.shape === "polygon" && r.points?.length >= 3 ? r.poin
  * The drawing operations of a schematic.
  * @param {object} layout  readLayout()
  * @param {object} frame   planFrame()
- * @param {{grid?:boolean, lights?:boolean, labels?:boolean, objects?:boolean, rooms?:boolean, wallsOnly?:boolean,
+ * @param {{grid?:boolean, lights?:boolean, labels?:boolean, objects?:boolean, rooms?:boolean,
  *   minLabelPx?:number, labelScale?:number, measure?:(text:string, px:number)=>number}} [opts]
  *   rooms: room names (grey words, no outline) inside their room, at its visual centre clear of the furniture
- *   wallsOnly: walls (all kinds, black) on white, nothing else (the drift measurement's reference; in perspective also
- *   the walls' tops in COLORS.refTop)
  *   gaps / secrets: open passages (dotted grey) and secret doors (purple dashes): the agent's view; the painter sees open
  *   floor and plain wall
  *   minLabelPx / labelScale: bigger words (the agent's own view: readable at 1,024 px); measure: the real font's width
@@ -210,25 +212,11 @@ export function schematicOps(layout, frame, opts = {}) {
   const ops = [];
   const fence = seeThroughWalls(layout.walls);   // (whole runs: a piece continuing a named fence is that fence)
   // central perspective (sketch-persp.mjs): o.perspective {mode, strength, cx, cy}, else the scene's own view (layout.view,
-  // VIEW_FLAG); never for the drift reference (that one is the footprints)
+  // VIEW_FLAG)
   const view = o.perspective === undefined ? layout.view : o.perspective;
-  const cam = !o.wallsOnly && view?.mode === "perspective" ? perspCamera(layout, view) : null;
-  ops.push({ op: "rect", x: 0, y: 0, w: frame.outW, h: frame.outH, fill: o.wallsOnly ? COLORS.floor : COLORS.pad });
+  const cam = view?.mode === "perspective" ? perspCamera(layout, view) : null;
+  ops.push({ op: "rect", x: 0, y: 0, w: frame.outW, h: frame.outH, fill: COLORS.pad });
   ops.push({ op: "rect", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch, fill: COLORS.floor });
-  if (o.wallsOnly) {
-    // perspective: the walls' tops too, lighter (the footprints lead the drift measurement; the painted tops lean as drawn)
-    const rc = view?.mode === "perspective" ? perspCamera(layout, view) : null;
-    // on raised / sunken ground a wall's foot is where the ground lifts it (terrain, sketch-persp.mjs)
-    const rt = rc ? terrainModel(layout) : null, g = rt?.has ? (p) => rt.ground(p[0], p[1]) : () => 0;
-    const foot = (p) => { const z = g(p); return z ? P(...rc.proj(p[0], p[1], z)) : P(...p); };
-    if (rc) for (const w of layout.walls) {
-      const z = wallHeight(w);
-      if (w.kind !== "gap" && z > 0) ops.push({ op: "line", a: P(...rc.proj(...w.a, g(w.a) + z)), b: P(...rc.proj(...w.b, g(w.b) + z)), width: sz.refWall * rc.f(z), color: COLORS.refTop, cap: "round", top: true });
-    }
-    // an open passage is painted as open floor: not in the drift reference either
-    for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: foot(w.a), b: foot(w.b), width: w.kind === "low" || w.kind === "bars" ? sz.refWall / 2 : sz.refWall, color: COLORS.wall, cap: "round" });
-    return { ops, square: S, sizes: sz, labels: new Map(), hidden: [] };
-  }
   // the content is clipped to the scene rectangle (a wall drawn past the scene edge must not paint the padding)
   ops.push({ op: "clip", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch });
   // the grid (drawn over the ground areas and room floors): lines across the plan (the agent's view), or the painter's ruler

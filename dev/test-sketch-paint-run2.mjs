@@ -120,8 +120,8 @@ await test("2: every tool's Restore settles the history before it changes its re
 await test("3: drift on real pairs (half size): the alleys ink / comic paints are measured, not moved; a real drift is still undone", () => {
   const pairs = JSON.parse(fs.readFileSync(new URL("./fixtures/drift-real/pairs.json", import.meta.url), "utf8"));
   const run = (name) => {
-    const a = readPng(new URL(`./fixtures/drift-real/${name}.ref.png`, import.meta.url)), b = readPng(new URL(`./fixtures/drift-real/${name}.paint.png`, import.meta.url));
-    const { square } = pairs[name];
+    const { square, ref = name } = pairs[name];
+    const a = readPng(new URL(`./fixtures/drift-real/${ref}.ref.png`, import.meta.url)), b = readPng(new URL(`./fixtures/drift-real/${name}.paint.png`, import.meta.url));
     const d = Fr.measureDrift(a.px, b.px, a.w, a.h, { square });
     return { ...d, sx: d.dx / square, sy: d.dy / square };
   };

@@ -13,5 +13,11 @@
   "square": 19.2,
   "w": 576,
   "h": 384
+ },
+ "alleys-comic-persp-2": {
+  "square": 14.764,
+  "w": 531,
+  "h": 384,
+  "ref": "alleys-comic-persp"
  }
 }
