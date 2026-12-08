@@ -10,9 +10,9 @@
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
 import { toImage } from "./sketch-frame.mjs";
 import { GRID_SQUARE, pxToSquares } from "./sketch-layout.mjs";
-import { shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross } from "./agent/geometry.mjs";
+import { shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
-import { perspCamera, topOnly, prismFaces, wallBand, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
+import { perspCamera, topOnly, prismFaces, wallBand, wallSteps, stepInFront, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
 
 export const SKETCH_TYPE_KEY = "moinens-ai-gen.sketch-map";
 
@@ -332,22 +332,43 @@ export function schematicOps(layout, frame, opts = {}) {
     const key = (p) => `${Math.round(p[0])},${Math.round(p[1])}`;
     const openEnds = new Set(layout.walls.filter((w) => OPENING_DRAWN.includes(w.kind)).flatMap((w) => [key(w.a), key(w.b)]));
     const units = [];
+    // walls of different heights (sketch-persp.mjs wallSteps): a lower wall ending at a taller one stops at its side, the
+    // taller one shows the step. Bars are posts (no band); the band's own lengthening: a free end, never at an opening
+    const banded = layout.walls.filter((w) => w.kind !== "gap" && w.kind !== "bars" && wallHeight(w) > 0);
+    const freeExt = (w, p, t) => (!OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(p)) ? t / 2 : 0);
+    const joins = wallSteps(banded.map((w) => ({ a: w.a, b: w.b, z: wallHeight(w), t: band(w), ext: [freeExt(w, w.a, band(w)), freeExt(w, w.b, band(w))] })));
+    const extOf = new Map(banded.map((w, i) => [w, joins.ext[i]]));
+    const stepsOf = (w) => joins.steps.filter((st) => banded[st.low] === w);
+    // the lower one's band near a step (the taller one's upright edges there start at its top: below it they are hidden)
+    const lowsAt = (w) => joins.steps.filter((st) => banded[st.tall] === w).map((st) => ({ z: wallHeight(banded[st.low]), band: wallBand(banded[st.low], band(banded[st.low]), joins.ext[st.low]) }));
+    const pieceUnits = new Map();
     for (const w of layout.walls) {
       if (w.kind === "gap") continue;
       const z = wallHeight(w), t = band(w);
       if (!(z > 0)) continue;
       const L = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]);
       const n = OPENING_DRAWN.includes(w.kind) ? 1 : Math.max(1, Math.ceil(L / layout.grid.size));
+      const wx = extOf.get(w) ?? [freeExt(w, w.a, t), freeExt(w, w.b, t)], steps = stepsOf(w), lows = lowsAt(w);
+      const list = [];
       for (let k = 0; k < n; k++) {
         const at = (s) => [w.a[0] + (w.b[0] - w.a[0]) * s, w.a[1] + (w.b[1] - w.a[1]) * s];
         const pc = { ...w, a: at(k / n), b: at((k + 1) / n), butt: true };
         const endA = k === 0, endB = k === n - 1;
-        const ext = [endA && !OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(w.a)) ? t / 2 : 0, endB && !OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(w.b)) ? t / 2 : 0];
+        const ext = [endA ? wx[0] : 0, endB ? wx[1] : 0];
         const foot = wallBand(pc, t, ext);
-        units.push({ d: near(foot), at: [(pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2], draw: () => wallUnit(w, pc, z, t, foot, endA, endB) });
+        const join = { a: endA ? steps.find((st) => st.end === 0) : null, b: endB ? steps.find((st) => st.end === 1) : null, lows };
+        const u = { d: near(foot), at: [(pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2], draw: () => wallUnit(w, pc, z, t, foot, endA, endB, ext, join) };
+        units.push(u);
+        list.push(u);
       }
+      pieceUnits.set(w, list);
     }
-    const wallUnit = (w, pc, z, t, foot, endA, endB) => {
+    const wallUnit = (w, pc, z, t, foot, endA, endB, ext, join) => {
+      // an upright edge's foot: a lower wall's end against the taller one's flush side is one face with it (no edge); the
+      // taller one's edge over a lower wall starts at its top
+      const tol = Math.max(1, t * 0.25);
+      const flush = (p) => [join.a, join.b].some((st) => st && st.tallBand.some((c) => Math.hypot(c[0] - p[0], c[1] - p[1]) <= tol));
+      const edgeFrom = (p) => Math.max(0, ...join.lows.filter((l) => inPoly(p, l.band) || edgeDist(p, l.band) <= tol).map((l) => l.z));
       if (w.kind === "bars") {
         // bars: posts from the floor to their top line every half square
         const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, step = layout.grid.size * 0.5;
@@ -360,6 +381,8 @@ export function schematicOps(layout, frame, opts = {}) {
         for (const fc of prismFaces(foot, z, cam, gw)) {
           // the ends of a piece inside a wall are no faces
           if ((fc.i === 1 && !endB) || (fc.i === 3 && !endA)) continue;
+          // nor is a lower wall's end against a taller one (it lies on the taller one's side)
+          if ((fc.i === 1 && join.b) || (fc.i === 3 && join.a)) continue;
           facePolys.push(Object.assign(fc.quad.map(([x, y]) => P(x, y)), { wall: w }));   // (whose face: a wall word may lie on its own run's)
           // a piece's face is filled with no outline (no seam between the pieces of one wall); its edges are lines: floor
           // and top always, the upright edges only at the wall's real ends
@@ -369,8 +392,13 @@ export function schematicOps(layout, frame, opts = {}) {
           edge(q[0], q[1]); edge(q[2], q[3]);
           const long = fc.i === 0 || fc.i === 2;
           const atA = fc.i === 0 ? endA : fc.i === 2 ? endB : true, atB = fc.i === 0 ? endB : fc.i === 2 ? endA : true;
-          if (!long || atA) edge(q[0], q[3]);
-          if (!long || atB) edge(q[1], q[2]);
+          const upright = (g, lo, hi) => {
+            if (flush(g)) return;
+            const zb = edgeFrom(g);
+            if (zb < z) edge(zb > 0 ? P(...cam.proj(g[0], g[1], gw(...g) + zb)) : lo, hi);
+          };
+          if (!long || atA) upright(fc.a, q[0], q[3]);
+          if (!long || atB) upright(fc.b, q[1], q[2]);
           // the long sides of a door / gate / window show the opening in the wall's face
           if (fc.i !== 0 && fc.i !== 2) continue;
           if (w.kind === "door" || w.kind === "gate") {
@@ -394,9 +422,16 @@ export function schematicOps(layout, frame, opts = {}) {
       // the top: the plan's own marks for this piece at its height (a wall's end lengthened like its footprint)
       const [szz, Sz] = sizesAt(z + G((pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2));
       const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, u = [(pc.b[0] - pc.a[0]) / L, (pc.b[1] - pc.a[1]) / L];
-      const top = OPENING_DRAWN.includes(w.kind) || w.kind === "bars" ? pc
-        : { ...pc, a: endA && !openEnds.has(key(w.a)) ? [pc.a[0] - u[0] * t / 2, pc.a[1] - u[1] * t / 2] : pc.a, b: endB && !openEnds.has(key(w.b)) ? [pc.b[0] + u[0] * t / 2, pc.b[1] + u[1] * t / 2] : pc.b };
+      const top = w.kind === "bars" ? pc : { ...pc, a: [pc.a[0] - u[0] * ext[0], pc.a[1] - u[1] * ext[0]], b: [pc.b[0] + u[0] * ext[1], pc.b[1] + u[1] * ext[1]] };
       wallMarks(ops, [top], Pz(z), szz, Sz, o);
+      // a lower wall's top ends against the taller one's side: the step's edge across it
+      // (across the band at the ground under its centre line, like its faces: on a ditch's rim both corners share it)
+      const nn = [-u[1] * t / 2, u[0] * t / 2];
+      for (const [st, p] of [[join.a, top.a], [join.b, top.b]]) {
+        if (!st) continue;
+        const zt = G(...p) + z, across = (sg) => P(...cam.proj(p[0] + nn[0] * sg, p[1] + nn[1] * sg, zt));
+        ops.push({ op: "line", a: across(1), b: across(-1), width: Math.max(1, szz.wallEdge * 0.8), color: COLORS.wall, cap: "round", stepEdge: true });
+      }
     };
     const rampUnit = (r, i) => {
       // its sides that face the camera, piece by piece down to the ground under it (a bridge over a ditch), then its top
@@ -451,6 +486,13 @@ export function schematicOps(layout, frame, opts = {}) {
       if (u.area || !u.at) continue;
       const h = holderOf(u.at, null);
       if (h && keyOf.has(h) && u.d > keyOf.get(h) - 2e-3) u.d = keyOf.get(h) - onMound(u.d);
+    }
+    // a step: the lower wall's end piece is drawn right after the taller one's piece there when it stands in front of the
+    // side it abuts, right before it otherwise (distance alone ties at a corner)
+    for (const st of joins.steps) {
+      const lo = pieceUnits.get(banded[st.low]), hi = pieceUnits.get(banded[st.tall]);
+      const mine = lo[st.end ? lo.length - 1 : 0], theirs = hi[Math.min(hi.length - 1, Math.floor(st.at * hi.length))];
+      mine.d = stepInFront(st, cam.C) ? Math.min(mine.d, theirs.d - 1e-6) : Math.max(mine.d, theirs.d + 1e-6);
     }
     units.sort((a, b) => b.d - a.d);
     for (const u of units) u.draw();

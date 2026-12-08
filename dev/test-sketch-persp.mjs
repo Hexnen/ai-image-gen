@@ -483,6 +483,97 @@ await test("file names: Polish letters spelled out (Mała -> mala), the suffix s
   assert.match(flow, /slugWith\(scene\.name, "-map", "scene"\)/);
 });
 
+// ---------- walls of different heights meet (owner 2026-12-08, the motte's Great Hall: a west wall raised to 3.5 by hand) ----------
+
+/** A 10 x 6 squares hall in the upper left of a 20 x 14 map (the camera's centre lies south-east of it), its west wall
+ *  `westHeight` high in two runs around a door; optionally standing on a plateau (raised ground). */
+function hall({ westHeight = 3.5, plateau = false, view = { mode: "perspective" } } = {}) {
+  const { scene } = fakeScene({ w: 20, h: 14 });
+  const P = (x, y) => [100 + x * 100, 100 + y * 100];
+  let nw = 0;
+  const W = (a, b, kind = "wall", height, label) => ({ _id: `w${nw++}`, ...Ly.wallData({ a: P(...a), b: P(...b), kind, height, label }) });
+  scene.walls.push(W([2, 2], [12, 2], "wall", undefined, "stone wall"), W([12, 2], [12, 8]), W([12, 8], [2, 8]), W([2, 8], [2, 5], "wall", westHeight), W([2, 5], [2, 4], "door"), W([2, 4], [2, 2], "wall", westHeight));
+  if (plateau) scene.drawings.push({ _id: "d0", ...Ly.placeholderData({ label: "stone plateau", layer: "floor", x: P(0.5, 0.5)[0], y: P(0.5, 0.5)[1], w: 1300, h: 900, elevation: 2, slope: 0.5 }) });
+  scene.flags = { [MOD]: { [Ly.VIEW_FLAG]: view } };
+  return Ly.readLayout(scene);
+}
+const stepOps = (ops) => ops.filter((o) => o.stepEdge);
+
+await test("wall steps (pure): a lower wall ending at a taller one stops at its side (corner, end to end, T); equal heights change nothing", () => {
+  const t = 20;
+  // a corner: the taller west wall runs south from (0,0), the lower north wall east from it
+  const corner = Ps.wallSteps([{ a: [0, 0], b: [0, 600], z: 3.5, t }, { a: [0, 0], b: [1000, 0], z: 2, t }]);
+  assert.deepEqual(corner.ext[0], [t / 2, t / 2], "the taller one keeps its corner");
+  near(corner.ext[1][0], -t / 2, 1e-9, "the lower one ends at the taller one's inner side");
+  assert.equal(corner.ext[1][1], t / 2, "its free end as before");
+  assert.equal(corner.steps.length, 1);
+  const st = corner.steps[0];
+  assert.equal(st.low, 1); assert.equal(st.end, 0); assert.equal(st.tall, 0); assert.equal(st.at, 0);
+  assert.ok(st.edge.every(([x]) => Math.abs(x - t / 2) < 1e-9), "it abuts the taller one's east side");
+  assert.equal(Ps.stepInFront(st, [500, 300]), true, "seen from the room: the lower one stands before that side");
+  assert.equal(Ps.stepInFront(st, [-500, 300]), false, "seen from outside: the taller one hides it");
+  // end to end: the taller one ends flush at the shared point, the lower one too
+  const line = Ps.wallSteps([{ a: [0, 0], b: [500, 0], z: 2, t }, { a: [500, 0], b: [900, 0], z: 0.6, t: 8 }]);
+  assert.equal(line.ext[0][1], 0, "no lengthening over the lower one's top");
+  assert.equal(line.ext[1][0], 0);
+  assert.equal(line.steps[0].low, 1);
+  // a T: the lower one ends on the middle of the taller one
+  const tee = Ps.wallSteps([{ a: [0, 0], b: [0, 1000], z: 3, t }, { a: [0, 500], b: [700, 500], z: 2, t }]);
+  near(tee.ext[1][0], -t / 2, 1e-9);
+  near(tee.steps[0].at, 0.5, 1e-9);
+  // equal heights (and a free end): nothing changes
+  const same = Ps.wallSteps([{ a: [0, 0], b: [0, 600], z: 2, t }, { a: [0, 0], b: [1000, 0], z: 2, t }]);
+  assert.deepEqual(same.ext, [[t / 2, t / 2], [t / 2, t / 2]]);
+  assert.equal(same.steps.length, 0);
+});
+
+await test("wall steps (perspective): the hall's lower walls end against the raised west wall with a step edge, drawn in front of it; the tall edge starts above them", () => {
+  const L = hall(), fr = frameOf(L), cam = Ps.perspCamera(L, L.view), ops = Rn.schematicOps(L, fr).ops;
+  const P = (x, y, z) => Fr.toImage(fr, ...cam.proj(x, y, z));
+  const steps = stepOps(ops);
+  // north and south walls at the west wall, the door at both of its ends (it is 2 high in a 3.5 wall)
+  assert.equal(steps.length, 4, "a step edge where each lower wall meets the raised one (old code: none)");
+  const t = Math.max(Rn.SIZES.wall[0] * L.grid.size, Rn.SIZES.wall[1] / fr.k);   // the band (sketch-render band())
+  const xIn = 300 + t / 2;
+  const mid = (o) => [(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2];
+  const at = (q) => steps.findIndex((o) => Math.hypot(mid(o)[0] - q[0], mid(o)[1] - q[1]) < 0.5);
+  const north = at(P(xIn, 300, 2)), south = at(P(xIn, 900, 2));
+  assert.ok(north >= 0 && south >= 0, "the north / south tops end at the west wall's inner side, at their own height");
+  // painter's order: the north wall's end comes after the west wall's corner piece (the camera sees that side)
+  const cornerFoot = Fr.toImage(fr, xIn, 300 - t / 2);
+  const tallFace = ops.findIndex((o) => o.op === "poly" && o.face && o.points.some((p) => Math.hypot(p[0] - cornerFoot[0], p[1] - cornerFoot[1]) < 0.5));
+  assert.ok(tallFace >= 0 && ops.indexOf(steps[north]) > tallFace, "the lower wall is drawn in front of the taller one's face");
+  // the taller one's upright edge over the north wall's outer corner starts at the north wall's top
+  const lo = P(xIn, 300 - t / 2, 2), hi = P(xIn, 300 - t / 2, 3.5);
+  const e = ops.filter((o) => o.faceEdge && [o.a, o.b].some((p) => Math.hypot(p[0] - hi[0], p[1] - hi[1]) < 0.5));
+  assert.ok(e.some((o) => [o.a, o.b].some((p) => Math.hypot(p[0] - lo[0], p[1] - lo[1]) < 0.5)), "an edge from the step up");
+  assert.ok(!e.some((o) => [o.a, o.b].some((p) => Math.hypot(p[0] - cornerFoot[0], p[1] - cornerFoot[1]) < 0.5)), "not from the floor: that part is behind the lower wall");
+  // the door, its leaf and the wall word still drawn
+  assert.ok(ops.some((o) => o.leaf), "the door's leaf");
+  assert.ok(ops.some((o) => o.op === "text" && o.wallWord && o.text === "STONE WALL"), "the wall word");
+});
+
+await test("wall steps: equal heights draw exactly as before; the flat plan ignores heights; on raised ground the step follows the ground", () => {
+  const same = hall({ westHeight: null }), fr = frameOf(same);
+  const ops = Rn.schematicOps(same, fr).ops;
+  assert.equal(stepOps(ops).length, 0);
+  // the same-height walls keep their corner (a free end lengthened by half the band: the north top reaches the outer corner)
+  const L2 = hall({ westHeight: 2 });
+  assert.deepEqual(Rn.schematicOps(L2, frameOf(L2)).ops, ops, "an own height equal to the default changes nothing");
+  // flat: the plan is the footprint, heights play no part
+  const flat = (L) => JSON.stringify(Rn.schematicOps(L, frameOf(L), { perspective: { mode: "flat" } }).ops);
+  assert.equal(flat(hall()), flat(same));
+  assert.equal(stepOps(Rn.schematicOps(hall(), fr, { perspective: { mode: "flat" } }).ops).length, 0);
+  // on a plateau (2 squares up): the same steps, at the ground's height plus the wall's
+  const Lp = hall({ plateau: true }), fp = frameOf(Lp), cam = Ps.perspCamera(Lp, Lp.view), tm = Ps.terrainModel(Lp);
+  const sp = stepOps(Rn.schematicOps(Lp, fp).ops);
+  assert.equal(sp.length, 4);
+  const t = Math.max(Rn.SIZES.wall[0] * Lp.grid.size, Rn.SIZES.wall[1] / fp.k), xIn = 300 + t / 2;
+  near(tm.ground(xIn, 300), 2, 1e-9, "the hall stands on the plateau's top");
+  const q = Fr.toImage(fp, ...cam.proj(xIn, 300, 2 + 2));
+  assert.ok(sp.some((o) => Math.hypot((o.a[0] + o.b[0]) / 2 - q[0], (o.a[1] + o.b[1]) / 2 - q[1]) < 0.5), "the north top's end at ground + 2");
+});
+
 await test("lang: the new keys in both languages", () => {
   const en = JSON.parse(src("lang/en.json")), pl = JSON.parse(src("lang/pl.json"));
   for (const k of ["Mode", "ModeFlat", "ModePerspective", "ModeHint", "Strength", "StrengthHint", "Centre", "DriftMoved", "DriftUnmeasured", "Height", "HeightAuto", "HeightHint",

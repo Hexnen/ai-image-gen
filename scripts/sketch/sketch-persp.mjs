@@ -131,6 +131,73 @@ export function wallBand(w, t, ext = [t / 2, t / 2]) {
   return [[A[0] + n[0], A[1] + n[1]], [B[0] + n[0], B[1] + n[1]], [B[0] - n[0], B[1] - n[1]], [A[0] - n[0], A[1] - n[1]]];
 }
 
+/**
+ * Steps where walls of different heights meet (owner 2026-12-08, the motte's Great Hall: a west wall raised by hand to 3.5
+ * squares and its 2-square neighbours just passed each other's tops with no visible step). A wall that ENDS at a taller
+ * wall (a shared end: at a corner or end to end; or on the middle of the taller one) stops at the taller one's side instead
+ * of running into it, so the taller one's face rises above the lower one's top and the lower one's top ends against it.
+ * End to end, the taller one ends flush at the shared point (no lengthening into the lower one). The tops are compared above
+ * the ground at the join, so a wall on raised / sunken ground (a motte, a ramp, a ditch's rim) is the same case.
+ * @param {{a:number[], b:number[], z:number, t:number, ext?:number[]}[]} walls  canvas px; z = its top's height (squares),
+ *   t = its band's thickness, ext = its band's own lengthening at its a / b end (default t/2: a free end)
+ * @returns {{ext:number[][], steps:{low:number, end:0|1, tall:number, at:number, s:number, p:number[], u:number[],
+ *   edge:number[][], tallBand:number[][]}[]}}  ext = every band's lengthening after the joins (a lower end at a taller
+ *   wall: -s, shortened to its side); steps: the lower wall's end `end` meets wall `tall` at its param `at` (0..1) along
+ *   the taller band's edge `edge` (the side it abuts), s = how far its end moved back along u (its direction from p)
+ */
+export function wallSteps(walls) {
+  const ext = walls.map((w) => (w.ext ? [...w.ext] : [w.t / 2, w.t / 2]));
+  const len = (w) => Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) || 1;
+  const dirFrom = (w, e) => { const [p, q] = e ? [w.b, w.a] : [w.a, w.b], L = len(w); return [(q[0] - p[0]) / L, (q[1] - p[1]) / L]; };
+  const tol = (w, v) => Math.max(1, 0.25 * Math.min(w.t, v.t));
+  // the taller walls an end touches: a shared end, or the middle of another wall's line
+  const touching = (i, e) => {
+    const w = walls[i], p = e ? w.b : w.a, out = [];
+    walls.forEach((v, j) => {
+      if (j === i || !(v.z > w.z + 1e-3)) return;
+      const tl = tol(w, v);
+      for (const f of [0, 1]) { const q = f ? v.b : v.a; if (Math.hypot(q[0] - p[0], q[1] - p[1]) <= tl) { out.push({ j, f, at: f }); return; } }
+      const L = len(v), t = ((p[0] - v.a[0]) * (v.b[0] - v.a[0]) + (p[1] - v.a[1]) * (v.b[1] - v.a[1])) / (L * L);
+      const q = [v.a[0] + (v.b[0] - v.a[0]) * t, v.a[1] + (v.b[1] - v.a[1]) * t];
+      if (t * L > tl && (1 - t) * L > tl && Math.hypot(q[0] - p[0], q[1] - p[1]) <= tl) out.push({ j, f: null, at: t });
+    });
+    return out.sort((x, y) => walls[y.j].z - walls[x.j].z);
+  };
+  const ends = walls.flatMap((w, i) => [0, 1].map((e) => ({ i, e, tall: touching(i, e)[0] ?? null }))).filter((x) => x.tall);
+  // end to end: the taller one ends at the shared point (its own lengthening would run over the lower one's top)
+  for (const { i, e, tall } of ends) if (tall.f !== null) {
+    const u = dirFrom(walls[i], e), v = dirFrom(walls[tall.j], tall.f);
+    if (u[0] * v[0] + u[1] * v[1] < -0.97) ext[tall.j][tall.f] = 0;
+  }
+  const steps = [];
+  for (const { i, e, tall } of ends) {
+    const w = walls[i], v = walls[tall.j], p = e ? w.b : w.a, u = dirFrom(w, e);
+    const band = wallBand(v, v.t, ext[tall.j]);
+    // where the lower one's centre line leaves the taller band: that side is the one it abuts
+    let s = -Infinity, edge = null;
+    for (let k = 0; k < 4; k++) {
+      const c = band[k], d = band[(k + 1) % 4], ex = d[0] - c[0], ey = d[1] - c[1], den = u[0] * ey - u[1] * ex;
+      if (Math.abs(den) < 1e-9) continue;
+      const qx = c[0] - p[0], qy = c[1] - p[1], tr = (qx * ey - qy * ex) / den, ts = (qx * u[1] - qy * u[0]) / den;
+      if (ts < -1e-6 || ts > 1 + 1e-6 || tr < -tol(w, v)) continue;
+      if (tr > s) { s = tr; edge = [c, d]; }
+    }
+    if (!edge) continue;
+    s = Math.max(0, Math.min(s, len(w) / 2));
+    ext[i][e] = s > 0 ? -s : 0;
+    steps.push({ low: i, end: e, tall: tall.j, at: tall.at, s, p, u, edge, tallBand: band });
+  }
+  return { ext, steps };
+}
+
+/** Is the lower wall of a step drawn after (in front of) the taller one? Yes when the point under the camera is on the
+ *  lower one's side of the taller one's side it abuts (that side is then seen, and the lower wall stands before it). */
+export function stepInFront(step, C) {
+  const [c, d] = step.edge, side = (q) => (d[0] - c[0]) * (q[1] - c[1]) - (d[1] - c[1]) * (q[0] - c[0]);
+  const k = step.s + 1, lowPt = [step.p[0] + step.u[0] * k, step.p[1] + step.u[1] * k];
+  return Math.sign(side(C)) === Math.sign(side(lowPt));
+}
+
 // ---------- terrain (owner 2026-12-08: a motte-and-bailey castle: a tower on a mound, a ditch, a ramp up) ----------
 // A ground area (layer "floor") with an elevation raises (or sinks) the ground: its outline is the foot of its bank, the bank
 // runs `slope` squares inward to its top (the outline inset), and the top is level at `elevation` squares (absolute: 0 = the
