@@ -26,6 +26,10 @@ export const SCENE_BIG = 400;
 export const MIN_ROOM = 0.9;
 /** Clear space kept in front of a door on both sides (squares). */
 export const DOOR_CLEAR = 0.5;
+/** Clear space kept in front of a window on both sides by things that block sight (block solid: a bookshelf, a wardrobe, a
+ *  filing cabinet; squares). A low thing (a desk, a bench) may stand under a window (fix 2026-12-08, third look at the bank:
+ *  a bookshelf and a filing cabinet half a square from a window hid it in every paint mode). */
+export const WINDOW_CLEAR = 1;
 /** A plain door wider than this (squares) is flagged; a gate never is. */
 export const DOOR_WIDE = 3;
 /** Polish letters in a label: the painter's words are English (owner's ruling 1, 2026-12-08). */
@@ -309,6 +313,7 @@ export function checkSketch(m) {
   // objects: inside the scene, not across walls, not overlapping, not in a doorway. Ground areas (road, plaza, rug) lie
   // under others and may pass a gate; things overhead span anything; a shape wholly on another one stands on it (stacked)
   const polys = m.objects.map((o) => ({ o, poly: shapePoly(o), small: shapePoly(o, INSET) }));
+  const windows = m.walls.filter((w) => w.kind === "window");
   const depth = stackDepths(polys.map((x) => ({ poly: x.poly, layer: x.o.layer })));
   for (const [i, { o, poly, small }] of polys.entries()) {
     // a ground area may run off the edge (a road or river leaving the map); anything else must stay inside
@@ -323,10 +328,13 @@ export function checkSketch(m) {
       const poke = shapePoly(o, POKE), w = walled.find((x) => segHitsPoly(x.a, x.b, poke));
       if (w) { const q = pointSeg(centroidOf(o), w.a, w.b).q; issues.push(issue("warn", "object.wallTouch", `object "${o.label}" (${o.ref}) pokes into ${w.kind} ${w.ref} (move it about 0.1 square away from the wall)`, [o.ref, w.ref], q)); }
     }
-    for (const d of doors.filter((x) => x.kind !== "gap")) {   // an open front may have a counter across it
-      const L = dist(d.a, d.b) || 1, u = [(d.b[0] - d.a[0]) / L, (d.b[1] - d.a[1]) / L], n = [-u[1], u[0]], k = DOOR_CLEAR;
-      const zone = [[d.a[0] + n[0] * k, d.a[1] + n[1] * k], [d.b[0] + n[0] * k, d.b[1] + n[1] * k], [d.b[0] - n[0] * k, d.b[1] - n[1] * k], [d.a[0] - n[0] * k, d.a[1] - n[1] * k]];
-      if (hit !== d && polysOverlap(small, zone)) issues.push(issue("warn", "object.door", `object "${o.label}" (${o.ref}) stands in front of ${d.kind} ${d.ref}`, [o.ref, d.ref], [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2]));
+    // the clear space in front of an opening: doors (an open front may have a counter across it) for everything, windows
+    // for things that block sight (a warning, like a doorway: the GM may place anything by hand)
+    const blocks = [...doors.filter((x) => x.kind !== "gap").map((d) => [d, DOOR_CLEAR, "object.door", ""]),
+      ...(o.block === "solid" ? windows.map((d) => [d, WINDOW_CLEAR, "object.window", ` and hides it (keep ${WINDOW_CLEAR} square clear in front of a window, or use a low thing there)`]) : [])];
+    for (const [d, k, code, why] of blocks) {
+      if (hit === d || !polysOverlap(small, frontZone(d, k))) continue;
+      issues.push(issue("warn", code, `object "${o.label}" (${o.ref}) stands in front of ${d.kind} ${d.ref}${why}`, [o.ref, d.ref], [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2]));
     }
     void i;
   }
@@ -378,6 +386,12 @@ export function checkText(res, { max = 40 } = {}) {
   if (res.issues.length > max) out.push(`(+${res.issues.length - max} more)`);
   for (const h of res.hints ?? []) out.push(`hint: ${h}`);
   return out.join("\n");
+}
+
+/** The band k squares deep on both sides of an opening (squares). */
+function frontZone(d, k) {
+  const L = dist(d.a, d.b) || 1, u = [(d.b[0] - d.a[0]) / L, (d.b[1] - d.a[1]) / L], n = [-u[1], u[0]];
+  return [[d.a[0] + n[0] * k, d.a[1] + n[1] * k], [d.b[0] + n[0] * k, d.b[1] + n[1] * k], [d.b[0] - n[0] * k, d.b[1] - n[1] * k], [d.a[0] - n[0] * k, d.a[1] - n[1] * k]];
 }
 
 /** Centre of an object's shape (squares). */

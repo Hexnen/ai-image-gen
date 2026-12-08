@@ -312,10 +312,10 @@ await test("12: an add_areas / add_objects polygon sent without `shape` is taken
   assert.match(textOf(bad), /x, y, w, h are required .*or shape polygon \/ path for points/);
 });
 
-await test("versions: rules 6, tools 5, pack 506", () => {
-  assert.equal(Pr.SKETCH_RULES_VERSION, 6);
-  assert.equal(T.TOOLS_VERSION, 5);
-  assert.equal(Pk.PACK_VERSION, 506);
+await test("versions: rules 7, tools 6, pack 607", () => {
+  assert.equal(Pr.SKETCH_RULES_VERSION, 7);
+  assert.equal(T.TOOLS_VERSION, 6);
+  assert.equal(Pk.PACK_VERSION, 607);
 });
 
 console.log(`\n${passed} realgen2 tests passed`);

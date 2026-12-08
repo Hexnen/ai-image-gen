@@ -211,7 +211,7 @@ await test("agent: set_paint_mode saves the view on the scene (the window and th
   assert.equal(Ly.readLayout(scene).objects.find((o) => o.label === "wardrobe").height, undefined);
   assert.equal((await T.runSketchTool("set_heights", { heights: [{ ref: ref("wardrobe") }] }, { adapter })).ok, false, "no height, no auto");
   assert.ok(T.TOOL_NAMES.includes("set_heights") && T.TOOL_NAMES.includes("set_paint_mode"));
-  assert.equal(T.TOOLS_VERSION, 5);
+  assert.equal(T.TOOLS_VERSION, 6);
   assert.match(src("scripts/sketch/agent/agent-api.mjs"), /setView: async/);
 });
 

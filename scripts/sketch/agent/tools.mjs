@@ -33,7 +33,8 @@ import { autoFix, wallDiff } from "./autofix.mjs";
 // `label`: a chain-link fence, bulletproof glass, a vault door reach the painter) and kept when a gate cuts the run; a path
 // whose last point is its first is a closed RING (no notch); polygon / path points with no shape are taken as that shape;
 // check_sketch / auto_fix remind of the one look; the sketch block itself carries heights, terrain and wall words (check.mjs)
-export const TOOLS_VERSION = 5;
+// v6 (2026-12-08, third look at the bank): check_sketch names solid things hiding a window (object.window)
+export const TOOLS_VERSION = 6;
 export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
 /** Kinds edit_elements may set (an existing door may become an open passage). */
 const EDIT_KINDS = Object.freeze([...WALL_KINDS_IN, "gap"]);
@@ -156,7 +157,7 @@ export function toolDefs() {
     },
     {
       name: "check_sketch",
-      description: "Check the architecture: closed areas (rooms) with their size and doors, rooms with no way in, walls ending free (gaps), doors not set in a wall, objects across walls, in doorways or overlapping, lights on walls, labels that are not English, identical copies, anything outside the scene. Free; run it after building and fix every ERROR. It cannot see how the picture reads: view_sketch once before answering.",
+      description: "Check the architecture: closed areas (rooms) with their size and doors, rooms with no way in, walls ending free (gaps), doors not set in a wall, objects across walls, in doorways, solid ones hiding windows, or overlapping, lights on walls, labels that are not English, identical copies, anything outside the scene. Free; run it after building and fix every ERROR. It cannot see how the picture reads: view_sketch once before answering.",
       input_schema: obj({}, [])
     },
     {

@@ -11,7 +11,7 @@
 // words); an object's word sits just beside its shape (on the same side of every wall, clear of other things: it reads as
 // that thing's word) at its smallest readable size. Third pass: an object's word may stick out of its shape. Nothing fits:
 // the smallest size where it covers the fewest words, marked `fits: false`. A word never leaves `bounds` (the scene).
-import { poleOf, inPoly, edgeDist, bbox, segHitsBox, polysOverlap, segsCross, polyInside } from "./agent/geometry.mjs";
+import { poleOf, inPoly, edgeDist, bbox, segHitsBox, polysOverlap, segsCross, polyInside, pointSeg } from "./agent/geometry.mjs";
 
 export const MAX_LINES = 4;
 /** Line height as a share of the font size. */
@@ -20,6 +20,11 @@ export const LINE_H = 1.12;
 const SHRINK = 0.88;
 /** Space kept around a label (px). */
 const PAD = 2;
+/** The painted word's white halo reaches this share of its size past the glyphs (sketch-render.mjs paintOps: lineWidth
+ *  0.22 px, half outside): kept clear too (fix 2026-12-08, third look at the bank: "manager desk" ran out of its desk's top). */
+export const HALO = 0.11;
+/** A word that fits nowhere pays this much per wall it touches (more than covering a word: a word never sits on a wall). */
+const WALL_COST = 10;
 
 // Arial bold advance widths per 1 px of font size (approximate; the browser path measures with the real font)
 const NARROW = new Set([..."ijlI.,:;'!|ıfrt()[] "]);
@@ -65,14 +70,18 @@ export function wrapLines(text, n, measure = approxWidth, px = 10) {
   return out;
 }
 
-/** Centres just beside a shape for a w x h box: above, below, left, right, then the corners. */
-function beside(poly, w, h) {
-  const b = bbox(poly), mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2, g = PAD * 2;
+/** Centres just beside a shape for a w x h box (m = the box's margin): above, below, left, right, then the corners. */
+function beside(poly, w, h, m = PAD) {
+  const b = bbox(poly), mx = (b.x0 + b.x1) / 2, my = (b.y0 + b.y1) / 2, g = m * 2;
   const up = b.y0 - h / 2 - g, down = b.y1 + h / 2 + g, left = b.x0 - w / 2 - g, right = b.x1 + w / 2 + g;
   return [[mx, up], [mx, down], [right, my], [left, my], [right, up], [left, up], [right, down], [left, down]];
 }
 
-const boxAt = (cx, cy, w, h) => ({ x0: cx - w / 2 - PAD, y0: cy - h / 2 - PAD, x1: cx + w / 2 + PAD, y1: cy + h / 2 + PAD });
+/** The space round a word at size px: PAD, or its halo when that is wider (a big word's halo ran over its shape's edge; a
+ *  small word keeps PAD, so a "potted plant" still fits its pot). */
+const margin = (px) => Math.max(PAD, HALO * px);
+/** The box a word of w x h at size px takes (its margin round it). */
+const boxAt = (cx, cy, w, h, px = 0) => { const m = margin(px); return { x0: cx - w / 2 - m, y0: cy - h / 2 - m, x1: cx + w / 2 + m, y1: cy + h / 2 + m }; };
 const grow = (b, k) => (k ? { x0: b.x0 - k, y0: b.y0 - k, x1: b.x1 + k, y1: b.y1 + k } : b);
 const boxesMeet = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 const boxPoly = (b) => [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
@@ -148,9 +157,22 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
     const inBounds = (b) => !bounds || (b.x0 >= bounds.x0 && b.y0 >= bounds.y0 && b.x1 <= bounds.x1 && b.y1 <= bounds.y1);
     const free = (b, strictAvoid) => inBounds(b) && !placed.some((q) => boxesMeet(q, b)) && !blocked.some((q) => boxesMeet(q, b))
       && !walls.some((w) => segHitsBox(w.a, w.b, grow(b, wallPad))) && (!strictAvoid || !covers(b));
-    // beside its shape: on the shape's side of every wall (never across a wall from it) and on no other thing
+    // beside its shape: on the shape's side of every wall (never across a wall from it) and on no other thing. "Its side" is
+    // seen from the nearest VISIBLE inner point of the shape: one clear of every wall band and of everything it avoids (fix
+    // 2026-12-08, third look at the bank: in perspective the south wall's top hid most of the sidewalk strip and its pole,
+    // so from the pole every spot beside the strip lay "across the wall" and the word fell back onto the wall's edge)
     const pole = cands[0];
-    const attached = (cx, cy, b) => !walls.some((w) => segsCross(pole, [cx, cy], w.a, w.b)) && !others.some((p) => polysOverlap(boxPoly(b), p));
+    let seen = null;
+    const visible = () => seen ?? (seen = (() => {
+      const v = cands.filter((p) => walls.every((w) => pointSeg(p, w.a, w.b).d > wallPad) && !avoid.some((q, k) => p[0] >= avoidBox[k].x0 && p[0] <= avoidBox[k].x1 && p[1] >= avoidBox[k].y0 && p[1] <= avoidBox[k].y1 && inPoly(p, q)));
+      return v.length ? v : [pole];
+    })());
+    const attached = (cx, cy, b) => {
+      if (others.some((p) => polysOverlap(boxPoly(b), p))) return false;
+      let from = pole, d0 = Infinity;
+      for (const p of visible()) { const d = Math.hypot(p[0] - cx, p[1] - cy); if (d < d0) { d0 = d; from = p; } }
+      return !walls.some((w) => segsCross(from, [cx, cy], w.a, w.b));
+    };
     let hit = null;
     const sizes = [];
     for (let px = it.px; px > it.minPx * 1.001; px *= SHRINK) sizes.push(px);
@@ -166,9 +188,9 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
         for (let n = 1; n <= MAX_LINES && !hit; n++) {
           const { lines, w, h } = shapes(n, px);
           if (lines.length < n && n > 1) break;
-          const at = pass === 2 && outside ? beside(it.poly, w, h) : cands;
+          const at = pass === 2 && outside ? beside(it.poly, w, h, margin(px)) : cands;
           for (const [cx, cy] of at) {
-            const b = boxAt(cx, cy, w, h);
+            const b = boxAt(cx, cy, w, h, px);
             if (!outside || pass === 1 ? !boxInside(b, it.poly) : false) continue;
             if (!free(b, pass === 1 || outside)) continue;
             if (pass === 2 && outside && !attached(cx, cy, b)) continue;
@@ -185,12 +207,13 @@ export function layoutLabels(items, { walls = [], dots = [], measure = approxWid
       const px = it.minPx;
       let best = shapes(1, px);
       for (let n = 2; n <= MAX_LINES; n++) { const c = shapes(n, px); if (c.w < best.w) best = c; }
-      const at = outside ? cands.concat(beside(it.poly, best.w, best.h)) : cands;
-      // (what it must keep clear of counts too: a word on the furniture or in a building it avoids is worse than one on a line)
-      const cost = ([cx, cy]) => { const b = boxAt(cx, cy, best.w, best.h); return placed.filter((q) => boxesMeet(q, b)).length * 4 + blocked.filter((q) => boxesMeet(q, b)).length + walls.filter((w) => segHitsBox(w.a, w.b, b)).length + covers(b) * 3 + (inBounds(b) ? 0 : 8); };
+      const at = outside ? cands.concat(beside(it.poly, best.w, best.h, margin(px))) : cands;
+      // (what it must keep clear of counts too: a word on the furniture or in a building it avoids is worse than one on a line;
+      // a wall, with the clearance a placed word keeps, costs the most: a word never sits on a wall)
+      const cost = ([cx, cy]) => { const b = boxAt(cx, cy, best.w, best.h, px); return placed.filter((q) => boxesMeet(q, b)).length * 4 + blocked.filter((q) => boxesMeet(q, b)).length + walls.filter((w) => segHitsBox(w.a, w.b, grow(b, wallPad))).length * WALL_COST + covers(b) * 3 + (inBounds(b) ? 0 : 8); };
       let [cx, cy] = at[0], c0 = cost(at[0]);
       for (const p of at) { const c = cost(p); if (c < c0) { c0 = c; [cx, cy] = p; } }
-      hit = { lines: best.lines, px, cx, cy, w: best.w, h: best.h, fits: false, box: boxAt(cx, cy, best.w, best.h) };
+      hit = { lines: best.lines, px, cx, cy, w: best.w, h: best.h, fits: false, box: boxAt(cx, cy, best.w, best.h, px) };
     }
     placed.push(hit.box);
     const { box, ...rest } = hit;
