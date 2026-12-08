@@ -200,6 +200,25 @@ await test("price table (Google's per-image rows): Now 1K/2K/4K/8K = $0.0336/0.0
     near(M.getModel("gemini", NB3).tokens[s] * 15 / 1e6, batch[s], 1e-9);
   }
 });
+await test("every Gemini image model's per-size tokens / prices match AI Studio's pricing page (2026-12-08)", () => {
+  // [tokens, Now price] per size, image output rate per 1M tokens
+  const rows = {
+    "gemini-nano-banana-3": [30, { "1K": [1120, 0.0336], "2K": [1680, 0.0504], "4K": [3780, 0.113], "8K": [11340, 0.3402] }],
+    "gemini-nano-banana-2.1": [30, { "1K": [1120, 0.0336], "2K": [1680, 0.0504], "4K": [3780, 0.113] }],
+    "gemini-3.1-flash-image": [60, { "0.5K": [747, 0.045], "1K": [1120, 0.067], "2K": [1680, 0.101], "4K": [2520, 0.151] }],
+    "gemini-3.1-flash-lite-image": [30, { "1K": [1120, 0.0336] }],
+    "gemini-3-pro-image": [120, { "1K": [1120, 0.134], "2K": [1120, 0.134], "4K": [2000, 0.24] }],
+  };
+  for (const [id, [rate, sizes]] of Object.entries(rows)) {
+    const m = M.getModel("gemini", id);
+    assert.deepEqual(m.sizes, Object.keys(sizes), id);
+    for (const [s, [tok, usd]] of Object.entries(sizes)) {
+      assert.equal(m.tokens[s], tok, `${id} ${s} tokens`);
+      assert.equal(m.price[s], usd, `${id} ${s} price`);
+      near(tok * rate / 1e6, usd, 0.0006); // Google rounds the price row to 3-4 decimals
+    }
+  }
+});
 await test("estimates: batch = tokens x $15/M + thinking (medium 1,580) x $3.75/M + (1,120/ref + 150 text) x $0.75/M; Now = 2x batch", () => {
   const exp = { "1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340 };
   for (const [s, tok] of Object.entries(exp)) {

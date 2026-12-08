@@ -205,6 +205,8 @@ export const MODELS = {
       tokens: { "1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340 },
     },
     {
+      // Per-image rows (AI Studio pricing page + gemini-nano-banana-2.1 model page, checked 2026-12-08): 1K 1,120 tok $0.0336,
+      // 2K 1,680 $0.0504, 4K 3,780 $0.113 (was 3,767 here; 2,520 is the 3.1 Flash Image 4K row, not 2.1's); batch half.
       id: "gemini-nano-banana-2.1", label: "Nano Banana 2.1",
       api: "interactions", // dokumentacja pokazuje tylko Interactions API; fallback → generateContent
       tier: "nb21", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
@@ -213,18 +215,22 @@ export const MODELS = {
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
       batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567 },
-      tokens: { "1K": 1120, "2K": 1680, "4K": 3767 },
+      tokens: { "1K": 1120, "2K": 1680, "4K": 3780 },
     },
     {
+      // Per-image rows (AI Studio pricing page + gemini-3.1-flash-image model page, checked 2026-12-08; $60/M image out):
+      // 0.5K 747 tok $0.045, 1K 1,120 $0.067, 2K 1,680 $0.101, 4K 2,520 $0.151 (was 750 / 1,683 here). Batch rows not published
+      // on those pages: half of Now kept.
       id: "gemini-3.1-flash-image", label: "Nano Banana 2", api: "generateContent",
       tier: "flash", sizes: ["0.5K", "1K", "2K", "4K"], defaultSize: "1K",
       thinking: ["minimal", "high"], defaultThinking: "minimal",
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       price: { "0.5K": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151 },
       batchPrice: { "0.5K": 0.022, "1K": 0.034, "2K": 0.05, "4K": 0.076 },
-      tokens: { "0.5K": 750, "1K": 1120, "2K": 1683, "4K": 2520 },
+      tokens: { "0.5K": 747, "1K": 1120, "2K": 1680, "4K": 2520 },
     },
     {
+      // AI Studio pricing page (checked 2026-12-08): 1K 1,120 tok $0.0336, batch $0.0168.
       id: "gemini-3.1-flash-lite-image", label: "Nano Banana 2 Lite", note: "cheapest", api: "generateContent",
       tier: "lite", sizes: ["1K"], defaultSize: "1K",
       thinking: ["minimal", "high"], defaultThinking: "minimal",
@@ -232,6 +238,8 @@ export const MODELS = {
       price: { "1K": 0.0336 }, batchPrice: { "1K": 0.0168 }, tokens: { "1K": 1120 },
     },
     {
+      // AI Studio pricing page + gemini-3-pro-image model page (checked 2026-12-08; $120/M image out): 1K and 2K 1,120 tok
+      // $0.134, 4K 2,000 $0.24. Batch rows not published there: half of Now kept.
       id: "gemini-3-pro-image", label: "Nano Banana Pro", api: "generateContent",
       tier: "pro", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
       thinking: [], defaultThinking: "", // thinking zawsze włączone, nie do ustawienia
