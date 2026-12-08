@@ -80,6 +80,11 @@ export function openrouterEstimate(modelId = "") {
 
 const PRESETS_25 = ["1024x1024", "1536x1024", "1024x1536", "1536x864", "2048x2048"];
 
+/** Every Gemini image size tier, smallest first (one list for the catalogue, the editors, tiles and upscale). */
+export const GEMINI_SIZES = Object.freeze(["0.5K", "1K", "2K", "4K", "8K"]);
+/** Edge of a square picture at each Gemini size tier (a tier fixes the pixel budget, the aspect only reshapes it). */
+export const GEMINI_EDGE = Object.freeze({ "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096, "8K": 8192 });
+
 const ASPECTS_BASE = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 const ASPECTS_WIDE = [...ASPECTS_BASE, "1:4", "4:1", "1:8", "8:1"];
 
@@ -112,7 +117,7 @@ export const MODELS = {
   ],
   gemini: [
     {
-      id: "gemini-nano-banana-2.1", label: "Nano Banana 2.1", note: "newest",
+      id: "gemini-nano-banana-2.1", label: "Nano Banana 2.1",
       api: "interactions", // dokumentacja pokazuje tylko Interactions API; fallback → generateContent
       tier: "nb21", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
@@ -120,6 +125,23 @@ export const MODELS = {
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
       batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567 },
       tokens: { "1K": 1120, "2K": 1680, "4K": 3767 },
+    },
+    {
+      // Nano Banana 3 (2026-12-08; AI Studio model page + pricing page, Vertex guide): Interactions API and generateContent, Batch
+      // API yes, no free tier, input limit 131,072 tokens. Same token rates as 2.1 ($1.50 in / $7.50 text+thinking / $30 image
+      // per 1M; batch half); per image 1K $0.0336 (1,120 tok), 2K $0.0504 (1,680), 4K $0.113 (3,780), 8K $0.3402 (11,340).
+      // 8K needs the v1beta API version (we use v1beta). Thinking minimal / medium (default) / high. Up to 14 references.
+      // Native alpha: response_format.background "transparent" (Interactions) / image_config.background (generateContent).
+      // NOT verified with a real key: every request shape here (no paid call was made).
+      id: "gemini-nano-banana-3", label: "Nano Banana 3", note: "nb3",
+      api: "interactions", // like 2.1: AI Studio's image guide shows Interactions; fallback -> generateContent
+      tier: "nb3", sizes: ["1K", "2K", "4K", "8K"], defaultSize: "1K",
+      thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
+      aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
+      transparent: true,
+      price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402 },
+      batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567, "8K": 0.1701 },
+      tokens: { "1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340 },
     },
     {
       id: "gemini-3.1-flash-image", label: "Nano Banana 2", api: "generateContent",
@@ -151,7 +173,9 @@ export const MODELS = {
   // the list gives none, so costs stay a conservative estimate (openrouterEstimate) until usage.cost arrives.
   openrouter: [
     // W6-F: openai/gpt-image-2.6-* are on that list too (checked 2026-11-18). OpenRouter's first model stays Nano Banana 2.1.
-    { id: "google/gemini-nano-banana-2.1", label: "Nano Banana 2.1", note: "newest" },
+    { id: "google/gemini-nano-banana-2.1", label: "Nano Banana 2.1" },
+    // listed on GET /api/v1/images/models (checked 2026-12-08): resolution 1K/2K/4K there (no 8K), 14 aspects, 14 references
+    { id: "google/gemini-nano-banana-3", label: "Nano Banana 3", note: "newest" },
     { id: "openai/gpt-image-2.6-flare", label: "GPT Image 2.6 Flare", note: "flare26or" },
     { id: "openai/gpt-image-2.6-sunburst", label: "GPT Image 2.6 Sunburst", note: "sunburst26" },
     { id: "openai/gpt-image-2.5-flare", label: "GPT Image 2.5 Flare", note: "flare25" },
@@ -166,11 +190,12 @@ export const getModel = (provider, id) => (MODELS[provider] ?? []).find((m) => m
 
 /**
  * Does this model take a transparent background? Only models with an explicit `transparent: true` do (OpenAI's image
- * guide for gpt-image-2.5 sunburst/flare). Everything else is unknown or unsupported and gets no switch: Gemini (no
- * native alpha, only matting/chroma key after the fact) and OpenRouter models (the `background` field is not
- * documented there).
+ * guide for gpt-image-2.5 sunburst/flare; Gemini Nano Banana 3, native alpha). Everything else is unknown or unsupported
+ * and gets no switch: older Gemini models (no native alpha, only matting/chroma key after the fact) and OpenRouter models
+ * (the `background` field is not documented there).
  */
-export const supportsTransparent = (provider, id) => provider === "openai" && getModel("openai", id)?.transparent === true;
+export const supportsTransparent = (provider, id) =>
+  (provider === "openai" || provider === "gemini") && getModel(provider, id)?.transparent === true;
 
 /** Pierwszy model providera (domyślny dla nowych konfiguracji). */
 export const defaultModelId = (provider) => MODELS[provider]?.[0]?.id ?? "";
@@ -279,7 +304,7 @@ export function fitGeminiSize(modelId, size) {
   const m = getModel("gemini", modelId);
   if (!m) return size || "1K";
   if (m.sizes.includes(size)) return size;
-  const order = ["0.5K", "1K", "2K", "4K"];
+  const order = GEMINI_SIZES;
   const want = order.indexOf(size);
   let best = m.defaultSize, bd = Infinity;
   for (const s of m.sizes) {

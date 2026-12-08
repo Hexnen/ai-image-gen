@@ -3,9 +3,11 @@
 //    (POST /v1beta/interactions). Próbujemy go najpierw; gdy zwróci błąd "nie wspierane /
 //    nie znaleziono" (404/400/405/501), spadamy na models/<model>:generateContent.
 //    NIEZWERYFIKOWANE z prawdziwym kluczem: kształt body Interactions i odpowiedzi.
+//  • gemini-nano-banana-3: ta sama ścieżka co 2.1 (Interactions, fallback generateContent); rozmiar do 8K, thinking
+//    minimal/medium/high i natywna alfa (`transparent`: tło przezroczyste, PNG). NIEZWERYFIKOWANE z prawdziwym kluczem.
 //  • pozostałe modele: generateContent (port z roleplay imageGen/gemini.ts).
 import { GEN_TIMEOUT_MS, withTimeout, scaledTimeout, httpError, b64ToBlob, blobToB64, mimeOf, nearestAspect } from "./util.mjs";
-import { getModel, fitGeminiSize, fitGeminiThinking } from "./models.mjs";
+import { getModel, fitGeminiSize, fitGeminiThinking, supportsTransparent } from "./models.mjs";
 import { geminiSyncCost } from "../batch/cost.mjs";
 
 export const GEMINI_BASE = "https://generativelanguage.googleapis.com";
@@ -41,11 +43,20 @@ function noImageError(json, ctx) {
   return e;
 }
 
-/** Timeout rośnie z rozmiarem obrazu i poziomem thinking (zakres 120–300 s). */
+/** Timeout rośnie z rozmiarem obrazu i poziomem thinking (zakres 120–300 s; 8K do 600 s). */
 function requestTimeout(ctx) {
-  const sizeF = { "0.5K": 1, "1K": 1, "2K": 1.3, "4K": 2 }[ctx.size] ?? 1;
+  const sizeF = { "0.5K": 1, "1K": 1, "2K": 1.3, "4K": 2, "8K": 3 }[ctx.size] ?? 1;
   const thinkF = ctx.think === "high" ? 1.5 : 1;
-  return scaledTimeout(GEN_TIMEOUT_MS, { factor: sizeF * thinkF, max: 300_000 });
+  return scaledTimeout(GEN_TIMEOUT_MS, { factor: sizeF * thinkF, max: ctx.size === "8K" ? 600_000 : 300_000 });
+}
+
+/**
+ * Tło obrazu dla modeli z natywną alfą (Nano Banana 3): "transparent" (przełącznik typu) albo "opaque" (edycja obecnego
+ * obrazu bez prośby o przezroczystość: edycje zachowują alfę, a nikt jej nie chciał); "" = pole pomijane.
+ */
+export function backgroundFor(model, { transparent = false, opaque = false } = {}) {
+  if (!supportsTransparent("gemini", model)) return "";
+  return transparent ? "transparent" : opaque ? "opaque" : "";
 }
 
 /** Fallback Interactions -> generateContent TYLKO gdy endpoint/model nie jest obsługiwany. */
@@ -53,12 +64,13 @@ const UNSUPPORTED_RE = /not (found|supported)|unsupported|unknown|unrecogni[sz]e
 export const isUnsupportedStatus = (status, message = "") =>
   status === 404 || status === 405 || status === 501 || (status === 400 && UNSUPPORTED_RE.test(message));
 
-export async function generate({ apiKey, model, prompt, refs = [], width, height, aspectRatio, imageSize, thinkingLevel, signal }) {
+export async function generate({ apiKey, model, prompt, refs = [], width, height, aspectRatio, imageSize, thinkingLevel, transparent = false, opaque = false, signal }) {
   const m = getModel("gemini", model);
   const size = fitGeminiSize(model, imageSize);
   const think = fitGeminiThinking(model, thinkingLevel);
   const aspect = nearestAspect({ aspectRatio, width, height }, m?.aspects ?? LEGACY_ASPECTS);
-  const ctx = { apiKey, model, prompt, refs, aspect, size, think, defaultThink: m?.defaultThinking ?? "", modalities: m?.modalities ?? ["IMAGE"], signal };
+  const background = backgroundFor(model, { transparent, opaque });
+  const ctx = { apiKey, model, prompt, refs, aspect, size, think, background, defaultThink: m?.defaultThinking ?? "", modalities: m?.modalities ?? ["IMAGE"], signal };
 
   if (m?.api === "interactions") {
     try {
@@ -74,7 +86,7 @@ export async function generate({ apiKey, model, prompt, refs = [], width, height
 
 // ---------- Interactions API ----------
 
-export function buildInteractionsBody({ model, prompt, parts, aspect, size, think }) {
+export function buildInteractionsBody({ model, prompt, parts, aspect, size, think, background = "" }) {
   return {
     model,
     // domyślnie Interactions zapisuje prompt i referencje po stronie Google (store=true); wyłączamy
@@ -82,8 +94,14 @@ export function buildInteractionsBody({ model, prompt, parts, aspect, size, thin
     input: parts.length ? [...parts, { type: "text", text: prompt }] : prompt,
     // Schemat OpenAPI (ImageResponseFormat): mime_type dopuszcza TYLKO "image/jpeg" (przykład w dokumentacji
     // ma png, sprzeczny ze schematem), więc go nie wysyłamy — serwer wybiera domyślny, a odpowiedź niesie własny mime.
-    // image_size: enum "512" | "1K" | "2K" | "4K" ("0.5K" z katalogu to w Interactions "512").
-    response_format: { type: "image", delivery: "inline", aspect_ratio: aspect, image_size: size === "0.5K" ? "512" : size },
+    // image_size: enum "512" | "1K" | "2K" | "4K" ("0.5K" z katalogu to w Interactions "512"); Nano Banana 3 także "8K"
+    // (przewodnik obrazów AI Studio, 2026-12-08; schemat OpenAPI jeszcze go nie zna).
+    // background (Nano Banana 3): "transparent" wymaga PNG (z JPEG serwer zwraca 400), więc wtedy prosimy o image/png.
+    response_format: {
+      type: "image", delivery: "inline", aspect_ratio: aspect, image_size: size === "0.5K" ? "512" : size,
+      ...(background ? { background } : {}),
+      ...(background === "transparent" ? { mime_type: "image/png" } : {}),
+    },
     ...(think ? { generation_config: { thinking_level: think } } : {}),
   };
 }
@@ -152,11 +170,19 @@ function findText(json) {
 
 // ---------- generateContent ----------
 
-export function buildGenerateContentBody({ prompt, parts, aspect, size, think, defaultThink, modalities }) {
+/**
+ * image_config generateContent (także linia JSONL batcha): aspekt, rozmiar i (Nano Banana 3) tło; w generateContent to
+ * enum wielkimi literami ("TRANSPARENT" / "OPAQUE", przewodnik Vertex). NIEZWERYFIKOWANE z prawdziwym kluczem.
+ */
+export function imageConfig(aspect, size, background = "") {
+  return { aspect_ratio: aspect, image_size: size, ...(background ? { background: background.toUpperCase() } : {}) };
+}
+
+export function buildGenerateContentBody({ prompt, parts, aspect, size, think, defaultThink, modalities, background = "" }) {
   const generationConfig = {
     response_modalities: modalities,
     // To ŻĄDANIE aspektu/rozmiaru; realne wymiary mogą się różnić.
-    image_config: { aspect_ratio: aspect, image_size: size },
+    image_config: imageConfig(aspect, size, background),
   };
   // thinking tylko gdy wybrano inny niż domyślny poziom modelu (kształt pola niezweryfikowany).
   if (think && think !== defaultThink) generationConfig.thinking_config = { thinking_level: think };

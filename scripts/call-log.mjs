@@ -55,8 +55,9 @@ const monthOf = (ts) => String(ts).slice(0, 7);
 export function tokensFrom(obj) {
   const u = obj?.usage ?? obj?.usageMetadata ?? obj?.usage_metadata ?? obj;
   if (!u || typeof u !== "object") return null;
-  const inT = u.input_tokens ?? u.prompt_tokens ?? u.promptTokenCount ?? u.prompt_token_count;
-  const outT = u.output_tokens ?? u.completion_tokens ?? u.candidatesTokenCount ?? u.candidates_token_count;
+  // Gemini Interactions API (Nano Banana 2.1 / 3): total_input_tokens / total_output_tokens
+  const inT = u.input_tokens ?? u.prompt_tokens ?? u.promptTokenCount ?? u.prompt_token_count ?? u.total_input_tokens;
+  const outT = u.output_tokens ?? u.completion_tokens ?? u.candidatesTokenCount ?? u.candidates_token_count ?? u.total_output_tokens;
   if (!Number.isFinite(Number(inT)) && !Number.isFinite(Number(outT))) return null;
   // OpenAI: część wejścia, która była obrazami (referencje), do porównania z szacunkiem referencji (W6-D)
   const img = Number(u.input_tokens_details?.image_tokens);

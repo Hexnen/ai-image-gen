@@ -17,6 +17,7 @@ import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF }
 // tiles go at their OWN resolution (UPSCALE_TILE source px, like Steppe's native tiles) and come back × the model's factor;
 // the stitcher scales each result into its span (a factor above the wanted scale is shrunk, one below it is enlarged).
 import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
+import { GEMINI_SIZES, GEMINI_EDGE } from "../providers/models.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
@@ -60,7 +61,7 @@ export const ALIGN_FRAC = 0.02;
 export const ALIGN_GAIN = 0.97;
 /** Obraz kontekstu (cały obraz z czerwoną ramką kafla), dłuższy bok. */
 export const CONTEXT_EDGE = 768;
-const GEMINI_PX = { "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096 };
+const GEMINI_PX = GEMINI_EDGE;
 /** Bok kwadratu żądania OpenAI przy upscale (najtańszy na piksel w tabeli kosztów; 2.6 i 2.5 to umieją). */
 export const OPENAI_EDGE = 2048;
 /** Gemini bez wybranego rozmiaru w zakładce: 2K (4× pola 1K za ~1,5× ceny). */
@@ -143,7 +144,7 @@ export function upscaleDescription(opts) {
 }
 
 /**
- * Bok kwadratu, który model zwraca (px): OpenAI = OPENAI_EDGE; Gemini = imageSize (0.5K/1K/2K/4K, domyślnie 2K);
+ * Bok kwadratu, który model zwraca (px): OpenAI = OPENAI_EDGE; Gemini = imageSize (0.5K..8K, domyślnie 2K);
  * OpenRouter = 1024 (rozmiar nieznany, wynik i tak skalowany).
  */
 export function requestEdge(provider, imageSize) {
@@ -170,7 +171,7 @@ export function normalizeUpscaleSettings(saved = {}, defaults = {}) {
     provider: ["", "openai", "gemini", "openrouter", STEPPE, RUNWARE].includes(s.provider) ? s.provider : d.provider,
     model: str(s.model, d.model),
     quality: str(s.quality, d.quality, 16),
-    imageSize: ["", "0.5K", "1K", "2K", "4K"].includes(s.imageSize) ? s.imageSize : d.imageSize,
+    imageSize: ["", ...GEMINI_SIZES].includes(s.imageSize) ? s.imageSize : d.imageSize,
     prompt: prompt.trim() ? prompt : d.prompt,
     // Steppe sharpness (high frequency feature, -1..1; -1 = the model chooses)
     hff: normalizeHff(s.hff, normalizeHff(d.hff))

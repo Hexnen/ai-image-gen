@@ -41,6 +41,8 @@ import { copyFrom, applyGroup, starter } from "./config-copy.mjs";
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_RUNS = 10;
 const ALL_THINKING = ["minimal", "medium", "high"];
+/** Gemini sizes only one model family has (0.5K: Nano Banana 2; 8K: Nano Banana 3): listed only for a model that has them. */
+const EDGE_SIZES = ["0.5K", "8K"];
 const filePicker = () => foundry.applications.apps.FilePicker.implementation;
 /** W6-G: editor tabs (Obraz / Głębia), in tab order. */
 const TABS = [
@@ -433,7 +435,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       qualities: eff?.provider === "openai" ? [{ id: "", label: same(L(`AIIMG.Quality.${cfg.quality}`)), selected: !up.quality },
         ...(caps?.qualities ?? providers.OPENAI_QUALITIES_25).map((q) => ({ id: q, label: L(`AIIMG.Quality.${q}`), selected: q === up.quality }))] : null,
       sizes: eff?.provider === "gemini" ? [{ id: "", label: same(GEMINI_DEFAULT_SIZE), selected: !up.imageSize },
-        ...(caps?.sizes ?? ALL_IMAGE_SIZES).filter((v) => v !== "0.5K").map((v) => ({ id: v, label: v, selected: v === up.imageSize }))] : null,
+        ...(caps?.sizes ?? ALL_IMAGE_SIZES.filter((v) => !EDGE_SIZES.includes(v))).filter((v) => v !== "0.5K").map((v) => ({ id: v, label: v, selected: v === up.imageSize }))] : null,
       ...commonOpts(["lock", "align", "context"]),
       estimate: eff ? F("AIIMG.Upscale.Cfg.Estimate", {
         R, provider: provLabel(eff.provider), model: modelLabel(eff.provider, eff.model), cost: usdDigits(perTile),
@@ -618,7 +620,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         const ok = (caps?.qualities ?? providers.OPENAI_QUALITIES_25).includes(q);
         return { id: q, selected: q === cfg.quality, label: L(`AIIMG.Quality.${q}`), disabled: !ok };
       }),
-      imageSizes: ALL_IMAGE_SIZES.filter((v) => (caps?.sizes ?? []).includes(v) || v !== "0.5K").map((v) => ({
+      imageSizes: ALL_IMAGE_SIZES.filter((v) => (caps?.sizes ?? []).includes(v) || !EDGE_SIZES.includes(v)).map((v) => ({
         id: v, label: v, selected: v === cfg.imageSize, disabled: !(caps?.sizes ?? []).includes(v)
       })),
       hasThinking: !!caps?.thinking?.length,

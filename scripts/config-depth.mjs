@@ -18,7 +18,7 @@ import { estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { fmt as F, loc as L } from "./ui-kit/util.mjs";
 
 export const ALL_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"];
-export const ALL_IMAGE_SIZES = ["0.5K", "1K", "2K", "4K"];
+export const ALL_IMAGE_SIZES = providers.GEMINI_SIZES;
 /** Readout of a depth slider: px, percent of 0..1, or two decimals (gamma). */
 export const fmtSlider = (fmt, v) => {
   const n = Number(v);

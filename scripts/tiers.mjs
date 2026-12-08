@@ -7,7 +7,7 @@
 // p2fix R-5: only the kinds the generate dialog runs (portrait, token, item, macro) have tiers; AI tiles, depth maps
 // and other modules' types never use them, so they are not offered.
 // Pure module: no Foundry globals at import time. The world override is read lazily, or passed in explicitly.
-import { MODELS, getModel, fitOpenAIQuality } from "./providers/models.mjs";
+import { MODELS, GEMINI_SIZES, getModel, fitOpenAIQuality } from "./providers/models.mjs";
 import { settingGet } from "./sync/settings.mjs";
 
 export const TIERS = Object.freeze(["draft", "good", "best"]);
@@ -64,7 +64,7 @@ export function tierQualityField(provider) {
   if (provider === "gemini") {
     const sizes = new Set();
     for (const m of MODELS.gemini) for (const s of m.sizes ?? []) sizes.add(s);
-    return { field: "imageSize", options: ["0.5K", "1K", "2K", "4K"].filter((s) => sizes.has(s)) };
+    return { field: "imageSize", options: GEMINI_SIZES.filter((s) => sizes.has(s)) };
   }
   return { field: null, options: [] };
 }

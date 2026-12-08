@@ -7,7 +7,7 @@
 // (domyślnie 2× szersze i 2× wyższe wokół tego samego środka, przycięte do granic płótna, potem dopasowane do proporcji
 // modelu) z czerwonym obrysem tuż POZA zaznaczeniem; bez maski i bez drugiego obrazu. Model zwraca cały obraz; z wyniku
 // wycinamy dokładnie zaznaczenie (znamy jego położenie w obrazie), skalujemy do kafelka, miękka krawędź jak dotąd.
-import { normalizeOpenAISize, getModel } from "../providers/models.mjs";
+import { normalizeOpenAISize, getModel, GEMINI_SIZES, GEMINI_EDGE } from "../providers/models.mjs";
 import { openaiInputTokens, rulesFor } from "../image-cost.mjs";
 
 export const TILE_TYPE_KEY = "moinens-ai-gen.tile";
@@ -44,8 +44,8 @@ export const GUIDE_PROMPT = [
 ].join(" ");
 /** Dozwolone aspekty (jak providers): Gemini wg katalogu, OpenRouter bazowe. */
 export const ASPECTS_BASE = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
-const GEMINI_PX = { "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096 };
-const GEMINI_ORDER = ["0.5K", "1K", "2K", "4K"];
+const GEMINI_PX = GEMINI_EDGE;
+const GEMINI_ORDER = GEMINI_SIZES;
 
 /**
  * Opcje okna. W7-B: maski już nie ma (test na żywo: maska całego prostokąta = model rysuje kadr od nowa), dawny klucz

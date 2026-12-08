@@ -366,6 +366,7 @@
   "AIIMG.ModelNote.detailed": "more precise, ~50% slower",
   "AIIMG.ModelNote.fast": "default, faster",
   "AIIMG.ModelNote.newest": "newest",
+  "AIIMG.ModelNote.nb3": "newest, up to 8K",
   "AIIMG.ModelNote.flare26": "default, newest, faster",
   "AIIMG.ModelNote.flare26or": "newest, faster",
   "AIIMG.ModelNote.sunburst26": "newest, more precise",

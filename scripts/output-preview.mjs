@@ -1,5 +1,6 @@
 // What the "Max size of saved file" setting will do, from the generation size (pure, no Foundry globals).
 // The saved file is only ever shrunk: the generation itself is whatever the model/size settings above ask for.
+import { GEMINI_EDGE } from "./providers/models.mjs";
 
 /** Default max edge of the saved file (0 = no resizing; per-kind overrides go in EDGE_BY_DOC), used when a type has no saved configuration yet. */
 export const EDGE_BY_DOC = Object.freeze({}); // no per-kind shrinking by default: WebP + quality already save most of the bytes
@@ -11,8 +12,6 @@ export function defaultEdgeForKey(key) {
   return EDGE_BY_DOC[doc] ?? FALLBACK_EDGE;
 }
 
-/** Edge of a square image at each Gemini size tier (a tier fixes the pixel budget, the aspect only reshapes it). */
-const TIER_EDGE = Object.freeze({ "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096 });
 
 /**
  * Size of the image the provider will return. OpenAI returns exactly WxH. Gemini (imageSize tier) and OpenRouter
@@ -23,7 +22,7 @@ export function generatedSize({ provider, width, height, imageSize } = {}) {
   const w = Number(width), h = Number(height);
   if (!(w > 0) || !(h > 0)) return null;
   if (provider === "openai") return { w: Math.round(w), h: Math.round(h), approx: false };
-  const side = provider === "gemini" ? (TIER_EDGE[imageSize] ?? 1024) : 1024;
+  const side = provider === "gemini" ? (GEMINI_EDGE[imageSize] ?? 1024) : 1024;
   const ar = w / h;
   return { w: Math.max(1, Math.round(side * Math.sqrt(ar))), h: Math.max(1, Math.round(side / Math.sqrt(ar))), approx: true };
 }

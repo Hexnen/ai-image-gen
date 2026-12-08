@@ -5,6 +5,7 @@ import { mimeOf, nearestAspect } from "../providers/util.mjs";
 import { getModel, fitGeminiSize, fitGeminiThinking } from "../providers/models.mjs";
 import { UPLOAD_TIMEOUT_MS, HttpError, readError, jsonl, iterJsonl, openStream, uniqueRefs, sentWithOtherKey } from "./util.mjs";
 import { geminiBatchCost } from "./cost.mjs";
+import { imageConfig, backgroundFor } from "../providers/gemini.mjs";
 import { patchBatch } from "./record.mjs";
 import { ingestRows, failMissing, finishBatch, expireBatch, withLease } from "./ingest.mjs";
 import { tokensFrom } from "../call-log.mjs";
@@ -51,7 +52,7 @@ export async function submitGemini({ apiKey, model, items }) {
     ups.set(blob, { uri: f.uri, mime });
   }
   // Wszystkie modele Gemini idą przez batchGenerateContent (oficjalnie jedyny batch obrazów).
-  // NIEZWERYFIKOWANE z kluczem: czy gemini-nano-banana-2.1 przyjmuje ten kształt w batchu
+  // NIEZWERYFIKOWANE z kluczem: czy gemini-nano-banana-2.1 / -3 przyjmują ten kształt w batchu (8K, background)
   // oraz pola image_config.image_size / thinking_config w linii JSONL.
   const m = getModel("gemini", model);
   const lines = items.map((it) => {
@@ -67,10 +68,12 @@ export async function submitGemini({ apiKey, model, items }) {
         contents: [{ parts }],
         generation_config: {
           response_modalities: m?.modalities ?? ["IMAGE"],
-          image_config: {
-            aspect_ratio: nearestAspect({ width: it.width, height: it.height }, m?.aspects ?? ASPECTS),
-            image_size: fitGeminiSize(model, it.imageSize),
-          },
+          // the same image_config as Now (generateContent); Nano Banana 3 adds the background (transparent / opaque)
+          image_config: imageConfig(
+            nearestAspect({ width: it.width, height: it.height }, m?.aspects ?? ASPECTS),
+            fitGeminiSize(model, it.imageSize),
+            backgroundFor(model, { transparent: !!it.transparent, opaque: !!it.opaque }),
+          ),
           ...thinkingCfg(model, it.thinkingLevel),
         },
       },

@@ -10,6 +10,7 @@ export const OPENAI_BATCH_OUT = OPENAI_RATES.batch.imageOut / 1e6;
 // Stawki batch Gemini (USD / token) wg modelu (oficjalny cennik 2026-10; tier z models.mjs).
 const GEMINI_BATCH = {
   nb21: { in: 0.75 / 1e6, outImage: 15 / 1e6, outText: 3.75 / 1e6 },
+  nb3: { in: 0.75 / 1e6, outImage: 15 / 1e6, outText: 3.75 / 1e6 }, // Nano Banana 3 (cennik 2026-12-08): te same stawki co 2.1
   nano: { in: 0.125 / 1e6, outImage: 15 / 1e6, outText: 0.75 / 1e6 },
   flash: { in: 0.25 / 1e6, outImage: 30 / 1e6, outText: 1.5 / 1e6 },
   pro: { in: 1.0 / 1e6, outImage: 60 / 1e6, outText: 6.0 / 1e6 },
@@ -17,6 +18,7 @@ const GEMINI_BATCH = {
 
 export function geminiTierOf(model = "") {
   const m = String(model).toLowerCase();
+  if (m.includes("nano-banana-3")) return "nb3";
   if (m.includes("nano-banana-2.1")) return "nb21";
   if (m.includes("pro")) return "pro";
   if (m.includes("lite")) return "nano";
@@ -37,9 +39,12 @@ export function geminiBatchCost(u, model) {
   const inTok = num(u?.promptTokenCount, u?.prompt_token_count, u?.total_input_tokens, u?.input_tokens);
   const outTok = num(u?.candidatesTokenCount, u?.candidates_token_count, u?.total_output_tokens, u?.output_tokens);
   const thoughts = num(u?.thoughtsTokenCount, u?.thoughts_token_count, u?.total_thought_tokens, u?.thought_tokens);
-  const details = u?.candidatesTokensDetails ?? u?.candidates_tokens_details ?? [];
+  // generateContent: candidatesTokensDetails [{modality:"IMAGE", tokenCount}]; Interactions: output_tokens_by_modality
+  // [{modality:"image", tokens}] (schemat OpenAPI Interactions, Usage.ModalityTokens)
+  const details = u?.candidatesTokensDetails ?? u?.candidates_tokens_details ?? u?.output_tokens_by_modality ?? [];
   const outImg = Array.isArray(details)
-    ? details.filter((d) => d?.modality === "IMAGE").reduce((s, d) => s + (Number(d?.tokenCount ?? d?.token_count) || 0), 0)
+    ? details.filter((d) => String(d?.modality ?? "").toUpperCase() === "IMAGE")
+      .reduce((s, d) => s + (Number(d?.tokenCount ?? d?.token_count ?? d?.tokens) || 0), 0)
     : 0;
   const img = outImg || outTok;
   const text = Math.max(0, outTok - img);
