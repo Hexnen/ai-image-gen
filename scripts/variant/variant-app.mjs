@@ -124,7 +124,9 @@ export class VariantApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const entries = (list?.entries ?? []).map((e) => ({
       ...e, file: fileName(e.path), on: e.path === list.current,
       name: e.id === "base" ? L("AIIMG.Variant.Original") : e.preset === "original" ? L("AIIMG.Variant.Earlier") : L(`AIIMG.Variant.Preset.${e.preset}`),
-      note: e.label || "", cost: e.cost ? money(e.cost) : "", removable: e.id !== "base"
+      note: e.label || "", cost: e.cost ? money(e.cost) : "", removable: e.id !== "base",
+      // a flattened map's baked tiles do not match the level's flattening (flatten-core "the chain"): it cannot be shown now
+      blocked: e.blocked ? L(`AIIMG.Variant.Blocked.${e.blocked}`) : ""
     }));
     const elsewhere = list?.record && !list.active;   // the level shows a picture another tool set (not in the list)
     const facts = !p ? "" : p.whole
@@ -247,6 +249,7 @@ export class VariantApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #done(r) {
+    if (r.blocked) ui.notifications.warn(L(`AIIMG.Variant.Blocked.${r.blocked}`));
     ui.notifications.info(F(r.shown ? "AIIMG.Variant.DoneShown" : "AIIMG.Variant.DoneKept", { what: L(`AIIMG.Variant.Preset.${r.item.preset}`), s: ((r.ms?.total ?? 0) / 1000).toFixed(1) }));
   }
 

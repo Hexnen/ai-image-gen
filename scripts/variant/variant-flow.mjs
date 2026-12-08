@@ -8,16 +8,21 @@
 //    agree on the common shift instead), the file added to the level's record, the job dropped (its tile files emptied), and,
 //    when the GM chose "show", the variant set as the level's map;
 //  - switchVariant: any entry of the record (the original or a variant) becomes the level's map; the same framing, so the depth
-//    map and Map Parallax's per-map values go with it (scene-map carryMapDepth) — never a new depth map.
+//    map and Map Parallax's per-map values go with it (scene-map carryMapDepth) — never a new depth map;
+//  - flatten (flatten-core "the chain"): the job remembers the flattened file its source holds (variant.flat), the item keeps it,
+//    and switchVariant refuses a picture whose baked tiles do not match the level's flattening (variant-core switchBlock).
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig, fitConfig } from "../config-store.mjs";
 import { normalizeUpscaleSettings, jobProgress } from "../upscale/upscale-core.mjs";
 import { sceneModeOf } from "../scene/scene-mode.mjs";
 import * as V from "./variant-core.mjs";
+import { recordOf as flatRecordOf } from "../flatten/flatten-core.mjs";
 
 const U = () => import("../upscale/upscale-flow.mjs");
 const SM = () => import("../scene/scene-map.mjs");
 const err = (code, message = code) => Object.assign(new Error(message), { code });
+/** The localised reason of a switchBlock code. */
+const blockText = (code) => game.i18n.localize(`AIIMG.Variant.Blocked.${code}`);
 
 /**
  * The request of one variant tile (upscale-flow `t.request`): the variant type's provider / model / quality / size and
@@ -52,7 +57,10 @@ export async function variantsOf(scene, levelId = "") {
   const t = Uf.targetFor(scene, { levelId });
   const rec = V.recordOf(scene, t.levelId);
   const current = Uf.sourceOf(t);
-  return { levelId: t.levelId, level: t.level, current, record: rec, active: V.entryOf(rec, current), entries: V.entriesOf(rec) };
+  const flat = flatRecordOf(scene, t.levelId);
+  // `blocked`: why an entry cannot be shown now (switchBlock code, "" = it can)
+  const entries = V.entriesOf(rec).map((e) => ({ ...e, blocked: e.path === current ? "" : V.switchBlock(flat, rec, e.path) }));
+  return { levelId: t.levelId, level: t.level, current, record: rec, flatten: flat, active: V.entryOf(rec, current), entries };
 }
 
 /** The running (or finished, not yet added) variant job of the scene, or null. */
@@ -74,7 +82,8 @@ export async function prepareVariant(scene, o = {}) {
   const rec = V.recordOf(scene, t.levelId);
   const current = Uf.sourceOf(t);
   if (!current) throw err("noMap", "This level has no map picture.");
-  const source = V.sourceFor(rec, current);
+  const flatRec = flatRecordOf(scene, t.levelId);
+  const source = V.sourceFor(rec, current, flatRec);
   const dims = await Uf.rpc("load", { url: Uf.fileUrl(source) });
   const probe = t.request(t.typeKey, null, { aspect: dims.w / dims.h }).cfg;
   const whole = V.chooseWhole({ w: dims.w, h: dims.h, reqW: probe.width, reqH: probe.height, split: o.split });
@@ -83,7 +92,7 @@ export async function prepareVariant(scene, o = {}) {
   const mode = o.mode === "batch" ? "batch" : "fast";
   const prep = await Uf.prepareUpscale(t, {
     opts: V.variantOpts({ hint, context: o.context !== false, whole }), mode, source, whole,
-    extra: { kind: V.VARIANT_KIND, variant: { preset, hint, apply, mode: t.mode } }
+    extra: { kind: V.VARIANT_KIND, variant: { preset, hint, apply, mode: t.mode, flat: V.flatMarkOf(flatRec, rec, source) } }
   });
   const needs = V.needsHint(preset, prep.cfg.refs?.length ?? 0) && !hint;
   return { ...prep, target: t, whole, preset, apply, hint, needsHint: needs, estimate: Uf.estimateRun(prep, mode), record: rec };
@@ -136,14 +145,19 @@ export async function finishVariant(scene, { onProgress } = {}) {
   const preset = st.variant?.preset ?? "custom";
   const t = await variantTarget(scene, { levelId: st.levelId, preset });
   const r = await Uf.stitchJob(t, { onProgress, opts: { lock: false, stitch: V.VARIANT_STITCH }, name: V.variantName(st.src, preset) });
-  const item = { id: foundry.utils.randomID(8), preset, label: V.hintExcerpt(st.variant?.hint), path: r.path, from: st.src, at: Date.now(), cost: Math.round((Number(st.spent) || 0) * 1e4) / 1e4, hint: String(st.variant?.hint ?? "").slice(0, 300) };
-  const record = V.withVariant(V.recordOf(scene, t.levelId), item);
+  const prev = V.recordOf(scene, t.levelId), flatRec = flatRecordOf(scene, t.levelId);
+  // the flattened file the source held when the job was prepared (a job from before the marks: what it holds now)
+  const flat = typeof st.variant?.flat === "string" ? st.variant.flat : V.flatMarkOf(flatRec, prev, st.src);
+  const item = { id: foundry.utils.randomID(8), preset, label: V.hintExcerpt(st.variant?.hint), path: r.path, from: st.src, at: Date.now(), cost: Math.round((Number(st.spent) || 0) * 1e4) / 1e4, hint: String(st.variant?.hint ?? "").slice(0, 300), flat };
+  const record = V.withVariant(prev, item);
   await scene.update({ [`flags.${MODULE_ID}.${V.VARIANTS_FLAG}.${t.levelId}`]: record });
   // the job is done (its result is in the record): its state goes, its tile files are emptied (upscale discardJob)
   await Uf.discardJob(t).catch((e) => console.warn(`${MODULE_ID} | variant: dropping the finished job`, e));
   let shown = false;
-  if (st.variant?.apply !== "keep") { await switchVariant(scene, { levelId: t.levelId, path: r.path }); shown = true; }
-  return { path: r.path, item, record, shown, width: r.width, height: r.height, ms: r.ms, fit: r.fit, shifts: r.shifts, locks: r.locks };
+  // a flattening done or restored while the job ran: the variant is kept in the list, not shown (`blocked` says why)
+  const blocked = st.variant?.apply !== "keep" ? V.switchBlock(flatRecordOf(scene, t.levelId), record, r.path) : "";
+  if (st.variant?.apply !== "keep" && !blocked) { await switchVariant(scene, { levelId: t.levelId, path: r.path }); shown = true; }
+  return { path: r.path, item, record, shown, blocked, width: r.width, height: r.height, ms: r.ms, fit: r.fit, shifts: r.shifts, locks: r.locks };
 }
 
 /**
@@ -159,6 +173,8 @@ export async function switchVariant(scene, { levelId = "", path = "", id = "" } 
   if (!to || !V.entryOf(rec, to)) throw err("notInList", "This picture is not one of the level's variants.");
   const from = Uf.sourceOf(t);
   if (from === to) return false;
+  const blocked = V.switchBlock(flatRecordOf(scene, t.levelId), rec, to);
+  if (blocked) throw err(blocked, blockText(blocked));
   if (from) await (await SM()).carryMapDepth({ scene, levelId: t.levelId, from, to, kind: "variant" });
   await Uf.setSource(t, to);
   return true;

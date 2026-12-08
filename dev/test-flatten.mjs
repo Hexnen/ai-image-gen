@@ -119,11 +119,15 @@ test("tile patches:hide + lock remembered, restore gives them back and drops the
 });
 test("nextRecord: the first original stays, tiles add up, n counts", () => {
   const a = C.nextRecord(null, { original: "maps/a.webp", result: "f/a-flat-1.webp", tiles: ["t1", "t2"], w: 10, h: 5, at: 1, by: "u" });
-  assert.deepEqual(a, { original: "maps/a.webp", result: "f/a-flat-1.webp", tiles: ["t1", "t2"], w: 10, h: 5, at: 1, by: "u", n: 1 });
+  assert.deepEqual(a, { original: "maps/a.webp", result: "f/a-flat-1.webp", results: ["f/a-flat-1.webp"], tiles: ["t1", "t2"], w: 10, h: 5, at: 1, by: "u", n: 1 });
   const b = C.nextRecord(a, { original: "f/a-flat-1.webp", result: "f/a-flat-2.webp", tiles: ["t2", "t3"], w: 10, h: 5, at: 2, by: "u" });
   assert.equal(b.original, "maps/a.webp");
   assert.deepEqual(b.tiles, ["t1", "t2", "t3"]);
   assert.equal(b.n, 2);
+  assert.deepEqual(b.results, ["f/a-flat-1.webp", "f/a-flat-2.webp"], "every flattened file of the lineage");
+  // a record from before `results`
+  assert.deepEqual(C.resultsOf({ result: "r1" }), ["r1"]);
+  assert.deepEqual(C.nextRecord({ original: "o", result: "r1", tiles: [], n: 1 }, { original: "r1", result: "r2" }).results, ["r1", "r2"]);
   assert.equal(C.nextRecord(null, { original: null, result: "r", tiles: [] }).original, null);
   assert.equal(C.recordOf({ flags: { [MODULE_ID]: { [C.FLATTEN_FLAG]: { L1: a } } } }, "L1"), a);
   assert.equal(C.recordOf({ flags: {} }, "L1"), null);

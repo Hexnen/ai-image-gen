@@ -19,7 +19,7 @@ import { MODULE_ID } from "../constants.mjs";
 
 /** Tile flag: {level, hidden, locked, at} - this tile's pixels are in the level's flattened picture. */
 export const FLAT_FLAG = "flat";
-/** Scene flag: {[levelId]: {original, result, tiles: [ids], w, h, at, by, n}} - a flattened level and how to undo it. */
+/** Scene flag: {[levelId]: {original, result, results: [every flattened file], tiles: [ids], w, h, at, by, n}} - a flattened level and how to undo it. */
 export const FLATTEN_FLAG = "flatten";
 /** Longest side of one rendered chunk (also never above the GPU's MAX_TEXTURE_SIZE). */
 export const CHUNK_EDGE = 4096;
@@ -200,7 +200,39 @@ export const recordOf = (scene, levelId) => scene?.flags?.[MODULE_ID]?.[FLATTEN_
  */
 export function nextRecord(prev, { original, result, tiles = [], w, h, at = Date.now(), by = null }) {
   const ids = [...new Set([...(prev?.tiles ?? []), ...tiles])];
-  return { original: prev ? prev.original ?? null : original ?? null, result, tiles: ids, w, h, at, by, n: (prev?.n ?? 0) + 1 };
+  const results = [...new Set([...resultsOf(prev), ...(result ? [result] : [])])];
+  return { original: prev ? prev.original ?? null : original ?? null, result, results, tiles: ids, w, h, at, by, n: (prev?.n ?? 0) + 1 };
+}
+
+// ---------- the chain with the other map tools (2026-12-08: a variant of a flattened map + Restore showed the tiles twice) ----------
+// The rule: a picture holding baked tiles ("flattened lineage": a flattened file, or a map variant / upscale made from one) is on
+// show exactly while its flattening is in effect (the record holds the file in `results`, the tiles are hidden), and a picture
+// without them is never on show while it is. So:
+//  - Restore while the level shows the lineage (the flattened file, or a variant made from it) puts back the record's original
+//    (depth carried); the variants made from the flattened map stay in the variants list, marked (variant-core flatMarkOf), and
+//    cannot be shown again until the same flattening is in effect (variant-core switchBlock);
+//  - Restore while another tool's result lies over the lineage (a sketch painted over it, an upscale of it) is refused: that tool's
+//    own Restore would bring the baked picture back over the restored tiles. Undo that tool first (last done, first undone);
+//  - any other picture (set by hand): the tiles come back, the picture stays (as before).
+
+/** Every flattened file of a record (re-flattening adds one; records from before `results` have only `result`). */
+export const resultsOf = (rec) => (rec ? [...new Set([...(rec.results ?? []), ...(rec.result ? [rec.result] : [])])] : []);
+
+/** Is `mark` (a flattened file a picture was made from) one of this record's results, i.e. are its tiles hidden now? */
+export const inLineage = (rec, mark) => !!mark && resultsOf(rec).includes(mark);
+
+/**
+ * What Restore does. `current`: the level's picture; `markOf(path)`: the flattened file a picture holds ("" = none; default: the
+ * record's own results only); `sketch`: the level's sketch record {painted, previous}; `upscale`: its upscale record {applied,
+ * result, original}. @returns {{bg: "original" | "keep"} | {refuse: "sketchOnTop" | "upscaleOnTop"}}
+ */
+export function restoreDecision({ rec, current = "", markOf = null, sketch = null, upscale = null } = {}) {
+  const mark = markOf ?? ((p) => (resultsOf(rec).includes(p) ? p : ""));
+  const baked = (p) => !!p && inLineage(rec, mark(p));
+  if (baked(current)) return { bg: "original" };
+  if (sketch?.painted && sketch.painted === current && baked(sketch.previous)) return { refuse: "sketchOnTop" };
+  if (upscale?.applied && upscale.result && upscale.result === current && baked(upscale.original)) return { refuse: "upscaleOnTop" };
+  return { bg: "keep" };
 }
 
 /** Base name of the flattened file: the old picture's name (or the scene's) + "-flat", no extension, no folders. */

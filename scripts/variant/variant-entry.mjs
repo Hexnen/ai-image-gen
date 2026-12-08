@@ -11,6 +11,8 @@ export function registerVariants(api) {
     try {
       api.imageTypes.registerImageType({
         key: variantTypeKey(preset), label: `AIIMG.Variant.Type.${preset}`, group: "AIIMG.Variant.Group", owner: MODULE_ID,
+        // a variant keeps the map's framing (its depth is carried over) and is made at 1×: Upscale / Depth do nothing for it
+        hideTabs: ["upscale", "depth"],
         // the sent picture is the edit image (full size); the type's own references are style pictures (shrunk)
         defaults: { promptTemplate: variantPrompt(preset), width: 2048, height: 2048, quality: "medium", refPurpose: "max", refMaxEdge: 768,
           output: { maxEdge: 4096, format: "webp", quality: 0.92 } }

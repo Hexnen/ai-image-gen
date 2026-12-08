@@ -15,8 +15,12 @@
 // each restores only while the level still shows ITS result, so the four never write over each other's record. When the level
 // shows a picture that is neither the base nor a variant (another tool changed it), the next variant is made from that
 // picture; the old base stays in the list as an earlier map (all of them share the framing, so every entry still lines up).
+// Flatten (flatten-core "the chain"): a variant made from a flattened map holds its baked tiles, so every entry remembers the
+// flattened file it holds (`flat` on items, `baseFlat` for the base, "" = none); an entry is shown only while that flattening is
+// in effect, and an entry without baked tiles is not shown while the level is flattened (switchBlock).
 import { MODULE_ID } from "../constants.mjs";
 import { VARIANT_SCALE, WEBP_MAX_EDGE } from "../upscale/upscale-core.mjs";
+import { resultsOf, inLineage } from "../flatten/flatten-core.mjs";
 
 /** The variants, in the window's order. "restyle" = another art style, "custom" = the GM's own text. */
 export const VARIANT_PRESETS = Object.freeze(["night", "dusk", "winter", "ruined", "overgrown", "flooded", "burned", "restyle", "custom"]);
@@ -131,8 +135,46 @@ export function entryOf(rec, path) {
   return rec.items?.find((i) => i.path === path)?.id ?? "";
 }
 
-/** The picture a new variant is made from: the record's base while the level shows the base or a variant, else what it shows. */
-export const sourceFor = (rec, current) => (rec?.base && entryOf(rec, current) ? rec.base : current);
+/**
+ * The flattened file whose tiles are baked into `path` ("" = none): a file of the flatten record `flatRec`, or the mark of the
+ * variants list entry (items made before the marks: made from a file of `flatRec`).
+ */
+export function flatMarkOf(flatRec, rec, path) {
+  if (!path) return "";
+  if (resultsOf(flatRec).includes(path)) return path;
+  if (!rec) return "";
+  if (rec.base === path) return rec.baseFlat ?? "";
+  const it = rec.items?.find((i) => i.path === path);
+  if (!it) return "";
+  if (typeof it.flat === "string") return it.flat;
+  return it.from && resultsOf(flatRec).includes(it.from) ? it.from : "";
+}
+
+/**
+ * Why `to` may not become the level's map now ("" = it may): "flattened" = the level is flattened (its tiles hidden) and `to`
+ * lacks some of them (no baked tiles, or made before the level was flattened again: only the newest flattened file holds every
+ * hidden tile); "flatGone" = `to` holds tiles baked by a flattening that is not in effect (they would show twice).
+ */
+export function switchBlock(flatRec, rec, to) {
+  const mark = flatMarkOf(flatRec, rec, to);
+  if (flatRec) return inLineage(flatRec, mark) && mark === (flatRec.result ?? resultsOf(flatRec).at(-1)) ? "" : "flattened";
+  return mark ? "flatGone" : "";
+}
+
+/**
+ * The picture a new variant is made from: the record's base while the level shows the base or a variant holding the same
+ * baked tiles as the base; a variant of another flattening state = the picture it was made from (when that holds the same),
+ * else itself; a picture not in the list = itself.
+ */
+export function sourceFor(rec, current, flatRec = null) {
+  const e = entryOf(rec, current);
+  if (!rec?.base || !e) return current;
+  const mark = flatMarkOf(flatRec, rec, current);
+  if (flatMarkOf(flatRec, rec, rec.base) === mark) return rec.base;
+  const it = rec.items?.find((i) => i.id === e);
+  if (it && it.preset !== "original" && it.from && flatMarkOf(flatRec, rec, it.from) === mark) return it.from;
+  return current;
+}
 
 /** A short label of an item: the preset's name (localised by the caller) + the GM's text, cut. */
 export function hintExcerpt(hint, max = 48) {
@@ -147,14 +189,15 @@ export function hintExcerpt(hint, max = 48) {
  */
 export function withVariant(rec, item) {
   const items = [...(rec?.items ?? [])];
-  let base = rec?.base ?? item.from;
+  const flat = typeof item.flat === "string" ? item.flat : "";
+  let base = rec?.base ?? item.from, baseFlat = rec?.base ? rec.baseFlat ?? flat : flat;
   if (rec?.base && item.from && rec.base !== item.from) {
-    if (!items.some((i) => i.path === rec.base)) items.push({ id: `o${Number(rec.at) || Date.now()}`, preset: "original", label: "", path: rec.base, from: "", at: rec.at ?? 0, cost: 0, hint: "" });
-    base = item.from;
+    if (!items.some((i) => i.path === rec.base)) items.push({ id: `o${Number(rec.at) || Date.now()}`, preset: "original", label: "", path: rec.base, from: "", at: rec.at ?? 0, cost: 0, hint: "", flat: rec.baseFlat ?? "" });
+    base = item.from; baseFlat = flat;
   }
   const next = items.filter((i) => i.path !== item.path && i.path !== base);
-  next.push(item);
-  return { v: 1, base, items: next, at: rec?.at ?? item.at ?? Date.now() };
+  next.push({ ...item, flat });
+  return { v: 1, base, baseFlat, items: next, at: rec?.at ?? item.at ?? Date.now() };
 }
 
 /** The record without item `id` (its file stays on the server: Foundry cannot delete files). */
@@ -166,5 +209,5 @@ export function withoutVariant(rec, id) {
 /** The record's entries in the window's order: the base first, then the variants (newest last). */
 export function entriesOf(rec) {
   if (!rec?.base) return [];
-  return [{ id: "base", preset: "base", path: rec.base }, ...(rec.items ?? [])];
+  return [{ id: "base", preset: "base", path: rec.base, flat: rec.baseFlat ?? "" }, ...(rec.items ?? [])];
 }

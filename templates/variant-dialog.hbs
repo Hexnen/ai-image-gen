@@ -15,9 +15,9 @@
     {{#each entries}}
     <div class="aiimg-variant-row{{#if on}} on{{/if}}">
       <img src="{{path}}" alt="{{file}}" data-action="openPicture" data-src="{{path}}" loading="lazy">
-      <span class="aiimg-variant-name"><strong>{{name}}</strong>{{#if note}} · {{note}}{{/if}}<br><small class="notes">{{file}}{{#if cost}} · {{cost}}{{/if}}</small></span>
+      <span class="aiimg-variant-name"><strong>{{name}}</strong>{{#if note}} · {{note}}{{/if}}<br><small class="notes">{{file}}{{#if cost}} · {{cost}}{{/if}}</small>{{#if blocked}}<br><small class="notes"><i class="fa-solid fa-layer-group"></i> {{blocked}}</small>{{/if}}</span>
       {{#if on}}<span class="aiimg-variant-on"><i class="fa-solid fa-eye"></i> {{localize "AIIMG.Variant.OnShow"}}</span>
-      {{else}}<button type="button" data-action="show" data-id="{{id}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-eye"></i> {{localize "AIIMG.Variant.Show"}}</button>{{/if}}
+      {{else}}<button type="button" data-action="show" data-id="{{id}}" {{#if ../busy}}disabled{{/if}} {{#if blocked}}disabled{{/if}}><i class="fa-solid fa-eye"></i> {{localize "AIIMG.Variant.Show"}}</button>{{/if}}
       {{#if removable}}{{#unless on}}<button type="button" class="icon" data-action="remove" data-id="{{id}}" data-tooltip="AIIMG.Variant.Remove" aria-label="{{localize 'AIIMG.Variant.Remove'}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-xmark"></i></button>{{/unless}}{{/if}}
     </div>
     {{/each}}

@@ -1,7 +1,7 @@
 import { MODULE_ID } from "./constants.mjs";
 import { MAX_EDGES, FORMATS, OPTIMIZER_ID, optimizeEnabled, optimizerApi, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
 import { safeMessage } from "./redact.mjs";
-import { detectImageTypes, virtualGroups } from "./image-types.mjs";
+import { detectImageTypes, virtualGroups, hiddenTabsOf } from "./image-types.mjs";
 import { getConfig, setConfig, resetConfig, isConfigured, sizePresetsFor, fitConfig, clampCount, depthEnv } from "./config-store.mjs";
 import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
@@ -578,7 +578,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const usage = getUsage();
     const refInfo = this.selectedKey ? await this.#refsContext(cfg) : null;
     const crOn = kindOfTypeKey(this.selectedKey) === "portrait";
-    if (PORTRAIT_TABS.has(this.activeTab) && !crOn) this.activeTab = "image";
+    // a registered type may hide tabs that do nothing for it (map variants: Upscale, Depth)
+    const hiddenTabs = hiddenTabsOf(this.selectedKey);
+    if ((PORTRAIT_TABS.has(this.activeTab) && !crOn) || hiddenTabs.has(this.activeTab)) this.activeTab = "image";
 
     return {
       filters: [...new Set(["all", "Actor", "Item", "Macro", ...virtualGroups()])].map((g) => ({
@@ -655,7 +657,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         ? startersFor(kindOfTypeKey(this.selectedKey)).map((s) => ({ id: s.id, recommended: s.recommended, label: L(`AIIMG.Starter.${s.id}`), hint: L(`AIIMG.Starter.${s.id}Hint`) }))
         : null,
       // W6-G: tabs + depth settings (Karta postaci only on actor portrait types)
-      tabs: TABS.filter((t) => !PORTRAIT_TABS.has(t.id) || crOn).map((t) => ({
+      tabs: TABS.filter((t) => (!PORTRAIT_TABS.has(t.id) || crOn) && !hiddenTabs.has(t.id)).map((t) => ({
         id: t.id, icon: t.icon, label: L(t.label), active: t.id === this.activeTab,
         badge: (t.id === "depth" && cfg.depth?.enabled) || (t.id === "background" && cfg.background?.src) ? L("AIIMG.Tabs.DepthOn") : ""
       })),

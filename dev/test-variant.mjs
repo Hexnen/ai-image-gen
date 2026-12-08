@@ -228,4 +228,23 @@ test("wiring: types, api, toolbar, scene button, flow / worker options, lang key
   }
 });
 
+const T = await import("../scripts/image-types.mjs");
+test("variant types hide the Upscale and Depth tabs (they do nothing for a variant); other types keep them", () => {
+  const saved = { foundry: globalThis.foundry, game: globalThis.game };
+  globalThis.foundry = { utils: { deepClone: (x) => structuredClone(x) } };
+  globalThis.game = { system: { id: "invincible" }, i18n: undefined };
+  try {
+    T.registerImageType({ key: V.variantTypeKey("night"), label: "n", group: "g", hideTabs: ["upscale", "depth"] });
+    T.registerImageType({ key: `${MODULE_ID}.other`, label: "o", group: "g" });
+    assert.deepEqual([...T.hiddenTabsOf(V.variantTypeKey("night"))], ["upscale", "depth"]);
+    assert.equal(T.hiddenTabsOf(`${MODULE_ID}.other`).size, 0);
+    assert.equal(T.hiddenTabsOf("invincible.Actor.character").size, 0);
+  } finally { Object.assign(globalThis, saved); }
+  assert.match(fs.readFileSync(new URL("../scripts/variant/variant-entry.mjs", import.meta.url), "utf8"), /hideTabs: \["upscale", "depth"\]/);
+  const app = fs.readFileSync(new URL("../scripts/config-app.mjs", import.meta.url), "utf8");
+  assert.match(app, /const hiddenTabs = hiddenTabsOf\(this\.selectedKey\)/);
+  assert.match(app, /hiddenTabs\.has\(this\.activeTab\)\) this\.activeTab = "image"/);
+  assert.match(app, /TABS\.filter\(\(t\) => \(!PORTRAIT_TABS\.has\(t\.id\) \|\| crOn\) && !hiddenTabs\.has\(t\.id\)\)/);
+});
+
 console.log(`${passed} variant tests passed`);

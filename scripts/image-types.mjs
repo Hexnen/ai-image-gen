@@ -20,8 +20,9 @@ const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,63}\.[A-Za-z0-9_-]{1,64}$/;
  * @param {boolean} [t.requiresRef] generation needs at least one reference image (editing prompts)
  * @param {object} [t.defaults]     starting configuration (promptTemplate, width, height, refs, quality, provider, model,
  *                                  output:{maxEdge,format,quality}) used until the GM saves one
+ * @param {string[]} [t.hideTabs]   types-window tabs that do nothing for this type (e.g. ["upscale", "depth"]: not shown)
  */
-export function registerImageType({ key, label, group, owner = "", requiresRef = false, defaults = {} } = {}) {
+export function registerImageType({ key, label, group, owner = "", requiresRef = false, defaults = {}, hideTabs = [] } = {}) {
   if (!KEY_RE.test(String(key ?? ""))) throw new Error(`Invalid image type key: ${key}`);
   if (!label || !group) throw new Error("An image type needs a label and a group.");
   // "all" and the document groups are the built-in filter chips: a same-named group would duplicate a chip (and break "all").
@@ -30,7 +31,8 @@ export function registerImageType({ key, label, group, owner = "", requiresRef =
   }
   const system = key.split(".")[0];
   if (system === game.system?.id || system === "core") throw new Error(`Image type key "${key}" would collide with a document type.`);
-  VIRTUAL.set(key, { key, label: String(label), group: String(group), owner: String(owner), requiresRef: !!requiresRef, defaults: foundry.utils.deepClone(defaults) });
+  VIRTUAL.set(key, { key, label: String(label), group: String(group), owner: String(owner), requiresRef: !!requiresRef, defaults: foundry.utils.deepClone(defaults),
+    hideTabs: Array.isArray(hideTabs) ? hideTabs.map(String) : [] });
   return key;
 }
 
@@ -40,6 +42,8 @@ export function unregisterImageType(key) {
 
 export const isVirtualType = (key) => VIRTUAL.has(key);
 export const getVirtualType = (key) => VIRTUAL.get(key) ?? null;
+/** The types-window tabs a registered type hides (registerImageType `hideTabs`). */
+export const hiddenTabsOf = (key) => new Set(VIRTUAL.get(key)?.hideTabs ?? []);
 const loc = (s) => (game.i18n?.has?.(s) ? game.i18n.localize(s) : s);
 
 /** Groups of registered types, in registration order (labels localized). */
