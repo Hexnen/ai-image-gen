@@ -73,6 +73,8 @@ const HACHURE_STEP = 0.35, PLANK_STEP = 0.5;
  * real edit test: "armored hull" on a ship's outer walls spread through every T-junction onto the inner partitions and was
  * printed in the galley): an unnamed piece takes a word only from a piece it CONTINUES STRAIGHT, joined at a point where no
  * other wall meets (so the GM may name one piece of a straight run by hand); never round a corner or across a junction.
+ * `seeThrough`: the run is a see-through fence (sketch-layout seeThrough on the run's kind and word): the ONE decision both
+ * for how its pieces are drawn (seeThroughWalls) and for the mark the description names (wallWordsText).
  */
 export function wallRuns(walls = []) {
   const list = walls.filter((w) => w.kind !== "gap");
@@ -102,8 +104,17 @@ export function wallRuns(walls = []) {
   list.forEach((w, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)).push(i); });
   return [...groups.values()].map((ix) => {
     const ws = ix.map((i) => list[i]);
-    return { kind: ws[0].kind, label: label[ix[0]], walls: ws, length: ws.reduce((s, w) => s + Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), 0) };
+    const run = { kind: ws[0].kind, label: label[ix[0]], walls: ws, length: ws.reduce((s, w) => s + Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]), 0) };
+    return Object.assign(run, { seeThrough: seeThrough(run) });
   });
+}
+/**
+ * The wall pieces drawn as a see-through fence (a thin line with posts; in perspective posts only, no solid face): every
+ * piece of a see-through run (wallRuns), so a piece that takes its word by continuing a named one straight on is drawn as
+ * the fence the description calls it (fix 2026-12-09: it was the double line of a low wall). A Set of `walls`' own objects.
+ */
+export function seeThroughWalls(walls = []) {
+  return new Set(wallRuns(walls).filter((r) => r.seeThrough).flatMap((r) => r.walls));
 }
 /** "+2" / "-1" after a raised / sunken area's word (squares; the unicode minus). */
 export const elevationText = (e) => (e ? ` ${e > 0 ? "+" : "\u2212"}${Math.round(Math.abs(e) * 10) / 10}` : "");
@@ -197,6 +208,7 @@ export function schematicOps(layout, frame, opts = {}) {
   const sz = Object.fromEntries(Object.entries(SIZES).map(([k, v]) => [k, size(S, v)]));
   const P = (x, y) => toImage(frame, x, y);
   const ops = [];
+  const fence = seeThroughWalls(layout.walls);   // (whole runs: a piece continuing a named fence is that fence)
   // central perspective (sketch-persp.mjs): o.perspective {mode, strength, cx, cy}, else the scene's own view (layout.view,
   // VIEW_FLAG); never for the drift reference (that one is the footprints)
   const view = o.perspective === undefined ? layout.view : o.perspective;
@@ -385,7 +397,7 @@ export function schematicOps(layout, frame, opts = {}) {
     for (const i of order) if (rank(objects[i]) === 1) { ops.push(shapeOp(objects[i], i)); thingMarks(objects[i], i); }
     // ramps / bridges: planks across, an arrow up a climbing one
     for (const r of tm.ramps) rampMarks(r);
-    wallMarks(ops, layout.walls, P, sz, S, o);
+    wallMarks(ops, layout.walls, P, sz, S, o, (w) => fence.has(w));
   };
   // central perspective (sketch-persp.mjs; owner 2026-12-08 "elementy clipują przez ściany"): every wall piece and thing is
   // one UNIT (its faces toward the centre, then its top), units drawn from the farthest from the point under the camera to
@@ -413,7 +425,7 @@ export function schematicOps(layout, frame, opts = {}) {
     const units = [];
     // walls of different heights (sketch-persp.mjs wallSteps): a lower wall ending at a taller one stops at its side, the
     // taller one shows the step. Bars are posts (no band); the band's own lengthening: a free end, never at an opening
-    const posts = (w) => w.kind === "bars" || seeThrough(w);   // posts and a rail, no solid band (bars, a see-through fence)
+    const posts = (w) => w.kind === "bars" || fence.has(w);   // posts and a rail, no solid band (bars, a see-through fence)
     const banded = layout.walls.filter((w) => w.kind !== "gap" && !posts(w) && wallHeight(w) > 0);
     const freeExt = (w, p, t) => (!OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(p)) ? t / 2 : 0);
     const joins = wallSteps(banded.map((w) => ({ a: w.a, b: w.b, z: wallHeight(w), t: band(w), ext: [freeExt(w, w.a, band(w)), freeExt(w, w.b, band(w))] })));
@@ -503,7 +515,7 @@ export function schematicOps(layout, frame, opts = {}) {
       const [szz, Sz] = sizesAt(z + G((pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2));
       const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, u = [(pc.b[0] - pc.a[0]) / L, (pc.b[1] - pc.a[1]) / L];
       const top = posts(w) ? pc : { ...pc, a: [pc.a[0] - u[0] * ext[0], pc.a[1] - u[1] * ext[0]], b: [pc.b[0] + u[0] * ext[1], pc.b[1] + u[1] * ext[1]] };
-      wallMarks(ops, [top], Pz(z), szz, Sz, o);
+      wallMarks(ops, [top], Pz(z), szz, Sz, o, () => fence.has(w));
       // a lower wall's top ends against the taller one's side: the step's edge across it
       // (across the band at the ground under its centre line, like its faces: on a ditch's rim both corners share it)
       const nn = [-u[1] * t / 2, u[0] * t / 2];
@@ -763,20 +775,22 @@ export function schematicOps(layout, frame, opts = {}) {
 /**
  * The wall marks of a schematic (fences, bars, wall bands, door / gate / window cuts; the agent's secret / gap marks) for
  * `walls`, mapped by `P` (canvas -> schematic px) at the sizes `sz` / square `S`: the flat plan draws all walls once; the
- * perspective plan draws each height's walls at their projected tops (sizes scaled with the height).
+ * perspective plan draws each height's walls at their projected tops (sizes scaled with the height). `isFence(w)`: is the
+ * piece a see-through fence (schematicOps' seeThroughWalls, decided per run).
  */
-function wallMarks(ops, walls, P, sz, S, o) {
+function wallMarks(ops, walls, P, sz, S, o, isFence) {
   const byKind = (k) => walls.filter((w) => w.kind === k);
   const edge = sz.wallEdge, core = Math.max(1, sz.wall - 2 * edge);
   // low walls / fences: a thin double line (dark faces, light core), drawn whole so the painter paints the whole run
   // (a perspective wall piece has butt ends: it joins its neighbours with no cap over their cores)
   const cap = (w) => (w.butt ? "butt" : "round");
-  const low = byKind("low").filter((w) => !seeThrough(w));
+  const low = byKind("low").filter((w) => !isFence(w));
   for (const w of low) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: cap(w), kind: "low" });
   for (const w of low) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: Math.max(1, sz.low - 2 * Math.max(1, edge * 0.8)), color: COLORS.wallCore, cap: cap(w), kind: "low", core: true });
   // v5 (fix 2026-12-09: a named chain-link fence drawn as that double line was painted solid): a see-through fence (sketch-layout
-  // seeThrough) is one thin line with round posts along it every FENCE_POST square, the ground showing on both sides
-  for (const w of byKind("low").filter(seeThrough)) {
+  // seeThrough, by its run: seeThroughWalls) is one thin line with round posts along it every FENCE_POST square, the ground
+  // showing on both sides
+  for (const w of byKind("low").filter(isFence)) {
     const a = P(...w.a), b = P(...w.b), L = segLen(a, b) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], step = S * FENCE_POST;
     ops.push({ op: "line", a, b, width: sz.bars, color: COLORS.low, cap: "butt", kind: "low", seeThrough: true });
     const n = Math.max(1, Math.round(L / step));
@@ -1178,7 +1192,7 @@ export function wallWordsText(layout) {
   // fix 2026-12-09 (alleys test: a named "chain-link fence" came back left out or as a stone ledge in all three styles): each
   // named run with the mark it is drawn as, and what "exactly that structure" excludes
   const named = new Map();
-  for (const r of runs) { const k = r.label.toLowerCase(); if (!named.has(k)) named.set(k, { label: r.label, marks: new Set() }); named.get(k).marks.add(seeThrough(r) ? WALL_MARK_WORDS.seeThrough : WALL_MARK_WORDS[r.kind] ?? WALL_MARK_WORDS.wall); }
+  for (const r of runs) { const k = r.label.toLowerCase(); if (!named.has(k)) named.set(k, { label: r.label, marks: new Set() }); named.get(k).marks.add(r.seeThrough ? WALL_MARK_WORDS.seeThrough : WALL_MARK_WORDS[r.kind] ?? WALL_MARK_WORDS.wall); }
   const order = Object.values(WALL_MARK_WORDS);
   const list = [...named.values()].map((n) => `${n.label} (${[...n.marks].sort((x, y) => order.indexOf(x) - order.indexOf(y)).join(", ")})`).join("; ");
   return `Walls named on the plan (dark italic capitals beside a run of wall or fence): ${list}. Paint each named run as exactly that structure, with its own material and build, all along that run and nowhere else: a see-through one (a chain-link fence, wire, a railing, bars) shows the ground through it, a hedge is a hedge, a palisade is a row of stakes; never a solid wall, ledge or kerb of another material, never left out. Unnamed walls are walls fitting the place. Never paint these words.`;

@@ -184,6 +184,33 @@ await test("4: the schematic draws a post's ring and dot, an appliance's back st
   }
 });
 
+await test("4: a see-through fence piece that takes its word by continuing a named one straight on is drawn as the fence, flat and in perspective (it was a double line / a solid face)", () => {
+  const L0 = Ly.readLayout(alleys().scene);
+  const i = L0.walls.findIndex((w) => Ly.seeThrough(w));
+  assert.ok(i >= 0, "the alleys fixture has a chain-link fence");
+  const w = L0.walls[i], m = [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2];
+  // the named piece, then an unnamed piece continuing it straight on (it carries no word of its own)
+  const first = { ...w, a: w.a, b: m }, rest = { ...w, id: `${w.id}-cont`, a: m, b: w.b, label: "" };
+  const L = { ...L0, walls: [...L0.walls.slice(0, i), first, rest, ...L0.walls.slice(i + 1)] };
+  // one decision for the mark and the word: the run is see-through, so every piece of it is
+  const run = Rn.wallRuns(L.walls).find((r) => r.walls.includes(rest));
+  assert.ok(run && run.label === w.label && run.walls.includes(first) && run.seeThrough, "the unnamed piece is in the named see-through run");
+  const fence = Rn.seeThroughWalls(L.walls);
+  assert.ok(fence.has(first) && fence.has(rest), "both pieces are see-through");
+  assert.match(Rn.wallWordsText(L), /chain-link fence \(a thin line with posts\)/);
+  assert.ok(!/chain-link fence \([^)]*double line/.test(Rn.wallWordsText(L)));
+  for (const persp of [false, true]) {
+    const ops = opsOf(L, persp ? { perspective: PERSP } : {}), tag = persp ? "perspective" : "flat";
+    assert.ok(!ops.some((o) => o.kind === "low" && !o.seeThrough && o.op === "line"), `${tag}: no low double line anywhere (the only low walls are the fence)`);
+    assert.ok(!ops.some((o) => o.face && o.kind === "low"), `${tag}: no solid low face`);
+    // flat: one fence line per piece; perspective: per square-long unit of each piece (on top of its posts)
+    const lines = ops.filter((o) => o.seeThrough).length;
+    assert.ok(persp ? lines >= 2 : lines === 2, `${tag}: both pieces are a thin fence line (${lines})`);
+    assert.ok(ops.filter((o) => o.fencePost).length >= 8, `${tag}: posts along the whole run`);
+    if (persp) assert.ok(ops.filter((o) => o.post).length >= 8, `perspective: posts rise along the whole run (${ops.filter((o) => o.post).length})`);
+  }
+});
+
 await test("4: paintOps clips the hatch to its shape and outlines the shape itself after it (the hatch spilled over the plan)", () => {
   const log = [];
   const ctx = new Proxy({}, {

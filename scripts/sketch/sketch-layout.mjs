@@ -275,7 +275,8 @@ export function viewClass(label = "", layer = "object") {
  */
 export const SEE_THROUGH_WORDS = Object.freeze(["chain-link", "chain link", "chainlink", "cyclone fence", "wire fence", "wire mesh", "mesh fence", "wire", "railing", "iron fence", "wrought iron", "grille", "lattice", "trellis", "bars"]);
 export const SEE_THROUGH_RE = wordsRe(SEE_THROUGH_WORDS);
-/** Is wall piece `w` a see-through fence (a low wall whose word names one)? */
+/** Is wall piece or run `w` a see-through fence (a low wall whose word names one)? The plan asks it of a whole RUN (sketch-render
+ *  wallRuns `seeThrough`, seeThroughWalls), so a piece taking its word from the run is drawn and described alike. */
 export const seeThrough = (w) => w?.kind === "low" && SEE_THROUGH_RE.test(String(w?.label ?? ""));
 
 /**
