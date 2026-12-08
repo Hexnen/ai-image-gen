@@ -7,6 +7,9 @@
 // missing look); a refused Restore changes nothing (no lost record); every order of the tools undone last-first ends at the first
 // original; every picture change made by flatten / variants / upscale carries the depth from the picture on show.
 // Repeated upscales (a new job while an earlier upscale is on show, a dropped job) keep ONE original: the picture before the first.
+// A job's result goes on show (upscale "Use", a variant's "show") only while its source is still the picture a new job would be
+// made from (map-chain staleSource, in the flows, not just the window): it never replaces a change made meanwhile (no lost change:
+// every map change, a flattening, a painting, a picture set by hand, a mark the shown picture carries, is kept by a result shown).
 // Run from the module folder: node dev/test-flatten-chain.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -29,6 +32,7 @@ function level(tiles = ["t1", "t2"]) {
   return {
     src: O, n: 0, files: new Map([[O, new Set()]]), carries: [],
     over: new Map([[O, new Set()]]),   // hidden tiles a picture was painted / set over (its look replaced them on purpose)
+    marks: new Map([[O, new Set()]]),   // the map changes a picture carries (flattenings, paintings, pictures set by hand); looks (upscale, variants) add none
     tiles: new Map(tiles.map((id) => [id, { id, hidden: false, flag: null }])),
     flat: null, vrec: null, sketch: null, up: null, job: null,
     upFiles: new Set()   // every upscale result made (a Restore of the upscale must never bring one of them back)
@@ -51,10 +55,18 @@ function noMissing(L, why) {
 }
 const markOf = (L) => (p) => V.flatMarkOf(L.flat, L.vrec, p);
 /** A new file made from `from` (same framing): the same baked tiles, + `bake`; the same painted-over tiles. */
-function derive(L, to, from, bake = []) {
+function derive(L, to, from, bake = [], mark = "") {
   L.files.set(to, new Set([...(L.files.get(from) ?? []), ...bake]));
   L.over.set(to, new Set(L.over.get(from) ?? []));
+  L.marks.set(to, new Set([...(L.marks.get(from) ?? []), ...(mark ? [mark] : [])]));
 }
+/** A job's result `to` put on show over the picture on show keeps every change that picture carries (no lost change). */
+function noLostChange(L, to, why) {
+  const has = L.marks.get(to) ?? new Set();
+  for (const m of L.marks.get(L.src) ?? []) assert.ok(has.has(m), `${why}: ${to} (a look of an older picture) would replace ${L.src} and lose change ${m}`);
+}
+/** Test switch: off = the flows without the staleSource check (the random orders must then find the lost change). */
+const FLOW = { staleCheck: true };
 const flagged = (L) => [...L.tiles.values()].filter((t) => t.flag).map((t) => t.id);
 /** restoreDecision of `tool` on the model (the flows pass the same records: map-chain readChain). */
 const chain = (L) => ({ current: L.src, flat: L.flat, markOf: markOf(L), vrec: L.vrec, sketch: L.sketch, upscale: L.up });
@@ -65,7 +77,7 @@ function flatten(L) {
   const bake = [...L.tiles.values()].filter((t) => !t.hidden && !t.flag);
   if (!bake.length) throw err("noTiles");
   const R = fresh(L, "f/flat");
-  derive(L, R, L.src, bake.map((t) => t.id));
+  derive(L, R, L.src, bake.map((t) => t.id), `flat:${R}`);
   L.flat = C.nextRecord(L.flat, { original: L.src, result: R, tiles: bake.map((t) => t.id) });
   setSrc(L, R);
   for (const t of bake) Object.assign(t, { hidden: true, flag: { level: "L" } });
@@ -92,9 +104,11 @@ function finishVariant(L, { show = true } = {}) {
   const path = fresh(L, `v/${j.preset}`);
   derive(L, path, j.src);
   const item = { id: `i${L.n}`, preset: j.preset, path, from: j.src, flat: j.flat };
+  // the map changed while the job ran: listed, not shown (variant-flow finishVariant, map-chain staleSource on the record before)
+  const stale = FLOW.staleCheck ? M.staleSource(j.src, V.sourceFor(L.vrec, L.src, L.flat)) : "";
   L.vrec = V.withVariant(L.vrec, item);
-  const blocked = show ? V.switchBlock(L.flat, L.vrec, path) : "";
-  if (show && !blocked) switchVariant(L, { path });
+  const blocked = show ? V.switchBlock(L.flat, L.vrec, path) || stale : "";
+  if (show && !blocked) { noLostChange(L, path, "variant show"); switchVariant(L, { path }); }
   return { path, blocked };
 }
 const variant = (L, preset, o) => { prepareVariant(L, preset); return finishVariant(L, o).path; };
@@ -116,7 +130,7 @@ function sketch(L) {
   const b = L.sketch ? M.buriedBy("sketch", chain(L)) : "";
   if (b) throw err(b);
   const P = fresh(L, "s/map");
-  L.files.set(P, new Set()); L.over.set(P, new Set(flagged(L)));
+  L.files.set(P, new Set()); L.over.set(P, new Set(flagged(L))); L.marks.set(P, new Set([`paint:${P}`]));
   const previous = L.sketch?.painted && L.sketch.painted === L.src ? L.sketch.previous : L.src;
   setSrc(L, P, { carry: false });
   L.sketch = { painted: P, previous };
@@ -133,11 +147,8 @@ function restoreSketch(L) {
 // upscale-flow prepareUpscale / startJob / useResult / discardJob / restoreOriginal (same framing, same baked tiles), with the
 // flows' own pure rules: map-chain upscalePicture / upscaleKeep / buriedBy / restoreDecision "upscale", upscale-core keptRecord.
 // L.up = the one upscale record of the level: a job {src, result, applied, original, priorResult} or keptRecord's.
-/** prepareUpscale: the picture a job is made from (the original while an upscale is on show). */
-function upscaleSource(L) {
-  const shown = M.upscalePicture(L.up);
-  return shown && shown === L.src && L.up.original ? L.up.original : L.src;
-}
+/** prepareUpscale: the picture a job is made from (the original while an upscale is on show): map-chain upscaleSource. */
+const upscaleSource = (L) => M.upscaleSource(L.up, L.src);
 function startUpscale(L) {
   const b = M.upscalePicture(L.up) ? M.buriedBy("upscale", chain(L)) : "";   // startJob keepBuriedRecord
   if (b) throw err(b);
@@ -150,8 +161,10 @@ function startUpscale(L) {
 }
 function useUpscale(L) {
   if (!L.up?.result || L.up.applied || !L.up.src) throw err("noJob");
-  // the window offers "Use" only while the job's source is the picture prepareUpscale reads now (upscale-app `result`)
-  if (L.up.src !== upscaleSource(L)) throw err("otherSource");
+  // useResult itself (every caller, not only the window) refuses a job whose source is not the picture prepareUpscale reads now
+  const stale = FLOW.staleCheck ? M.staleSource(L.up.src, upscaleSource(L)) : "";
+  if (stale) throw err(stale);
+  noLostChange(L, L.up.result, "upscale Use");
   const original = M.upscaleKeep(L.up, chain(L))?.original ?? L.src;
   setSrc(L, L.up.result);
   L.up = { ...L.up, original, applied: true, priorResult: "" };
@@ -181,7 +194,7 @@ function restoreUpscale(L) {
 // a picture the GM sets by hand (no tool's record knows it; its look replaces whatever is hidden)
 function byHand(L) {
   const X = fresh(L, "h/map");
-  L.files.set(X, new Set()); L.over.set(X, new Set(flagged(L)));
+  L.files.set(X, new Set()); L.over.set(X, new Set(flagged(L))); L.marks.set(X, new Set([`hand:${X}`]));
   setSrc(L, X, { carry: false });
   return X;
 }
@@ -560,7 +573,7 @@ test("repeated upscales under another tool: a new job / a drop is refused, the f
   throwsCode(() => startUpscale(L), "sketchOnTop");
   throwsCode(() => discardUpscale(L), "sketchOnTop");
   throwsCode(() => restoreUpscale(L), "sketchOnTop");
-  throwsCode(() => useUpscale(L), "otherSource");   // the window hides "Use": its source is not under the painting
+  throwsCode(() => useUpscale(L), "mapChanged");   // useResult refuses (the window hides "Use"): its source is not under the painting
   restoreSketch(L);
   useUpscale(L);
   restoreUpscale(L); assert.equal(L.src, O);
@@ -570,6 +583,73 @@ test("repeated upscales under another tool: a new job / a drop is refused, the f
   throwsCode(() => restoreFlatten(F), "upscaleOnTop");
   restoreUpscale(F); assert.equal(F.src, R);
   restoreFlatten(F); assert.equal(F.src, O); noDouble(F, "end");
+});
+
+test("Use / show after another tool changed the map: refused, nothing lost (flatten, sketch, variant, by hand, upscale)", () => {
+  // the bug (2026-12-08): only the window hid "Use"; API callers, batch finish and the plan runner replaced the newer map
+  const changes = { flatten, sketch, byHand, variant: (L) => variant(L, "night"), upscale };
+  for (const [name, change] of Object.entries(changes)) {
+    // upscale: a job of the original, the map changes, then "Use" (one upscale record per level: no second upscale meanwhile)
+    if (name !== "upscale") {
+      const L = level();
+      startUpscale(L); change(L);
+      const before = JSON.stringify({ src: L.src, up: L.up });
+      throwsCode(() => useUpscale(L), "mapChanged");
+      assert.equal(JSON.stringify({ src: L.src, up: L.up }), before, `${name}: a refused Use changes nothing`);
+    }
+    // a variant job of the original, the map changes, then the job finishes with "show": listed, not shown (one variant job per
+    // scene: a new variant meanwhile replaces it)
+    if (name === "variant") continue;
+    const W = level();
+    prepareVariant(W, "dusk");
+    change(W);
+    const shown = W.src;
+    const r = finishVariant(W);
+    assert.equal(r.blocked, name === "flatten" ? "flattened" : "mapChanged", `${name}: the variant is not shown`);
+    assert.equal(W.src, shown, `${name}: the map stays`);
+    assert.ok(V.entryOf(W.vrec, r.path), `${name}: the variant is in the list`);
+    noDouble(W, name); noMissing(W, name);
+  }
+  // the map back to the job's source (an undo): Use goes through
+  const R = level();
+  upscale(R); startUpscale(R); restoreUpscale(R);
+  assert.equal(R.src, R.up.src); useUpscale(R); assert.equal(R.src, R.up.result);
+  // unchanged, or another entry of the same variants list on show: Use / show go through
+  const A = level();
+  startUpscale(A); useUpscale(A); assert.equal(A.src, A.up.result);
+  const B = level();
+  variant(B, "night");
+  prepareVariant(B, "winter");
+  switchVariant(B, { id: "base" });
+  const rb = finishVariant(B);
+  assert.equal(rb.blocked, ""); assert.equal(B.src, rb.path);
+  // a job started while an earlier upscale is on show, then a picture set by hand: refused, the hand-set picture stays
+  const C2 = level();
+  upscale(C2); startUpscale(C2);
+  const X = byHand(C2); throwsCode(() => useUpscale(C2), "mapChanged"); assert.equal(C2.src, X);
+});
+
+test("without the flow check the random orders lose a change (the check is what keeps them safe)", () => {
+  FLOW.staleCheck = false;
+  const found = new Set();
+  try {
+    let seed = 11;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 12) % n; };
+    for (let run = 0; run < 300; run++) {
+      const L = level(["t1", "t2"]);
+      const ops = [(X) => startUpscale(X), (X) => useUpscale(X), (X) => sketch(X), (X) => byHand(X), (X) => flatten(X),
+        (X) => { if (!X.job) prepareVariant(X, "night"); }, (X) => { if (X.job) finishVariant(X); }];
+      for (let step = 0; step < 10; step++) {
+        try { ops[rnd(ops.length)](L); }
+        catch (e) {
+          const m = /^(upscale Use|variant show):/.exec(e.message);
+          if (m) { found.add(m[1]); break; }
+          if (!e.code) throw e;
+        }
+      }
+    }
+  } finally { FLOW.staleCheck = true; }
+  assert.deepEqual([...found].sort(), ["upscale Use", "variant show"], "the model finds the old bug on both paths when the check is off");
 });
 
 test("random orders of every tool: never double tiles, never a switch that hides tiles from view", () => {
@@ -582,12 +662,15 @@ test("random orders of every tool: never double tiles, never a switch that hides
     (L) => sketch(L), (L) => restoreSketch(L), (L) => upscale(L), (L) => restoreUpscale(L),
     (L) => startUpscale(L), (L) => useUpscale(L), (L) => { if (rnd(2) === 0) discardUpscale(L); },
     (L) => { const t = [...L.tiles.values()].find((x) => !x.flag && x.hidden); if (t) t.hidden = false; },
-    (L) => { if (rnd(4) === 0) byHand(L); }
+    (L) => { if (rnd(4) === 0) byHand(L); },
+    // a variant job left running while other tools change the map, finished later (show or keep)
+    (L) => { if (!L.job) prepareVariant(L, "winter"); }, (L) => { if (L.job) finishVariant(L, { show: rnd(4) !== 0 }); }
   ];
-  const allowed = new Set(["noTiles", "notFlat", "flattened", "flatGone", "flattenOnTop", "sketchOnTop", "upscaleOnTop", "notInList", "noJob", "otherSource"]);
+  const allowed = new Set(["noTiles", "notFlat", "flattened", "flatGone", "flattenOnTop", "sketchOnTop", "upscaleOnTop", "notInList", "noJob", "mapChanged"]);
   const state = (L) => JSON.stringify({ src: L.src, flat: L.flat, sketch: L.sketch, up: L.up, vrec: L.vrec, tiles: [...L.tiles.values()] });
   const refusals = new Map();
   let carried = 0;   // steps with a job that took over an earlier upscale (repeated upscales)
+  let staleJobs = 0;   // steps with a variant job whose map changed meanwhile
   for (let run = 0; run < 400; run++) {
     const L = level(["t1", "t2", "t3"]);
     for (const t of L.tiles.values()) t.hidden = rnd(3) === 0;
@@ -598,9 +681,10 @@ test("random orders of every tool: never double tiles, never a switch that hides
       catch (e) {
         if (!allowed.has(e.code)) throw e;
         assert.equal(state(L), before, `run ${run} step ${step}: a refusal changes nothing (${e.code})`);
-        if (e.code.endsWith("OnTop")) refusals.set(e.code, (refusals.get(e.code) ?? 0) + 1);
+        if (e.code.endsWith("OnTop") || e.code === "mapChanged") refusals.set(e.code, (refusals.get(e.code) ?? 0) + 1);
       }
       if (L.up?.priorResult) carried++;
+      if (L.job && L.job.src !== V.sourceFor(L.vrec, L.src, L.flat)) staleJobs++;
       noDouble(L, `run ${run} step ${step} op ${k}`);
       noMissing(L, `run ${run} step ${step} op ${k}`);
     }
@@ -614,6 +698,8 @@ test("random orders of every tool: never double tiles, never a switch that hides
   }
   for (const c of ["flattenOnTop", "sketchOnTop", "upscaleOnTop"]) assert.ok(refusals.get(c) > 0, `the random orders reach ${c}`);
   assert.ok(carried > 0, "the random orders reach a new upscale job over an earlier one");
+  assert.ok(refusals.get("mapChanged") > 0, "the random orders reach an upscale Use after the map changed");
+  assert.ok(staleJobs > 0, "the random orders reach a variant job outliving a map change");
 });
 
 // ---------- the flows use these rules ----------
@@ -653,7 +739,7 @@ test("flows: flatten, sketch and upscale Restore all ask map-chain restoreDecisi
   const dj = up.slice(up.indexOf("export async function discardJob"));
   assert.match(dj, /const keep = st \? upscaleKeep\(st, \{ current: sourceOf\(t\), \.\.\.\(await chainFor\(t, st\)\) \}\) : null;/);
   assert.match(dj, /keep \? await updateState\(t, \(\) => keptRecord\(st, keep\)\)/);
-  assert.match(up, /const shown = upscalePicture\(state\);\s+const src = source \|\| \(shown && shown === current && state\.original \? state\.original : current\);/);
+  assert.match(up, /const src = source \|\| upscaleSource\(state, current\);/);
   assert.match(up, /async function keepBuriedRecord\(t, st = readState\(t\)\) \{\s+if \(!upscalePicture\(st\)\) return;/);
   assert.match(read("scripts/upscale/upscale-app.mjs"), /applied: !!upscalePicture\(st\) && !!st\?\.original/);
   // depth carry stays on every picture change of the upscale (use: old map -> result; restore: picture on show -> original)
@@ -667,7 +753,8 @@ test("flows: flatten, sketch and upscale Restore all ask map-chain restoreDecisi
     const j = lang(l);
     for (const k of ["AIIMG.Flatten.Err.sketchOnTop", "AIIMG.Flatten.Err.upscaleOnTop", "AIIMG.Variant.Blocked.flattened", "AIIMG.Variant.Blocked.flatGone",
       "AIIMG.Sketch.Err.flattenOnTop", "AIIMG.Sketch.Err.upscaleOnTop", "AIIMG.Sketch.RestoredShapesOnly",
-      "AIIMG.Upscale.ErrFlattenOnTop", "AIIMG.Upscale.ErrSketchOnTop", "AIIMG.Upscale.RestoredKept"]) assert.ok(j[k], `${l} ${k}`);
+      "AIIMG.Upscale.ErrFlattenOnTop", "AIIMG.Upscale.ErrSketchOnTop", "AIIMG.Upscale.RestoredKept",
+      "AIIMG.Upscale.ErrSourceChanged", "AIIMG.Variant.Blocked.mapChanged"]) assert.ok(j[k], `${l} ${k}`);
   }
 });
 
@@ -682,6 +769,25 @@ test("flows: variants mark the job / item, switch is guarded, the list says why 
   assert.match(fin, /V\.switchBlock\(/);
   assert.match(f, /blocked: e\.path === current \? "" : V\.switchBlock\(flat, rec, e\.path\)/);
   assert.match(read("templates/variant-dialog.hbs"), /\{\{#if blocked\}\}disabled\{\{\/if\}\}/);
+});
+
+test("flows: upscale Use and variant show refuse a job whose map changed (map-chain staleSource, one rule)", () => {
+  const m = read("scripts/scene/map-chain.mjs");
+  assert.match(m, /export const staleSource = \(jobSrc, sourceNow\) =>/);
+  assert.match(m, /export const upscaleSource = \(st, current = ""\) =>/);
+  const up = read("scripts/upscale/upscale-flow.mjs");
+  const ur = up.slice(up.indexOf("export async function useResult"), up.indexOf("const onTopError"));
+  assert.match(ur, /const stale = staleSource\(st\.src, upscaleSource\(st, current\)\);\s+if \(stale\) throw Object\.assign\(new Error\(L\("AIIMG\.Upscale\.ErrSourceChanged"\)\), \{ code: stale \}\);/);
+  assert.ok(ur.indexOf("if (stale) throw") < ur.indexOf("carryMapDepth") && ur.indexOf("if (stale) throw") < ur.indexOf("setSource"), "refused before anything changes");
+  const f = read("scripts/variant/variant-flow.mjs");
+  const fin = f.slice(f.indexOf("export async function finishVariant"), f.indexOf("export async function switchVariant"));
+  assert.match(fin, /const stale = staleSource\(st\.src, V\.sourceFor\(prev, Uf\.sourceOf\(t\), flatRec\)\);/);
+  assert.ok(fin.indexOf("const stale") < fin.indexOf("V.withVariant("), "the source now is read on the record before the new item");
+  assert.match(fin, /V\.switchBlock\(flatRecordOf\(scene, t\.levelId\), record, r\.path\) \|\| stale/);
+  for (const g of ["upscale/upscale-flow.mjs", "variant/variant-flow.mjs"]) assert.match(read(`scripts/${g}`), /import \{[^}]*staleSource[^}]*\} from "\.\.\/scene\/map-chain\.mjs";/, `${g} uses the shared rule`);
+  // the plan runner and the window call useResult (so both get the check); the window still hides "Use" itself
+  assert.match(read("scripts/pipeline/pipeline-run.mjs"), /await U\.useResult\(t\);/);
+  assert.match(read("scripts/upscale/upscale-app.mjs"), /const result = st\?\.result && \(!p \|\| st\.src === p\.src\) \? st\.result : "";/);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

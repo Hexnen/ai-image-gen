@@ -17,6 +17,7 @@ import { normalizeUpscaleSettings, jobProgress } from "../upscale/upscale-core.m
 import { sceneModeOf } from "../scene/scene-mode.mjs";
 import * as V from "./variant-core.mjs";
 import { recordOf as flatRecordOf } from "../flatten/flatten-core.mjs";
+import { staleSource } from "../scene/map-chain.mjs";
 
 const U = () => import("../upscale/upscale-flow.mjs");
 const SM = () => import("../scene/scene-map.mjs");
@@ -146,6 +147,9 @@ export async function finishVariant(scene, { onProgress } = {}) {
   const t = await variantTarget(scene, { levelId: st.levelId, preset });
   const r = await Uf.stitchJob(t, { onProgress, opts: { lock: false, stitch: V.VARIANT_STITCH }, name: V.variantName(st.src, preset) });
   const prev = V.recordOf(scene, t.levelId), flatRec = flatRecordOf(scene, t.levelId);
+  // 2026-12-08: the map changed while the job ran (flatten, sketch, upscale Use / Restore, a picture set by hand): the variant is a
+  // look of the older picture, so it goes in the list but is not shown (it would replace that change; map-chain staleSource)
+  const stale = staleSource(st.src, V.sourceFor(prev, Uf.sourceOf(t), flatRec));
   // the flattened file the source held when the job was prepared (a job from before the marks: what it holds now)
   const flat = typeof st.variant?.flat === "string" ? st.variant.flat : V.flatMarkOf(flatRec, prev, st.src);
   const item = { id: foundry.utils.randomID(8), preset, label: V.hintExcerpt(st.variant?.hint), path: r.path, from: st.src, at: Date.now(), cost: Math.round((Number(st.spent) || 0) * 1e4) / 1e4, hint: String(st.variant?.hint ?? "").slice(0, 300), flat };
@@ -155,7 +159,7 @@ export async function finishVariant(scene, { onProgress } = {}) {
   await Uf.discardJob(t).catch((e) => console.warn(`${MODULE_ID} | variant: dropping the finished job`, e));
   let shown = false;
   // a flattening done or restored while the job ran: the variant is kept in the list, not shown (`blocked` says why)
-  const blocked = st.variant?.apply !== "keep" ? V.switchBlock(flatRecordOf(scene, t.levelId), record, r.path) : "";
+  const blocked = st.variant?.apply !== "keep" ? V.switchBlock(flatRecordOf(scene, t.levelId), record, r.path) || stale : "";
   if (st.variant?.apply !== "keep" && !blocked) { await switchVariant(scene, { levelId: t.levelId, path: r.path }); shown = true; }
   return { path: r.path, item, record, shown, blocked, width: r.width, height: r.height, ms: r.ms, fit: r.fit, shifts: r.shifts, locks: r.locks };
 }

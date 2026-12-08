@@ -80,6 +80,24 @@ export function upscaleKeep(st, { current = "", ...chain } = {}) {
   return restoreDecision("upscale", { current, ...chain, upscale: st }).bg === "original" ? { original: st.original, result } : null;
 }
 
+/**
+ * The picture a new upscale job of target record `st` is made from while the target shows `current` (upscale-flow
+ * prepareUpscale): the kept original while the upscale's picture itself is on show (its Restore goes straight back there), else
+ * the picture on show.
+ */
+export const upscaleSource = (st, current = "") => {
+  const shown = upscalePicture(st);
+  return shown && shown === current && st?.original ? st.original : current;
+};
+
+/**
+ * "" or "mapChanged": may a job's result (an upscale's "Use", a map variant's "show") go on show? Only while the picture the job
+ * was made from (`jobSrc`) is still the one a new job would be made from now (`sourceNow`: upscaleSource / variant-core
+ * sourceFor). Otherwise another tool (flatten, sketch, a map variant, an upscale Use / Restore) or a picture set by hand changed
+ * the map meanwhile, and the result, a look of the older picture, would replace that change.
+ */
+export const staleSource = (jobSrc, sourceNow) => (jobSrc && jobSrc === sourceNow ? "" : "mapChanged");
+
 /** "" or the refusal code ("<tool>OnTop") while `tool`'s own result lies under another tool's (restoreDecision's refusal). */
 export const buriedBy = (tool, chain = {}) => restoreDecision(tool, chain).refuse ?? "";
 

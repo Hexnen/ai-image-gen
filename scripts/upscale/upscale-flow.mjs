@@ -21,7 +21,7 @@ import { tokenKeyOf } from "../history-core.mjs";
 import { sceneLevel } from "../tile/tile-image.mjs";
 import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
 import { sceneTypeKey } from "../scene/scene-mode.mjs";
-import { restoreDecision, buriedBy, readChain, upscalePicture, upscaleKeep } from "../scene/map-chain.mjs";
+import { restoreDecision, buriedBy, readChain, upscalePicture, upscaleKeep, upscaleSource, staleSource } from "../scene/map-chain.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
@@ -257,8 +257,7 @@ export async function prepareUpscale(target, { opts, mode = "fast", provider = "
   const state = readState(t);
   // obraz w użyciu to wynik upscale'u (tego zadania albo poprzedniego, który przejęło: priorResult): źródłem nadal jest oryginał
   // `source` (map variants): the picture to change (the level's original when it shows one of its variants)
-  const shown = upscalePicture(state);
-  const src = source || (shown && shown === current && state.original ? state.original : current);
+  const src = source || upscaleSource(state, current);
   const dims = await rpc("load", { url: fileUrl(src) });
   const { cfg, R } = requestOf(t)(t.typeKey, up, { ...(provider ? { provider } : {}), ...(whole ? { aspect: dims.w / dims.h } : {}) });
   const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o, engine: [STEPPE, RUNWARE].includes(cfg.provider) ? cfg.provider : "", whole });
@@ -679,6 +678,11 @@ export async function useResult(t) {
   const st = readState(t);
   if (!st?.result) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
   const current = sourceOf(t);
+  // 2026-12-08: the result is a bigger copy of the picture the job was made from; the map changed since (flatten, sketch, a map
+  // variant, a picture set by hand, Restore) = it would replace that change with an older picture: refused (every caller: the
+  // window, API, batch finish, the plan runner). Variants: map-chain staleSource too (variant-flow finishVariant).
+  const stale = staleSource(st.src, upscaleSource(st, current));
+  if (stale) throw Object.assign(new Error(L("AIIMG.Upscale.ErrSourceChanged")), { code: stale });
   // the picture this result replaces: the kept original while an upscale (this job's result or the earlier one it took over,
   // or a map variant of it) is still on show (as sketch's `previous`), else the picture on show
   const original = upscaleKeep(st, { current, ...(await chainFor(t, st)) })?.original ?? current;
