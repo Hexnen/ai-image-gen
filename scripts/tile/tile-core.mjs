@@ -39,7 +39,7 @@ export const GUIDE_MAX_POINTS = 4000;
  */
 export const GUIDE_PROMPT = [
   "Inside the red rectangle the user drew a rough sketch with solid pure-blue lines.",
-  "The blue lines are not part of the map: treat them as a guide to the shape, position, size and direction of what to create there, together with the description, and draw it as a real part of the map in its own art style.",
+  "The blue lines are not part of the picture: treat them as a guide to the shape, position, size and direction of what to create there, together with the description, and draw it as a real part of the picture in its own art style.",
   "Do not copy the lines literally and do not leave any blue sketch lines in the result."
 ].join(" ");
 /** Dozwolone aspekty (jak providers): Gemini wg katalogu, OpenRouter bazowe. */
@@ -83,17 +83,28 @@ export function normalizeTileOptions(saved = {}) {
 }
 
 /**
+ * 2026-12-08: what the scene's picture is (scene/scene-mode.mjs): the {view} field of the template. A top-down map says so
+ * and gets its grid scale ({scale}); a theatre-of-the-mind picture is an eye-level illustration without a grid scale.
+ */
+export const TILE_VIEWS = Object.freeze({
+  map: "a top-down battle map",
+  totm: "an eye-level illustration of a scene, drawn in perspective (not a map)"
+});
+
+/**
  * Domyślny szablon (W7-B, wg promptu sprawdzonego na żywo przez właściciela, gpt-image-2.6-flare medium).
- * Pola: {description} {grid} {distance} {units} {scene} {pos} {guide}; {guide} = GUIDE_PROMPT, gdy idzie niebieski szkic,
- * inaczej pusty (2026-11-27; wcześniej zostawał pusty tylko dla starych własnych szablonów).
+ * Pola: {description} {grid} {distance} {units} {scene} {pos} {guide} {view} {scale}; {guide} = GUIDE_PROMPT, gdy idzie
+ * niebieski szkic, inaczej pusty (2026-11-27; wcześniej zostawał pusty tylko dla starych własnych szablonów).
+ * 2026-12-08: {view} = TILE_VIEWS[tryb sceny], {scale} = skala siatki tylko na mapie z góry (teatr umysłu: pusty, nawias
+ * znika). Na mapie wynik jest słowo w słowo ten sam co szablon W9+{guide} (LEGACY_TILE_PROMPTS[3]).
  */
 export const DEFAULT_TILE_PROMPT = [
-  "This is a top-down battle map.",
+  "This is {view}.",
   "Edit ONLY the area inside the red rectangle: {description}.",
   "{guide}",
   "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
   "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
-  "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
+  "Keep the same camera, zoom and scale ({scale}), lighting and art style.",
   "Do not zoom out, do not crop, do not add or remove objects unless asked.",
   "Make the edit meet the untouched surroundings seamlessly at the red line.",
   "Return the whole image with the same framing and remove the red rectangle outline.",
@@ -102,7 +113,8 @@ export const DEFAULT_TILE_PROMPT = [
 
 /**
  * Wcześniejsze domyślne szablony: zapis równy któremuś z nich = nie zmieniany -> nowy domyślny.
- * [0] W7-A (dwa obrazy), [1] W7-B (jeden obraz z obrysem, przed zaostrzeniem granicy obrysu, W9), [2] W9 (bez {guide}).
+ * [0] W7-A (dwa obrazy), [1] W7-B (jeden obraz z obrysem, przed zaostrzeniem granicy obrysu, W9), [2] W9 (bez {guide}),
+ * [3] W9 + {guide} (2026-11-27, przed {view}/{scale} 2026-12-08).
  */
 export const LEGACY_TILE_PROMPTS = Object.freeze([
   [
@@ -127,6 +139,18 @@ export const LEGACY_TILE_PROMPTS = Object.freeze([
   [
     "This is a top-down battle map.",
     "Edit ONLY the area inside the red rectangle: {description}.",
+    "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
+    "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
+    "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
+    "Do not zoom out, do not crop, do not add or remove objects unless asked.",
+    "Make the edit meet the untouched surroundings seamlessly at the red line.",
+    "Return the whole image with the same framing and remove the red rectangle outline.",
+    "No grid lines, text or labels."
+  ].join(" "),
+  [
+    "This is a top-down battle map.",
+    "Edit ONLY the area inside the red rectangle: {description}.",
+    "{guide}",
     "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
     "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
     "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
@@ -629,13 +653,17 @@ export function tileData({ bbox, src, existing = [], elevation = 0, hidden = tru
 
 // ---------- prompt ----------
 
-/** Szablon promptu z polami {description} {grid} {distance} {units} {scene} {guide} {pos}. */
+/** Szablon promptu z polami {description} {grid} {distance} {units} {scene} {guide} {pos} {view} {scale}; `vars.mode` = tryb sceny ("map" domyślnie, "totm"). */
 export function renderTilePrompt(template, vars = {}) {
+  const mode = vars.mode === "totm" ? "totm" : "map";
+  const grid = String(Math.round(num(vars.grid, 0)) || "?");
   const v = {
     description: String(vars.description ?? "").trim().replace(/[.\s]+$/, ""),
-    grid: String(Math.round(num(vars.grid, 0)) || "?"),
+    grid,
     distance: String(vars.distance ?? ""),
     units: String(vars.units ?? ""),
+    view: TILE_VIEWS[mode],
+    scale: mode === "map" ? `one grid square is about ${grid} px, which is ${vars.distance ?? ""} ${vars.units ?? ""}` : "",
     scene: String(vars.scene ?? ""),
     guide: String(vars.guide ?? ""),
     pos: String(vars.pos ?? ""),
@@ -645,7 +673,7 @@ export function renderTilePrompt(template, vars = {}) {
   let t = String(template || DEFAULT_TILE_PROMPT);
   // a GM's own template without {guide}: the sketch sentence still reaches the model, at the end
   if (v.guide && !t.includes("{guide}")) t += " {guide}";
-  return t.replace(/\{(description|grid|distance|units|scene|guide|pos|name|type)\}/g, (_, k) => v[k])
+  return t.replace(/\{(description|grid|distance|units|scene|guide|pos|name|type|view|scale)\}/g, (_, k) => v[k])
     .replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/\s+([.,])/g, "$1").trim();
 }
 

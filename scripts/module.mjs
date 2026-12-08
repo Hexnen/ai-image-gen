@@ -26,7 +26,7 @@ import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade, fadeState } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
-import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS } from "./upscale/upscale-core.mjs";
+import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
@@ -156,14 +156,21 @@ Hooks.once("ready", async () => {
   // 2026-11-29 upscale (any image; settings in each type's Upscale tab): the scene map's own type + the batch handler (results arrive at any later start, so register every time)
   if (game.user.isGM) {
     try {
+      // 2026-12-04: the Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); the upscale has its own prompt.
+      // 2026-12-08: two scene types, one per scene mode (scene/scene-mode.mjs): "Scene map" (top-down) and "Theatre of the
+      // mind" (eye level); the same settings, their own generation and upscale prompts
+      const sceneDefaults = (promptTemplate, prompt) => ({ promptTemplate, width: 2048, height: 2048, quality: "high",
+        refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 },
+        upscale: { ...MAP_UPSCALE_OPTS, prompt },
+        // 2026-12-06: scene-map depth at 770 px (an untouched pre-v5 save at 518 moves too: depth-settings.mjs v5)
+        depth: { ...MAP_DEPTH_DEFAULTS } });
       imageTypes.registerImageType({
         key: UPSCALE_TYPE_KEY, label: "AIIMG.Upscale.TypeLabel", group: "AIIMG.Upscale.Group", owner: MODULE_ID,
-        // 2026-12-04: the Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); the upscale has its own prompt
-        defaults: { promptTemplate: MAP_GENERATE_PROMPT, width: 2048, height: 2048, quality: "high",
-          refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 },
-          upscale: { ...MAP_UPSCALE_OPTS, prompt: MAP_UPSCALE_PROMPT },
-          // 2026-12-06: scene-map depth at 770 px (an untouched pre-v5 save at 518 moves too: depth-settings.mjs v5)
-          depth: { ...MAP_DEPTH_DEFAULTS } }
+        defaults: sceneDefaults(MAP_GENERATE_PROMPT, MAP_UPSCALE_PROMPT)
+      });
+      imageTypes.registerImageType({
+        key: TOTM_TYPE_KEY, label: "AIIMG.Upscale.TypeLabelTotm", group: "AIIMG.Upscale.Group", owner: MODULE_ID,
+        defaults: sceneDefaults(SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT)
       });
       registerBatchApply(UPSCALE_APPLY_ID, (a) => import("./upscale/upscale-flow.mjs").then((m) => m.applyUpscaleBatchItem(a)), {
         describe: (item) => {

@@ -20,6 +20,7 @@ import { resolveTypeKey } from "../image-types.mjs";
 import { tokenKeyOf } from "../history-core.mjs";
 import { sceneLevel } from "../tile/tile-image.mjs";
 import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
+import { sceneTypeKey } from "../scene/scene-mode.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
@@ -43,7 +44,8 @@ export const FIELD_PROTO_TOKEN = "prototypeToken.texture.src";
 
 /**
  * Cel upscale'u: dokument, pole obrazu i typ (którego zakładka Upscale daje ustawienia).
- *  - Scene: tło poziomu (oglądany albo pierwszy; `levelId`), typ „Mapa sceny” (UPSCALE_TYPE_KEY)
+ *  - Scene: tło poziomu (oglądany albo pierwszy; `levelId`), typ wg trybu sceny (scene-mode.mjs: „Mapa sceny”
+ *    UPSCALE_TYPE_KEY albo „Teatr umysłu” TOTM_TYPE_KEY, każdy z własnym promptem upscale)
  *  - Actor: `img` (portret, typ aktora) albo `prototypeToken.texture.src` (typ tokenu aktora)
  *  - Item / Macro: `img` (typ dokumentu)
  *  - Token (na scenie): `texture.src`, typ tokenu jego aktora
@@ -54,7 +56,7 @@ export function targetFor(doc, { field, levelId } = {}) {
   const dn = doc?.documentName;
   if (dn === "Scene") {
     const level = (levelId && doc.levels?.get?.(levelId)) || sceneLevel(doc);
-    return { doc, field: FIELD_BACKGROUND, levelId: level?.id ?? "", level, typeKey: UPSCALE_TYPE_KEY, kind: "scene", flag: UPSCALE_FLAG, name: doc.name };
+    return { doc, field: FIELD_BACKGROUND, levelId: level?.id ?? "", level, typeKey: sceneTypeKey(doc), kind: "scene", flag: UPSCALE_FLAG, name: doc.name };
   }
   if (dn === "Token") {
     const key = doc.actor ? tokenKeyOf(resolveTypeKey(doc.actor)) ?? resolveTypeKey(doc.actor) : null;

@@ -13,16 +13,20 @@
 //    Parallax carries its own per-map values (found file, bake, hand-painted edits) to the new picture;
 //  - ensureMapDepth (after an upscale or a generated scene): no map yet and the type has depth on -> one is made in the
 //    background, without any download.
+// 2026-12-08: the scene's mode (scene-mode.mjs) picks the type: a theatre-of-the-mind scene uses the "Theatre of the mind"
+// type's Depth tab and its floor is NOT levelled (an eye-level picture's floor really runs away from the camera); the hook
+// carries the mode, so Map Parallax may treat the picture as a scene, not a map.
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
-import { UPSCALE_TYPE_KEY, isVideoPath } from "../upscale/upscale-core.mjs";
+import { isVideoPath } from "../upscale/upscale-core.mjs";
+import { sceneModeOf, sceneTypeKey, levelsFloor } from "./scene-mode.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
 import { depthOnFor } from "../depth-settings.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 /** Longest side of a scene map's depth: what Map Parallax shows at most (its DEPTH_MAX_SIDE); a 7680 px map is read at 4096. */
 export const MAP_DEPTH_MAX_SIDE = 4096;
-/** After a scene map's depth was saved: {scene, levelId, src, depth, rev, format, why}. */
+/** After a scene map's depth was saved: {scene, levelId, src, depth, rev, format, why, mode} (mode: scene-mode.mjs). */
 export const SCENE_DEPTH_HOOK = "moinensAiGen.sceneDepthSaved";
 /** A scene level gets another map of the same framing: {scene, levelId, from, to, kind: "upscale" | "restore", relinked, wait}
  *  (a listener pushes a promise into `wait` when the new map must wait for its write). */
@@ -38,8 +42,8 @@ export async function sceneMapOf(scene, levelId = "") {
   return { target, levelId: target.levelId, src: U.sourceOf(target) };
 }
 
-/** The Scene map type's depth settings (its Depth tab). */
-export const mapDepthSettings = () => getConfig(UPSCALE_TYPE_KEY).depth ?? {};
+/** The depth settings of the scene's type (its Depth tab; no scene = the Scene map type's). */
+export const mapDepthSettings = (scene = null) => getConfig(sceneTypeKey(scene)).depth ?? {};
 
 /**
  * The scene map's depth by the Scene map type's settings. GM only. `noDownload`: an automatic run never downloads (code
@@ -51,12 +55,14 @@ export async function sceneDepth({ scene, levelId = "", signal = null, onStatus 
   const map = await sceneMapOf(scene, levelId);
   if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
   const { runDepthAsked } = await import("../depth/entry.mjs");
+  const mode = sceneModeOf(scene);
   // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
-  // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows)
-  const r = await runDepthAsked({ path: map.src, typeKey: UPSCALE_TYPE_KEY, document: scene, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: true });
+  // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows). Only on a map:
+  // a theatre-of-the-mind picture keeps its real perspective depth (levelsFloor)
+  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode) });
   delete r.raw; delete r.depth; delete r.maskA;
-  Object.assign(r, { src: map.src, levelId: map.levelId });
-  try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why }); }
+  Object.assign(r, { src: map.src, levelId: map.levelId, mode });
+  try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why, mode }); }
   catch (e) { console.warn(`${MODULE_ID} | ${SCENE_DEPTH_HOOK}`, e); }
   return r;
 }
@@ -115,12 +121,12 @@ function collectReplaced(data) {
 }
 
 /**
- * AFTER a level got a new map (an upscale, a generated scene): when it has no depth map and the Scene map type has depth on,
+ * AFTER a level got a new map (an upscale, a generated scene): when it has no depth map and the scene's type has depth on,
  * one is made in the background (free engine: never a download; paid engine: ai-gen's price question). Never throws.
  * @returns {Promise<{made:boolean, error?:Error}>}
  */
 export async function ensureMapDepth({ scene, levelId = "" } = {}) {
-  if (!game.user?.isGM || !scene || !depthOnFor(getConfig(UPSCALE_TYPE_KEY))) return { made: false };
+  if (!game.user?.isGM || !scene || !depthOnFor(getConfig(sceneTypeKey(scene)))) return { made: false };
   const map = await sceneMapOf(scene, levelId);
   if (!isMapPicture(map.src)) return { made: false };
   const own = await depthIndex.lookup(map.src).catch(() => null);

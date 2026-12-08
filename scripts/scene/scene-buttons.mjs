@@ -7,6 +7,7 @@
 // own message AIIMG.Tile.ErrScene). Footer buttons of Foundry and of other modules are left as they are (ours go in their
 // own row, added again after every render of the footer).
 import { MODULE_ID } from "../constants.mjs";
+import { SCENE_MODES, SCENE_MODE_FLAG, sceneModeOf } from "./scene-mode.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const ROW = "aiimg-scene-tools";
@@ -41,7 +42,7 @@ export async function sceneDepthWithProgress(scene) {
   const dlg = new DialogV2({
     window: { title: F("AIIMG.SceneMap.DepthTitle", { name: scene.name }), icon: "fa-solid fa-mountain" }, position: { width: 420 },
     content: `<p class="aiimg-sd-status">${esc(L("AIIMG.DepthRun.S.read"))}</p><progress class="aiimg-sd-bar" max="1" style="width:100%"></progress>
-      <p class="hint">${esc(L("AIIMG.SceneMap.DepthHint"))}</p>`,
+      <p class="hint">${esc(F("AIIMG.SceneMap.DepthHint", { type: L(sceneModeOf(scene) === "totm" ? "AIIMG.Upscale.TypeLabelTotm" : "AIIMG.Upscale.TypeLabel") }))}</p>`,
     buttons: [{ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", default: true }],
     submit: () => { if (!finished) ctl.abort(); }
   });
@@ -116,10 +117,33 @@ function addRow(app, element) {
   footer.append(row);
 }
 
+/**
+ * 2026-12-08: renderSceneConfig: the scene's mode (scene-mode.mjs) as a field at the end of the Basics tab, GM only, saved by
+ * the window's own Save (flags.moinens-ai-gen.sceneMode): a scene made outside "Generuj scenę" (an uploaded illustration)
+ * can be marked as theatre of the mind, so upscale, depth and AI Tile treat it as a picture, not a map.
+ */
+function addModeField(app, element) {
+  if (!game.user?.isGM) return;
+  const doc = app?.document;
+  const root = element instanceof HTMLElement ? element : element?.[0];
+  if (doc?.documentName !== "Scene" || !root || root.querySelector(".aiimg-scene-mode")) return;
+  const tab = root.querySelector('[data-application-part="basics"]') ?? root.querySelector('.tab[data-tab="basics"]');
+  const fields = foundry.applications?.fields;
+  if (!tab || !fields?.createSelectInput) return;
+  const input = fields.createSelectInput({
+    name: `flags.${MODULE_ID}.${SCENE_MODE_FLAG}`, value: sceneModeOf(doc),
+    options: SCENE_MODES.map((m) => ({ value: m, label: L(`AIIMG.SceneMap.Mode.${m}`) }))
+  });
+  const group = fields.createFormGroup({ label: L("AIIMG.SceneMap.GenMode"), hint: L("AIIMG.SceneMap.ModeHintScene"), input });
+  group.classList.add("aiimg-scene-mode");
+  tab.append(group);
+}
+
 let registered = false;
-/** init: the hook (it adds nothing for players). */
+/** init: the hooks (they add nothing for players). */
 export function registerSceneButtons() {
   if (registered) return;
   registered = true;
   Hooks.on("renderSceneDirectory", addRow);
+  Hooks.on("renderSceneConfig", addModeField);
 }

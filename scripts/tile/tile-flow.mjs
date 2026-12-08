@@ -20,6 +20,7 @@ import {
 import { captureRegion, outlinedImage, processResult, canvasToBlob, measureExpansion, sceneLevel } from "./tile-image.mjs";
 
 import { TILE_FLAG } from "./tile-fade.mjs";
+import { sceneModeOf } from "../scene/scene-mode.mjs";
 export { TILE_FLAG };
 /**
  * Test seam (dev/live checks only): `execute` replaces executeGeneration with the same arguments and result shape, so a
@@ -123,7 +124,9 @@ export function buildJobPrompt(job, description) {
     distance: scene?.grid?.distance ?? "", units: scene?.grid?.units ?? "",
     scene: job.sceneName,
     pos: positionText(job.plan.sel),
-    guide: job.guide ? GUIDE_PROMPT : ""
+    guide: job.guide ? GUIDE_PROMPT : "",
+    // 2026-12-08: a theatre-of-the-mind scene is no battle map and has no grid scale ({view}, {scale}: tile-core.mjs)
+    mode: sceneModeOf(scene)
   });
 }
 

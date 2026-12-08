@@ -20,6 +20,11 @@ import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
+/** 2026-12-08 (owner: "nie mamy też rozróżnienia na top down i theater of the mind. powinno zmieniać prompty"): the
+ *  "Theatre of the mind" image type: a scene drawn at eye level (an illustration of the place, not a tactical map). The same
+ *  tabs as the Scene map type (Image = generation prompt, Upscale, Depth), so the GM edits its prompts the same way.
+ *  Which type a scene uses: scene/scene-mode.mjs (the scene's flag `sceneMode`). */
+export const TOTM_TYPE_KEY = "moinens-ai-gen.scene-totm";
 /** 2026-12-06 (owner "1 podnieś", "map 3d" comparison): the Scene map type's own depth defaults: DA-V2 Large at 770 px
  *  (run in tiles, depth/tiles.mjs). Portraits / tokens keep the model's default (518). depth-settings.mjs schema v5. */
 export const MAP_DEPTH_DEFAULTS = Object.freeze({ resolution: 770 });
@@ -113,6 +118,16 @@ export const MAP_GENERATE_PROMPT = [
   "A top-down battle map for a tabletop role-playing game, seen straight from above (orthographic, no perspective, no horizon): {description}.",
   "Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows.",
   "Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters."
+].join(" ");
+
+/** Theatre of the mind (2026-12-08): the upscale text for an eye-level scene picture (the same text, no "map"). */
+export const SCENE_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger picture (or the whole picture)", "a larger eye-level illustration of a scene (or the whole picture)");
+
+/** Theatre of the mind (2026-12-08): the TOTM_TYPE_KEY type's default generation template ({description} = the GM's text). */
+export const SCENE_GENERATE_PROMPT = [
+  "An eye-level illustration of a place for theatre-of-the-mind play in a tabletop role-playing game (a cinematic establishing shot, not a map): {description}.",
+  "Seen from a person's height with natural perspective, depth and a visible horizon or far wall; atmospheric, mood-setting lighting and rich environmental detail.",
+  "Fill the whole picture edge to edge. No grid lines, text, labels, borders, frames or map symbols, and no characters close up in the foreground."
 ].join(" ");
 
 /** Zdanie dla drugiego obrazu (kontekst), dopisywane do {description}. */

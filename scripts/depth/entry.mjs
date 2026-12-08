@@ -3,6 +3,7 @@
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { UPSCALE_TYPE_KEY } from "../upscale/upscale-core.mjs";
+import { sceneModeOf, sceneTypeKey } from "../scene/scene-mode.mjs";
 import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth } from "../scene/scene-map.mjs";
 import { fmtUsd } from "../image-cost.mjs";
 
@@ -101,16 +102,20 @@ export function registerDepth() {
        * src(scene, levelId), run({scene, levelId, signal, onStatus, onProgress, noDownload}) -> runDepth's result (+ src,
        * levelId; hook "moinensAiGen.sceneDepthSaved"), relink(from, to) (an image's map shown for another image of the same
        * framing: an upscale), settings() (the type's depth settings), statusText(code, data), openSettings().
+       * 2026-12-08: a scene's mode picks its type (scene/scene-mode.mjs): mode(scene) -> "map" | "totm", typeOf(scene),
+       * settings(scene) / openSettings(scene) of that type (no scene = the Scene map type, `typeKey`, as before).
        */
       scene: {
         typeKey: UPSCALE_TYPE_KEY,
         src: async (scene, levelId = "") => (await sceneMapOf(scene, levelId)).src,
         run: (o) => sceneDepth(o),
         relink: (from, to) => relinkDepth(from, to),
-        settings: () => getConfig(UPSCALE_TYPE_KEY).depth,
+        mode: (scene) => sceneModeOf(scene),
+        typeOf: (scene) => sceneTypeKey(scene),
+        settings: (scene = null) => getConfig(sceneTypeKey(scene)).depth,
         /** The status line of a run's onStatus(code, data) in ai-gen's own words ("" for a code without text). */
         statusText: (code, data) => depthStatusText(code, data),
-        openSettings: () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: UPSCALE_TYPE_KEY, tab: "depth" }))
+        openSettings: (scene = null) => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(scene), tab: "depth" }))
       },
       probeWebGPU: () => import("./engine.mjs").then((m) => m.probeWebGPU()),
       release: () => import("./engine.mjs").then((m) => m.releaseAll())

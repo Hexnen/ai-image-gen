@@ -6,14 +6,15 @@ import { getConfig } from "../config-store.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { tokenKeyOf } from "../history-core.mjs";
 import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
-import { isVideoPath, UPSCALE_TYPE_KEY } from "./upscale-core.mjs";
+import { isVideoPath } from "./upscale-core.mjs";
+import { sceneTypeKey } from "../scene/scene-mode.mjs";
 
 const realImage = (p) => !!p && !/^icons\/svg\//.test(p) && !/\.svg$/i.test(p) && !isVideoPath(p);
 
 /** Typ, którego zakładka Upscale dotyczy dokumentu (jak targetFor w upscale-flow.mjs, bez jego importów). */
 export function upscaleTypeKey(doc, field = "img") {
   const dn = doc?.documentName;
-  if (dn === "Scene") return UPSCALE_TYPE_KEY;
+  if (dn === "Scene") return sceneTypeKey(doc);
   if (dn === "Tile") return TILE_TYPE_KEY;
   const key = resolveTypeKey(doc);
   return field === "prototypeToken.texture.src" ? tokenKeyOf(key) ?? key : key;
