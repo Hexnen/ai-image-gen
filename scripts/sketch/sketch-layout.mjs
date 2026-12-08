@@ -9,7 +9,10 @@
 //  - DrawingDocument with a label -> an object or area placeholder ("stół", "łóżko", "kominek", "woda"…): its shape
 //    (rectangle, ellipse, polygon; rotation kept) says where and roughly what shape, its text (or the flag label) says
 //    what. Drawings without a label are the GM's own notes and are ignored;
-//  - TileDocument flagged `flags.moinens-ai-gen.sketchObject.label` -> a placeholder too (its rectangle).
+//  - TileDocument flagged `flags.moinens-ai-gen.sketchObject.label` -> a placeholder too (its rectangle);
+//  - DrawingDocument flagged `flags.moinens-ai-gen.sketchRoom.label` -> a ROOM name (2026-12-08, sketch agent): its rectangle
+//    is the room's extent, its word names the room ("kuchnia", "sala"); the schematic writes the word in grey with no outline,
+//    the painter paints the room fittingly. Never an object.
 // readLayout() reads those into one small JSON model (canvas px, the scene's own coordinates); the builders below make
 // create-data for the same documents, so a tool layer (the planned Claude agent that builds the sketch) creates them
 // with scene.createEmbeddedDocuments and reads them back with readLayout. Only documents of the chosen level count
@@ -21,6 +24,8 @@ export const LAYOUT_VERSION = 1;
 export const SKETCH_FLAG = "sketch";
 /** Drawing / Tile flag marking a placeholder: {label} (a Drawing's own text is used when the flag has no label). */
 export const OBJECT_FLAG = "sketchObject";
+/** Drawing flag marking a room name: {label} (rect = the room's extent). */
+export const ROOM_FLAG = "sketchRoom";
 export const WALL_KINDS = Object.freeze(["wall", "door", "secret", "window", "low"]);
 export const OBJECT_SHAPES = Object.freeze(["rect", "ellipse", "polygon"]);
 /** CONST.EDGE_SENSE_TYPES / WALL_DOOR_TYPES / GRID_TYPES as literals (the tests run without Foundry). */
@@ -30,6 +35,8 @@ export const GRID_SQUARE = 1;
 /** Drawing shape types (ShapeData.TYPES) <-> ours. */
 const SHAPE_OF = Object.freeze({ r: "rect", e: "ellipse", c: "ellipse", p: "polygon" });
 const TYPE_OF = Object.freeze({ rect: "r", ellipse: "e", polygon: "p" });
+/** How a room name looks on the canvas for the GM: a faint dashed frame, no fill, the word in grey. */
+export const ROOM_STYLE = Object.freeze({ stroke: "#6b7280", strokeAlpha: 0.5, strokeWidth: 3, text: "#374151" });
 /** How a placeholder looks on the canvas for the GM (the schematic has its own colours). */
 export const PLACEHOLDER_STYLE = Object.freeze({ fill: "#93c5fd", fillAlpha: 0.35, stroke: "#1d4ed8", strokeWidth: 4, text: "#0b2a6b" });
 /** Longest label kept (a word or two; the schematic must stay readable). */
@@ -87,6 +94,7 @@ export function sceneFrame(scene) {
 
 /** One placeholder from a Drawing (plain data or document) or a flagged Tile; null when it has no label / no size. */
 export function objectOf(doc, documentName = doc?.documentName) {
+  if (documentName !== "Tile" && roomFlag(doc)) return null;
   const label = placeholderLabel(doc, documentName);
   if (!label) return null;
   const base = { id: doc._id ?? doc.id ?? "", source: documentName === "Tile" ? "Tile" : "Drawing", label, rotation: num(doc.rotation, 0), hidden: !!doc.hidden };
@@ -115,6 +123,18 @@ export function objectOf(doc, documentName = doc?.documentName) {
   return out;
 }
 
+const roomFlag = (doc) => { const f = doc?.flags?.[MODULE_ID]?.[ROOM_FLAG]; return f && typeof f === "object" ? f : null; };
+
+/** One room name from a flagged Drawing (plain data or document); null when it is not one / has no label or size. */
+export function roomOf(doc) {
+  const f = roomFlag(doc);
+  if (!f) return null;
+  const label = (String(f.label ?? "").trim() || String(doc.text ?? "").trim()).replace(/\s+/g, " ").slice(0, LABEL_MAX);
+  const w = num(doc.shape?.width), h = num(doc.shape?.height);
+  if (!label || !(w > 0 && h > 0)) return null;
+  return { id: doc._id ?? doc.id ?? "", label, x: num(doc.x), y: num(doc.y), w, h, hidden: !!doc.hidden };
+}
+
 /**
  * The layout of a scene (a Scene document or plain data with dimensions / grid / walls / lights / drawings / tiles).
  * @param {object} scene
@@ -123,7 +143,8 @@ export function objectOf(doc, documentName = doc?.documentName) {
  * @returns {{v:number, rect:{x,y,w,h}, grid:{size,distance,units,type},
  *   walls:{id,kind,a:[number,number],b:[number,number]}[],
  *   lights:{id,x,y,bright,dim,color}[],                   (radii in canvas px)
- *   objects:{id,source,label,shape,x,y,w,h,rotation,points?,hidden}[]}}
+ *   objects:{id,source,label,shape,x,y,w,h,rotation,points?,hidden}[],
+ *   rooms:{id,label,x,y,w,h,hidden}[]}}                   (room names: flagged Drawings, ROOM_FLAG)
  */
 export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
   const { rect, grid } = sceneFrame(scene);
@@ -142,16 +163,25 @@ export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
     const cfg = l.config ?? {};
     lights.push({ id: l._id ?? l.id ?? "", x: num(l.x), y: num(l.y), bright: r1(num(cfg.bright) * pxPer), dim: r1(num(cfg.dim) * pxPer), color: cfg.color ? String(cfg.color) : "" });
   }
-  const objects = [];
-  for (const d of list(scene?.drawings)) { if (onLevel(d, levelId)) { const o = objectOf(d, "Drawing"); if (o) objects.push(o); } }
+  const objects = [], rooms = [];
+  for (const d of list(scene?.drawings)) {
+    if (!onLevel(d, levelId)) continue;
+    const r = roomOf(d);
+    if (r) { rooms.push(r); continue; }
+    const o = objectOf(d, "Drawing"); if (o) objects.push(o);
+  }
   for (const t of list(scene?.tiles)) { if (onLevel(t, levelId)) { const o = objectOf(t, "Tile"); if (o) objects.push(o); } }
-  for (const e of extraObjects ?? []) { const o = objectOf(e?.data ?? {}, e?.documentName); if (o) objects.push({ ...o, stored: true }); }
-  return { v: LAYOUT_VERSION, rect, grid, walls, lights, objects };
+  for (const e of extraObjects ?? []) {
+    const r = e?.documentName === "Drawing" ? roomOf(e?.data ?? {}) : null;
+    if (r) { rooms.push({ ...r, stored: true }); continue; }
+    const o = objectOf(e?.data ?? {}, e?.documentName); if (o) objects.push({ ...o, stored: true });
+  }
+  return { v: LAYOUT_VERSION, rect, grid, walls, lights, objects, rooms };
 }
 
 /** Counts per kind (the dialog's summary line, the tool layer's check). */
 export function layoutCounts(layout) {
-  const c = { walls: 0, doors: 0, secret: 0, windows: 0, low: 0, lights: layout?.lights?.length ?? 0, objects: layout?.objects?.length ?? 0 };
+  const c = { walls: 0, doors: 0, secret: 0, windows: 0, low: 0, lights: layout?.lights?.length ?? 0, objects: layout?.objects?.length ?? 0, rooms: layout?.rooms?.length ?? 0 };
   for (const w of layout?.walls ?? []) {
     if (w.kind === "door") c.doors++; else if (w.kind === "secret") c.secret++; else if (w.kind === "window") c.windows++;
     else if (w.kind === "low") c.low++; else c.walls++;
@@ -161,6 +191,12 @@ export function layoutCounts(layout) {
 
 /** Nothing to paint from: no walls and no placeholders. */
 export const layoutEmpty = (layout) => !(layout?.walls?.length || layout?.objects?.length);
+
+/** The room names in reading order, unique. */
+export function roomList(layout) {
+  const rs = [...(layout?.rooms ?? [])].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x - b.x));
+  return [...new Set(rs.map((r) => r.label))];
+}
 
 /** The placeholder labels, unique, in reading order (top to bottom, left to right), with counts: "stół ×2". */
 export function labelList(layout) {
@@ -224,12 +260,29 @@ export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h 
   };
 }
 
+/** DrawingDocument data of a room name: its rectangle (canvas px) framed faintly, the word inside (and the flag). */
+export function roomData({ label, x = 0, y = 0, w = 0, h = 0, fontSize }) {
+  const text = String(label ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
+  if (!text) throw new Error("A room needs a name.");
+  const W = num(w), H = num(h);
+  if (!(W > 0 && H > 0)) throw new Error("A room needs a size.");
+  const S = ROOM_STYLE;
+  return {
+    x: Math.round(num(x)), y: Math.round(num(y)), rotation: 0,
+    shape: { type: "r", width: Math.round(W), height: Math.round(H) },
+    fillType: 0, strokeColor: S.stroke, strokeWidth: S.strokeWidth, strokeAlpha: S.strokeAlpha, bezierFactor: 0,
+    text, textColor: S.text, textAlpha: 0.8, fontSize: Math.max(8, Math.min(128, Math.round(num(fontSize, Math.min(W, H) * 0.12) || 24))),
+    flags: { [MODULE_ID]: { [ROOM_FLAG]: { label: text } } }
+  };
+}
+
 /**
  * A layout spec (what a tool layer wants to add) -> create-data per document class. Positions in canvas px, or in grid
  * squares from the scene's top-left corner with `units: "squares"` (sizes and light radii then in squares too; with
  * px, light radii are in the scene's distance units, as Foundry stores them).
  * @param {{rect,grid}} frame  sceneFrame(scene)
- * @param {{walls?:{a,b,kind}[], lights?:{x,y,bright,dim,color}[], objects?:{label,shape,x,y,w,h,rotation,points}[]}} spec
+ * @param {{walls?:{a,b,kind}[], lights?:{x,y,bright,dim,color}[], objects?:{label,shape,x,y,w,h,rotation,points}[],
+ *   rooms?:{label,x,y,w,h}[]}} spec   rooms become Drawings too (after the objects)
  * @returns {{Wall:object[], AmbientLight:object[], Drawing:object[]}}
  */
 export function specToData(frame, spec = {}, { units = "px" } = {}) {
@@ -245,11 +298,14 @@ export function specToData(frame, spec = {}, { units = "px" } = {}) {
       const bright = l.bright == null ? 2 * frame.grid.distance : D(l.bright), dim = l.dim == null ? 4 * frame.grid.distance : D(l.dim);
       return lightData({ x, y, bright, dim, color: l.color });
     }),
-    Drawing: (spec.objects ?? []).map((o) => {
-      if (o.shape === "polygon") return placeholderData({ ...o, points: (o.points ?? []).map((p) => P(p[0], p[1])) });
-      const [x, y] = P(o.x, o.y);
-      return placeholderData({ ...o, x, y, w: L(o.w), h: L(o.h) });
-    })
+    Drawing: [
+      ...(spec.objects ?? []).map((o) => {
+        if (o.shape === "polygon") return placeholderData({ ...o, points: (o.points ?? []).map((p) => P(p[0], p[1])) });
+        const [x, y] = P(o.x, o.y);
+        return placeholderData({ ...o, x, y, w: L(o.w), h: L(o.h) });
+      }),
+      ...(spec.rooms ?? []).map((r) => { const [x, y] = P(r.x, r.y); return roomData({ ...r, x, y, w: L(r.w), h: L(r.h) }); })
+    ]
   };
 }
 
@@ -259,6 +315,7 @@ export function layoutSummary(layout) {
   const lines = [`scene ${Math.round(layout.rect.w / layout.grid.size * 10) / 10} x ${Math.round(layout.rect.h / layout.grid.size * 10) / 10} squares (1 square = ${layout.grid.distance} ${layout.grid.units})`];
   for (const w of layout.walls) lines.push(`${w.kind} ${f(...w.a)} -> ${f(...w.b)}`);
   for (const l of layout.lights) lines.push(`light ${f(l.x, l.y)} dim ${Math.round(l.dim / layout.grid.size * 10) / 10}`);
+  for (const r of layout.rooms ?? []) lines.push(`room "${r.label}" at ${f(r.x, r.y)} size ${Math.round(r.w / layout.grid.size * 10) / 10}x${Math.round(r.h / layout.grid.size * 10) / 10}`);
   for (const o of layout.objects) lines.push(`object "${o.label}" ${o.shape} at ${f(o.x, o.y)} size ${Math.round(o.w / layout.grid.size * 10) / 10}x${Math.round(o.h / layout.grid.size * 10) / 10}${o.rotation ? ` rot ${o.rotation}` : ""}`);
   return lines.join("\n");
 }

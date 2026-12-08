@@ -21,6 +21,7 @@ export const COLORS = Object.freeze({
   objFill: "#dbe8ff",
   objStroke: "#1f4fd8",
   objText: "#0b2a8a",
+  roomText: "#6e6e6e",  // room names: grey words with no outline
   light: "#ffd400",
   lightRing: "#f0a000"
 });
@@ -33,13 +34,14 @@ export const SIZES = Object.freeze({
 const size = (S, [frac, min]) => Math.max(min, S * frac);
 
 /** Default options: the grid ruler and the light dots on. */
-export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true });
+export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true });
 
 /**
  * The drawing operations of a schematic.
  * @param {object} layout  readLayout()
  * @param {object} frame   planFrame()
- * @param {{grid?:boolean, lights?:boolean, labels?:boolean, objects?:boolean, wallsOnly?:boolean}} [opts]
+ * @param {{grid?:boolean, lights?:boolean, labels?:boolean, objects?:boolean, rooms?:boolean, wallsOnly?:boolean}} [opts]
+ *   rooms: room names (grey words, no outline) near the top of their room
  *   wallsOnly: walls (all kinds, black) on white, nothing else (the drift measurement's reference)
  * @returns {{ops:object[], square:number, sizes:object}}  square = one grid square in schematic px
  */
@@ -61,6 +63,23 @@ export function schematicOps(layout, frame, opts = {}) {
     const x0 = frame.ox, y0 = frame.oy, x1 = frame.ox + frame.cw, y1 = frame.oy + frame.ch;
     for (let i = 0; i * S <= frame.cw + 0.5; i++) ops.push({ op: "line", a: [x0 + i * S, y0], b: [x0 + i * S, y1], width: sz.grid, color: COLORS.grid, alpha: 0.55, grid: true });
     for (let j = 0; j * S <= frame.ch + 0.5; j++) ops.push({ op: "line", a: [x0, y0 + j * S], b: [x1, y0 + j * S], width: sz.grid, color: COLORS.grid, alpha: 0.55, grid: true });
+  }
+  // room names first (under everything else): a grey word with no outline, at the first free spot of the room's rectangle
+  // (top, middle, bottom, then the corners) so an object placeholder does not hide it
+  if (o.rooms && o.labels) {
+    const sq = layout.grid.size;
+    const boxes = (o.objects ? layout.objects : []).map((ob) => [ob.x, ob.y, ob.x + ob.w, ob.y + ob.h]);
+    for (const r of layout.rooms ?? []) {
+      const px = Math.min(sz.label * 1.3, Math.max(sz.label * 0.8, r.h * frame.k * 0.12));
+      const halfW = Math.min(r.w * 0.45, (r.label.length * px * 0.3) / frame.k + sq * 0.1), halfH = Math.min(r.h / 2, (px * 0.7) / frame.k);
+      const dy = Math.min(r.h / 2, Math.max(sq * 0.45, halfH + sq * 0.1));
+      const cx = r.x + r.w / 2, left = r.x + Math.min(r.w / 2, halfW + sq * 0.1), right = r.x + r.w - Math.min(r.w / 2, halfW + sq * 0.1);
+      const spots = [[cx, r.y + dy], [cx, r.y + r.h / 2], [cx, r.y + r.h - dy], [left, r.y + dy], [right, r.y + dy], [left, r.y + r.h - dy], [right, r.y + r.h - dy]];
+      const free = (x, y) => !boxes.some(([x0, y0, x1, y1]) => x + halfW > x0 && x - halfW < x1 && y + halfH > y0 && y - halfH < y1);
+      const [ax, ay] = spots.find(([x, y]) => free(x, y)) ?? spots[0];
+      const [tx, ty] = P(ax, ay);
+      ops.push({ op: "text", text: r.label, cx: tx, cy: ty, maxW: Math.max(r.w * frame.k * 0.9, S), px, minPx: Math.max(9, sz.label * 0.5), color: COLORS.roomText, italic: true, id: r.id });
+    }
   }
   const objects = o.objects ? layout.objects : [];
   for (const ob of objects) {
@@ -140,7 +159,7 @@ export function paintOps(ctx, ops) {
     }
     if (p.op === "text") {
       let px = p.px;
-      const font = (n) => `bold ${Math.round(n)}px ${LABEL_FONT}`;
+      const font = (n) => `${p.italic ? "italic " : "bold "}${Math.round(n)}px ${LABEL_FONT}`;
       ctx.font = font(px);
       const wide = ctx.measureText(p.text).width;
       if (wide > p.maxW) { px = Math.max(p.minPx, px * (p.maxW / wide)); ctx.font = font(px); }
@@ -164,6 +183,7 @@ export const SKETCH_PROMPT = [
   "Legend: thick black lines are walls (paint solid walls exactly along them, the same thickness or slightly thicker); orange bars are doors in those walls;",
   "light-blue bars are windows; purple dashes over a wall mark a secret door: paint it as ordinary wall; thin grey lines are low walls, fences or railings;",
   "white is floor or open ground; blue outlined shapes with a word are objects or areas: the word (often Polish) names what to paint there, filling that shape at that size;",
+  "a grey italic word with no outline names the room it stands in (e.g. kitchen, bedroom): paint that room's floor and furnishings to fit it;",
   "yellow dots are light sources (lamps, torches, candles, braziers): paint a fitting light there with its warm glow;",
   "the thin magenta grid is only a ruler of the game grid; the plain grey border outside the plan is padding: continue the surroundings into it.",
   "Remove every schematic mark from the result: no grid, no words, letters or labels, no legend colours, no blue outlines, no dots.",
@@ -172,11 +192,12 @@ export const SKETCH_PROMPT = [
 ].join(" ");
 
 /** The {description} field: the GM's words, then the labels on the plan (helps the model read and then drop them). */
-export function sketchDescription({ gm = "", labels = [], grid = null } = {}) {
+export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [] } = {}) {
   const parts = [];
   const t = String(gm ?? "").trim();
   if (t) parts.push(`The place: ${t.replace(/[.\s]+$/, "")}.`);
   if (grid?.distance) parts.push(`One grid square is ${grid.distance} ${grid.units || "ft"}.`);
+  if (rooms.length) parts.push(`Rooms named on the plan (grey words): ${rooms.join(", ")}.`);
   if (labels.length) parts.push(`Words written on the plan (paint these things, never the words): ${labels.join(", ")}.`);
   return parts.join(" ");
 }

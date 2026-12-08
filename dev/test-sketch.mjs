@@ -69,7 +69,7 @@ await test("layout: walls by kind (door / secret / window / low), sound-only, ze
   assert.equal(L.v, Ly.LAYOUT_VERSION);
   const all = Ly.readLayout(scene);   // no level asked: every wall
   assert.ok(all.walls.some((w) => w.id === "w8"));
-  assert.deepEqual(Ly.layoutCounts(L), { walls: 1, doors: 1, secret: 1, windows: 1, low: 1, lights: 1, objects: 5 });
+  assert.deepEqual(Ly.layoutCounts(L), { walls: 1, doors: 1, secret: 1, windows: 1, low: 1, lights: 1, objects: 5, rooms: 0 });
 });
 
 await test("layout: lights in px (distance units x size / distance), disabled lights left out", () => {

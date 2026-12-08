@@ -77,9 +77,39 @@ function cut(s, max) {
   return str.length > max ? `${str.slice(0, max)}\n(truncated, ${str.length} chars)` : str;
 }
 
-/** Model-facing text of a pack ToolResult: a string as is, `{ modelContent }` when the pack separates it, else compact JSON. */
+/**
+ * system[] parts of a pack's static prompt: the harness rules (the character builder's), unless the pack brings its own
+ * `rules` (2026-12-08: the sketch agent, scripts/sketch/agent/pack.mjs), then its digest and catalogue.
+ */
+export function systemOf(sp) {
+  const own = typeof sp?.rules === "string" && sp.rules.trim() ? sp.rules : null;
+  return { rules: own ?? HARNESS_RULES, digest: String(sp?.rulesDigest ?? ""), catalog: String(sp?.catalogIndex ?? "") };
+}
+
+/** Image blocks a tool result may carry (2026-12-08, sketch agent's view_sketch): base64 sources of these types only. */
+export const TOOL_IMAGE_TYPES = Object.freeze(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+/** At most this many images in one tool result. */
+export const MAX_TOOL_IMAGES = 2;
+
+/**
+ * Model-facing content of a pack ToolResult: a string as is, `{ modelContent }` when the pack separates it, else compact
+ * JSON. `modelContent` may also be an array of blocks: text blocks (cut) and base64 image blocks (2026-12-08), sent as the
+ * tool_result's content blocks; anything else in the array is dropped.
+ */
 export function toolResultContent(res) {
   if (typeof res === "string") return cut(res, MAX_TOOL_RESULT_CHARS);
+  if (res && typeof res === "object" && Array.isArray(res.modelContent)) {
+    let images = 0;
+    const out = [];
+    for (const b of res.modelContent) {
+      if (b?.type === "text" && String(b.text ?? "").trim()) out.push({ type: "text", text: cut(b.text, MAX_TOOL_RESULT_CHARS) });
+      else if (b?.type === "image" && b.source?.type === "base64" && TOOL_IMAGE_TYPES.includes(b.source.media_type) && typeof b.source.data === "string" && b.source.data && images < MAX_TOOL_IMAGES) {
+        images++;
+        out.push({ type: "image", source: { type: "base64", media_type: b.source.media_type, data: b.source.data } });
+      }
+    }
+    return out.length ? out : "(empty result)";
+  }
   if (res && typeof res === "object" && typeof res.modelContent === "string") return cut(res.modelContent, MAX_TOOL_RESULT_CHARS);
   let s;
   try { s = JSON.stringify(res ?? null); } catch { s = String(res); }
@@ -461,9 +491,10 @@ export class Session {
    */
   #estimate(body, model, { fp = null, prefixTtl = anthropic.DEFAULT_PREFIX_TTL } = {}) {
     const h = this.#h;
-    const tok = anthropic.estimateTokens;
-    const prefix = tok(JSON.stringify({ t: body.tools, s: body.system }));
-    const all = Math.max(prefix, tok(JSON.stringify({ t: body.tools, s: body.system, m: body.messages })));
+    // images count by their pixels, not their base64 text (2026-12-08: tool results with pictures)
+    const tok = anthropic.estimateJsonTokens;
+    const prefix = tok({ t: body.tools, s: body.system });
+    const all = Math.max(prefix, tok({ t: body.tools, s: body.system, m: body.messages }));
     const hist = all - prefix;
     const { row: base } = anthropic.priceFor(model);
     const row = base.long && all > base.longAbove ? base.long : base;
@@ -613,7 +644,7 @@ export class Session {
       // static prefix (pack caches its own work); tools from the pack, harness rules static
       const sp = await pack.staticPrompt();
       const tools = pack.tools();
-      const system = { rules: HARNESS_RULES, digest: String(sp?.rulesDigest ?? ""), catalog: String(sp?.catalogIndex ?? "") };
+      const system = systemOf(sp);
 
       // the GM message: results of the last assistant message's tool_uses first (results must lead the user message):
       // held real results of a turn that ended on submit (W3-4), is_error "Not run" for the rest; then sheet, then text
@@ -857,7 +888,7 @@ export class Session {
     const effort = this.record.messages.length ? this.record.effort : s.effort;
     try {
       const sp = await pack.staticPrompt();
-      const req = h.tr.buildPrewarmRequest({ apiKey, model, effort, tools: pack.tools(), system: { rules: HARNESS_RULES, digest: String(sp?.rulesDigest ?? ""), catalog: String(sp?.catalogIndex ?? "") }, prefixTtl: s.cacheTtl });
+      const req = h.tr.buildPrewarmRequest({ apiKey, model, effort, tools: pack.tools(), system: systemOf(sp), prefixTtl: s.cacheTtl });
       const fp = h.tr.prefixFingerprint(req);
       const at = Number(h.warm.get?.(fp) ?? 0);
       if (!force && at && h.now() - at < PREWARM_FRESH_MS) return done({ ok: true, skipped: "warm" });

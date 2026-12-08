@@ -109,28 +109,39 @@ const PL = {
 
 const fill = (s, data) => String(s).replace(/\{(\w+)\}/g, (m, k) => (data && k in data ? String(data[k]) : m));
 
-/** t(key, data, game) -> localized text. */
-export function t(key, data = {}, game = globalThis.game) {
-  try { if (game?.i18n?.has?.(key)) return game.i18n.format(key, data); } catch { /* built-in text */ }
-  const lang = String(game?.i18n?.lang ?? "en").toLowerCase();
-  const dict = lang.startsWith("pl") ? PL : EN;
-  return fill(dict[key] ?? EN[key] ?? key, data);
+/**
+ * A built-in EN/PL string table: t(key, data, game) (keys in lang/*.json win via game.i18n.has) and injectStrings(game)
+ * (adds the built-in texts to game.i18n.translations without overwriting lang/*.json; call on i18nInit). Shared by the
+ * builder harness (below) and the sketch agent (scripts/sketch/agent/agent-lang.mjs).
+ */
+export function stringTable(en, pl) {
+  function t(key, data = {}, game = globalThis.game) {
+    try { if (game?.i18n?.has?.(key)) return game.i18n.format(key, data); } catch { /* built-in text */ }
+    const lang = String(game?.i18n?.lang ?? "en").toLowerCase();
+    const dict = lang.startsWith("pl") ? pl : en;
+    return fill(dict[key] ?? en[key] ?? key, data);
+  }
+  function injectStrings(game = globalThis.game) {
+    try {
+      const tr = game?.i18n?.translations;
+      if (!tr) return;
+      const dict = String(game.i18n.lang ?? "en").toLowerCase().startsWith("pl") ? { ...en, ...pl } : en;
+      for (const [key, text] of Object.entries(dict)) {
+        if (game.i18n.has?.(key)) continue;
+        const parts = key.split(".");
+        let o = tr;
+        for (const p of parts.slice(0, -1)) { if (typeof o[p] !== "object" || o[p] === null) o[p] = {}; o = o[p]; }
+        if (o[parts.at(-1)] === undefined) o[parts.at(-1)] = text;
+      }
+    } catch { /* never break start-up for strings */ }
+  }
+  return { t, injectStrings };
 }
 
+const TABLE = stringTable(EN, PL);
+/** t(key, data, game) -> localized text. */
+export const t = TABLE.t;
 /** Add the built-in strings to game.i18n.translations without overwriting lang/*.json (call on i18nInit). */
-export function injectStrings(game = globalThis.game) {
-  try {
-    const tr = game?.i18n?.translations;
-    if (!tr) return;
-    const dict = String(game.i18n.lang ?? "en").toLowerCase().startsWith("pl") ? { ...EN, ...PL } : EN;
-    for (const [key, text] of Object.entries(dict)) {
-      if (game.i18n.has?.(key)) continue;
-      const parts = key.split(".");
-      let o = tr;
-      for (const p of parts.slice(0, -1)) { if (typeof o[p] !== "object" || o[p] === null) o[p] = {}; o = o[p]; }
-      if (o[parts.at(-1)] === undefined) o[parts.at(-1)] = text;
-    }
-  } catch { /* never break start-up for strings */ }
-}
+export const injectStrings = TABLE.injectStrings;
 
 export const STRINGS = { EN, PL };

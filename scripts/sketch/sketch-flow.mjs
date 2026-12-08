@@ -9,7 +9,7 @@ import { saveImageBlobEx, slug } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
-import { readLayout, layoutEmpty, labelList, sceneFrame, specToData, SKETCH_FLAG } from "./sketch-layout.mjs";
+import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, SKETCH_FLAG } from "./sketch-layout.mjs";
 import { planFrame, cropRect, paintedSize, measureDrift } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, SKETCH_TYPE_KEY, RENDER_DEFAULTS } from "./sketch-render.mjs";
 
@@ -123,12 +123,13 @@ export async function finishPainting(path, frame, layout) {
   };
 }
 
-/** Put the placeholders away after painting ("remove": deleted, their data kept in the flag; "hide"; "keep"). */
+/** Put the placeholders (and room names) away after painting ("remove": deleted, their data kept in the flag; "hide"; "keep"). */
 async function storePlaceholders(scene, layout, mode, ourHidden = new Set()) {
   const removed = [], hidden = [];
   if (mode === "keep") return { removed, hidden };
+  const marks = [...layout.objects, ...(layout.rooms ?? []).map((r) => ({ ...r, source: "Drawing" }))];
   for (const source of ["Drawing", "Tile"]) {
-    const ids = layout.objects.filter((o) => o.source === source && !o.stored).map((o) => o.id).filter((id) => scene.getEmbeddedDocument(source, id));
+    const ids = marks.filter((o) => o.source === source && !o.stored).map((o) => o.id).filter((id) => scene.getEmbeddedDocument(source, id));
     if (!ids.length) continue;
     if (mode === "remove") {
       for (const id of ids) {
@@ -168,7 +169,7 @@ export async function paintFromSketch(scene, o = {}) {
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
   const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false });
   const schematic = await c.convertToBlob({ type: "image/png" });
-  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid });
+  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout) });
   const dir = `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({

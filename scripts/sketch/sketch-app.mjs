@@ -52,6 +52,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, placeholders: f.placeholders.value, count: Number(f.count.value) || 1 };
   };
   const buttons = [{ action: "paint", label: L("AIIMG.Sketch.Run"), icon: "fa-solid fa-paintbrush", default: true, callback: (ev, b) => ({ action: "paint", ...read(b) }) }];
+  // 2026-12-08: the sketch agent builds / edits the sketch from a description (sketch/agent/); this window closes
+  buttons.push({ action: "agent", label: L("MAIG.SketchAgent.Open"), icon: "fa-solid fa-robot", callback: () => ({ action: "agent" }) });
   if (st) buttons.push({ action: "restore", label: L("AIIMG.Sketch.Restore"), icon: "fa-solid fa-rotate-left", callback: () => ({ action: "restore" }) });
   buttons.push({ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", callback: () => null });
   const choice = await DialogV2.wait({
@@ -74,6 +76,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     }
   }).catch(() => null).finally(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));
   if (!choice) return null;
+  if (choice.action === "agent") { import("./agent/agent-app.mjs").then((m) => m.openSketchAgent({ scene })); return null; }
   if (choice.action === "restore") {
     try { await restoreSketch(scene); ui.notifications.info(L("AIIMG.Sketch.Restored")); }
     catch (e) { console.error(`${MODULE_ID} | sketch restore`, e); ui.notifications.error(errText(e)); }

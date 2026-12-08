@@ -130,5 +130,45 @@ export function estimateTokens(text) {
   return Math.ceil(String(text ?? "").length / 3.5);
 }
 
+/** Input tokens of an image of w x h px (the API scales it to fit 1568 px on the long edge and ~1.15 MP first). */
+export function imageTokens(w, h) {
+  let W = Number(w) || 0, H = Number(h) || 0;
+  if (!(W > 0 && H > 0)) return 1600;
+  const k = Math.min(1, 1568 / Math.max(W, H), Math.sqrt(1_150_000 / (W * H)));
+  W *= k; H *= k;
+  return Math.ceil((W * H) / 750);
+}
+
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/** Width and height of a base64 PNG from its IHDR header (null for other data). */
+export function pngSize(b64) {
+  const s = String(b64 ?? "").slice(0, 44);
+  const bytes = [];
+  for (let i = 0; i + 3 < s.length; i += 4) {
+    const n = (B64.indexOf(s[i]) << 18) | (B64.indexOf(s[i + 1]) << 12) | (B64.indexOf(s[i + 2]) << 6) | B64.indexOf(s[i + 3]);
+    bytes.push((n >> 16) & 255, (n >> 8) & 255, n & 255);
+  }
+  if (bytes.length < 24 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) return null;
+  const u32 = (o) => ((bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3]) >>> 0;
+  return { width: u32(16), height: u32(20) };
+}
+
+/**
+ * estimateTokens of a JSON value where base64 image blocks count by their pixels (PNG header; else 1600 tokens), not by
+ * their text (2026-12-08: tool results with pictures).
+ */
+export function estimateJsonTokens(value) {
+  let img = 0;
+  const s = JSON.stringify(value ?? null, function (k, v) {
+    if (k === "source" && v && v.type === "base64" && typeof v.data === "string" && this?.type === "image") {
+      const d = pngSize(v.data);
+      img += d ? imageTokens(d.width, d.height) : 1600;
+      return { type: "base64", media_type: v.media_type };
+    }
+    return v;
+  });
+  return estimateTokens(s) + img;
+}
+
 function round(x) { return Math.round(x * 1e8) / 1e8; }
 function mapRound(o) { const r = {}; for (const [k, v] of Object.entries(o)) r[k] = round(v); return r; }

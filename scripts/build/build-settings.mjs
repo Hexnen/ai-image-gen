@@ -8,6 +8,7 @@ import { EFFORTS } from "../enhance/anthropic.mjs";
 import { DEFAULT_MODEL, DEFAULT_EFFORT, DEFAULT_PREFIX_TTL } from "../anthropic/request.mjs";
 import { DEFAULT_CAPS, DEFAULT_END_TURN_ON_SUBMIT } from "./harness-defaults.mjs";
 import { injectStrings } from "./harness-lang.mjs";
+import { injectStrings as injectSketchAgentStrings } from "../sketch/agent/agent-lang.mjs";
 
 export const BUILD_SETTINGS = Object.freeze({
   model: "build.model",
@@ -22,9 +23,13 @@ export const BUILD_SETTINGS = Object.freeze({
   endTurnOnSubmit: "build.endTurnOnSubmit"
 });
 
+/** The sketch agent's own model and effort (2026-12-08); its caps and the limits are the builder's (BUILD_SETTINGS). */
+export const SKETCH_AGENT_SETTINGS = Object.freeze({ model: "sketchAgent.model", effort: "sketchAgent.effort" });
+export const SKETCH_AGENT_DEFAULT_MODEL = "claude-sonnet-5-5";
+
 export function registerBuildSettings(game = globalThis.game) {
   const { NumberField, StringField, BooleanField } = globalThis.foundry.data.fields;
-  globalThis.Hooks?.once?.("i18nInit", () => injectStrings(game));
+  globalThis.Hooks?.once?.("i18nInit", () => { injectStrings(game); injectSketchAgentStrings(game); });
   const reg = (key, o) => game.settings.register(MODULE_ID, key, { config: true, restricted: true, ...o });
   reg(BUILD_SETTINGS.model, {
     name: "MAIG.Settings.Build.Model.Name", hint: "MAIG.Settings.Build.Model.Hint", scope: "world",
@@ -63,6 +68,14 @@ export function registerBuildSettings(game = globalThis.game) {
     config: false,   // W5-F: a client setting would show in every player's Configure Settings; edited in the GM keys window (keys-app.mjs)
     type: new BooleanField({ initial: true })
   });
+  reg(SKETCH_AGENT_SETTINGS.model, {
+    name: "MAIG.Settings.SketchAgent.Model.Name", hint: "MAIG.Settings.SketchAgent.Model.Hint", scope: "world",
+    type: new StringField({ initial: SKETCH_AGENT_DEFAULT_MODEL, blank: false })
+  });
+  reg(SKETCH_AGENT_SETTINGS.effort, {
+    name: "MAIG.Settings.SketchAgent.Effort.Name", hint: "MAIG.Settings.SketchAgent.Effort.Hint", scope: "world",
+    type: new StringField({ initial: DEFAULT_EFFORT, blank: true, choices: Object.fromEntries(EFFORTS.map((e) => [e, `MAIG.Settings.Build.Effort.${e || "default"}`])) })
+  });
   reg(BUILD_SETTINGS.endTurnOnSubmit, {
     name: "MAIG.Settings.Build.EndTurnOnSubmit.Name", hint: "MAIG.Settings.Build.EndTurnOnSubmit.Hint", scope: "world",
     type: new BooleanField({ initial: DEFAULT_END_TURN_ON_SUBMIT })
@@ -84,4 +97,10 @@ export function readBuildSettings(game = globalThis.game) {
     prewarm: get(BUILD_SETTINGS.prewarm, true),
     endTurnOnSubmit: get(BUILD_SETTINGS.endTurnOnSubmit, DEFAULT_END_TURN_ON_SUBMIT)
   };
+}
+
+/** The sketch agent's harness settings: the builder's caps with its own model and effort. */
+export function readSketchAgentSettings(game = globalThis.game) {
+  const get = (k, d) => settingGet(k, d, MODULE_ID, game) ?? d;
+  return { ...readBuildSettings(game), model: get(SKETCH_AGENT_SETTINGS.model, SKETCH_AGENT_DEFAULT_MODEL), effort: get(SKETCH_AGENT_SETTINGS.effort, DEFAULT_EFFORT) };
 }

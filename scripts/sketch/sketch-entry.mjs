@@ -39,6 +39,14 @@ export function registerSketch(api) {
     restore: (scene) => flow().then((m) => m.restoreSketch(sceneOf(scene))),
     /** The scene's paint state (flag) or null. */
     state: (scene) => flow().then((m) => m.sketchState(sceneOf(scene))),
+    /**
+     * The sketch agent (2026-12-08): an AI that builds / edits the sketch with tools (sketch/agent/). open({scene}) = its
+     * window; get() = {openSession(scene), check(scene), undo(scene), canUndo(scene), harness, pack, testHooks}.
+     */
+    agent: {
+      open: (o = {}) => import("./agent/agent-app.mjs").then((m) => m.openSketchAgent({ scene: sceneOf(o.scene) })),
+      get: () => import("./agent/agent-api.mjs").then((m) => m.getSketchAgent())
+    },
     /** Pure helpers: sketch-layout.mjs, sketch-frame.mjs, sketch-render.mjs. */
     lib: () => Promise.all([import("./sketch-layout.mjs"), import("./sketch-frame.mjs"), import("./sketch-render.mjs")]).then(([a, b, c]) => ({ ...a, ...b, ...c }))
   };
