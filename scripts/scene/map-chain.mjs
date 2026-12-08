@@ -11,8 +11,13 @@
 // Each of sketch and upscale keeps ONE record per level, so while its result lies under another tool's it also may not replace
 // that record (a new painting, a new upscale job, a dropped job: buriedBy): the forgotten result could hold flattened tiles that
 // would show twice once uncovered, and its original would be lost. Flatten's record adds up its flattenings, so it never needs this.
+// The map's version history (maphistory/map-history-core.mjs) jumps between pictures without a layer of its own: it puts back the
+// flatten state a picture was shown with and leaves every tool record as it is. A picture holding baked tiles that no tool's record
+// names any more (an upscale of a flattened map after the upscale's Restore, shown again by a jump) is known to the timeline only:
+// `heldOf` (readChain) lets layerOf count it as part of the flattening, so flatten's Restore never shows its tiles twice.
 // Pure rules (node tests: dev/test-flatten-chain.mjs); readChain gathers the records of a scene level (Foundry, flows only).
 import { MODULE_ID } from "../constants.mjs";
+import { recordOf as historyRecordOf, heldOf as historyHeldOf } from "../maphistory/map-history-core.mjs";
 import { inLineage, recordOf as flatRecordOf } from "../flatten/flatten-core.mjs";
 import { flatMarkOf, recordOf as variantsRecordOf } from "../variant/variant-core.mjs";
 import { SKETCH_FLAG } from "../sketch/sketch-layout.mjs";
@@ -26,20 +31,46 @@ const MAX_DEPTH = 64;
  * Which tool made picture `p` and the picture under it, or null (no tool's: the scene's own map or one set by hand).
  * `chain` = {flat: flatten record, markOf(path): the flattened file a picture holds (default: the record's own files), vrec: the
  * variants record, sketch: the sketch record {painted, previous}, upscale: the upscale record {applied, result, original, priorResult}}.
- * A flattened file and every variant holding it are flatten's (flatten-core "the chain"); another variant is the picture it was
- * made from ("variant": looked through, never on top).
+ * A flattened file (and a variants list's base / earlier map holding it) is flatten's (flatten-core "the chain"); a map variant is
+ * the picture it was made from ("variant": looked through, never on top). `heldOf(path)`: the flattened file the map history knows a picture holds,
+ * asked last (only for a picture no tool's record names).
  * @returns {{tool: "flatten" | "sketch" | "upscale" | "variant", below: string} | null}
  */
-export function layerOf(p, { flat = null, markOf = null, vrec = null, sketch = null, upscale = null } = {}) {
+export function layerOf(p, { flat = null, markOf = null, vrec = null, sketch = null, upscale = null, heldOf = null } = {}) {
   if (!p) return null;
-  const mark = markOf ?? ((q) => flatMarkOf(flat, vrec, q));
-  if (flat && inLineage(flat, mark(p))) return { tool: "flatten", below: flat.original ?? "" };
+  // the tools' own results first, then the marks of baked tiles (2026-12-08: a variant / a variants base made from an upscale of
+  // the flattened map is marked with the flattened file too, but the upscale still lies between them): a map variant is looked
+  // through to the picture it was made from; a painting / the upscale's picture is that tool's; any other picture holding the
+  // level's flattened tiles (a flattened file, a variants list's base / earlier map marked with one) is flatten's
+  const it = vrec?.items?.find((i) => i.path === p && i.preset !== "original" && i.from && i.from !== p);
+  if (it) return { tool: "variant", below: it.from };
   if (sketch?.painted && sketch.painted === p) return { tool: "sketch", below: sketch.previous ?? "" };
   const up = upscalePicture(upscale);
   if (up && up === p) return { tool: "upscale", below: upscale.original ?? "" };
-  const it = vrec?.items?.find((i) => i.path === p && i.preset !== "original" && i.from && i.from !== p);
-  if (it) return { tool: "variant", below: it.from };
+  const mark = markOf ?? ((q) => flatMarkOf(flat, vrec, q));
+  if (flat && inLineage(flat, mark(p))) return { tool: "flatten", below: flat.original ?? "" };
+  if (flat && heldOf && inLineage(flat, heldOf(p))) return { tool: "flatten", below: flat.original ?? "" };
   return null;
+}
+
+/**
+ * The flattened file a picture holds (its baked tiles), from the records: a flattened file or a map variant marked with one
+ * (variant-core flatMarkOf), an upscale / variant of such a picture (walked down), or what the timeline knew (`heldOf`); a
+ * painting holds none. `chain` = readChain's records. A map variant made from such a picture is marked with it (variant-flow
+ * prepareVariant), so its tiles are never shown twice next to it after the flattening is restored.
+ */
+export function heldMark(p, chain = {}) {
+  const mark = chain.markOf ?? ((q) => flatMarkOf(chain.flat, chain.vrec, q));
+  const seen = new Set();
+  while (p && !seen.has(p) && seen.size < MAX_DEPTH) {
+    seen.add(p);
+    const m = mark(p) || chain.heldOf?.(p) || "";
+    if (m) return m;
+    const l = layerOf(p, chain);
+    if (!l || l.tool === "sketch" || l.tool === "flatten") return "";
+    p = l.below;
+  }
+  return "";
 }
 
 /**
@@ -102,8 +133,8 @@ export const staleSource = (jobSrc, sourceNow) => (jobSrc && jobSrc === sourceNo
 export const buriedBy = (tool, chain = {}) => restoreDecision(tool, chain).refuse ?? "";
 
 /**
- * The records of scene level `levelId` that restoreDecision reads: {flat, markOf, vrec, sketch, upscale} (a sketch / upscale
- * record of another level is left out). `upscale` given = that record (the caller has read it already).
+ * The records of scene level `levelId` that restoreDecision reads: {flat, markOf, vrec, sketch, upscale, heldOf} (a sketch / upscale
+ * record of another level is left out; heldOf: the map history's marks). `upscale` given = that record (the caller has read it already).
  */
 export async function readChain(scene, levelId, { upscale } = {}) {
   const lid = levelId ?? "";
@@ -121,6 +152,7 @@ export async function readChain(scene, levelId, { upscale } = {}) {
   return {
     flat, vrec, markOf: (p) => flatMarkOf(flat, vrec, p),
     sketch: sk && (!sk.levelId || sk.levelId === lid) ? sk : null,
-    upscale: up && (!up.levelId || up.levelId === lid) ? up : null
+    upscale: up && (!up.levelId || up.levelId === lid) ? up : null,
+    heldOf: historyHeldOf(historyRecordOf(scene, lid))
   };
 }

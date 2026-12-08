@@ -31,6 +31,7 @@ import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
 import { registerVariants } from "./variant/variant-entry.mjs";
 import { registerFlatten } from "./flatten/flatten-entry.mjs";
+import { registerMapHistory, attachHistoryApi } from "./maphistory/map-history-entry.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
@@ -71,6 +72,7 @@ Hooks.once("init", () => {
   installTileLayer();  // W10: AI Tile mesh under the scene's map overlays (darkness/zones/wet ground apply to it)
   registerSceneButtons();   // 2026-12-04: Scenes tab footer (GM): generate scene, upscale, depth, AI Tile (scene/scene-buttons.mjs)
   registerFlatten();        // 2026-12-08: flattened tiles hidden on every client + api.flatten (flatten/flatten-entry.mjs)
+  registerMapHistory();     // 2026-12-08: the map's version history + AI tile history, recorded on the GM page (maphistory/)
 });
 
 Hooks.once("ready", async () => {
@@ -214,6 +216,7 @@ Hooks.once("ready", async () => {
   }
   registerSketch(api);   // 2026-12-08 "Map from sketch": its image type + api.sketch (GM; sketch/sketch-entry.mjs)
   registerVariants(api);   // 2026-12-08 map variants: one image type per variant + api.variants (GM; variant/variant-entry.mjs)
+  attachHistoryApi(api);   // 2026-12-08 map history: api.history (jump, sketch versions, AI tiles; GM; maphistory/map-history-entry.mjs)
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)
   registerPipeline(api);
   game.modules.get(MODULE_ID).api = api;

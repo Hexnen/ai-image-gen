@@ -9,7 +9,7 @@
 //    when the GM chose "show", the variant set as the level's map;
 //  - switchVariant: any entry of the record (the original or a variant) becomes the level's map; the same framing, so the depth
 //    map and Map Parallax's per-map values go with it (scene-map carryMapDepth) — never a new depth map;
-//  - flatten (flatten-core "the chain"): the job remembers the flattened file its source holds (variant.flat), the item keeps it,
+//  - flatten (flatten-core "the chain"): the job remembers the flattened file its source holds (variant.flat, map-chain heldMark), the item keeps it,
 //    and switchVariant refuses a picture whose baked tiles do not match the level's flattening (variant-core switchBlock).
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig, fitConfig } from "../config-store.mjs";
@@ -17,7 +17,7 @@ import { normalizeUpscaleSettings, jobProgress } from "../upscale/upscale-core.m
 import { sceneModeOf } from "../scene/scene-mode.mjs";
 import * as V from "./variant-core.mjs";
 import { recordOf as flatRecordOf } from "../flatten/flatten-core.mjs";
-import { staleSource } from "../scene/map-chain.mjs";
+import { staleSource, heldMark, readChain } from "../scene/map-chain.mjs";
 
 const U = () => import("../upscale/upscale-flow.mjs");
 const SM = () => import("../scene/scene-map.mjs");
@@ -93,7 +93,9 @@ export async function prepareVariant(scene, o = {}) {
   const mode = o.mode === "batch" ? "batch" : "fast";
   const prep = await Uf.prepareUpscale(t, {
     opts: V.variantOpts({ hint, context: o.context !== false, whole }), mode, source, whole,
-    extra: { kind: V.VARIANT_KIND, variant: { preset, hint, apply, mode: t.mode, flat: V.flatMarkOf(flatRec, rec, source) } }
+    // the flattened file the source holds: a flattened map, a variant of one, or an upscale of one (map-chain heldMark: 2026-12-08,
+    // the history's random orders found a variant of an upscaled flattened map unmarked, shown next to its own tiles after Restore)
+    extra: { kind: V.VARIANT_KIND, variant: { preset, hint, apply, mode: t.mode, flat: heldMark(source, await readChain(scene, t.levelId)) } }
   });
   const needs = V.needsHint(preset, prep.cfg.refs?.length ?? 0) && !hint;
   return { ...prep, target: t, whole, preset, apply, hint, needsHint: needs, estimate: Uf.estimateRun(prep, mode), record: rec };

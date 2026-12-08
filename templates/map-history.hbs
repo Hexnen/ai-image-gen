@@ -1,0 +1,61 @@
+<section class="aiimg-upscale-body aiimg-variant-body aiimg-mh-body">
+  <p class="aiimg-upscale-map">
+    <i class="fa-solid fa-map"></i> <strong>{{sceneName}}</strong>
+    {{#if levels.length}} · <select name="level" aria-label="{{localize 'AIIMG.MapHistory.Level'}}" {{#if busy}}disabled{{/if}}>{{#each levels}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}</select>{{/if}}
+  </p>
+
+  <nav class="aiimg-mh-tabs" role="tablist">
+    <button type="button" role="tab" data-action="pickTab" data-tab="map" class="{{#if tabMap}}active{{/if}}" aria-selected="{{#if tabMap}}true{{else}}false{{/if}}"><i class="fa-solid fa-map"></i> {{localize "AIIMG.MapHistory.TabMap"}}</button>
+    <button type="button" role="tab" data-action="pickTab" data-tab="tiles" class="{{#if tabTiles}}active{{/if}}" aria-selected="{{#if tabTiles}}true{{else}}false{{/if}}"><i class="fa-solid fa-vector-square"></i> {{localize "AIIMG.MapHistory.TabTiles"}}{{#if tileCount}} ({{tileCount}}){{/if}}</button>
+  </nav>
+
+  {{#if tabMap}}
+  {{#if hasEntries}}
+  <div class="aiimg-variant-list aiimg-mh-list">
+    {{#each entries}}
+    <div class="aiimg-variant-row aiimg-mh-row{{#if on}} on{{/if}}{{#if layout}} layout{{/if}}">
+      {{#if thumb}}<img src="{{thumb}}" alt="{{kind}}" data-action="openPicture" data-src="{{full}}" loading="lazy">
+      {{else}}<span class="aiimg-mh-nothumb"><i class="fa-solid {{icon}}"></i></span>{{/if}}
+      <span class="aiimg-variant-name"><strong>{{kind}}</strong>{{#if info}} · {{info}}{{/if}}
+        <br><small class="notes">{{when}}{{#if file}} · {{file}}{{/if}}</small>
+        {{#if deps}}<br><small class="notes"><i class="fa-solid fa-link"></i> {{deps}}</small>{{/if}}
+        {{#if unknown}}<br><small class="notes"><i class="fa-solid fa-layer-group"></i> {{localize "AIIMG.MapHistory.Err.unknown"}}</small>{{/if}}</span>
+      {{#if layout}}<button type="button" data-action="restoreSketch" data-id="{{id}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-pen-ruler"></i> {{localize "AIIMG.MapHistory.RestoreSketch"}}</button>
+      {{else if on}}<span class="aiimg-variant-on"><i class="fa-solid fa-eye"></i> {{localize "AIIMG.MapHistory.OnShow"}}</span>
+      {{else}}<button type="button" data-action="jump" data-id="{{id}}" {{#if ../busy}}disabled{{/if}} {{#if unknown}}disabled{{/if}}><i class="fa-solid fa-eye"></i> {{localize "AIIMG.MapHistory.Show"}}</button>{{/if}}
+    </div>
+    {{/each}}
+  </div>
+  <p class="hint">{{localize "AIIMG.MapHistory.Hint"}}</p>
+  {{else}}
+  <p class="notes">{{localize "AIIMG.MapHistory.Empty"}}</p>
+  {{/if}}
+  {{/if}}
+
+  {{#if tabTiles}}
+  {{#if hasTiles}}
+  <div class="aiimg-variant-list aiimg-mh-list">
+    {{#each tiles}}
+    <div class="aiimg-mh-tile aiimg-mh-{{stateKey}}">
+      <span class="aiimg-mh-pair">
+        {{#if before}}<img src="{{before}}" alt="{{localize 'AIIMG.MapHistory.Before'}}" data-tooltip="AIIMG.MapHistory.Before" data-action="openPicture" data-src="{{before}}" loading="lazy">{{else}}<span class="aiimg-mh-nothumb"><i class="fa-solid fa-image"></i></span>{{/if}}
+        <i class="fa-solid fa-arrow-right"></i>
+        {{#if after}}<img src="{{after}}" alt="{{localize 'AIIMG.MapHistory.After'}}" data-tooltip="AIIMG.MapHistory.After" data-action="openPicture" data-src="{{after}}" loading="lazy">{{else}}<span class="aiimg-mh-nothumb"><i class="fa-solid fa-image"></i></span>{{/if}}
+      </span>
+      <span class="aiimg-variant-name"><strong>{{state}}</strong>{{#if note}} · {{note}}{{/if}}
+        <br><small class="notes">{{when}} · {{file}}</small>
+        {{#if blocked}}<br><small class="notes"><i class="fa-solid fa-layer-group"></i> {{blocked}}</small>{{/if}}</span>
+      {{#if canReshow}}<button type="button" data-action="reshowTile" data-id="{{id}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-rotate-right"></i> {{localize "AIIMG.MapHistory.TileReshow"}}</button>
+      {{else if canRevert}}<button type="button" data-action="revertTile" data-id="{{id}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-rotate-left"></i> {{localize "AIIMG.MapHistory.TileRevert"}}</button>
+      {{else}}<span></span>{{/if}}
+    </div>
+    {{/each}}
+  </div>
+  {{else}}
+  <p class="notes">{{localize "AIIMG.MapHistory.TilesEmpty"}}</p>
+  {{/if}}
+  {{/if}}
+
+  {{#if busy}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.MapHistory.Working"}}</p>{{/if}}
+  {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{{error}}}</p>{{/if}}
+</section>

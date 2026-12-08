@@ -96,6 +96,11 @@ const BUTTONS = [
     const s = await pickScene(L("AIIMG.Variant.Title"));
     if (s) await import("../variant/variant-app.mjs").then((m) => m.VariantApp.open({ scene: s }));
   } },
+  // 2026-12-08: every map picture a level has shown, one click back to any; the pasted AI tiles (maphistory/map-history-app.mjs)
+  { id: "history", icon: "fa-solid fa-clock-rotate-left", label: "AIIMG.MapHistory.Button", run: async () => {
+    const s = await pickScene(L("AIIMG.MapHistory.Title"));
+    if (s) await import("../maphistory/map-history-app.mjs").then((m) => m.MapHistoryApp.open({ scene: s }));
+  } },
   // 2026-12-08: paint the viewed scene's sketch (walls, doors, lights, labelled shapes) into its map (sketch/sketch-app.mjs)
   { id: "sketch", icon: "fa-solid fa-pen-ruler", label: "AIIMG.Sketch.Button", run: () => import("../sketch/sketch-app.mjs").then((m) => m.openSketch()) }
 ];

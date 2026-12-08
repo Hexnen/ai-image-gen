@@ -10,6 +10,12 @@
 // A job's result goes on show (upscale "Use", a variant's "show") only while its source is still the picture a new job would be
 // made from (map-chain staleSource, in the flows, not just the window): it never replaces a change made meanwhile (no lost change:
 // every map change, a flattening, a painting, a picture set by hand, a mark the shown picture carries, is kept by a result shown).
+// The map's version history (maphistory/map-history-core.mjs, 2026-12-08): every picture shown is an entry of the level's
+// timeline; a jump to any entry puts back the flatten state it was shown with (record + tiles: alignTiles) and the picture, depth
+// carried only within one frame, every tool record left as it is. The same invariants hold with jumps in any order (no double
+// tiles, no missing look, refusals change nothing, every record can still be undone), no picture shown is ever lost from the
+// timeline, and a jump carries depth exactly between pictures of one framing. Without the timeline's `heldOf` (map-chain layerOf)
+// the random orders find doubled tiles after a jump (an upscale of a flattened map shown again after its own Restore).
 // Run from the module folder: node dev/test-flatten-chain.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -17,6 +23,8 @@ import * as C from "../scripts/flatten/flatten-core.mjs";
 import * as V from "../scripts/variant/variant-core.mjs";
 import * as M from "../scripts/scene/map-chain.mjs";
 import { keptRecord } from "../scripts/upscale/upscale-core.mjs";
+import * as H from "../scripts/maphistory/map-history-core.mjs";
+import { MODULE_ID } from "../scripts/constants.mjs";
 
 let passed = 0;
 const test = (name, fn) => {
@@ -35,7 +43,9 @@ function level(tiles = ["t1", "t2"]) {
     marks: new Map([[O, new Set()]]),   // the map changes a picture carries (flattenings, paintings, pictures set by hand); looks (upscale, variants) add none
     tiles: new Map(tiles.map((id) => [id, { id, hidden: false, flag: null }])),
     flat: null, vrec: null, sketch: null, up: null, job: null,
-    upFiles: new Set()   // every upscale result made (a Restore of the upscale must never bring one of them back)
+    upFiles: new Set(),   // every upscale result made (a Restore of the upscale must never bring one of them back)
+    hist: null, shown: new Set([O]), at: 0, ids: 0,   // the map history (maphistory/map-history-core.mjs) and every picture ever shown
+    frames: new Map([[O, O]])   // the framing of each picture (a look of a picture keeps it; a painting / a picture set by hand has its own)
   };
 }
 const fresh = (L, stem) => `${stem}-${++L.n}.webp`;
@@ -56,6 +66,7 @@ function noMissing(L, why) {
 const markOf = (L) => (p) => V.flatMarkOf(L.flat, L.vrec, p);
 /** A new file made from `from` (same framing): the same baked tiles, + `bake`; the same painted-over tiles. */
 function derive(L, to, from, bake = [], mark = "") {
+  L.frames.set(to, L.frames.get(from) ?? from);
   L.files.set(to, new Set([...(L.files.get(from) ?? []), ...bake]));
   L.over.set(to, new Set(L.over.get(from) ?? []));
   L.marks.set(to, new Set([...(L.marks.get(from) ?? []), ...(mark ? [mark] : [])]));
@@ -66,10 +77,10 @@ function noLostChange(L, to, why) {
   for (const m of L.marks.get(L.src) ?? []) assert.ok(has.has(m), `${why}: ${to} (a look of an older picture) would replace ${L.src} and lose change ${m}`);
 }
 /** Test switch: off = the flows without the staleSource check (the random orders must then find the lost change). */
-const FLOW = { staleCheck: true };
+const FLOW = { staleCheck: true, held: true };
 const flagged = (L) => [...L.tiles.values()].filter((t) => t.flag).map((t) => t.id);
 /** restoreDecision of `tool` on the model (the flows pass the same records: map-chain readChain). */
-const chain = (L) => ({ current: L.src, flat: L.flat, markOf: markOf(L), vrec: L.vrec, sketch: L.sketch, upscale: L.up });
+const chain = (L) => ({ current: L.src, flat: L.flat, markOf: markOf(L), vrec: L.vrec, sketch: L.sketch, upscale: L.up, heldOf: FLOW.held ? H.heldOf(L.hist) : null });
 const decide = (L, tool) => M.restoreDecision(tool, chain(L));
 
 // flatten-flow runFlatten: bake the visible tiles into a new file of the same framing, record, carry, show, hide the tiles
@@ -80,7 +91,7 @@ function flatten(L) {
   derive(L, R, L.src, bake.map((t) => t.id), `flat:${R}`);
   L.flat = C.nextRecord(L.flat, { original: L.src, result: R, tiles: bake.map((t) => t.id) });
   setSrc(L, R);
-  for (const t of bake) Object.assign(t, { hidden: true, flag: { level: "L" } });
+  for (const t of bake) Object.assign(t, { hidden: true, flag: { level: "L", hidden: false } });
   return R;
 }
 // flatten-flow restoreFlatten
@@ -96,7 +107,7 @@ function restoreFlatten(L) {
 // variant-flow prepareVariant + finishVariant (the picture changed, the framing kept: the same baked tiles)
 function prepareVariant(L, preset = "night") {
   const source = V.sourceFor(L.vrec, L.src, L.flat);
-  L.job = { src: source, preset, flat: V.flatMarkOf(L.flat, L.vrec, source) };
+  L.job = { src: source, preset, flat: M.heldMark(source, chain(L)) };
   return L.job;
 }
 function finishVariant(L, { show = true } = {}) {
@@ -130,7 +141,7 @@ function sketch(L) {
   const b = L.sketch ? M.buriedBy("sketch", chain(L)) : "";
   if (b) throw err(b);
   const P = fresh(L, "s/map");
-  L.files.set(P, new Set()); L.over.set(P, new Set(flagged(L))); L.marks.set(P, new Set([`paint:${P}`]));
+  L.files.set(P, new Set()); L.over.set(P, new Set(flagged(L))); L.marks.set(P, new Set([`paint:${P}`])); L.frames.set(P, P);
   const previous = L.sketch?.painted && L.sketch.painted === L.src ? L.sketch.previous : L.src;
   setSrc(L, P, { carry: false });
   L.sketch = { painted: P, previous };
@@ -186,7 +197,9 @@ function restoreUpscale(L) {
   if (how.refuse) throw err(how.refuse);
   if (how.bg === "original") {
     setSrc(L, L.up.original);
-    assert.ok(!L.upFiles.has(L.src), `an upscale Restore brought back an upscale result ${L.src}`);
+    // (after a history jump to an earlier upscale result, a new upscale is made from that picture as from one set by hand: its
+    // Restore rightly goes back to it)
+    if (!L.jumped) assert.ok(!L.upFiles.has(L.src), `an upscale Restore brought back an upscale result ${L.src}`);
   }
   L.up = { ...L.up, applied: false, priorResult: "" };
   return how;
@@ -194,11 +207,51 @@ function restoreUpscale(L) {
 // a picture the GM sets by hand (no tool's record knows it; its look replaces whatever is hidden)
 function byHand(L) {
   const X = fresh(L, "h/map");
-  L.files.set(X, new Set()); L.over.set(X, new Set(flagged(L))); L.marks.set(X, new Set([`hand:${X}`]));
+  L.files.set(X, new Set()); L.over.set(X, new Set(flagged(L))); L.marks.set(X, new Set([`hand:${X}`])); L.frames.set(X, X);
   setSrc(L, X, { carry: false });
   return X;
 }
 const throwsCode = (fn, code) => assert.throws(fn, (e) => e.code === code, `expected ${code}`);
+
+// the map history (maphistory/map-history-core.mjs + map-history.mjs): the level-update hook records the picture on show
+// (withShown: the flatten record as it is when the picture changes), settle finds what each picture is once the tools wrote their
+// records and checks the flatten state of the picture on show (settled). The model records after each step (the steps are whole).
+function track(L, from) {
+  if (L.src !== from) {
+    L.hist = H.withShown(L.hist, { path: L.src, from, flat: L.flat, at: ++L.at * 1000, id: () => `e${++L.ids}` });
+    L.shown.add(L.src);
+  }
+  L.hist = H.settled(L.hist, chain(L));
+}
+/** Run a step and record what it showed (as the hooks do; a refused step changes nothing, so nothing is recorded). */
+function step(L, fn) {
+  const from = L.src;
+  try { return fn(L); } finally { track(L, from); }
+}
+/** map-history jumpTo: the flatten state the entry was shown with (record first, then the depth, the picture, the tiles). */
+function jump(L, path) {
+  const v = H.entryOf(L.hist, path);
+  const plan = H.jumpPlan(L.hist, v, { current: L.src, flat: L.flat });
+  if (plan.refuse) throw err(plan.refuse);
+  if (plan.same) return false;
+  const docs = [...L.tiles.values()].map((t) => ({ id: t.id, hidden: t.hidden, flags: t.flag ? { [MODULE_ID]: { [C.FLAT_FLAG]: t.flag } } : {} }));
+  const { show, hide } = H.alignTiles(docs, "L", plan.flat);
+  L.flat = plan.flat ? JSON.parse(JSON.stringify(plan.flat)) : null;
+  const from = L.src;
+  L.jumped = true;
+  setSrc(L, path, { carry: plan.carry });
+  // depth goes with the picture exactly within one framing (a painting / a picture set by hand has its own depth)
+  assert.equal(plan.carry, L.frames.get(from) === L.frames.get(path), `jump ${from} -> ${path}: carry ${plan.carry} but frames ${L.frames.get(from)} / ${L.frames.get(path)}`);
+  for (const d of show) { const t = L.tiles.get(d.id); Object.assign(t, { hidden: !!t.flag.hidden, flag: null }); }
+  for (const d of hide) { const t = L.tiles.get(d.id); Object.assign(t, { flag: { level: "L", hidden: t.hidden }, hidden: true }); }
+  return true;
+}
+/** Every picture ever shown is still an entry of the timeline (nothing lost). */
+function noLostVersion(L, why) {
+  if (!L.hist && L.shown.size === 1) return;   // nothing changed yet: the timeline begins with the first change
+  const have = new Set(H.entriesOf(L.hist).map((e) => e.path));
+  for (const p of L.shown) assert.ok(have.has(p), `${p} was shown but is not in the history (${why})`);
+}
 
 // ---------- the orders ----------
 
@@ -702,6 +755,179 @@ test("random orders of every tool: never double tiles, never a switch that hides
   assert.ok(staleJobs > 0, "the random orders reach a variant job outliving a map change");
 });
 
+test("a variant of an upscale of the flattened map holds its tiles: refused after the flatten Restore (map-chain heldMark)", () => {
+  // found by the history's random orders (2026-12-08): the variant was marked "" (flatMarkOf knows flattened files and the list
+  // only), so after both Restores it could be shown next to its own tiles
+  const L = level();
+  const R = flatten(L);
+  upscale(L);
+  const N = variant(L, "night");
+  assert.equal(L.vrec.items.find((i) => i.path === N).flat, R);
+  assert.equal(restoreUpscale(L).bg, "original"); assert.equal(L.src, R);
+  restoreFlatten(L); assert.equal(L.src, O);
+  throwsCode(() => switchVariant(L, { path: N }), "flatGone");
+  noDouble(L, "end");
+});
+
+// ---------- the map history: jumps ----------
+
+test("history: every tool's picture is an entry of its kind; the original is the picture before the first change", () => {
+  const L = level();
+  const R = step(L, flatten);
+  const N = step(L, (X) => variant(X, "night"));
+  const U = step(L, upscale);
+  const P = step(L, sketch);
+  const X = step(L, byHand);
+  const kinds = Object.fromEntries(H.entriesOf(L.hist).map((e) => [e.path, e.kind]));
+  assert.deepEqual(kinds, { [O]: "original", [R]: "flatten", [N]: "variant", [U]: "upscale", [P]: "sketch", [X]: "hand" });
+  const e = (p) => H.entryOf(L.hist, p);
+  assert.equal(e(O).fr, ""); assert.equal(e(R).fr, R); assert.equal(e(P).fr, R, "painted while the flattening was in effect");
+  assert.equal(e(R).held, R); assert.equal(e(N).held, R); assert.equal(e(U).held, R, "an upscale of a variant of the flattened map holds its tiles"); assert.equal(e(P).held, "");
+  assert.equal(e(R).group, e(O).group); assert.equal(e(N).group, e(O).group); assert.equal(e(U).group, e(O).group);
+  assert.notEqual(e(P).group, e(O).group); assert.notEqual(e(X).group, e(P).group);
+  assert.ok(H.flatsOf(L.hist).every((f) => f.tiles.length === 2));
+  // shown again (a Restore): the same entry, never a second one
+  const n = L.hist.items.length;
+  step(L, restoreSketch);   // the painting is not under the picture set by hand: "keep"
+  assert.equal(L.hist.items.length, n);
+});
+
+test("history: jump to the original and back to the flattened map: tiles follow the picture, the record comes back", () => {
+  const L = level();
+  const R = step(L, flatten);
+  step(L, (X) => jump(X, O));
+  assert.equal(L.src, O); assert.equal(L.flat, null); assert.equal(flagged(L).length, 0); noDouble(L, "jump O"); noMissing(L, "jump O");
+  assert.equal(H.entryOf(L.hist, O).fr, "");
+  step(L, (X) => jump(X, R));
+  assert.equal(L.src, R); assert.deepEqual(C.resultsOf(L.flat), [R]); assert.deepEqual(flagged(L).sort(), ["t1", "t2"]); noDouble(L, "jump R");
+  assert.deepEqual(L.carries.slice(-2), [[R, O], [O, R]], "one framing: depth carried both ways");
+  step(L, restoreFlatten);
+  assert.equal(L.src, O); noDouble(L, "restore");
+});
+
+test("history: an upscale of the flattened map, its Restore, jumps away and back: flatten's Restore still knows it (heldOf)", () => {
+  for (const held of [true, false]) {
+    FLOW.held = held;
+    try {
+      const L = level();
+      step(L, flatten);
+      const U = step(L, upscale);
+      step(L, restoreUpscale);   // back to the flattened map; the upscale's record no longer names U as on show
+      step(L, (X) => jump(X, O));
+      step(L, (X) => jump(X, U));
+      assert.equal(L.src, U); noDouble(L, "jump U");
+      assert.equal(H.entryOf(L.hist, U).held, L.flat.result);
+      const how = restoreFlatten(L);
+      if (held) { assert.equal(how.bg, "original"); assert.equal(L.src, O); noDouble(L, "restore"); }
+      else assert.throws(() => noDouble(L, "restore without heldOf"), /double tile/, "without the timeline's mark the tiles show twice");
+    } finally { FLOW.held = true; }
+  }
+});
+
+test("history: a painting over the flattened map, jumps out and back, then last done first undone still works", () => {
+  const L = level();
+  const R = step(L, flatten);
+  const P = step(L, sketch);
+  step(L, (X) => jump(X, O));
+  assert.equal(L.flat, null); noDouble(L, "O");
+  // the tools' records are untouched: the painting is not on show, so its Restore keeps O and gives the shapes back
+  step(L, (X) => jump(X, P));
+  assert.equal(L.src, P); assert.ok(L.flat); noMissing(L, "P (painted over the tiles)");
+  throwsCode(() => step(L, restoreFlatten), "sketchOnTop");
+  step(L, restoreSketch); assert.equal(L.src, R);
+  step(L, restoreFlatten); assert.equal(L.src, O); noDouble(L, "end");
+  assert.equal(L.carries.filter(([a, b]) => (a === P || b === P) && a !== b).length, 0, "no depth carried into / out of the painting");
+});
+
+test("history: re-flattened after a jump, the older flattening comes back exactly when its picture is shown", () => {
+  const L = level(["t1", "t2", "t3"]);
+  L.tiles.get("t3").hidden = true;
+  const R1 = step(L, flatten);
+  step(L, (X) => jump(X, O));
+  L.tiles.get("t3").hidden = false;
+  const R2 = step(L, flatten);
+  assert.deepEqual(L.flat.tiles.sort(), ["t1", "t2", "t3"]);
+  step(L, (X) => jump(X, R1));
+  assert.deepEqual(flagged(L).sort(), ["t1", "t2"]); assert.equal(L.tiles.get("t3").hidden, false, "t3 is not in R1: shown"); noDouble(L, "R1"); noMissing(L, "R1");
+  step(L, (X) => jump(X, R2));
+  assert.deepEqual(flagged(L).sort(), ["t1", "t2", "t3"]); noDouble(L, "R2");
+  assert.ok(H.flatOf(L.hist, R1) && H.flatOf(L.hist, R2), "both flatten records kept");
+});
+
+test("history: a picture set by hand over hidden tiles, then flatten's Restore: shown again without the flattening", () => {
+  const L = level();
+  step(L, flatten);
+  const X = step(L, byHand);
+  assert.ok(H.entryOf(L.hist, X).fr);
+  step(L, restoreFlatten);
+  assert.equal(H.entryOf(L.hist, X).fr, "", "settle: no record now = the picture is shown without one");
+  step(L, (Y) => jump(Y, O)); step(L, (Y) => jump(Y, X));
+  assert.equal(flagged(L).length, 0); noDouble(L, "X");
+});
+
+test("random orders of every tool AND history jumps: never double tiles, nothing missing, nothing lost, all undoable", () => {
+  let seed = 23;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 12) % n; };
+  const pick = (L) => { const e = H.entriesOf(L.hist).filter((x) => x.kind !== "layout"); return e.length ? e[rnd(e.length)].path : ""; };
+  const ops = [
+    (L) => flatten(L), (L) => restoreFlatten(L), (L) => variant(L, "night"), (L) => variant(L, "dusk", { show: false }),
+    (L) => { const e = V.entriesOf(L.vrec); if (e.length) switchVariant(L, { path: e[rnd(e.length)].path }); },
+    (L) => sketch(L), (L) => restoreSketch(L), (L) => upscale(L), (L) => restoreUpscale(L),
+    (L) => startUpscale(L), (L) => useUpscale(L), (L) => { if (rnd(2) === 0) discardUpscale(L); },
+    (L) => { const t = [...L.tiles.values()].find((x) => !x.flag && x.hidden); if (t) t.hidden = false; },
+    (L) => { if (rnd(3) === 0) byHand(L); },
+    (L) => { if (!L.job) prepareVariant(L, "winter"); }, (L) => { if (L.job) finishVariant(L, { show: rnd(4) !== 0 }); },
+    ...[0, 1, 2].map(() => (L) => { const p = pick(L); if (p) jump(L, p); })
+  ];
+  const allowed = new Set(["noTiles", "notFlat", "flattened", "flatGone", "flattenOnTop", "sketchOnTop", "upscaleOnTop", "notInList", "noJob", "mapChanged"]);
+  const state = (L) => JSON.stringify({ src: L.src, flat: L.flat, sketch: L.sketch, up: L.up, vrec: L.vrec, tiles: [...L.tiles.values()] });
+  let jumps = 0, flatJumps = 0, heldUsed = 0;
+  for (let run = 0; run < 500; run++) {
+    const L = level(["t1", "t2", "t3"]);
+    for (const t of L.tiles.values()) t.hidden = rnd(3) === 0;
+    for (let k = 0; k < 18; k++) {
+      const i = rnd(ops.length), before = state(L), flatBefore = H.flatKey(L.flat);
+      try { step(L, ops[i]); if (i >= ops.length - 3) { jumps++; if (H.flatKey(L.flat) !== flatBefore) flatJumps++; } }
+      catch (e) {
+        if (!allowed.has(e.code)) throw e;
+        assert.equal(state(L), before, `run ${run} step ${k}: a refusal changes nothing (${e.code})`);
+      }
+      if (L.flat && !V.flatMarkOf(L.flat, L.vrec, L.src) && H.heldOf(L.hist)(L.src) && !M.layerOf(L.src, { ...chain(L), heldOf: null })) heldUsed++;
+      if (process.env.DBG) L.log = [...(L.log ?? []), `${i} ${L.src} flat=${H.flatKey(L.flat)} tiles=${JSON.stringify([...L.tiles.values()])} vrec=${JSON.stringify(L.vrec?.items?.map((x) => [x.path, x.from, x.flat]))} base=${L.vrec?.base}/${L.vrec?.baseFlat}`];
+      try { noDouble(L, `run ${run} step ${k} op ${i}`); } catch (e) { if (process.env.DBG) console.log(L.log.join(" || "), [...L.files].map(([a, b]) => `${a}:${[...b]}`)); throw e; }
+      noMissing(L, `run ${run} step ${k} op ${i}`); noLostVersion(L, `run ${run} step ${k}`);
+    }
+    for (let pass = 0; pass < 4; pass++) for (const u of [restoreSketch, restoreUpscale, restoreFlatten]) {
+      try { step(L, u); } catch (e) { if (!e.code?.endsWith("OnTop") && e.code !== "notFlat") throw e; }
+      noDouble(L, `run ${run} undo`); noMissing(L, `run ${run} undo`);
+    }
+    assert.ok(!L.flat && !L.sketch && !M.upscalePicture(L.up), `run ${run}: every record undone`);
+    assert.equal(flagged(L).length, 0);
+    noLostVersion(L, `run ${run} end`);
+  }
+  assert.ok(jumps > 500 && flatJumps > 100, `the random orders jump (${jumps}) and change the flattening by jumps (${flatJumps})`);
+  assert.ok(heldUsed > 0, "the random orders reach a picture only the timeline knows holds baked tiles");
+});
+
+test("without the timeline's mark (heldOf) the random orders with jumps double tiles (the mark is what keeps them safe)", () => {
+  FLOW.held = false;
+  let found = false;
+  try {
+    let seed = 5;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 12) % n; };
+    const ops = [(L) => flatten(L), (L) => restoreFlatten(L), (L) => upscale(L), (L) => restoreUpscale(L), (L) => variant(L, "night"),
+      (L) => { const e = H.entriesOf(L.hist); if (e.length) jump(L, e[rnd(e.length)].path); }];
+    for (let run = 0; run < 400 && !found; run++) {
+      const L = level(["t1", "t2"]);
+      for (let k = 0; k < 14 && !found; k++) {
+        try { step(L, ops[rnd(ops.length)]); } catch (e) { if (!e.code) throw e; }
+        try { noDouble(L, "probe"); } catch { found = true; }
+      }
+    }
+  } finally { FLOW.held = true; }
+  assert.ok(found, "the model finds the doubled tiles when layerOf does not ask the timeline");
+});
+
 // ---------- the flows use these rules ----------
 
 test("flows: flatten, sketch and upscale Restore all ask map-chain restoreDecision with readChain's records", () => {
@@ -761,7 +987,7 @@ test("flows: flatten, sketch and upscale Restore all ask map-chain restoreDecisi
 test("flows: variants mark the job / item, switch is guarded, the list says why an entry is blocked", () => {
   const f = read("scripts/variant/variant-flow.mjs");
   assert.match(f, /const source = V\.sourceFor\(rec, current, flatRec\)/);
-  assert.match(f, /flat: V\.flatMarkOf\(flatRec, rec, source\)/);
+  assert.match(f, /flat: heldMark\(source, await readChain\(scene, t\.levelId\)\)/);
   const sw = f.slice(f.indexOf("export async function switchVariant"));
   assert.ok(sw.indexOf("V.switchBlock(") < sw.indexOf("carryMapDepth"), "guard before the depth carry and the picture");
   const fin = f.slice(f.indexOf("export async function finishVariant"), f.indexOf("export async function switchVariant"));
