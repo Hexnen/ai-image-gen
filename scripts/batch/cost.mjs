@@ -72,6 +72,13 @@ export const CHARS_PER_TOKEN = 4;
 export const textTokens = (promptChars) => Math.max(TEXT_TOKENS_MIN, Math.ceil((Number(promptChars) || 0) / CHARS_PER_TOKEN));
 
 /**
+ * Cena jednego tokenu tekstu promptu (wejście) w trybie `mode` ("sync" = stawki standard = 2× batch, "batch"); 0 tam, gdzie
+ * tabela nie wycenia długości promptu (Gemini, OpenRouter). Ta sama stawka, co w estimateBatchCost / estimateSyncCost.
+ * (fix 2026-12-09: wyuczona cena — mediana z logu — pomijała długość promptu: perspektywa ~900 znaków dłuższa, ta sama cena)
+ */
+export const textTokenPrice = (provider, mode = "sync") => (provider === "openai" ? OPENAI_BATCH_TEXT_IN * (mode === "batch" ? 1 : 2) : 0);
+
+/**
  * SZACUNEK kosztu batcha przed wysłaniem (do limitów). OpenAI: tokeny wyjścia wg jakości i rozmiaru (outputShape), tekst
  * promptu wg jego długości (`promptChars` pozycji, textTokens); Gemini: tokeny wg rozmiaru z katalogu modeli, ~260 tok. na
  * obraz wejściowy.

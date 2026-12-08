@@ -9,8 +9,8 @@ import { saveImageBlobEx, slug, slugWith } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
-import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
-import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
+import { restoreDecision, buriedBy, readChain, settleHistory } from "../scene/map-chain.mjs";
+import { readLayout, layoutEmpty, labelList, roomList, viewClass, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
 import { planFrame, cropRect, paintedSize, measureDrift, undoDrift } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
@@ -42,14 +42,20 @@ export function styleFor(scene, id = sceneStyleId(scene)) {
   return pickStyle(id, savedStyles(), sketchState(scene)?.style ?? null, localizeOr);
 }
 
-const isOverhead = (o) => o.layer === "overhead";
+const isOverhead = (o) => o.layer === "overhead", isArea = (o) => o.layer === "floor";
+const viewIs = (k) => (o) => viewClass(o.label, o.layer) === k;
 /**
- * The painter's {description} field for a layout (its paint view = layout.view): the GM's words, scale, rooms, labels, things
- * overhead (listed apart), view, terrain, wall words, openings (sketch-render sketchDescription), with the art style first
- * (none: unchanged).
+ * The parts of the painter's {description} for a layout (its paint view = layout.view): the GM's words, scale, rooms, labels,
+ * things overhead and ground areas (listed apart), things seen only from their tops (v5: posts, appliances), view, terrain,
+ * wall words, openings (sketch-render sketchDescription).
  */
-export const paintDescription = (layout, gm = "", style = null) =>
-  withStyle(sketchDescription({ gm, labels: labelList(layout, (o) => !isOverhead(o)), overhead: labelList(layout, isOverhead), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view: layout.view, terrain: terrainText(layout), walls: wallWordsText(layout) }), style);
+export const descriptionParts = (layout, gm = "") => ({
+  gm, labels: labelList(layout, (o) => !isOverhead(o) && !isArea(o)), overhead: labelList(layout, isOverhead), areas: labelList(layout, isArea),
+  posts: labelList(layout, viewIs("post")), appliances: labelList(layout, viewIs("appliance")),
+  grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view: layout.view, terrain: terrainText(layout), walls: wallWordsText(layout)
+});
+/** The painter's {description} field (descriptionParts), with the art style first (none: unchanged). */
+export const paintDescription = (layout, gm = "", style = null) => withStyle(sketchDescription(descriptionParts(layout, gm)), style);
 
 /** The level the sketch belongs to (the viewed one of the viewed scene, else the first: the same rule as upscale). */
 async function targetOf(scene) { return (await U()).targetFor(scene); }
@@ -308,6 +314,9 @@ export async function paintFromSketch(scene, o = {}) {
  */
 export async function restoreSketch(scene) {
   if (!game.user?.isGM) throw err("gm", "Only a GM can restore a sketch.");
+  if (!sketchState(scene)) return false;
+  // the history names the painting while the sketch record still says what it is (map-chain settleHistory)
+  await settleHistory(scene);
   const st = sketchState(scene);
   if (!st) return false;
   const Uf = await U();

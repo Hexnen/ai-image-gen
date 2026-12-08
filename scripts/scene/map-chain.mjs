@@ -133,6 +133,17 @@ export const staleSource = (jobSrc, sourceNow) => (jobSrc && jobSrc === sourceNo
 export const buriedBy = (tool, chain = {}) => restoreDecision(tool, chain).refuse ?? "";
 
 /**
+ * Before a tool's Restore changes the records: the map history names the pictures it has not named yet NOW, while every tool's
+ * record still says what they are (fix 2026-12-09, second alleys paint run: 2 of 6 paintings restored within a second were filed
+ * as "hand", not "sketch": the history settles 700 ms after a change, and its classify asks the sketch record the Restore had
+ * just removed). Never blocks the Restore.
+ */
+export async function settleHistory(scene) {
+  try { await globalThis.game?.modules?.get?.(MODULE_ID)?.api?.history?.settle?.(scene); }
+  catch (e) { console.warn(`${MODULE_ID} | map history: settle before a Restore`, e); }
+}
+
+/**
  * The records of scene level `levelId` that restoreDecision reads: {flat, markOf, vrec, sketch, upscale, heldOf} (a sketch / upscale
  * record of another level is left out; heldOf: the map history's marks). `upscale` given = that record (the caller has read it already).
  */

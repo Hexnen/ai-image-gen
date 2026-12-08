@@ -7,7 +7,7 @@
 // height, tall furniture tall, low furniture low, ground areas flat) unless a wall / placeholder carries its own `height`
 // (grid squares; the sketch agent's set_heights). Pure (dev/test-sketch-persp.mjs); sketch-render.mjs draws with it.
 import { shapePoly, inPoly, edgeDist, centroid, polyArea } from "./agent/geometry.mjs";
-import { defaultBlock, explicitHeight, explicitElevation, explicitSlope, explicitRamp, normalizeView } from "./sketch-layout.mjs";
+import { defaultBlock, explicitHeight, explicitElevation, explicitSlope, explicitRamp, normalizeView, wordsRe, viewClass } from "./sketch-layout.mjs";
 /** Full wall height (grid squares): the camera is set so the top of a wall this high leans by `strength`. */
 export const WALL_HEIGHT = 2;
 /** Default heights by wall kind (squares): doors, gates and windows sit in a full-height wall; a gap is open floor. */
@@ -16,7 +16,7 @@ export const WALL_HEIGHTS = Object.freeze({ wall: WALL_HEIGHT, secret: WALL_HEIG
 export const DOOR_HEIGHT = 1.4;
 export const WINDOW_SPAN = Object.freeze([0.6, 1.5]);
 /** Default heights of placeholders (squares): by layer, by word, then by blocking class. */
-export const OBJECT_HEIGHTS = Object.freeze({ floor: 0, overhead: 1.8, flat: 0.05, tall: 3, solid: 1.6, low: 0.6, none: 0.4 });
+export const OBJECT_HEIGHTS = Object.freeze({ floor: 0, overhead: 1.8, flat: 0.05, tall: 3, solid: 1.6, low: 0.6, none: 0.4, post: 3, appliance: 0.8 });
 /** Words that lie flat on the floor / stand taller than a wall (whole words, plurals accepted; checked before the class). */
 export const HEIGHT_WORDS = Object.freeze({
   flat: Object.freeze(["rug", "carpet", "mat", "puddle", "trapdoor", "hatch", "stairs down", "grate", "drain", "pit", "hole", "blood", "stain"]),
@@ -24,10 +24,10 @@ export const HEIGHT_WORDS = Object.freeze({
   canopy: Object.freeze(["tree", "palm", "oak", "pine", "willow", "canopy", "parasol", "umbrella"]),
   tall: Object.freeze(["tower", "silo", "mech", "statue", "obelisk", "monolith", "totem", "chimney", "reactor", "spire", "mast", "windmill", "colossus", "giant"])
 });
-const wordsRe = (words) => new RegExp(`\\b(?:${words.map((w) => w.replace(/\s+/g, "\\s?")).join("|")})(?:s|es)?\\b`, "i");
 const FLAT_RE = wordsRe(HEIGHT_WORDS.flat), TALL_RE = wordsRe(HEIGHT_WORDS.tall), CANOPY_RE = wordsRe(HEIGHT_WORDS.canopy);
-/** Does a placeholder show only its top in perspective (a tree's crown, a parasol)? Overhead things never have sides either. */
-export const topOnly = (o) => (o?.layer ?? "object") === "overhead" || ((o?.layer ?? "object") === "object" && CANOPY_RE.test(String(o?.label ?? "")));
+/** Does a placeholder show only its top in perspective (a tree's crown, a parasol, a lamp post's head: sketch-layout viewClass)?
+ *  Overhead things never have sides either. */
+export const topOnly = (o) => (o?.layer ?? "object") === "overhead" || ((o?.layer ?? "object") === "object" && (CANOPY_RE.test(String(o?.label ?? "")) || viewClass(o?.label) === "post"));
 
 
 /** Height of a wall (squares): its own, else its kind's. */
@@ -43,6 +43,9 @@ export function objectHeight(o) {
   if (layer === "overhead") return OBJECT_HEIGHTS.overhead;
   const label = String(o?.label ?? "");
   if (FLAT_RE.test(label)) return OBJECT_HEIGHTS.flat;
+  // a post (a lamp post, a pole) stands tall and shows only its top; an appliance is about waist high (sketch-layout viewClass)
+  const vc = viewClass(label, layer);
+  if (vc) return OBJECT_HEIGHTS[vc];
   if (TALL_RE.test(label) || CANOPY_RE.test(label)) return OBJECT_HEIGHTS.tall;
   const block = o?.block ?? defaultBlock(label, layer);
   return OBJECT_HEIGHTS[block] ?? OBJECT_HEIGHTS.none;

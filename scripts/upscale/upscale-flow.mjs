@@ -21,7 +21,7 @@ import { tokenKeyOf } from "../history-core.mjs";
 import { sceneLevel } from "../tile/tile-image.mjs";
 import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
 import { sceneTypeKey } from "../scene/scene-mode.mjs";
-import { restoreDecision, buriedBy, readChain, upscalePicture, upscaleKeep, upscaleSource, staleSource } from "../scene/map-chain.mjs";
+import { restoreDecision, buriedBy, readChain, upscalePicture, upscaleKeep, upscaleSource, staleSource, settleHistory } from "../scene/map-chain.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
@@ -721,6 +721,9 @@ async function keepBuriedRecord(t, st = readState(t)) {
  * set since is left alone. @returns {Promise<object>} the state, + `bgRestored` (the original is on show again)
  */
 export async function restoreOriginal(t) {
+  if (!readState(t)?.original) return readState(t);
+  // a scene's map: the history names the pictures while the upscale record still says what they are (map-chain settleHistory)
+  if (t.kind === "scene") await settleHistory(t.doc);
   const st = readState(t);
   if (!st?.original) return st;
   const current = sourceOf(t);

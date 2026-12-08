@@ -9,7 +9,7 @@
 // schematicOps() turns a layout (sketch-layout.mjs) into a list of drawing operations in schematic px; paintOps() runs
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
 import { toImage, planFrame } from "./sketch-frame.mjs";
-import { GRID_SQUARE, pxToSquares, canonicalLayout } from "./sketch-layout.mjs";
+import { GRID_SQUARE, pxToSquares, canonicalLayout, viewClass, seeThrough } from "./sketch-layout.mjs";
 import { bbox, shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
 import { perspCamera, topOnly, prismFaces, wallBand, wallSteps, stepInFront, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
@@ -35,7 +35,9 @@ export const COLORS = Object.freeze({
   areaFill: "#f3efe4",  // ground areas / floor coverings (road, plaza, garden, water, rug): pale beige, never grass-green
   areaStroke: "#5f8f3f",
   areaText: "#24451a",
-  overhead: "#0f766e",  // things overhead: dashed teal outline, no fill
+  overhead: "#0f766e",  // things overhead: dashed teal outline over a light grey hatch (no fill)
+  overheadHatch: "#a8a8a8", // the hatch of a thing overhead (v5: a plate, not a lone dashed line that was painted as a fence)
+  mark: "#3c3c3c",      // marks drawn on a thing (v5): a post's ring and dot, an appliance's control strip and its units
   roomText: "#6e6e6e",  // room names: grey words with no outline
   wallText: "#2e2e2e",  // a wall run's own word (palisade, curtain wall, hedge): dark italic beside the run
   light: "#ffd400",
@@ -133,6 +135,12 @@ export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels:
 export const PAINT_GRID = "ruler";
 /** A ruler tick's length, as a share of one grid square. */
 export const RULER_TICK = 0.3;
+/**
+ * v5 marks (fix 2026-12-09, second alleys paint run): a thing overhead is a plate hatched every OVERHEAD_HATCH squares; a ground
+ * area's edge is a row of dots AREA_DOT squares apart (its dashes were painted as fences along the frontage and across an alley
+ * mouth); a see-through fence's posts stand FENCE_POST squares apart.
+ */
+export const OVERHEAD_HATCH = 0.22, AREA_DOT = 0.16, FENCE_POST = 0.5;
 /** An object's word never shrinks below this share of the label size nor below OBJECT_MIN_PX schematic px (a smaller word
  *  goes beside its thing instead: a word the painter cannot read is worse than one beside its shape). */
 export const OBJECT_MIN_LABEL = 0.7;
@@ -247,6 +255,33 @@ export function schematicOps(layout, frame, opts = {}) {
     return shapePoly(ob).map(([x, y]) => P(...cam.proj(x, y, z(x, y))));
   }) : polys;
   const centreOf = (i) => [objects[i].x + objects[i].w / 2, objects[i].y + objects[i].h / 2];
+  // v5 (fix 2026-12-09, second alleys paint run): what a thing seen only from above shows on its top (sketch-layout viewClass):
+  // a POST (a lamp post, a pole) a ring with a dot in its middle (the architect's post / light, its round top); an APPLIANCE
+  // its control strip along its back edge (the side nearest a wall) and, in a long row, the lines between the machines
+  const thingMarks = (ob, i) => {
+    const vc = viewClass(ob.label, ob.layer);
+    if (!vc) return;
+    const z = zOf(ob, i), at = (x, y) => (cam ? P(...cam.proj(x, y, z(x, y))) : P(x, y)), w = Math.max(1, sz.objStroke * 0.8);
+    if (vc === "post") {
+      const [x, y] = at(...centreOf(i)), r = Math.max(3, Math.min(S * 0.3, Math.min(ob.w, ob.h) * frame.k * 0.42));
+      ops.push({ op: "circle", cx: x, cy: y, r, fill: shadeOf(ob.layer, depths[i]), stroke: COLORS.mark, width: w, mark: "post" });
+      ops.push({ op: "circle", cx: x, cy: y, r: Math.max(1.5, r * 0.35), fill: COLORS.mark, mark: "post" });
+      return;
+    }
+    const q = shapePoly(ob);
+    if (ob.shape === "ellipse" || q.length !== 4) return;
+    // the back: the side whose middle lies nearest a wall (none within a square: the north side of the box)
+    const walls = layout.walls.filter((x) => x.kind !== "gap");
+    const sides = [0, 1, 2, 3].map((k) => { const a = q[k], b = q[(k + 1) % 4], m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; return { k, a, b, m, d: Math.min(Infinity, ...walls.map((x) => pointSeg(m, x.a, x.b).d)) }; });
+    const back = sides.filter((x) => x.d <= layout.grid.size).sort((x, y) => x.d - y.d)[0] ?? [...sides].sort((x, y) => x.m[1] - y.m[1])[0];
+    const front = sides[(back.k + 2) % 4];
+    const depth = Math.hypot(front.m[0] - back.m[0], front.m[1] - back.m[1]) || 1, along = Math.hypot(back.b[0] - back.a[0], back.b[1] - back.a[1]);
+    const t = Math.min(0.28, (layout.grid.size * 0.18) / depth), lerp = (p, r, f) => [p[0] + (r[0] - p[0]) * f, p[1] + (r[1] - p[1]) * f];
+    // the strip: a line across the top a little in from the back side (front.b is across from back.a)
+    ops.push({ op: "line", a: at(...lerp(back.a, front.b, t)), b: at(...lerp(back.b, front.a, t)), width: w, color: COLORS.mark, cap: "butt", mark: "appliance" });
+    const n = along >= depth * 1.8 ? Math.round(along / depth) : 1;
+    for (let k = 1; k < n; k++) ops.push({ op: "line", a: at(...lerp(back.a, back.b, k / n)), b: at(...lerp(front.b, front.a, k / n)), width: w, color: COLORS.mark, cap: "butt", mark: "unit" });
+  };
   const facePolys = [];
   const order = objects.map((ob, i) => i).sort((a, b) => rank(objects[a]) - rank(objects[b]) || depths[a] - depths[b] || a - b);
   const shapeOp = (ob, i) => {
@@ -254,7 +289,9 @@ export function schematicOps(layout, frame, opts = {}) {
     const floor = ob.layer === "floor", over = ob.layer === "overhead";
     const shape = { op: "shape", kind: ob.shape, cx, cy, w: ob.w * frame.k, h: ob.h * frame.k, rotation: ob.rotation || 0, id: ob.id, layer: ob.layer ?? "object", depth: depths[i],
       fill: over ? null : terr.get(ob)?.e < 0 ? TERRAIN_COLORS.sunkBottom : shadeOf(ob.layer, depths[i]), stroke: floor ? COLORS.areaStroke : over ? COLORS.overhead : COLORS.objStroke,
-      width: over ? sz.objStroke * 1.4 : floor ? sz.objStroke * 0.8 : sz.objStroke, ...(floor || over ? { dash: [S * 0.18, S * 0.12] } : {}) };
+      width: over ? sz.objStroke * 1.4 : floor ? sz.objStroke * 0.9 : sz.objStroke,
+      // v5: an area's edge is dotted (a change of surface, never a fence); a thing overhead is a hatched plate
+      ...(floor ? { dash: [0.001, S * AREA_DOT], cap: "round" } : over ? { dash: [S * 0.18, S * 0.12], hatch: { step: S * OVERHEAD_HATCH, color: COLORS.overheadHatch, width: Math.max(1, sz.objStroke * 0.5) } } : {}) };
     if (ob.shape === "polygon") shape.points = ob.points.map(([x, y]) => P(x, y));
     // perspective: the projected top, as a polygon
     if (cam) Object.assign(shape, { kind: "polygon", points: tops[i], rotation: 0, z: bases[i] + zs[i], ...(bases[i] ? { base: bases[i] } : {}) });
@@ -345,7 +382,7 @@ export function schematicOps(layout, frame, opts = {}) {
   };
   const flatBody = () => {
     groundOps();
-    for (const i of order) if (rank(objects[i]) === 1) ops.push(shapeOp(objects[i], i));
+    for (const i of order) if (rank(objects[i]) === 1) { ops.push(shapeOp(objects[i], i)); thingMarks(objects[i], i); }
     // ramps / bridges: planks across, an arrow up a climbing one
     for (const r of tm.ramps) rampMarks(r);
     wallMarks(ops, layout.walls, P, sz, S, o);
@@ -376,7 +413,8 @@ export function schematicOps(layout, frame, opts = {}) {
     const units = [];
     // walls of different heights (sketch-persp.mjs wallSteps): a lower wall ending at a taller one stops at its side, the
     // taller one shows the step. Bars are posts (no band); the band's own lengthening: a free end, never at an opening
-    const banded = layout.walls.filter((w) => w.kind !== "gap" && w.kind !== "bars" && wallHeight(w) > 0);
+    const posts = (w) => w.kind === "bars" || seeThrough(w);   // posts and a rail, no solid band (bars, a see-through fence)
+    const banded = layout.walls.filter((w) => w.kind !== "gap" && !posts(w) && wallHeight(w) > 0);
     const freeExt = (w, p, t) => (!OPENING_DRAWN.includes(w.kind) && !openEnds.has(key(p)) ? t / 2 : 0);
     const joins = wallSteps(banded.map((w) => ({ a: w.a, b: w.b, z: wallHeight(w), t: band(w), ext: [freeExt(w, w.a, band(w)), freeExt(w, w.b, band(w))] })));
     const extOf = new Map(banded.map((w, i) => [w, joins.ext[i]]));
@@ -411,9 +449,9 @@ export function schematicOps(layout, frame, opts = {}) {
       const tol = Math.max(1, t * 0.25);
       const flush = (p) => [join.a, join.b].some((st) => st && st.tallBand.some((c) => Math.hypot(c[0] - p[0], c[1] - p[1]) <= tol));
       const edgeFrom = (p) => Math.max(0, ...join.lows.filter((l) => inPoly(p, l.band) || edgeDist(p, l.band) <= tol).map((l) => l.z));
-      if (w.kind === "bars") {
-        // bars: posts from the floor to their top line every half square
-        const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, step = layout.grid.size * 0.5;
+      if (posts(w)) {
+        // bars and see-through fences: posts from the floor to their top line every FENCE_POST square (no solid face)
+        const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, step = layout.grid.size * FENCE_POST;
         for (let d = endA ? 0 : step; d <= L + 0.5; d += step) {
           const p = [pc.a[0] + (pc.b[0] - pc.a[0]) * Math.min(1, d / L), pc.a[1] + (pc.b[1] - pc.a[1]) * Math.min(1, d / L)];
           ops.push({ op: "line", a: Pz(0)(...p), b: Pz(z)(...p), width: sz.bars, color: COLORS.bars, cap: "butt", post: true });
@@ -464,7 +502,7 @@ export function schematicOps(layout, frame, opts = {}) {
       // the top: the plan's own marks for this piece at its height (a wall's end lengthened like its footprint)
       const [szz, Sz] = sizesAt(z + G((pc.a[0] + pc.b[0]) / 2, (pc.a[1] + pc.b[1]) / 2));
       const L = Math.hypot(pc.b[0] - pc.a[0], pc.b[1] - pc.a[1]) || 1, u = [(pc.b[0] - pc.a[0]) / L, (pc.b[1] - pc.a[1]) / L];
-      const top = w.kind === "bars" ? pc : { ...pc, a: [pc.a[0] - u[0] * ext[0], pc.a[1] - u[1] * ext[0]], b: [pc.b[0] + u[0] * ext[1], pc.b[1] + u[1] * ext[1]] };
+      const top = posts(w) ? pc : { ...pc, a: [pc.a[0] - u[0] * ext[0], pc.a[1] - u[1] * ext[0]], b: [pc.b[0] + u[0] * ext[1], pc.b[1] + u[1] * ext[1]] };
       wallMarks(ops, [top], Pz(z), szz, Sz, o);
       // a lower wall's top ends against the taller one's side: the step's edge across it
       // (across the band at the ground under its centre line, like its faces: on a ditch's rim both corners share it)
@@ -508,6 +546,7 @@ export function schematicOps(layout, frame, opts = {}) {
           }
         }
         ops.push(shapeOp(ob, i));
+        if (r === 1) thingMarks(ob, i);
       } });
     });
     walledRooms.forEach((p, k) => { if (heldRooms[k]) units.push({ d: 0, onArea: heldRooms[k], draw: () => ops.push(roomFloorOp(p)) }); });
@@ -540,7 +579,7 @@ export function schematicOps(layout, frame, opts = {}) {
     for (const u of units) u.draw();
     // where walls of one height meet, their cores join (each piece was outlined on its own)
     const ends = new Map();
-    for (const w of layout.walls) if (["wall", "secret", "low"].includes(w.kind)) for (const p of [w.a, w.b]) { const k = `${key(p)}|${wallHeight(w)}|${w.kind === "low"}`; ends.set(k, [...(ends.get(k) ?? []), { p, w }]); }
+    for (const w of layout.walls) if (["wall", "secret", "low"].includes(w.kind) && !posts(w)) for (const p of [w.a, w.b]) { const k = `${key(p)}|${wallHeight(w)}|${w.kind === "low"}`; ends.set(k, [...(ends.get(k) ?? []), { p, w }]); }
     for (const list of ends.values()) {
       if (list.length < 2) continue;
       const { p, w } = list[0], z = wallHeight(w), [szz] = sizesAt(z + G(...p));
@@ -732,8 +771,17 @@ function wallMarks(ops, walls, P, sz, S, o) {
   // low walls / fences: a thin double line (dark faces, light core), drawn whole so the painter paints the whole run
   // (a perspective wall piece has butt ends: it joins its neighbours with no cap over their cores)
   const cap = (w) => (w.butt ? "butt" : "round");
-  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: cap(w), kind: "low" });
-  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: Math.max(1, sz.low - 2 * Math.max(1, edge * 0.8)), color: COLORS.wallCore, cap: cap(w), kind: "low", core: true });
+  const low = byKind("low").filter((w) => !seeThrough(w));
+  for (const w of low) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: cap(w), kind: "low" });
+  for (const w of low) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: Math.max(1, sz.low - 2 * Math.max(1, edge * 0.8)), color: COLORS.wallCore, cap: cap(w), kind: "low", core: true });
+  // v5 (fix 2026-12-09: a named chain-link fence drawn as that double line was painted solid): a see-through fence (sketch-layout
+  // seeThrough) is one thin line with round posts along it every FENCE_POST square, the ground showing on both sides
+  for (const w of byKind("low").filter(seeThrough)) {
+    const a = P(...w.a), b = P(...w.b), L = segLen(a, b) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], step = S * FENCE_POST;
+    ops.push({ op: "line", a, b, width: sz.bars, color: COLORS.low, cap: "butt", kind: "low", seeThrough: true });
+    const n = Math.max(1, Math.round(L / step));
+    for (let k = 0; k <= n; k++) { const d = (L * k) / n; ops.push({ op: "circle", cx: a[0] + u[0] * d, cy: a[1] + u[1] * d, r: Math.max(1.5, sz.low * 0.5), fill: COLORS.low, fencePost: true }); }
+  }
   // bars: a thin dark line with short ticks across it every quarter square
   for (const w of byKind("bars")) {
     const a = P(...w.a), b = P(...w.b), L = segLen(a, b) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], n = [-u[1], u[0]], t = S * 0.09;
@@ -803,19 +851,30 @@ export function paintOps(ctx, ops) {
     }
     if (p.op === "shape") {
       ctx.save();
-      ctx.beginPath();
-      if (p.kind === "polygon") {
-        // points are already in schematic px; a rotated polygon turns around its box centre
-        ctx.translate(p.cx, p.cy); ctx.rotate((p.rotation * Math.PI) / 180); ctx.translate(-p.cx, -p.cy);
-        p.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-        ctx.closePath();
-      } else {
-        ctx.translate(p.cx, p.cy); ctx.rotate((p.rotation * Math.PI) / 180);
-        if (p.kind === "ellipse") ctx.ellipse(0, 0, p.w / 2, p.h / 2, 0, 0, Math.PI * 2);
+      // points are already in schematic px; a rotated polygon turns around its box centre
+      if (p.kind === "polygon") { ctx.translate(p.cx, p.cy); ctx.rotate((p.rotation * Math.PI) / 180); ctx.translate(-p.cx, -p.cy); }
+      else { ctx.translate(p.cx, p.cy); ctx.rotate((p.rotation * Math.PI) / 180); }
+      const trace = () => {
+        ctx.beginPath();
+        if (p.kind === "polygon") { p.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); }
+        else if (p.kind === "ellipse") ctx.ellipse(0, 0, p.w / 2, p.h / 2, 0, 0, Math.PI * 2);
         else ctx.rect(-p.w / 2, -p.h / 2, p.w, p.h);
-      }
+      };
+      trace();
       if (p.fill) { ctx.fillStyle = p.fill; ctx.fill(); }
+      if (p.hatch) {
+        // diagonal lines inside the shape (a thing overhead): clipped to it, then its outline over them
+        let c = [0, 0], R = Math.hypot(p.w, p.h);
+        if (p.kind === "polygon") { const xs = p.points.map((q) => q[0]), ys = p.points.map((q) => q[1]); c = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]; R = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); }
+        ctx.save(); ctx.clip();
+        ctx.strokeStyle = p.hatch.color; ctx.lineWidth = p.hatch.width; ctx.setLineDash?.([]);
+        ctx.beginPath();
+        for (let d = -2 * R; d <= 2 * R; d += Math.max(2, p.hatch.step)) { ctx.moveTo(c[0] + d - R, c[1] - R); ctx.lineTo(c[0] + d + R, c[1] + R); }
+        ctx.stroke(); ctx.restore();
+        trace();
+      }
       ctx.setLineDash?.(p.dash ?? []);
+      ctx.lineCap = p.cap ?? "butt";
       ctx.strokeStyle = p.stroke; ctx.lineWidth = p.width; ctx.lineJoin = "round"; ctx.stroke();
       ctx.restore();
       continue;
@@ -867,8 +926,48 @@ export function paintOps(ctx, ops) {
  * v4 (2026-12-09, the alleys painted in three styles): strictly top-down for tall things and appliances, named walls painted as
  * named, things overhead as raised structures, a ruler instead of a grid; and (owner's ruling) the painter brings the place to
  * life with furniture, clutter and signs of use beyond the plan, while building no wall, partition or barrier the plan lacks.
+ * v5 (2026-12-09, the second alleys run: portholes on washers, a lamp post lying down in the flat paints, invented fences along
+ * the frontage and across an alley mouth, misplaced fire escapes, a solid chain-link): the legend names the new marks (a post's
+ * ring and dot, an appliance's back strip and units, the dotted edge of a ground area that is never a fence, the hatched plate
+ * of a thing overhead, a see-through fence as a line with posts) and the barriers the painter must not build are spelled out.
  */
 export const SKETCH_PROMPT = [
+  "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
+  "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
+  "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
+  "VIEW (unless the notes at the end ask for CENTRAL PERSPECTIVE): strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
+  "A fireplace or forge is its hearth and fire pit seen from above against the wall; a well is a stone ring around a dark round hole (a roof over it is seen as roof surface from above); stairs are parallel treads seen from above; a crane, bridge or gantry is its beams and rails seen from above; vehicles, machines, robots, mechs and statues show only their roofs, heads and shoulders from above, lying flat in their shape, never standing upright facing the viewer; trees are crowns seen from above; nothing tall is ever laid down flat to show its length or its front, in any style: a lamp post, street light, pole, post, column or sign (drawn as a small ring with a dark dot in its middle) is only its small round top seen from straight above (the lamp head or cap, its glow around it), its pole hidden straight below it, never a pole lying on the ground or its shadow drawn as a pole; washing machines, dryers, stoves, fridges, cabinets and other appliances (drawn with a dark strip along their back edge, and lines between the units of a row) show only their flat tops and lids, the strip being their back edge with its controls and each unit its own top, never their front doors, round glass portholes, dials or drawers.",
+  "Legend (the plan's marks are only geometry: never paint their grey tones, outlines or line style):",
+  "an outlined grey band is a WALL: paint a real, solid wall of that thickness (or a little thicker) along the whole band, built of a material that fits the place (dressed or rough stone, timber, wattle and daub, plaster over brick, concrete, steel plating, rock), with visible texture, a lit top surface and crisp edges; never flat black or flat grey lines;",
+  "where a band ends the wall ends: an open side stays open, never close it; a band with no cut in it has NO opening;",
+  "a cut in a wall band holding a light hatched slab between two short cross lines is a CLOSED DOOR exactly filling that stretch: paint a real closed door seen from above, made to fit the place and its wall (planked wood with iron bands in a stone or timber building, an iron-studded gate in a fortress, a steel or sliding sci-fi bulkhead with a hazard-striped frame in a hangar or ship, a panelled modern door in a modern house), its frame set into the wall; a dark seam across a slab splits it into the leaves of a double door or a wide gate; a slab in a fence is a closed fence gate of the fence's material;",
+  "a cut in a wall band holding three thin parallel lines is a CLOSED WINDOW: paint a real window seen from above set into the wall thickness: a frame (wood, stone mullions, metal) holding glass panes with a sill, the glass catching a faint reflection; in a sci-fi place a reinforced viewport;",
+  "FORBIDDEN for every door, gate and window: open or ajar leaves, swing arcs, quarter circles, leaves at an angle, gaps or empty doorways in the wall, flat coloured or flat grey strips; keep the exact count and position of doors and windows, never move, merge, remove or add any;",
+  "a thin dark double line is a LOW WALL, FENCE, HEDGE or RAILING: paint every one along its whole length, joined to its gates, as thin as drawn; one named by a word beside it is exactly what the word says (see the named walls at the end), an unnamed one a wooden fence, a dry-stone wall, a hedge or a metal railing as fits the place; a thin dark line with small round posts along it is a SEE-THROUGH FENCE (chain-link, wire mesh, a railing): paint its posts at the dots and an open mesh or rails between them, the ground plainly visible through it, never a solid wall, board or ledge; a thin dark line with short cross ticks is a row of iron bars or a grate (see-through);",
+  "white is floor or open ground; grey shapes with a thin blue outline and a word are objects: the word names what to paint there, filling that shape at that size, seen from above;",
+  "pale beige shapes with a dotted green edge are ground areas or floor coverings (a road, sidewalk, plaza, garden, water, rug): paint that surface filling the shape, under whatever stands on it; their edge is only where one surface meets another, flush with the ground (at most a kerb), never a fence, wall, railing or barrier;",
+  "a shape drawn inside another one in a deeper shade stands on it (a bucket on a well, a table on a rug): paint the thing on top over the thing below; the shades only show what stands on what;",
+  "a dashed teal outline over a light diagonal hatch is something OVERHEAD, raised above the ground (a fire escape, a balcony, a walkway, a gantry crane, beams, a canopy, an awning): paint exactly the structure its word names, filling exactly that outline and only there, seen from above over what lies under it (a fire escape is steel-grating landings with railings and stairs, fixed to the building wall its outline touches, one at each hatched outline and none elsewhere); never move it to another wall, never turn it into a thing standing on the ground (a dumpster, crate, grate, fence or a ladder lying flat);",
+  "a grey italic word with no outline names the room it stands in (e.g. kitchen, bedroom): it chooses that room's floor and what fills it (a room is never painted as a roof);",
+  "yellow dots are the light sources of the scene (lamps, torches, candles, braziers, fireplaces): paint a fitting light there with a soft warm glow around it.",
+  "Bring the place to life: beyond what the plan names, fill it with the furniture, clutter, props, wear and signs of use and life that fit each room and spot and the description of the place (a room with nothing drawn in it is still a lived-in room of its kind; streets and yards have their litter, crates, puddles and stains), while every planned thing stays itself, in its place. These added details stand free: they never block a door, gate, window, stair or passage of the plan and never read as a wall, fence or barrier. Build no structure the plan does not draw: no walls, partitions, inner rooms, doorways, low walls, fences, railings, barriers or ledges beyond the plan's bands and lines: no fence or railing along a building front or a pavement, nothing across the mouth of an alley, street or passage, no stub or end of a wall sticking out where the band stops; every passage open on the plan stays open end to end.",
+  "Ground: outdoors, open ground fits the place (grass, dirt, cobbles, tarmac, sand); underground (a dungeon, cave, crypt, cellar, sewer, mine, bunker) everything outside the rooms and corridors is solid rock or packed earth, never grass, sky or open ground; inside a building, every room has a floor fitting it.",
+  "Lighting: enclosed rooms are shielded from daylight and lit only by their own light sources (no light source in a room: dim and even, never pitch black); open ground has soft, even daylight; no strong directional sunbeams, no glowing light where there is no dot, no coloured light pools beyond the dots.",
+  "The short magenta ticks along the edges of the plan only mark the squares of the game grid (a ruler; the painting has no grid); the plain grey border outside the plan is padding: continue the surroundings into it.",
+  "Remove every schematic mark from the result: no grid, no ruler ticks, no lines or seams that repeat the game grid, no words, letters or labels, no outlines, no dots, no grey blocks or bands.",
+  "Consistent scale (a person fills about one square), soft shadows, rich detail.",
+  "{description}"
+].join(" ");
+
+/**
+ * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
+ * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
+ * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
+ * here whenever SKETCH_PROMPT changes.
+ */
+export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  // ad18832 (v4: before the second alleys run: portholes, a lamp post lying down, invented fences, a solid chain-link)
+  [
   "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
   "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
   "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
@@ -894,15 +993,7 @@ export const SKETCH_PROMPT = [
   "Remove every schematic mark from the result: no grid, no ruler ticks, no lines or seams that repeat the game grid, no words, letters or labels, no outlines, no dots, no grey blocks or bands.",
   "Consistent scale (a person fills about one square), soft shadows, rich detail.",
   "{description}"
-].join(" ");
-
-/**
- * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
- * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
- * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
- * here whenever SKETCH_PROMPT changes.
- */
-export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  ].join(" "),
   // f41f782 (v3 + the perspective note: before the alleys test of the art styles: a lamp post lying down, no chain-link, no fire escapes, a grid ghost)
   [
   "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
@@ -1087,27 +1178,34 @@ export function wallWordsText(layout) {
   // fix 2026-12-09 (alleys test: a named "chain-link fence" came back left out or as a stone ledge in all three styles): each
   // named run with the mark it is drawn as, and what "exactly that structure" excludes
   const named = new Map();
-  for (const r of runs) { const k = r.label.toLowerCase(); if (!named.has(k)) named.set(k, { label: r.label, marks: new Set() }); named.get(k).marks.add(WALL_MARK_WORDS[r.kind] ?? WALL_MARK_WORDS.wall); }
+  for (const r of runs) { const k = r.label.toLowerCase(); if (!named.has(k)) named.set(k, { label: r.label, marks: new Set() }); named.get(k).marks.add(seeThrough(r) ? WALL_MARK_WORDS.seeThrough : WALL_MARK_WORDS[r.kind] ?? WALL_MARK_WORDS.wall); }
   const order = Object.values(WALL_MARK_WORDS);
   const list = [...named.values()].map((n) => `${n.label} (${[...n.marks].sort((x, y) => order.indexOf(x) - order.indexOf(y)).join(", ")})`).join("; ");
   return `Walls named on the plan (dark italic capitals beside a run of wall or fence): ${list}. Paint each named run as exactly that structure, with its own material and build, all along that run and nowhere else: a see-through one (a chain-link fence, wire, a railing, bars) shows the ground through it, a hedge is a hedge, a palisade is a row of stakes; never a solid wall, ledge or kerb of another material, never left out. Unnamed walls are walls fitting the place. Never paint these words.`;
 }
 /** How each wall kind is drawn on the plan (the named-walls note says which mark a word belongs to; listed in this order). */
-export const WALL_MARK_WORDS = Object.freeze({ wall: "a wall band", secret: "a wall band", low: "a thin double line", bars: "a line with cross ticks", door: "a door", gate: "a gate", window: "a window" });
+// v5: a see-through fence (sketch-layout seeThrough) is drawn as a thin line with posts, not the double line
+export const WALL_MARK_WORDS = Object.freeze({ wall: "a wall band", secret: "a wall band", low: "a thin double line", seeThrough: "a thin line with posts", bars: "a line with cross ticks", door: "a door", gate: "a gate", window: "a window" });
 
 /**
  * The {description} field: the GM's words, the scale, the rooms, the labels on the plan, the things overhead, the view, the
  * terrain, the wall words, the exact openings. `overhead` (fix 2026-12-09, alleys test: dashed fire escapes came back as
  * dumpsters, a grate, a fence or ladders) = the labels of the things overhead, listed apart as raised structures.
+ * v5 (fix 2026-12-09, second alleys run): `areas` = the ground areas' labels, listed apart as flush surfaces (their edges were
+ * painted as fences along the frontage and across an alley mouth); `posts` / `appliances` = the things seen only from their
+ * tops (sketch-layout viewClass: a lamp post lay down in the flat paints, washers showed portholes), each with what its top is.
  */
-export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [], openings = "", view = null, terrain = "", walls = "", overhead = [] } = {}) {
+export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [], openings = "", view = null, terrain = "", walls = "", overhead = [], areas = [], posts = [], appliances = [] } = {}) {
   const parts = [];
   const t = String(gm ?? "").trim();
   if (t) parts.push(`The place: ${t.replace(/[.\s]+$/, "")}.`);
   if (grid?.distance) parts.push(`One grid square is ${grid.distance} ${grid.units || "ft"}.`);
   if (rooms.length) parts.push(`Rooms named on the plan (grey words): ${rooms.join(", ")}.`);
   if (labels.length) parts.push(`Words written on the plan (paint these things, never the words): ${labels.join(", ")}.`);
-  if (overhead.length) parts.push(`Overhead (dashed teal outlines: raised structures seen from above, each exactly what its word says, over the ground or floor under it): ${overhead.join(", ")}.`);
+  if (posts.length) parts.push(`Seen only from their tops (a ring with a dot on the plan): ${posts.join(", ")}: each is only its small round top (a lamp head with its glow, or a cap), its pole hidden straight below it, never a pole lying on the ground.`);
+  if (appliances.length) parts.push(`Appliances seen only from their tops (a dark strip along the back on the plan): ${appliances.join(", ")}: flat tops and lids with the controls along the back edge, never front doors, round glass portholes or dials.`);
+  if (areas.length) parts.push(`Ground areas (dotted edges on the plan: surfaces flush with the ground, never fences, walls or barriers): ${areas.join(", ")}.`);
+  if (overhead.length) parts.push(`Overhead (hatched plates in dashed teal outlines: raised structures seen from above, each exactly what its word says, exactly in its own outline and against the wall it touches, over the ground or floor under it): ${overhead.join(", ")}.`);
   const pv = perspectiveText(view);
   if (pv) parts.push(pv);
   if (terrain) parts.push(terrain);

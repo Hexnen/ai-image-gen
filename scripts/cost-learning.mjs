@@ -2,7 +2,7 @@
 // The built-in price tables are deliberately cautious. Once the log holds enough REAL (billed) costs for the same
 // kind of request, those replace the table: shown as-is in the UI, and with a safety margin for the budget limits.
 // Pure functions first (testable without Foundry), then the small stateful part (cache + log hook).
-import { estimateBatchCost } from "./batch/cost.mjs";
+import { estimateBatchCost, textTokenPrice, textTokens } from "./batch/cost.mjs";
 
 export const MIN_SAMPLES = 3;      // fewer real runs than this: keep using the table
 export const WINDOW = 20;          // newest samples per key that count
@@ -45,31 +45,62 @@ export function isSample(e) {
 }
 
 /**
+ * The part of a sample's cost that is its prompt's text (fix 2026-12-09, second alleys paint run: the learned price was the
+ * median of whole costs, so a perspective prompt ~900 characters longer got the same price and the estimate was 2.5-4 % low):
+ * the logged text tokens (input minus its image part, `tokens.in - tokens.img`) at the table's text rate; 0 when the log does
+ * not split them or the provider's table does not price the prompt (then the whole cost counts as the rest, as before).
+ */
+export function textCostOf(e, mode = modeOfKind(e?.kind)) {
+  const price = textTokenPrice(e?.provider, mode);
+  const inT = Number(e?.tokens?.in), img = Number(e?.tokens?.img);
+  return price > 0 && Number.isFinite(inT) && Number.isFinite(img) && inT >= img ? (inT - img) * price : 0;
+}
+
+/**
  * @param {object[]} entries log entries (any order)
- * @returns {Map<string,{median:number, n:number, max3:number}>} per key; only keys with at least `minSamples` usable runs
- *   median: of the newest `window` samples without outliers; max3: the dearest of the 3 newest raw samples
+ * @returns {Map<string,{median:number, n:number, max3:number, base:number, baseMax3:number}>} per key; only keys with at least
+ *   `minSamples` usable runs. median: of the newest `window` samples without outliers; max3: the dearest of the 3 newest raw
+ *   samples; base / baseMax3: the same of the costs WITHOUT their prompt text (textCostOf), so a request with a longer or
+ *   shorter prompt is priced as base + its own text (learnedPrice)
  */
 export function summarize(entries, { minSamples = MIN_SAMPLES, window = WINDOW, outlier = OUTLIER } = {}) {
   const groups = new Map();
   const sorted = [...entries].filter(isSample).sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0)); // newest first
   for (const e of sorted) {
-    const k = learnKey(e, modeOfKind(e.kind));
+    const mode = modeOfKind(e.kind);
+    const k = learnKey(e, mode);
     const g = groups.get(k) ?? [];
-    if (g.length < window) g.push(Number(e.cost));
+    if (g.length < window) g.push({ cost: Number(e.cost), base: Number(e.cost) - textCostOf(e, mode) });
     groups.set(k, g);
   }
   const out = new Map();
-  for (const [k, costs] of groups) {
-    const m0 = median(costs);
-    const kept = costs.filter((c) => c <= m0 * outlier && c >= m0 / outlier);
+  for (const [k, list] of groups) {
+    const m0 = median(list.map((x) => x.cost));
+    const kept = list.filter((x) => x.cost <= m0 * outlier && x.cost >= m0 / outlier);
     if (kept.length < minSamples) continue;
-    out.set(k, { median: median(kept), n: kept.length, max3: Math.max(...costs.slice(0, 3)) });
+    out.set(k, {
+      median: median(kept.map((x) => x.cost)), n: kept.length, max3: Math.max(...list.slice(0, 3).map((x) => x.cost)),
+      base: median(kept.map((x) => x.base)), baseMax3: Math.max(...list.slice(0, 3).map((x) => x.base))
+    });
   }
   return out;
 }
 
 /** Value used for the budget limits: median with a margin, never below the dearest of the last 3 runs. */
 export const learnedLimit = (l) => Math.max(l.median * LIMIT_MARGIN, l.max3);
+
+/**
+ * The learned price of one request whose prompt is `promptChars` long: {display, limit}. Known length (and a provider whose
+ * table prices the prompt): the learned cost without prompt text (`base`) + this prompt's text at the table's rate (the
+ * table's own textTokens), the limit with the margin, never below the dearest of the last 3 runs (as base) + this text.
+ * Unknown length: the median of whole costs, as before (learnedLimit).
+ */
+export function learnedPrice(l, { provider, mode = "sync", promptChars } = {}) {
+  const price = textTokenPrice(provider, mode);
+  if (!(price > 0) || !Number.isFinite(promptChars) || !Number.isFinite(l?.base)) return { display: l.median, limit: learnedLimit(l) };
+  const text = textTokens(promptChars) * price, display = l.base + text;
+  return { display, limit: Math.max(display * LIMIT_MARGIN, l.baseMax3 + text) };
+}
 
 // ---- stateful part: cache refreshed from the log ----
 
@@ -115,7 +146,7 @@ export function estimateBatchLimit(provider, model, items) {
       provider, model, width: it.width, height: it.height, quality: it.quality,
       imageSize: it.imageSize, thinkingLevel: it.thinkingLevel, refsCount: it.refs?.length ?? 0
     }, "batch");
-    total += l ? learnedLimit(l) : estimateBatchCost(provider, model, [it]);
+    total += l ? learnedPrice(l, { provider, mode: "batch", promptChars: it.promptChars }).limit : estimateBatchCost(provider, model, [it]);
   }
   return total;
 }

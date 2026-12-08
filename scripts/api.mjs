@@ -76,8 +76,9 @@ export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, h
   assertGM();
   const cfg = configFor(typeKey, { width, height, aspectRatio, provider, model, quality });
   const batchMode = mode === "batch";
-  // the prompt is billed as text input: the template's own text, plus the {description} when the caller knows it
-  const promptChars = templateChars(cfg) + (typeof description === "string" ? description.trim().length : 0);
+  // the prompt is billed as text input: the template's own text plus the {description} when the caller knows it (unknown: the
+  // table prices the template alone and the learned price is the median of whole costs, estimateInfo)
+  const promptChars = typeof description === "string" ? templateChars(cfg) + description.trim().length : undefined;
   const info = estimateInfo(cfg, (cfg.refs?.length ?? 0) + Math.max(0, Number(refsCount) || 0), batchMode ? "batch" : "sync", { promptChars });
   const perImage = info.display;
   // batch: one item per image, so `count` is not capped by the versions limit of one Now call
@@ -219,10 +220,12 @@ export async function generateImage(o = {}) {
         cost += more.cost;
         return { candidates: more.candidates };
       },
-      // p2fix R-4: the label says what run(count) sends and what its limit check reserves
+      // p2fix R-4: the label says what run(count) sends; fix 2026-12-09 (second alleys paint run: "Generate 1 more (~$0.12)" beside a
+      // window saying $0.099 for the same picture): priced like the caller's window (estimateGeneration: the expected price, `display`),
+      // for this exact prompt; the budget check of the run itself still reserves the limit
       regenerateInfo: () => ({
         count,
-        cost: estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra.length + (editImage ? 1 : 0), "sync", { promptChars: prompt.length }).limit * count
+        cost: estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra.length + (editImage ? 1 : 0), "sync", { promptChars: prompt.length }).display * count
       }),
       onPicked: ({ path, others, candidate }) => resolve({ ...summary([path, ...others], true, [candidate]), path }),
       onCancel: () => reject(cancelled())

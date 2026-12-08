@@ -17,7 +17,7 @@ import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { renderPrimary, sceneLevel } from "../tile/tile-image.mjs";
 import { saveImageBlobEx, slug } from "../save-image.mjs";
 import * as C from "./flatten-core.mjs";
-import { restoreDecision, readChain } from "../scene/map-chain.mjs";
+import { restoreDecision, readChain, settleHistory } from "../scene/map-chain.mjs";
 
 const MAPS_ID = "moinen-maps";
 /** moinen-maps' live map layers that lie UNDER floor tiles (water 240, roads 245): after flattening they lie over the old tiles. */
@@ -168,6 +168,9 @@ export async function runFlatten({ scene = globalThis.canvas?.scene, underLayers
 export async function restoreFlatten({ scene = globalThis.canvas?.scene, levelId = "" } = {}) {
   if (!game.user?.isGM) throw err("gm");
   const lid = levelId || (canvas?.scene === scene ? canvas.level?.id : null) || scene?.firstLevel?.id || "";
+  if (!C.recordOf(scene, lid)) throw err("notFlat");
+  // the history names the pictures while the flatten record still says what they are (map-chain settleHistory)
+  await settleHistory(scene);
   const rec = C.recordOf(scene, lid);
   if (!rec) throw err("notFlat");
   const level = scene.levels?.get?.(lid);

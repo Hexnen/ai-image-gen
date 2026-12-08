@@ -235,8 +235,8 @@ export const BLOCK_WORDS = Object.freeze({
   low: Object.freeze(["table", "desk", "counter", "bar", "crate", "box", "barrel", "keg", "chest", "bed", "bunk", "cot", "bench", "pew", "altar", "well", "anvil", "workbench", "console", "terminal", "trough", "stall", "sofa", "couch", "throne", "fountain", "planter", "hedge", "bush", "sack", "drum", "stove", "fireplace", "hearth", "brazier", "fire pit", "tool cart", "pallet"]),
   solid: Object.freeze(["pillar", "column", "statue", "obelisk", "monolith", "wagon", "cart", "carriage", "shelf", "shelves", "shelving", "bookcase", "bookshelf", "wardrobe", "cabinet", "locker", "rack", "boulder", "rock", "tree", "trunk", "stalagmite", "furnace", "forge", "kiln", "oven", "machine", "generator", "reactor", "engine", "mech", "tank", "silo", "totem", "stack", "pile", "tower", "chimney", "wall segment"])
 });
-/** A word list -> one regex (whole words; plural -s / -es / -ies accepted). */
-const wordsRe = (words) => new RegExp(`\\b(?:${words.map((w) => w.replace(/\s+/g, "\\s?").replace(/f$/, "(?:f|ves)")).join("|")})(?:s|es)?\\b`, "i");
+/** A word list -> one regex (whole words; plural -s / -es / -ies accepted). Shared by every word list of the sketch. */
+export const wordsRe = (words) => new RegExp(`\\b(?:${words.map((w) => w.replace(/\s+/g, "\\s?").replace(/f$/, "(?:f|ves)")).join("|")})(?:s|es)?\\b`, "i");
 export const NONE_RE = wordsRe(BLOCK_WORDS.none);
 export const LOW_RE = wordsRe(BLOCK_WORDS.low);
 export const SOLID_RE = wordsRe(BLOCK_WORDS.solid);
@@ -248,6 +248,35 @@ export function defaultBlock(label = "", layer = "object") {
   if (SOLID_RE.test(t)) return "solid";
   return "none";
 }
+
+/**
+ * Things the painter must see ONLY from straight above, by the (English) label (fix 2026-12-09, second alleys paint run: the
+ * street lamp post lay on the ground in every flat paint, the washing machines and the dryer showed front doors with
+ * portholes in 5 of 6): `post` = tall and thin, seen as its small round top (a lamp head, a cap; the schematic marks it with a
+ * ring and a dot, the description says so beside its word); `appliance` = a machine whose iconic look is its front, seen as
+ * its flat top (a control strip along its back edge on the plan). One source for the schematic's marks (sketch-render.mjs),
+ * the description's words and the perspective heights (sketch-persp.mjs).
+ */
+export const VIEW_WORDS = Object.freeze({
+  post: Object.freeze(["lamp post", "lamppost", "street lamp", "streetlamp", "street light", "streetlight", "light pole", "lamp pole", "lamp standard", "gas lamp", "utility pole", "telegraph pole", "telephone pole", "power pole", "flagpole", "flag pole", "signpost", "sign post", "fence post", "hitching post", "traffic light", "bollard", "pole"]),
+  appliance: Object.freeze(["washing machine", "washer", "dryer", "tumble dryer", "dishwasher", "fridge", "refrigerator", "freezer", "stove", "cooker", "oven", "vending machine", "soda machine", "ice machine", "slot machine", "arcade machine", "arcade cabinet", "jukebox", "water heater", "boiler", "photocopier", "copier", "atm"])
+});
+export const POST_RE = wordsRe(VIEW_WORDS.post);
+export const APPLIANCE_RE = wordsRe(VIEW_WORDS.appliance);
+/** "post" | "appliance" | "" for a thing's label (only things standing on the ground: layer "object"). */
+export function viewClass(label = "", layer = "object") {
+  if ((layer ?? "object") !== "object") return "";
+  const t = String(label ?? "");
+  return POST_RE.test(t) ? "post" : APPLIANCE_RE.test(t) ? "appliance" : "";
+}
+/**
+ * Fences one sees through, by a low wall's word (fix 2026-12-09: a named chain-link fence drawn as the solid double line of a
+ * low wall was painted solid): drawn as a thin line with posts, in perspective as posts and a rail (no solid face).
+ */
+export const SEE_THROUGH_WORDS = Object.freeze(["chain-link", "chain link", "chainlink", "cyclone fence", "wire fence", "wire mesh", "mesh fence", "wire", "railing", "iron fence", "wrought iron", "grille", "lattice", "trellis", "bars"]);
+export const SEE_THROUGH_RE = wordsRe(SEE_THROUGH_WORDS);
+/** Is wall piece `w` a see-through fence (a low wall whose word names one)? */
+export const seeThrough = (w) => w?.kind === "low" && SEE_THROUGH_RE.test(String(w?.label ?? ""));
 
 /**
  * The layout of a scene (a Scene document or plain data with dimensions / grid / walls / lights / drawings / tiles).

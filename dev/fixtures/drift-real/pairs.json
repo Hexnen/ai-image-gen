@@ -1,0 +1,17 @@
+{
+ "alleys-ink-flat": {
+  "square": 14.764,
+  "w": 531,
+  "h": 384
+ },
+ "alleys-comic-persp": {
+  "square": 14.764,
+  "w": 531,
+  "h": 384
+ },
+ "house-drift": {
+  "square": 19.2,
+  "w": 576,
+  "h": 384
+ }
+}

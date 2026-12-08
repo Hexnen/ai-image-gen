@@ -8,7 +8,7 @@ import { reserveBudget, recordCost } from "./limits.mjs";
 import { saveImageBlobEx } from "./save-image.mjs";
 import { submitBatch } from "./batch/index.mjs";
 import { estimateSyncCost, estimateBatchCost } from "./batch/cost.mjs";
-import { lookupLearned, learnedLimit } from "./cost-learning.mjs";
+import { lookupLearned, learnedPrice } from "./cost-learning.mjs";
 import { logCall, updateCall, tokensFrom } from "./call-log.mjs";
 import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
 import { prepareRefs, purposeOverride, estimateSettings } from "./ref-convert.mjs";
@@ -237,7 +237,10 @@ function tableEstimate(cfg, refCount, mode, promptChars = templateChars(cfg)) {
  * Cost of one image, two ways. `display`: what the UI shows (the learned median of REAL costs from the log when there
  * are enough runs, else the table). `limit`: what the budget limits and reservations use (learned median with a
  * margin, never below the dearest of the last 3 runs; else the cautious table).
- * `promptChars`: the whole prompt's length when known (the table prices its text; default: the template alone).
+ * `promptChars`: the whole prompt's length when known: the table prices its text, and so does the learned price (fix
+ * 2026-12-09: the learned cost without its prompt text + this prompt's text, cost-learning learnedPrice; a perspective
+ * sketch prompt ~900 characters longer than the flat one got the same price). Unknown: the table takes the template alone,
+ * the learned price the median of whole costs.
  * @returns {{display:number, limit:number, source:"learned"|"table", n:number}}
  */
 export function estimateInfo(cfg, refCount, mode = "sync", { promptChars } = {}) {
@@ -247,7 +250,7 @@ export function estimateInfo(cfg, refCount, mode = "sync", { promptChars } = {})
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, refsCount: refCount
   }, mode);
   if (!l) return { display: table, limit: table, source: "table", n: 0 };
-  return { display: l.median, limit: learnedLimit(l), source: "learned", n: l.n };
+  return { ...learnedPrice(l, { provider: cfg.provider, mode, promptChars }), source: "learned", n: l.n };
 }
 
 /** Cost of one sync request for the LIMITS (see estimateInfo). */

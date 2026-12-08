@@ -13,6 +13,7 @@
 // strength: a thick painted wall's two edges merge into one ridge on the wall's line) against the schematic's blurred
 // wall lines, by normalised correlation, coarse then fine; it is used only when the best fit is clearly better than no
 // move AND clearly better than any other fit more than DRIFT_PEAK_SQ away (a second peak = an ambiguous picture).
+// v3 (2026-12-09): the coarse level only proposes fits, the fine level decides (measureDrift).
 import { toGray } from "../upscale/upscale-core.mjs";
 /** Aspect difference (natural log) above which the result counts as stretched. */
 export const STRETCH_TOL = 0.01;
@@ -155,10 +156,35 @@ function features(ref, paint, w, h, f, square) {
 
 const scales = (lo, hi, step) => { const out = []; for (let s = lo; s <= hi + 1e-9; s += step) out.push(Math.round(s * 10000) / 10000); return out; };
 
+/** v3: this many best coarse fits (at least DRIFT_PEAK_SQ apart), and always "no move", are measured again finely. */
+export const DRIFT_CANDIDATES = 6;
+/** v3: a fit is ranked by its fine score less this much per grid square it moves the picture. */
+export const DRIFT_SHIFT_COST = 0.02;
+
+/** The best fit at the fine level near (dx0, dy0, s0) of that level: shifts in `step` px within +-R px, scales in `sStep`
+ *  within +-1 %. */
+function refine(F, s0, dx0, dy0, R, step = 0.5, sStep = 0.0025) {
+  let best = { score: -2 };
+  for (let ddy = -R; ddy <= R + 1e-9; ddy += step) for (let ddx = -R; ddx <= R + 1e-9; ddx += step) {
+    for (const s of scales(s0 - 0.01, s0 + 0.01, sStep)) {
+      const sc = fitScore(F.A, F.B, F.W, F.H, s, dx0 + ddx, dy0 + ddy, 2);
+      if (sc > best.score) best = { score: sc, s, dx: dx0 + ddx, dy: dy0 + ddy };
+    }
+  }
+  return best;
+}
+
 /**
  * How far the painted picture drifted from the plan: shift AND scale (about the picture's centre). `a` = the schematic's
  * walls (RGBA, dark lines on white: the footprints; in perspective also the tops, lighter), `b` = the painted crop brought
  * to the same w x h; `square` = one grid square in px of these pictures.
+ * v3 (2026-12-09, second alleys paint run: 2 of 6 visibly aligned paints read as 2.7 and 2.8 squares off, scale 1.11, "could
+ * not be measured", a lasting warning each): the coarse level (about 5 px a square) only PROPOSES fits: its few best distinct
+ * ones and "no move" are each measured again at the fine level (whole px first, then the best and its strongest rival far from
+ * it in half px), and the fine scores decide the fit and its margin: a coarse level that blurs a street of repeating buildings
+ * into a false peak can no longer outvote the fine measurement. A fit is ranked by its score less DRIFT_SHIFT_COST per square
+ * it moves the picture (two real runs, 24 paints: every true drift within 1.4 squares), so a far fit must be clearly better
+ * than a near one to be believed. Checked on 23 real pairs (2026-12-09); three are fixtures of dev/test-sketch-paint-run2.mjs.
  * @returns {{dx:number, dy:number, scale:number, used:boolean, confident:boolean, gain:number, margin:number, score:number}}
  *   the picture shows plan point p at c + scale (p - c) + (dx, dy) (px of `a`); used = move it back; confident = one clear
  *   best fit (false: the picture could not be measured, tell the GM)
@@ -166,42 +192,48 @@ const scales = (lo, hi, step) => { const out = []; for (let s = lo; s <= hi + 1e
 export function measureDrift(a, b, w, h, { square = Math.min(w, h) / 20 } = {}) {
   const ref = darkness(a, w, h), paint = toGray(b, w, h);
   const sqPx = Math.max(2, Number(square) || Math.min(w, h) / 20);
-  // coarse: every whole-px shift within DRIFT_MAX_SQ, scales in 1 % steps
+  // coarse: every whole-px shift within DRIFT_MAX_SQ, scales in 1 % steps; the best scale per shift
   const fc = Math.max(1, Math.round(sqPx / DRIFT_COARSE_PX));
   const C = features(ref, paint, w, h, fc, sqPx);
   const M = Math.ceil(DRIFT_MAX_SQ * C.sq);
   const S = scales(DRIFT_SCALE[0], DRIFT_SCALE[1], 0.01);
   const peaks = [];
-  let best = { score: -2 };
   for (let dy = -M; dy <= M; dy++) for (let dx = -M; dx <= M; dx++) {
     let top = { score: -2 };
     for (const s of S) { const sc = fitScore(C.A, C.B, C.W, C.H, s, dx, dy, 2); if (sc > top.score) top = { score: sc, s, dx, dy }; }
     peaks.push(top);
-    if (top.score > best.score) best = top;
   }
+  // the proposals: the best coarse fits at least DRIFT_PEAK_SQ apart, and no move
   const far = DRIFT_PEAK_SQ * C.sq;
-  const second = Math.max(-1, ...peaks.filter((p) => Math.hypot(p.dx - best.dx, p.dy - best.dy) > far).map((p) => p.score));
-  // fine: around the coarse best, half-px shifts and quarter-% scales
+  const picks = [];
+  for (const p of [...peaks].sort((x, y) => y.score - x.score)) {
+    if (picks.length >= DRIFT_CANDIDATES) break;
+    if (picks.every((q) => Math.hypot(p.dx - q.dx, p.dy - q.dy) > far)) picks.push(p);
+  }
+  if (picks.every((q) => Math.hypot(q.dx, q.dy) > far)) picks.push({ s: 1, dx: 0, dy: 0, score: -2 });
+  // fine: each proposal measured again around itself (half-px shifts, quarter-% scales); the fine scores decide
   const ff = Math.max(1, Math.round(sqPx / DRIFT_FINE_PX));
   const F = ff === fc ? C : features(ref, paint, w, h, ff, sqPx);
   const k = fc / ff, R = Math.max(1, k);
-  let fine = { score: -2 };
-  for (let ddy = -R; ddy <= R + 1e-9; ddy += 0.5) for (let ddx = -R; ddx <= R + 1e-9; ddx += 0.5) {
-    for (const s of scales(best.s - 0.01, best.s + 0.01, 0.0025)) {
-      const dx = best.dx * k + ddx, dy = best.dy * k + ddy;
-      const sc = fitScore(F.A, F.B, F.W, F.H, s, dx, dy, 2);
-      if (sc > fine.score) fine = { score: sc, s, dx, dy };
-    }
-  }
+  // a fit further away must be clearly better (the real models drift about a square): ranked by score less a cost per square
+  const ranked = (p) => Object.assign(p, { rank: p.score - (DRIFT_SHIFT_COST * Math.hypot(p.dx, p.dy)) / F.sq });
+  const order = (list) => list.sort((x, y) => y.rank - x.rank);
+  // every proposal in whole px and half-% scales first, then the best and its strongest rival far from it in full detail
+  const rough = order(picks.map((p) => ranked({ ...refine(F, p.s, p.dx * k, p.dy * k, R, 1, 0.005), coarse: p })));
+  const farF = DRIFT_PEAK_SQ * F.sq;
+  const rival = rough.slice(1).find((p) => Math.hypot(p.dx - rough[0].dx, p.dy - rough[0].dy) > farF);
+  const detail = (p) => ranked({ ...refine(F, p.s, p.dx, p.dy, 1), coarse: p.coarse });
+  const best = detail(rough[0]);
+  const second = rival ? detail(rival).rank : -1;
   const zero = fitScore(F.A, F.B, F.W, F.H, 1, 0, 0, 2);
   const r3 = (v) => Math.round(v * 1000) / 1000;
-  const dx = fine.dx * ff, dy = fine.dy * ff, scale = fine.s;
+  const dx = best.dx * ff, dy = best.dy * ff, scale = best.s;
   // a best fit on the window's edge is no measurement (the true fit may lie beyond it, or nowhere)
-  const onEdge = Math.max(Math.abs(best.dx), Math.abs(best.dy)) >= M;
-  const confident = !onEdge && best.score >= DRIFT_MIN_NCC && best.score - second >= DRIFT_MARGIN;
+  const onEdge = Math.max(Math.abs(best.coarse.dx), Math.abs(best.coarse.dy)) >= M;
+  const confident = !onEdge && best.score >= DRIFT_MIN_NCC && best.rank - second >= DRIFT_MARGIN;
   const moved = Math.hypot(dx, dy) >= DRIFT_MIN_SQ * sqPx || Math.abs(scale - 1) >= DRIFT_MIN_SCALE;
-  const gain = fine.score - zero;
-  return { dx, dy, scale, used: confident && moved && gain >= DRIFT_GAIN, confident, gain: r3(gain), margin: r3(best.score - second), score: r3(fine.score), zero: r3(zero) };
+  const gain = best.score - zero;
+  return { dx, dy, scale, used: confident && moved && gain >= DRIFT_GAIN, confident, gain: r3(gain), margin: r3(best.rank - second), score: r3(best.score), zero: r3(zero) };
 }
 
 /**

@@ -16,7 +16,7 @@ const Rn = await import("../scripts/sketch/sketch-render.mjs");
 const Fr = await import("../scripts/sketch/sketch-frame.mjs");
 const Fl = await import("../scripts/sketch/sketch-flow.mjs");
 const H = await import("../scripts/maphistory/map-history-core.mjs");
-const { fakeScene } = await import("./fixtures/fake-scene.mjs");
+const { alleys } = await import("./fixtures/alleys-scene.mjs");
 
 let passed = 0;
 const test = async (name, fn) => {
@@ -25,36 +25,6 @@ const test = async (name, fn) => {
 };
 const src = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
-/**
- * The alleys in small: two buildings with doors, an alley between them with a named chain-link fence across it, ground areas
- * that overlap with no one standing on another (the alley strip and the sidewalk: equal stacking depth, the tie the renderer
- * used to break by document order), an overhead fire escape, a lamp post, washing machines, a light.
- */
-function alleys() {
-  const { scene, adapter } = fakeScene({ w: 24, h: 16 });
-  const P = (x, y) => [100 + x * 100, 100 + y * 100];
-  let n = 0;
-  const W = (a, b, kind = "wall", label) => ({ _id: `w${n++}`, ...Ly.wallData({ a: P(...a), b: P(...b), kind, label }) });
-  const D = (o) => ({ _id: `d${n++}`, ...Ly.placeholderData({ ...o, x: P(o.x, o.y)[0], y: P(o.x, o.y)[1], w: o.w * 100, h: o.h * 100 }) });
-  const R = (o) => ({ _id: `r${n++}`, ...Ly.roomData({ ...o, x: P(o.x, o.y)[0], y: P(o.x, o.y)[1], w: o.w * 100, h: o.h * 100 }) });
-  scene.walls.push(
-    W([1, 1], [9, 1]), W([9, 1], [9, 9]), W([9, 9], [5, 9]), W([5, 9], [4, 9], "door"), W([4, 9], [1, 9]), W([1, 9], [1, 1]),
-    W([13, 1], [21, 1]), W([21, 1], [21, 9]), W([21, 9], [17, 9]), W([17, 9], [16, 9], "door"), W([16, 9], [13, 9]), W([13, 9], [13, 1]),
-    W([9, 5], [13, 5], "low", "chain-link fence")
-  );
-  scene.drawings.push(
-    D({ label: "Side alley", x: 9, y: 0, w: 4, h: 12, layer: "floor" }),
-    D({ label: "Sidewalk", x: 0, y: 10, w: 24, h: 2, layer: "floor" }),
-    D({ label: "fire escape", x: 9, y: 2, w: 2, h: 2, layer: "overhead" }),
-    D({ label: "street lamp post", x: 11, y: 12, w: 1, h: 1 }),
-    D({ label: "washing machines", x: 2, y: 2, w: 4, h: 1 }),
-    D({ label: "dumpster", x: 14, y: 2, w: 2, h: 1 }),
-    R({ label: "Laundromat", x: 1, y: 1, w: 8, h: 8 }),
-    R({ label: "Apartment Block", x: 13, y: 1, w: 8, h: 8 })
-  );
-  scene.lights.push({ _id: "l1", x: P(11.5, 12.5)[0], y: P(11.5, 12.5)[1], config: { bright: 100, dim: 200 } });
-  return { scene, adapter };
-}
 const frameOf = (L) => Fr.planFrame({ rect: L.rect, outW: 1536, outH: 1024 });
 const opsOf = (L, o = {}) => Rn.schematicOps(L, frameOf(L), { grid: Rn.PAINT_GRID, ...o }).ops;
 const reorder = (scene) => { for (const k of ["walls", "lights", "drawings", "tiles"]) scene[k].reverse(); };
@@ -155,28 +125,29 @@ await test("2: recordSketch looks for the same sketch before it writes any file,
 await test("4: strictly top-down: a lamp post is its top (never a pole lying down), appliances show their tops (never front doors)", () => {
   const p = Rn.SKETCH_PROMPT;
   assert.match(p, /nothing tall is ever laid down flat to show its length or its front/);
-  assert.match(p, /a lamp post, street light, pole, post, column or sign is only its small top[^;]*never a pole lying on the ground/);
-  assert.match(p, /washing machines, dryers, stoves, fridges, cabinets and other appliances show only their flat tops and lids, never their front doors, round glass portholes/);
+  // v5 (second alleys run): the same rules, now naming the marks the plan draws for them (dev/test-sketch-paint-run2.mjs)
+  assert.match(p, /a lamp post, street light, pole, post, column or sign \(drawn as a small ring with a dark dot in its middle\) is only its small round top[^;]*never a pole lying on the ground/);
+  assert.match(p, /washing machines, dryers, stoves, fridges, cabinets and other appliances \(drawn with a dark strip along their back edge, and lines between the units of a row\) show only their flat tops and lids[^;]*never their front doors, round glass portholes/);
 });
 
 await test("4: a named fence is exactly that structure: the legend defers to the word, the note names each run with its mark and what it is not", () => {
   const p = Rn.SKETCH_PROMPT;
   assert.match(p, /thin dark double line is a LOW WALL[^;]*as thin as drawn; one named by a word beside it is exactly what the word says \(see the named walls at the end\)/);
   const t = Rn.wallWordsText(Ly.readLayout(alleys().scene));
-  assert.match(t, /^Walls named on the plan \(dark italic capitals beside a run of wall or fence\): chain-link fence \(a thin double line\)\. Paint each named run as exactly that structure/);
+  assert.match(t, /^Walls named on the plan \(dark italic capitals beside a run of wall or fence\): chain-link fence \(a thin line with posts\)\. Paint each named run as exactly that structure/);
   assert.match(t, /a see-through one \(a chain-link fence, wire, a railing, bars\) shows the ground through it/);
   assert.match(t, /never a solid wall, ledge or kerb of another material, never left out/);
 });
 
 await test("4: things overhead are listed apart as raised structures, exactly what their word says, never things on the ground", () => {
   const p = Rn.SKETCH_PROMPT;
-  assert.match(p, /a dashed teal outline with no fill is something OVERHEAD, raised above the ground \(a fire escape,/);
-  assert.match(p, /a fire escape is steel-grating landings with railings and stairs, fixed to the wall it touches\); never turn it into a thing standing on the ground \(a dumpster, crate, grate, fence or a ladder lying flat\)/);
+  assert.match(p, /a dashed teal outline over a light diagonal hatch is something OVERHEAD, raised above the ground \(a fire escape,/);
+  assert.match(p, /a fire escape is steel-grating landings with railings and stairs, fixed to the building wall its outline touches, one at each hatched outline and none elsewhere\); never move it to another wall, never turn it into a thing standing on the ground \(a dumpster, crate, grate, fence or a ladder lying flat\)/);
   const d = Fl.paintDescription(Ly.readLayout(alleys().scene), "");
   assert.match(d, /Words written on the plan \(paint these things, never the words\): [^.]*\./);
   const words = d.match(/never the words\): ([^.]*)\./)[1];
   assert.ok(!/fire escape/.test(words), `not among the things on the ground: ${words}`);
-  assert.match(d, /Overhead \(dashed teal outlines: raised structures seen from above, each exactly what its word says, over the ground or floor under it\): fire escape\./);
+  assert.match(d, /Overhead \(hatched plates in dashed teal outlines: raised structures seen from above, each exactly what its word says, exactly in its own outline and against the wall it touches, over the ground or floor under it\): fire escape\./);
   assert.ok(!/Overhead \(/.test(Rn.sketchDescription({ labels: ["table"] })), "none overhead: no line");
 });
 
@@ -188,7 +159,7 @@ await test("4 (owner's ruling): the painter brings the place to life beyond the 
   assert.match(p, /a room with nothing drawn in it is still a lived-in room of its kind/);
   assert.match(p, /while every planned thing stays itself, in its place/);
   assert.match(p, /they never block a door, gate, window, stair or passage of the plan and never read as a wall, fence or barrier/);
-  assert.match(p, /Build no structure the plan does not draw: no walls, partitions, inner rooms, doorways, low walls, fences, railings or ledges beyond the plan's bands and lines\./);
+  assert.match(p, /Build no structure the plan does not draw: no walls, partitions, inner rooms, doorways, low walls, fences, railings, barriers or ledges beyond the plan's bands and lines: /);
   assert.ok(!/Furnish only what the plan names|no extra furniture where the plan has none/.test(p), "the old ban on furniture beyond the plan is gone");
   // the shared template asks for it, so every style (the default too) has it; the style frame and texts stay about the look
   assert.ok(!/furniture|empty floor|leaves empty/.test(St.STYLE_HEAD + St.STYLE_TAIL));
@@ -197,8 +168,10 @@ await test("4 (owner's ruling): the painter brings the place to life beyond the 
 
 await test("4: the template change is a new default: the previous one is a legacy default (a saved copy of it is replaced), ASCII only", () => {
   assert.ok(Rn.isLegacySketchPrompt(Rn.LEGACY_SKETCH_PROMPTS[0]) && !Rn.isLegacySketchPrompt(Rn.SKETCH_PROMPT));
-  assert.match(Rn.LEGACY_SKETCH_PROMPTS[0], /The thin magenta grid is only a ruler of the game grid/);
-  assert.match(Rn.LEGACY_SKETCH_PROMPTS[0], /VIEW \(unless the notes at the end ask for CENTRAL PERSPECTIVE\)/, "the perspective-era default");
+  // v5 (second alleys run) made this run's default (v4: ruler ticks, bring to life) a legacy one; the one before it is next
+  assert.match(Rn.LEGACY_SKETCH_PROMPTS[0], /The short magenta ticks along the edges of the plan/);
+  assert.match(Rn.LEGACY_SKETCH_PROMPTS[1], /The thin magenta grid is only a ruler of the game grid/);
+  assert.match(Rn.LEGACY_SKETCH_PROMPTS[1], /VIEW \(unless the notes at the end ask for CENTRAL PERSPECTIVE\)/, "the perspective-era default");
   assert.ok(/^[\x20-\x7e]+$/.test(Rn.SKETCH_PROMPT));
 });
 
@@ -237,8 +210,9 @@ await test("3: the sketch window and the paint's limit price the long prompt's t
   assert.match(src("scripts/sketch/sketch-app.mjs"), /estimateSketch\(scene, \{ description: paintDescription\(first\.layout, "", styleFor\(scene\)\) \}\)/);
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /\.\.\.\(typeof description === "string" \? \{ description \} : \{\}\)/);
   const api = src("scripts/api.mjs");
-  assert.match(api, /const promptChars = templateChars\(cfg\) \+ \(typeof description === "string" \? description\.trim\(\)\.length : 0\);/);
-  assert.match(api, /"sync", \{ promptChars: prompt\.length \}\)\.limit \* count/);
+  // second alleys run: no description = no prompt length (the learned median); the picker shows the expected price (paint-run2 tests)
+  assert.match(api, /const promptChars = typeof description === "string" \? templateChars\(cfg\) \+ description\.trim\(\)\.length : undefined;/);
+  assert.match(api, /"sync", \{ promptChars: prompt\.length \}\)\.display \* count/);
 });
 
 console.log(`${passed} sketch alleys tests passed`);
