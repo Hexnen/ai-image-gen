@@ -219,7 +219,7 @@ await test("5: thinking is estimated per size tier where measured: NB3 8K / 4K r
   assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 1026, 5580]);
   assert.equal(t("medium", ""), 1580, "no size: the level's figure, as before");
   assert.equal(t("", "8K"), 5580, "the default level = medium");
-  assert.equal(t("high", "8K"), Math.round(3160 * 5580 / 1580), "other levels scale by the tier's share");
+  assert.equal(t("high", "8K"), Math.round(M.getModel("gemini", NB3).thoughts.high * 5580 / 1580), "other levels scale by the tier's share");
   assert.ok(t("minimal", "8K") < t("medium", "8K") && t("medium", "8K") < t("high", "8K"));
   // a model without measured tiers keeps its level figure at every size
   assert.equal(M.geminiThoughtTokens("gemini-nano-banana-2.1", "medium", "4K"), M.geminiThoughtTokens("gemini-nano-banana-2.1", "medium"));
@@ -228,6 +228,43 @@ await test("5: thinking is estimated per size tier where measured: NB3 8K / 4K r
   within(C.estimateBatchCost("gemini", NB3, [item("8K")]), 0.19427625, 0.01);
   within(C.estimateBatchCost("gemini", NB3, [item("4K")]), 0.06379875, 0.01);
   near(C.estimateSyncCost("gemini", NB3, [item("8K")]), C.estimateBatchCost("gemini", NB3, [item("8K")]) * 2, 1e-12);
+});
+
+// ---------- 6. thinking HIGH (fix 2026-12-09, real NB3 4K high batch alleys sketch paint) ----------
+// the batch result line's usageMetadata as Google returned it (image data / signature cut); the record estimated $0.06782325
+// (high guessed as twice medium: 2,052 thought tokens at 4K) and was billed $0.0957225 (9,539 thought tokens)
+const HIGH_4K_USAGE = {
+  promptTokenCount: 4335, candidatesTokenCount: 3780, totalTokenCount: 17654,
+  promptTokensDetails: [{ modality: "IMAGE", tokenCount: 1120 }, { modality: "TEXT", tokenCount: 3215 }],
+  candidatesTokensDetails: [{ modality: "IMAGE", tokenCount: 3780 }], thoughtsTokenCount: 9539, serviceTier: "SERVICE_TIER_STANDARD"
+};
+const HIGH_4K_BILLED = 0.0957225, HIGH_4K_OLD_ESTIMATE = 0.06782325;
+await test("6: thinking high is the measured ~9.3x medium: NB3 4K high batch paint estimated within 1 % of the bill (was 29 % low)", () => {
+  // the usage prices to the bill, thoughts at the text-output rate
+  near(C.geminiBatchCost(HIGH_4K_USAGE, NB3), HIGH_4K_BILLED, 1e-12);
+  assert.deepEqual(tokensFrom(gcAnswer(HIGH_4K_USAGE)), { in: 4335, out: 3780, img: 1120, thoughts: 9539 });
+  // the estimate path (geminiThoughtTokens via geminiEstimateTokens) gives the measured thought count at 4K high
+  assert.equal(M.geminiThoughtTokens(NB3, "high", "4K"), HIGH_4K_USAGE.thoughtsTokenCount);
+  assert.equal(C.geminiEstimateTokens(NB3, { imageSize: "4K", thinkingLevel: "high", refs: 1, promptChars: ALLEYS_PROMPT_CHARS }).thoughts, 9539);
+  // medium and its tiers are unchanged by the fix
+  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => M.geminiThoughtTokens(NB3, "medium", s)), [1580, 899, 1026, 5580]);
+  const item = { imageSize: "4K", thinkingLevel: "high", refs: [1], promptChars: ALLEYS_PROMPT_CHARS };
+  const est = C.estimateBatchCost("gemini", NB3, [item]);
+  within(est, HIGH_4K_BILLED, 0.01);
+  assert.ok(Math.abs(HIGH_4K_OLD_ESTIMATE / HIGH_4K_BILLED - 1) > 0.25, "the old guess really was far off");
+  near(C.estimateSyncCost("gemini", NB3, [item]), est * 2, 1e-12);
+  // the table is only the fallback: with 3 real runs of this kind in the log the learned price takes over (cost-learning)
+  const rows = [0, 1, 2].map((i) => ({ ts: `2026-12-09T0${i}:00:00Z`, status: "ok", costKind: "actual", kind: "batch-result",
+    provider: "gemini", model: NB3, imageSize: "4K", thinkingLevel: "high", refsCount: 1, cost: HIGH_4K_BILLED,
+    tokens: tokensFrom(gcAnswer(HIGH_4K_USAGE)) }));
+  CL.setLearned(CL.summarize(rows));
+  try {
+    const info = CL.estimateBatchInfo("gemini", NB3, [item]);
+    // learned: the logged cost without its prompt text + this prompt's text; equals the table here (both rebuild the same bill),
+    // the limit carries the learned margin (the table's limit is its estimate)
+    near(info.display, HIGH_4K_BILLED - 3215 * 0.75 / 1e6 + Math.ceil(ALLEYS_PROMPT_CHARS / 4) * 0.75 / 1e6, 1e-12);
+    near(info.limit, info.display * CL.LIMIT_MARGIN, 1e-12);
+  } finally { CL.setLearned(new Map()); }
 });
 
 console.log(`${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

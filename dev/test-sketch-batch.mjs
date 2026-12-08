@@ -639,6 +639,9 @@ await test("window preview (fix 2026-12-08: the caption kept 2416x1744 after Nan
   } finally { DialogV2.wait = wait0; }
   const g = Fl.estimateSketch(S, openaiCfg), n = Fl.estimateSketch(S, { provider: "gemini", model: "gemini-nano-banana-3" });
   assert.match(seen.content, /<span class="aiimg-sketch-size">\d+×\d+ px · \d+ px \//, "the size line is its own element");
+  // (fix 2026-12-09, real NB3 4K paint) the caption is labelled as the saved map, not "Sent picture" (that stays the image's alt)
+  assert.match(seen.content, /<figcaption class="hint">AIIMG\.Sketch\.SavedMap · <span class="aiimg-sketch-size">/);
+  assert.match(seen.content, /<img alt="AIIMG\.Sketch\.Preview"/);
   // (fix 2026-12-09) the caption is the MAP as saved: the 1000 x 800 scene cut out of the returned picture (one scale), its
   // px per square; the returned picture's size is the price line's
   const mapOf = (e) => { const q = Math.min(e.width / 1000, e.height / 800); return `${Math.round(1000 * q)}×${Math.round(800 * q)} px · ${Math.round(q * 100)} px / `; };

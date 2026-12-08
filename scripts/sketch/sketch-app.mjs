@@ -60,7 +60,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   // saying 2416×1744 (GPT) after Nano Banana 3 was picked, which paints 2336×1752 / 1152×864)
   // (fix 2026-12-09, real NB3 4K / 8K paints: it promised the returned picture's 130 / 260 px per square, the saved map had 85)
   // the MAP as it will be saved: the painted scene under the type's saved-file limit (sketch-frame plannedMap); the picture
-  // the model returns (the one priced) is in the price line
+  // the model returns (the one priced) is in the price line. The caption says so (fix 2026-12-09, real NB3 4K paint: it kept
+  // "Sent picture" over the saved map's 4672x3374, the picture was 4672x3504); the image's alt stays the sent schematic
   const sizeText = (r) => `${r.map.width}×${r.map.height} px · ${r.map.pxPerSquare} px / ${esc(L("AIIMG.Sketch.Square"))}`;
   const urls = [];
   const urlOf = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
@@ -73,7 +74,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     ${st ? `<p class="hint aiimg-sketch-painted"><i class="fa-solid fa-paintbrush" inert></i> ${esc(F("AIIMG.Sketch.Painted", { date: when }))}</p>` : ""}
     <figure class="aiimg-sketch-preview" style="margin:0 0 .5em;text-align:center">
       <img alt="${esc(L("AIIMG.Sketch.Preview"))}" style="max-width:100%;max-height:300px;border:1px solid var(--color-border, #888);background:#fff">
-      <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · <span class="aiimg-sketch-size">${sizeText(first)}</span><span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
+      <figcaption class="hint">${esc(L("AIIMG.Sketch.SavedMap"))} · <span class="aiimg-sketch-size">${sizeText(first)}</span><span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
     </figure>
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.Sketch.StyleHint"))}</p></div>

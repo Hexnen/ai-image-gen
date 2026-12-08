@@ -194,12 +194,17 @@ export const MODELS = {
       api: "interactions", // like 2.1: AI Studio's image guide shows Interactions; fallback -> generateContent
       tier: "nb3", dims: "nb3", sizes: ["1K", "2K", "4K", "8K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
-      // thinking tokens billed per picture (at the text-output rate), by level: medium = the real calls of 2026-12-08 (1,522 for
-      // a 47-token portrait prompt, 1,579 for a 3,212-token sketch prompt + schematic; the dearer one). minimal / high: NOT
-      // measured (assumed a quarter / twice medium) until the log has real runs (the learned price then takes over).
-      thoughts: { minimal: 400, medium: 1580, high: 3160 },
-      // thinking grows with the size tier (real batch sketch paints at medium, 2026-12-08: 1K 1,522 / 1,579, 2K 899, 4K 1,026,
-      // 8K 5,580: the 8K estimate was 8 % low): the measured tokens per tier at the default level; the other levels scale by
+      // thinking tokens billed per picture (at the text-output rate), by level, at 1K (the tier `thoughtsBySize` scales from):
+      // - medium: MEASURED, the real calls of 2026-12-08 (1,522 for a 47-token portrait prompt, 1,579 for a 3,212-token sketch
+      //   prompt + schematic; the dearer one).
+      // - high: MEASURED as a ratio to medium (fix 2026-12-09, real batch alleys sketch paint at 4K high: 9,539 thought tokens
+      //   vs 1,026 at 4K medium, ~9.3x; the old guess of twice medium priced it $0.068, billed $0.0957). Kept as that ratio so
+      //   4K high gives the measured 9,539; other tiers at high assume the same ratio (NOT measured).
+      // - minimal: NOT measured (assumed a quarter of medium).
+      // Unmeasured figures hold until the log has real runs of that kind (the learned price then takes over).
+      thoughts: { minimal: 400, medium: 1580, high: Math.round(1580 * 9539 / 1026) },
+      // thinking grows with the size tier (MEASURED, real batch sketch paints at medium, 2026-12-08: 1K 1,522 / 1,579, 2K 899,
+      // 4K 1,026, 8K 5,580: the 8K estimate was 8 % low): the tokens per tier at the default level; the other levels scale by
       // the same share (geminiThoughtTokens). A tier missing here keeps `thoughts`.
       thoughtsBySize: { "1K": 1580, "2K": 899, "4K": 1026, "8K": 5580 },
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
@@ -215,7 +220,7 @@ export const MODELS = {
       api: "interactions", // dokumentacja pokazuje tylko Interactions API; fallback → generateContent
       tier: "nb21", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
-      thoughts: { minimal: 400, medium: 1580, high: 3160 }, // NOT measured for 2.1: assumed like Nano Banana 3 (same levels)
+      thoughts: { minimal: 400, medium: 1580, high: 3160 }, // NOT measured for 2.1 (any level): NB3's first guesses (same levels)
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
       batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567 },
