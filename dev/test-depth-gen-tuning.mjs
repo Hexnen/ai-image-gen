@@ -266,7 +266,8 @@ await test("run.mjs loads the style example from cfg.depth.gen.styleRef before t
   assert.match(run, /depth\.gen\?\.styleRef/);
   assert.match(run, /load\(normalizeImagePath\(stylePath\) \|\| stylePath\)/);
   assert.match(run, /runGenerativeDepth\(\{ depth, typeKey, name: depthPathsFor\(key\)\.base, img, style \}/);
-  assert.match(run, /estimate: \(cfg, refCount = 1\) => F\.estimateInfo\(cfg, refCount, "sync"\)/);
+  // 2026-12-09: the prompt's length goes with it (its text tokens are priced)
+  assert.match(run, /estimate: \(cfg, refCount = 1, o\) => F\.estimateInfo\(cfg, refCount, "sync", o\)/);
   assert.match(run, /code: "styleRef"/);
   // nothing bundled: no style-example image ships with the module
   const tpl = readFileSync(new URL("../templates/config.hbs", import.meta.url), "utf8");

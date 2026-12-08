@@ -7,12 +7,13 @@ import { maskChoices } from "./depth/plan.mjs";
 import { gpuCaps } from "./depth/gpu-caps.mjs";
 import {
   ENGINES, PRECISIONS, OUTPUT_FORMATS, RANGES, modelByKey, maskByKey, modelsFor, defaultModelKey,
-  fmtMB, sizeLine, GEN_PROMPT_DEFAULT, isPaidEngine
+  fmtMB, sizeLine, GEN_PROMPT_DEFAULT, GEN_IMAGE_SIZE_AUTO, isPaidEngine
 } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
 import { estimateInfo } from "./generate-flow.mjs";
-import { genDepthConfig, genEstimate, genModelsFor, runwareDepthEstimate } from "./depth/generative.mjs";
+import { genDepthConfig, genEstimate, genModelsFor, genPrompt, runwareDepthEstimate } from "./depth/generative.mjs";
+import { thinkingOptions } from "./model-choice.mjs";
 import { RUNWARE, RUNWARE_LABEL, runwareModels } from "./runware/runware-core.mjs";
 import { estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { fmt as F, loc as L } from "./ui-kit/util.mjs";
@@ -105,6 +106,19 @@ export function runwareContext(dp) {
   };
 }
 
+/**
+ * The Gemini size choices of a depth model (2026-12-09): "auto" first (the tier picked from the source's size; `tier` = the one it
+ * gives for the sample source), then the model's own tiers. Shared by the Depth tab and the scene map's run window.
+ */
+export function depthSizeChoices(provider, model, current, tier = "") {
+  if (provider !== "gemini") return null;
+  const m = providers.getModel(provider, model);
+  return [
+    { id: GEN_IMAGE_SIZE_AUTO, selected: current === GEN_IMAGE_SIZE_AUTO, label: tier ? F("AIIMG.Depth.GenSizeAutoTier", { tier }) : L("AIIMG.Depth.GenSizeAuto") },
+    ...(m?.sizes ?? ALL_IMAGE_SIZES).map((s) => ({ id: s, selected: s === current, label: s }))
+  ];
+}
+
 /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */
 export function genContext(dp) {
   const g = dp.gen;
@@ -114,7 +128,7 @@ export function genContext(dp) {
     cfg = genDepthConfig(dp, { width: 1024, height: 1536 });
     // W6-M: a style example is a second input image (its real size is only known at run time: costed like a square 1024)
     const style = g.styleRef ? { width: 1024, height: 1024 } : null;
-    const info = estimateInfo(cfg, style ? 2 : 1, "sync");
+    const info = estimateInfo(cfg, style ? 2 : 1, "sync", { promptChars: genPrompt(dp, { style: !!style, cfg }).length });
     est = genEstimate(cfg, { width: 1024, height: 1536 }, info.display, estimateSettings(), style);
   } catch (e) { console.warn(`${MODULE_ID} | depth estimate`, e); }
   const provider = cfg?.provider ?? g.provider;
@@ -123,12 +137,15 @@ export function genContext(dp) {
     providers: provList.map((p) => ({ ...p, selected: p.id === provider })),
     models: genModelsFor(provider).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === cfg?.model })),
     qualities: provider === "openai" ? (model?.qualities ?? ALL_QUALITIES).map((q) => ({ id: q, selected: q === cfg?.quality, label: game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q })) : null,
-    sizes: provider === "gemini" ? (model?.sizes ?? ALL_IMAGE_SIZES).map((s) => ({ id: s, selected: s === cfg?.imageSize, label: s })) : null,
+    // 2026-12-09: "auto" (the tier from the source's size; the default) or a fixed tier; the thinking level (Nano Banana 3)
+    sizes: depthSizeChoices(provider, cfg?.model, cfg?.autoSize ? GEN_IMAGE_SIZE_AUTO : cfg?.imageSize),
+    thinking: provider === "gemini" ? thinkingOptions(provider, cfg?.model, cfg?.thinkingLevel, L) : [],
     prompt: g.prompt,
     isDefaultPrompt: g.prompt === GEN_PROMPT_DEFAULT,
     maxLong: g.maxLong, maxLongRange: RANGES.genMaxLong,
     styleRef: g.styleRef,
     hasKey: !!getKey(provider),
-    estimate: est ? F("AIIMG.Depth.GenEstimate", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height }) : ""
+    estimate: est ? F("AIIMG.Depth.GenEstimate", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height })
+      + (est.provider === "gemini" ? ` · ${F("AIIMG.Depth.GenTierLine", { tier: est.imageSize })}` : "") : ""
   };
 }

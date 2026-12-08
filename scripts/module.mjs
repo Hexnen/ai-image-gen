@@ -29,6 +29,8 @@ import { installTileLayer } from "./tile/tile-layer.mjs";
 import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
+import { registerSceneGen } from "./scene/scene-gen-entry.mjs";
+import { SCENE_TYPE_MODEL } from "./scene/scene-gen-plan.mjs";
 import { registerVariants } from "./variant/variant-entry.mjs";
 import { registerFlatten } from "./flatten/flatten-entry.mjs";
 import { registerMapHistory, attachHistoryApi } from "./maphistory/map-history-entry.mjs";
@@ -165,9 +167,11 @@ Hooks.once("ready", async () => {
       // 2026-12-04: the Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); the upscale has its own prompt.
       // 2026-12-08: two scene types, one per scene mode (scene/scene-mode.mjs): "Scene map" (top-down) and "Theatre of the
       // mind" (eye level); the same settings, their own generation and upscale prompts
-      const sceneDefaults = (promptTemplate, prompt) => ({ promptTemplate, width: 2048, height: 2048, quality: "high",
+      // 2026-12-09: both generate with Nano Banana 3 until the GM saves another model (scene-gen-plan.mjs SCENE_TYPE_MODEL; a
+      // saved type keeps its own); the upscale keeps the module's earlier default (OpenAI) instead of following the Image tab
+      const sceneDefaults = (promptTemplate, prompt) => ({ ...SCENE_TYPE_MODEL, promptTemplate, width: 2048, height: 2048, quality: "high",
         refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 },
-        upscale: { ...MAP_UPSCALE_OPTS, prompt },
+        upscale: { ...MAP_UPSCALE_OPTS, prompt, provider: "openai", model: providers.defaultModelId("openai") },
         // 2026-12-06: scene-map depth at 770 px (an untouched pre-v5 save at 518 moves too: depth-settings.mjs v5)
         depth: { ...MAP_DEPTH_DEFAULTS } });
       imageTypes.registerImageType({
@@ -215,6 +219,7 @@ Hooks.once("ready", async () => {
     };
   }
   registerSketch(api);   // 2026-12-08 "Map from sketch": its image type + api.sketch (GM; sketch/sketch-entry.mjs)
+  registerSceneGen();      // 2026-12-09 "Generuj scenę" through the Batch API: its batch handler (GM; scene/scene-gen-entry.mjs)
   registerVariants(api);   // 2026-12-08 map variants: one image type per variant + api.variants (GM; variant/variant-entry.mjs)
   attachHistoryApi(api);   // 2026-12-08 map history: api.history (jump, sketch versions, AI tiles; GM; maphistory/map-history-entry.mjs)
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)

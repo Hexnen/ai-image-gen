@@ -53,11 +53,11 @@ test("v1 saves normalise to the current schema with generative defaults; generat
   const v1 = { v: 1, enabled: true, engine: "browser", model: "da2-small", precision: "q4f16", post: { gamma: 0.75 } };
   const n = normalizeDepth(v1);
   assert.equal(n.v, DEPTH_SCHEMA);
-  assert.equal(DEPTH_SCHEMA, 5);
+  assert.equal(DEPTH_SCHEMA, 6);
   assert.equal(n.model, "da2-small");
   assert.equal(n.precision, "q4f16");
   assert.equal(n.post.gamma, 0.75);
-  assert.deepEqual(Object.keys(n.gen).sort(), ["imageSize", "maxLong", "model", "prompt", "provider", "quality", "styleRef"]);
+  assert.deepEqual(Object.keys(n.gen).sort(), ["imageSize", "maxLong", "model", "prompt", "provider", "quality", "styleRef", "thinkingLevel"]);
   assert.equal(n.gen.provider, "openai");
   const g = normalizeDepth({ engine: "generative", model: "da2-small", gen: { provider: "gemini", model: "gemini-3.1-flash-image", prompt: "  depth please  " } });
   assert.equal(g.engine, "generative");
@@ -190,7 +190,7 @@ test("v5 migration: an untouched pre-v5 save at 518 moves to the type's 770; a t
   assert.equal(normalizeDepth({ ...v4, resolution: 770 }, {}, MAP).resolution, 770);
   // the GM picks 518 after v5: it stays (also on every later read, with or without the type defaults)
   const set = depthFromForm({ "depth.resolution": "518" }, normalizeDepth({}, {}, MAP), {}, MAP);
-  assert.equal(set.v, 5);
+  assert.equal(set.v, DEPTH_SCHEMA);
   assert.equal(set.resolution, 518);
   assert.equal(normalizeDepth(set, {}, MAP).resolution, 518);
   assert.equal(normalizeDepth(set).resolution, 518);

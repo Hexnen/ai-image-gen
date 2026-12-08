@@ -33,8 +33,9 @@ export async function pickScene(title) {
 /**
  * "Generuj głębię" for a scene: a small window with the status, a bar and Cancel while the run goes on (closing it cancels too).
  * The map is attached by Map Parallax (hook moinensAiGen.sceneDepthSaved).
+ * 2026-12-09: `engine` / `gen` = the GM's choice in the run window (scene-depth-run.mjs; "" / null = the type's settings).
  */
-export async function sceneDepthWithProgress(scene) {
+export async function sceneDepthWithProgress(scene, { levelId = "", engine = "", gen = null } = {}) {
   const SM = await import("./scene-map.mjs");
   const { DialogV2 } = foundry.applications.api;
   const ctl = new AbortController();
@@ -58,7 +59,7 @@ export async function sceneDepthWithProgress(scene) {
   const t0 = performance.now();
   try {
     const r = await SM.sceneDepth({
-      scene, signal: ctl.signal,
+      scene, levelId, engine, gen, signal: ctl.signal,
       onStatus: (c, d) => set(SM.depthStatusText(c, d), c === "tile" && d?.tiles ? d.tile / d.tiles : c === "done" ? 1 : null),
       onProgress: (p) => { if (p?.total) set(F("AIIMG.DepthRun.Downloading", { file: p.file ?? "", done: `${Math.round(p.loaded / 1048576)} MB`, total: `${Math.round(p.total / 1048576)} MB` }), p.loaded / p.total); }
     });
@@ -88,7 +89,8 @@ const BUTTONS = [
   } },
   { id: "depth", icon: "fa-solid fa-mountain", label: "AIIMG.SceneMap.Depth", run: async () => {
     const s = await pickScene(L("AIIMG.SceneMap.Depth"));
-    if (s) await sceneDepthWithProgress(s);
+    // 2026-12-09: the run window first (engine, image model, size tier, thinking, Now / Batch, price), then the run
+    if (s) await import("./scene-depth-run.mjs").then((m) => m.chooseAndRunSceneDepth(s));
   } },
   { id: "tile", icon: "fa-solid fa-vector-square", label: "AIIMG.Tile.Title", run: () => import("../tile/tile-app.mjs").then((m) => m.startAiTile()) },
   // 2026-12-08: night / winter / another style… of a scene's map, same framing (variant/variant-app.mjs)

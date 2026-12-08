@@ -8,9 +8,9 @@
 // request can also go through the provider's Batch API (half price, later): depth/gen-batch.mjs builds its lines from
 // genDepthConfig / genPrompt here; this sync path is unchanged.
 // Pure except for the injected deps, so dev/test-depth-gen.mjs runs it in Node with stubs (no network, no key).
-import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGeminiThinking } from "../providers/models.mjs";
+import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGeminiThinking, geminiTierFor, geminiDims } from "../providers/models.mjs";
 import { planRef, openaiInputTokens, rulesFor, outputFamily, outputTokens, estimateRequest, DEFAULTS as EST } from "../image-cost.mjs";
-import { GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, depthDefaults } from "../depth-settings.mjs";
+import { GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, GEN_GEMINI_FRAME, GEN_IMAGE_SIZE_AUTO, depthDefaults } from "../depth-settings.mjs";
 import { imageToDepth } from "./post.mjs";
 import { pictureEmpty } from "./relief.mjs";
 import { RUNWARE, RUNWARE_LABEL, DEPTH_SEND_EDGE, fitRunwareModel, runwareModel, sendSize, estimateTask } from "../runware/runware-core.mjs";
@@ -79,9 +79,34 @@ export function genOutputSize(provider, model, srcW, srcH, maxLong = GEN_MAX_LON
 }
 
 /**
+ * Share of the source's pixels a depth map's Gemini tier must reach (models.mjs geminiTierFor `fill`): a depth map is smooth
+ * and the post-processing upsamples it along the picture's own edges (guided filter), so ~0.77 of the source's side is
+ * enough; under that the map goes soft (the 1280x720 map of a 4096 px scene: 0.31 of the side, smeared in parallax).
+ */
+export const GEN_TIER_FILL = 0.6;
+
+/**
+ * The Gemini size tier and the REAL picture size of a depth map for a source of `src` size (2026-12-09, Nano Banana 3):
+ * `imageSize` "auto" = the smallest tier whose picture covers GEN_TIER_FILL of the source as read (models.mjs geminiTierFor:
+ * a 4096x2304 scene map -> NB3 4K 5440x3060, a 1024x1536 portrait -> 1K 832x1248), any other tier = that one as the model has it.
+ * The size is the model's table row for the source's nearest aspect (what Gemini returns), not a square edge reshaped.
+ * @returns {{imageSize:string, width:number|null, height:number|null, auto:boolean}}
+ */
+export function genGeminiSize(model, imageSize, src) {
+  const sw = Math.max(1, Number(src?.width) || 1024), sh = Math.max(1, Number(src?.height) || 1024);
+  const auto = imageSize === GEN_IMAGE_SIZE_AUTO;
+  const tier = auto ? geminiTierFor(model, sw, sh, "", GEN_TIER_FILL) : fitGeminiSize(model, imageSize);
+  const d = geminiDims(model, tier, sw, sh);
+  return { imageSize: tier, width: d?.width ?? null, height: d?.height ?? null, auto };
+}
+
+/**
  * Generation config for one depth call: the chosen provider/model (falling back to the provider's first model), quality /
  * Gemini size fitted to the model, size with the source's aspect inside the model's rules, no type references,
  * no transparency, nothing optimised on save (the result never goes to disk as an image).
+ * 2026-12-09 (Nano Banana 3): Gemini takes `gen.imageSize` ("auto" = from the source's size, genGeminiSize) and
+ * `gen.thinkingLevel` (fitted to the model's levels); width / height are the picture Gemini returns at that tier and aspect
+ * (`maxLong` is OpenAI's cap: a Gemini tier fixes the pixel count). `autoSize` says the tier was picked from the source.
  */
 export function genDepthConfig(depth, src) {
   const g = depth?.gen ?? {};
@@ -98,24 +123,36 @@ export function genDepthConfig(depth, src) {
   const model = list.some((m) => m.id === g.model) ? g.model : fallback;
   if (!model) throw new Error(`No image model of ${provider} takes a reference image.`);
   const fit = genOutputSize(provider, model, src?.width, src?.height, g.maxLong ?? GEN_MAX_LONG);
+  const gem = provider === "gemini" ? genGeminiSize(model, g.imageSize, src) : null;
   const cfg = {
-    provider, model, width: fit.width, height: fit.height,
+    provider, model, width: gem?.width ?? fit.width, height: gem?.height ?? fit.height,
     // W6-M: an unknown quality falls back to the depth default (low), not the model's image default (medium)
     quality: provider === "openai" ? fitOpenAIQuality(model, getModel("openai", model)?.qualities?.includes(g.quality) ? g.quality : dflt.quality) : (g.quality || "medium"),
-    imageSize: provider === "gemini" ? fitGeminiSize(model, g.imageSize) : (g.imageSize || "1K"),
-    thinkingLevel: provider === "gemini" ? fitGeminiThinking(model, "") : "",
+    // OpenRouter takes no size tier (its "auto" / "" read as the old "1K", never sent)
+    imageSize: gem ? gem.imageSize : (g.imageSize && g.imageSize !== GEN_IMAGE_SIZE_AUTO ? g.imageSize : "1K"),
+    autoSize: !!gem?.auto,
+    // a depth map is never see-through: a Gemini model with native alpha (NB3) is asked for an opaque picture (edits keep
+    // alpha otherwise; a transparent pixel would read as black = farthest). OpenAI requests are unchanged.
+    ...(gem ? { opaque: true } : {}),
+    thinkingLevel: gem ? fitGeminiThinking(model, g.thinkingLevel) : "",
     transparent: false, refs: [], refPurposes: [], refPurpose: GEN_REF_PURPOSE, refMaxEdge: EST.maxEdge,
     promptTemplate: "{description}", defaultMode: "fast", defaultCount: 1, outMaxEdge: 0
   };
   return cfg;
 }
 
+/** A Gemini image model (directly, or Google's through OpenRouter): its picture is a size tier, the framing is said in words. */
+const geminiLike = (provider, model) => provider === "gemini" || (provider === "openrouter" && /^google\//i.test(String(model ?? "")));
+
 /**
  * The prompt sent. W6-M: with a style example (`{style: true}`) the owner's style prefix goes first, then the depth prompt
  * (image 1 = the source, image 2 = the style example: the order of the references in the request).
+ * 2026-12-09: `cfg` = the run's genDepthConfig; for a Gemini model GEN_GEMINI_FRAME follows the depth prompt (also after a
+ * GM's own prompt: it is about the picture's frame, not the map's look). OpenAI prompts are unchanged.
  */
-export function genPrompt(depth, { style = false } = {}) {
-  const p = String(depth?.gen?.prompt ?? "").trim() || GEN_PROMPT_DEFAULT;
+export function genPrompt(depth, { style = false, cfg = null } = {}) {
+  let p = String(depth?.gen?.prompt ?? "").trim() || GEN_PROMPT_DEFAULT;
+  if (geminiLike(cfg?.provider, cfg?.model)) p = `${p}\n\n${GEN_GEMINI_FRAME}`;
   return style ? `${GEN_STYLE_PREFIX}\n\n${p}` : p;
 }
 
@@ -142,6 +179,7 @@ export function genEstimate(cfg, src, tableUSD, { inPrice = EST.inPrice, outPric
     styleRef: splan ? { width: splan.width, height: splan.height } : null,
     size: { width: cfg.width, height: cfg.height },
     provider: cfg.provider, model: cfg.model, quality: cfg.quality, imageSize: cfg.imageSize,
+    ...(cfg.provider === "gemini" ? { thinkingLevel: cfg.thinkingLevel, autoSize: !!cfg.autoSize } : {}),
     modelLabel: getModel(cfg.provider, cfg.model)?.label ?? cfg.model
   };
 }
@@ -152,7 +190,7 @@ const cancelled = () => Object.assign(new Error("Cancelled."), { name: "AbortErr
  * Run the generative engine.
  * @param {{depth:object, typeKey?:string, name:string, img:{w:number,h:number,blob:Blob}, style?:{w:number,h:number,blob:Blob,path?:string}|null}} o
  *   style = the loaded style-example depth map (W6-M, optional): sent as the SECOND reference with GEN_STYLE_PREFIX
- * @param {{estimate:(cfg:object, refCount:number)=>{display:number,source:string,n:number}, execute:(args:object)=>Promise<{candidates:{blob:Blob,cost:number}[],cost:number}>,
+ * @param {{estimate:(cfg:object, refCount:number, o?:{promptChars:number})=>{display:number,source:string,n:number}, execute:(args:object)=>Promise<{candidates:{blob:Blob,cost:number}[],cost:number}>,
  *   runware?:(args:{model:string, img:object, size:{w:number,h:number}, estimate:number, name:string, typeKey:string})=>Promise<{blob:Blob,cost:number}>,
  *   confirm:(est:object)=>Promise<boolean>, decode:(blob:Blob)=>Promise<{rgba:Uint8ClampedArray,w:number,h:number}>, prices?:object, signal?:AbortSignal,
  *   keep?:(blob:Blob)=>Promise<string|null>}} deps
@@ -172,10 +210,12 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
   const cfg = rw ? null : genDepthConfig(depth, { width: img.w, height: img.h });
   const refs = style ? [img.blob, style.blob] : [img.blob];
   const purposes = style ? [GEN_REF_PURPOSE, GEN_STYLE_PURPOSE] : [GEN_REF_PURPOSE];
+  // the prompt is priced too (its text tokens; a Gemini call ~800 characters with the frame line)
+  const prompt = rw ? "" : genPrompt(depth, { style: !!style, cfg });
   let estimate;
   if (rw) estimate = runwareDepthEstimate(depth, { width: img.w, height: img.h });
   else {
-    const info = deps.estimate(cfg, refs.length);
+    const info = deps.estimate(cfg, refs.length, { promptChars: prompt.length });
     estimate = genEstimate(cfg, { width: img.w, height: img.h }, info?.display, deps.prices, style ? { width: style.w, height: style.h } : null);
     if (style) estimate.stylePath = style.path ?? "";
     estimate.source = info?.source ?? "table";
@@ -192,7 +232,7 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
     return { candidates: [{ blob: r.blob, cost: r.cost }], cost: r.cost };
   })() : await deps.execute({
     doc: { name: `${name} (depth)`, type: "depth", documentName: "", uuid: undefined },
-    description: "depth map", key: typeKey || "depth.generative", cfg, prompt: genPrompt(depth, { style: !!style }),
+    description: "depth map", key: typeKey || "depth.generative", cfg, prompt,
     meta: { system: "depth", docType: "depth", name, typeKey },
     // W6-R: no signal here: an aborted fetch after the request left would lose a picture that is already paid for
     count: 1, extraRefs: refs, extraRefPurposes: purposes, runKind: "fast", caller: "depth"

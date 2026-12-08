@@ -198,13 +198,18 @@ await test("window options: every provider's every model listed, the run's one s
   assert.equal(MC.batchOffKey("model"), "AIIMG.GenUi.BatchOff.model");
   assert.equal(MC.batchOffKey("provider"), "AIIMG.GenUi.BatchOff.provider");
   const app = src("scripts/sketch/sketch-app.mjs");
-  assert.match(app, /<select name="model">\$\{modelOpts\}<\/select>/);
-  assert.match(app, /RUN_MODES\.map\(\(m\) => `<label class="aiimg-seg-opt"/);
-  assert.match(app, /<input type="radio" name="run" value="\$\{m\}"/);
-  assert.match(app, /rb\.disabled = !batch;/, "Batch off for a model without a Batch API");
+  // 2026-12-09: the Model / Thinking / Mode rows are shared with "Generuj scenę" (run-choice-ui.mjs), no copy in the window
+  const ui = src("scripts/run-choice-ui.mjs");
+  assert.match(app, /\$\{runChoiceRows\(\{ cls: "aiimg-sketch", choice: choice0,/);
+  assert.match(app, /wireRunChoice\(\{ el, f, cls: "aiimg-sketch",/);
+  assert.doesNotMatch(app, /modelGroups\(|thinkingOptions\(|batchOffKey\(/, "no inline copy left");
+  assert.match(ui, /<select name="model">\$\{modelOpts\}<\/select>/);
+  assert.match(ui, /RUN_MODES\.map\(\(m\) => `<label class="aiimg-seg-opt"/);
+  assert.match(ui, /<input type="radio" name="run" value="\$\{m\}"/);
+  assert.match(ui, /rb\.disabled = !batch;/, "Batch off for a model without a Batch API");
   // fix 2026-12-10: the sketch window has no "More options": its hint points at its own Model list (the generate window keeps
   // "under More options", where its model choice is)
-  assert.match(app, /F\(batchOffKey\(fast\.noBatchReason, "list"\)/, "with the reason, pointing at the window's Model list");
+  assert.match(ui, /F\(batchOffKey\(fast\.noBatchReason, "list"\)/, "with the reason, pointing at the window's Model list");
   assert.equal(MC.batchOffKey("model", "list"), "AIIMG.GenUi.BatchOff.modelList");
   assert.equal(MC.batchOffKey("provider", "list"), "AIIMG.GenUi.BatchOff.provider");
   assert.match(src("scripts/generate-dialog.mjs"), /F\(batchOffKey\(r\.noBatchReason\), /, "the generate window (it has More options) keeps the default");

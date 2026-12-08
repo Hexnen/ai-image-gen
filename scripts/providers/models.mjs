@@ -425,15 +425,16 @@ export const GEMINI_TIER_FILL = 0.85;
  * The Gemini size tier for a picture planned at width x height (the sketch map's pixel size, the way OpenAI is sent that size):
  * the smallest tier the model has whose real picture (geminiDims) reaches the planned pixel count (GEMINI_TIER_FILL), never
  * below `floor` (the type's own tier: a GM's higher choice stays); the largest when none reaches it.
+ * `fill` (2026-12-09): the caller's own share (a depth map is smooth and is upsampled along the picture's edges: 0.6).
  */
-export function geminiTierFor(modelId, width, height, floor = "") {
+export function geminiTierFor(modelId, width, height, floor = "", fill = GEMINI_TIER_FILL) {
   const m = getModel("gemini", modelId);
   if (!m) return fitGeminiSize(modelId, floor);
   const want = (Number(width) || 0) * (Number(height) || 0);
   const min = GEMINI_SIZES.indexOf(fitGeminiSize(modelId, floor || m.defaultSize));
   const tiers = m.sizes.filter((s) => GEMINI_SIZES.indexOf(s) >= min);
   const px = (s) => { const d = geminiDims(modelId, s, width, height); return d ? d.width * d.height : GEMINI_EDGE[s] ** 2; };
-  return tiers.find((s) => px(s) >= want * GEMINI_TIER_FILL) ?? tiers.at(-1) ?? m.defaultSize;
+  return tiers.find((s) => px(s) >= want * fill) ?? tiers.at(-1) ?? m.defaultSize;
 }
 
 /**

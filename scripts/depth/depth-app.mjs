@@ -161,7 +161,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: this.engine === id })),
       generative: this.engine === "generative",
       setLine: this.engine === "generative"
-        ? F("AIIMG.DepthRun.SetGen", { provider: d.gen.provider, model: d.gen.model, quality: d.gen.quality })
+        ? F("AIIMG.DepthRun.SetGen", { provider: d.gen.provider, model: d.gen.model, quality: d.gen.provider === "gemini" ? `${d.gen.imageSize}, ${L(`AIIMG.Thinking.${d.gen.thinkingLevel}`)}` : d.gen.quality })
           + (d.gen.styleRef ? ` · ${F("AIIMG.DepthRun.SetGenStyle", { file: d.gen.styleRef.split("/").pop() })}` : "")
         : this.engine === "runware" ? F("AIIMG.DepthRun.SetRunware", { model: runwareDepthConfig(d, { width: 1024, height: 1024 }).model })
         : F("AIIMG.DepthRun.SetBrowser", { model: d.model, precision: d.precision, res: d.resolution, mask: d.mask.enabled ? d.mask.model : L("AIIMG.DepthRun.NoMask") }),
@@ -370,8 +370,11 @@ async function confirmSwap(swap, step) {
   });
 }
 
-/** Paid generative call: always shown with the estimate, never automatic. */
-async function confirmPaid(est) {
+/**
+ * Paid generative call: always shown with the estimate, never automatic. Also the question of api.depth.run and the scene map's
+ * depth (entry.mjs runDepthAsked) and of a scene map's depth batch (`est.mode` "batch"), so every paid depth map is asked alike.
+ */
+export async function confirmPaid(est) {
   // 2026-12-06: Runware's depth model (an estimator, not an image model drawing a map): model, size sent, documented price
   if (est.runware) {
     const rl = [
@@ -388,6 +391,9 @@ async function confirmPaid(est) {
   const lines = [
     F("AIIMG.DepthRun.PaidModel", { model: est.modelLabel, provider: est.provider, quality: est.provider === "gemini" ? est.imageSize : est.quality }),
     F("AIIMG.DepthRun.PaidSize", { w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height }),
+    // 2026-12-09 (Nano Banana 3): the size tier (picked from the picture's size, or the GM's) and the thinking level
+    est.provider === "gemini" ? F("AIIMG.DepthRun.PaidTier", { tier: est.imageSize, how: L(est.autoSize ? "AIIMG.DepthRun.TierAuto" : "AIIMG.DepthRun.TierFixed"), thinking: est.thinkingLevel ? L(`AIIMG.Thinking.${est.thinkingLevel}`) : "-" }) : "",
+    est.mode === "batch" ? L("AIIMG.DepthRun.PaidBatch") : "",
     est.styleRef ? F("AIIMG.DepthRun.PaidStyle", { w: est.styleRef.width, h: est.styleRef.height, file: String(est.stylePath ?? "").split("/").pop() }) : "",
     est.outTokens != null ? F("AIIMG.DepthRun.PaidTokens", { out: est.outTokens, ref: est.refTokens ?? "?", usd: usd(est.tokensUSD) }) : "",
     F("AIIMG.DepthRun.PaidCost", { usd: usd(est.usd), source: L(est.source === "learned" ? "AIIMG.DepthRun.SrcLearned" : "AIIMG.DepthRun.SrcTable") })

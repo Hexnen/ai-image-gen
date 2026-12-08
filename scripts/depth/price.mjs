@@ -5,13 +5,18 @@
 import { estimateInfo } from "../generate-flow.mjs";
 import { isPaidEngine } from "../depth-settings.mjs";
 import { estimateTask, sendSize, DEPTH_SEND_EDGE } from "../runware/runware-core.mjs";
+import { genDepthConfig, genPrompt } from "./generative.mjs";
+
+/** The picture the paid prices are quoted for when the caller has none: a 2:3 portrait (the depth window's sample). */
+export const PRICE_SAMPLE = Object.freeze({ width: 1024, height: 1536 });
 
 /**
  * @param {object} d  normalised cfg.depth (engine, gen, runware)
+ * @param {{width:number, height:number}} [src]  the source's size (2026-12-09: a Gemini "auto" tier follows it); default PRICE_SAMPLE
  * @returns {{paid:boolean, cost:number|null, low:number|null, source:string, n:number}}  cost = the limit figure
  *   (null: no estimate), low = the figure to show
  */
-export function depthPriceInfo(d) {
+export function depthPriceInfo(d, src = PRICE_SAMPLE) {
   if (!isPaidEngine(d?.engine)) return { paid: false, cost: 0, low: 0, source: "table", n: 0 };
   if (d.engine === "runware") {
     const z = sendSize(1024, 1536, DEPTH_SEND_EDGE);
@@ -20,10 +25,13 @@ export function depthPriceInfo(d) {
   }
   const g = d.gen ?? {};
   try {
-    const i = estimateInfo({ provider: g.provider || "openai", model: g.model, quality: g.quality, imageSize: g.imageSize, width: 1024, height: 1024 }, g.styleRef ? 2 : 1, "sync");
+    // the request the engine sends (generative.mjs: model / quality / Gemini tier and thinking fitted, its prompt's length)
+    const cfg = genDepthConfig(d, src);
+    const style = !!g.styleRef;
+    const i = estimateInfo(cfg, style ? 2 : 1, "sync", { promptChars: genPrompt(d, { style, cfg }).length });
     return { paid: true, cost: i.limit, low: i.display, source: i.source, n: i.n };
   } catch { return { paid: true, cost: null, low: null, source: "table", n: 0 }; }
 }
 
 /** USD of one paid depth map (0 = a free engine, null = no estimate). */
-export const depthPriceOf = (d) => depthPriceInfo(d).cost;
+export const depthPriceOf = (d, src) => depthPriceInfo(d, src).cost;

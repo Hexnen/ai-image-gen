@@ -6,10 +6,10 @@ import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, STRENGTH_RANGE, VIEW_FLAG } from "./sketch-layout.mjs";
 import { SKETCH_TYPE_KEY, PAINT_GRID } from "./sketch-render.mjs";
-import { PLACEHOLDER_MODES, RUN_MODES, estimateSketch, paintDescription, paintFromSketch, renderSchematic, restoreSketch, sketchRefs, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
-import { getKey } from "../settings.mjs";
+import { PLACEHOLDER_MODES, estimateSketch, paintDescription, paintFromSketch, renderSchematic, restoreSketch, sketchRefs, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
 import { getConfig } from "../config-store.mjs";
-import { modelGroups, parseModelChoice, batchOffKey, thinkingOptions } from "../model-choice.mjs";
+import { parseModelChoice } from "../model-choice.mjs";
+import { runChoiceRows, runIn, wireRunChoice } from "../run-choice-ui.mjs";
 import { STYLE_FLAG, sceneStyleId, styleList } from "./sketch-styles.mjs";
 import { openStyleEditor, styleOptionsHtml } from "./sketch-styles-app.mjs";
 
@@ -43,16 +43,11 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   const est = estOf();
   const choice0 = { provider: est?.provider ?? getConfig(SKETCH_TYPE_KEY).provider, model: est?.model ?? getConfig(SKETCH_TYPE_KEY).model };
   const priceLine = (e) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage) }) : "");
-  const modelOpts = modelGroups(choice0, { hasKey: (id) => !!getKey(id), noKey: L("AIIMG.GenUi.NoKey") })
-    .map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => `<option value="${esc(m.value)}"${m.selected ? " selected" : ""}>${esc(m.label)}</option>`).join("")}</optgroup>`).join("");
   // the thinking level (2026-12-08, owner): a per-run choice, offered only for a model whose catalog entry has levels (Nano
   // Banana 3: minimal / medium / high), starting on the type's saved level (the model's default when it lacks that one);
   // another model keeps the GM's pick when it has it. The same list and words as the type settings window (thinkingOptions).
+  // Model, Thinking and Mode rows: run-choice-ui.mjs (shared with "Generuj scenę")
   const typeThink = () => getConfig(SKETCH_TYPE_KEY).thinkingLevel;
-  const thinkOpts = (pick, current) => thinkingOptions(pick.provider, pick.model, current, L);
-  const thinkHtml = (opts) => opts.map((o) => `<option value="${esc(o.id)}"${o.selected ? " selected" : ""}>${esc(o.label)}</option>`).join("");
-  const think0 = thinkOpts(choice0, est?.thinkingLevel || typeThink());
-  const runOpts = RUN_MODES.map((m) => `<label class="aiimg-seg-opt" data-tooltip="${esc(L(`AIIMG.GenUi.ModeTip.${m}`))}"><input type="radio" name="run" value="${m}"${m === "fast" ? " checked" : ""}> <b>${esc(L(`AIIMG.GenUi.Mode.${m}`))}</b> <small data-run-price="${m}"></small></label>`).join(" ");
   const st = sketchState(scene);
   // the paint view starts as the scene's own (scene flag, the agent's set_paint_mode or an earlier painting)
   const v0 = first.layout.view;
@@ -86,15 +81,11 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div><p class="hint">${esc(L("AIIMG.Sketch.ObjectWallsHint"))}</p></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.AfterLabel"))}</label><div class="form-fields"><select name="placeholders">${PLACEHOLDER_MODES.map((m) => `<option value="${m}">${esc(L(`AIIMG.Sketch.After.${m}`))}</option>`).join("")}</select></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Count"))}</label><div class="form-fields"><input type="number" name="count" min="1" max="4" step="1" value="1"></div></div>
-    <div class="form-group"><label>${esc(L("AIIMG.Config.Model"))}</label><div class="form-fields"><select name="model">${modelOpts}</select></div></div>
-    <div class="form-group aiimg-sketch-think"${think0.length ? "" : " hidden"}><label>${esc(L("AIIMG.Config.Thinking"))}</label><div class="form-fields"><select name="thinking">${thinkHtml(think0)}</select></div></div>
-    <div class="form-group"><label>${esc(L("AIIMG.GenUi.When"))}</label><div class="form-fields aiimg-sketch-run">${runOpts}</div><p class="hint aiimg-sketch-runhint"></p></div>
+    ${runChoiceRows({ cls: "aiimg-sketch", choice: choice0, thinking: est?.thinkingLevel || typeThink() })}
     <p class="hint aiimg-sketch-price">${priceLine(est)}</p>
     <p class="hint aiimg-sketch-block">${est && !est.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(est.providerLabel) }) : ""}</p>
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> ${esc(F("AIIMG.SceneMap.Settings", { type: L("AIIMG.Sketch.TypeLabel") }))}</a></p>`;
-  // the run's model ("provider|model"), thinking level (none offered = the type's / model's own) and mode (radio "run": "fast" | "batch")
-  const pickIn = (f) => ({ ...parseModelChoice(f.model?.value), ...(f.thinking?.value ? { thinkingLevel: f.thinking.value } : {}) });
-  const runIn = (f) => ({ ...pickIn(f), mode: f.run?.value === "batch" ? "batch" : "fast" });
+  // the run's model ("provider|model"), thinking level and mode: run-choice-ui.mjs pickIn / runIn
   const viewIn = (f) => ({ mode: f.mode?.value ?? v0.mode, strength: Number(f.strength?.value) / 100, cx: Number(f.cx?.value) / 100, cy: Number(f.cy?.value) / 100 });
   const read = (b) => {
     const f = b.form.elements;
@@ -142,21 +133,10 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       f.lights?.addEventListener("change", redraw);
       // price, Batch on / off, key and reference checks for the run as chosen (count, model, mode); a blocked run cannot be started
       const paintBtn = el.querySelector('button[data-action="paint"]');
+      const count = () => Math.max(1, Math.min(4, Number(f.count?.value) || 1));
+      const run = wireRunChoice({ el, f, cls: "aiimg-sketch", typeThink, estimate: (pick, mode) => estOf({ ...pick, count: count(), ...(mode === "batch" ? { mode } : {}) }, f) });
       const refreshRun = () => {
-        const n = Math.max(1, Math.min(4, Number(f.count?.value) || 1));
-        const pick = pickIn(f);
-        const fast = estOf({ ...pick, count: n }, f), batch = fast?.canBatch ? estOf({ ...pick, count: n, mode: "batch" }, f) : null;
-        const radios = [...el.querySelectorAll('input[name="run"]')];
-        const rb = radios.find((r) => r.value === "batch");
-        let note = "";
-        if (rb) {
-          rb.disabled = !batch;
-          if (!batch && rb.checked) { rb.checked = false; radios.find((r) => r.value === "fast").checked = true; }
-          if (!batch && fast) note = F(batchOffKey(fast.noBatchReason, "list"), { model: esc(fast.modelLabel), provider: esc(fast.providerLabel) });
-        }
-        for (const [m, e] of [["fast", fast], ["batch", batch]]) { const s = el.querySelector(`[data-run-price="${m}"]`); if (s) s.textContent = e ? fmtUsd(e.cost) : L("AIIMG.GenUi.ModeOff"); }
-        const cur = runIn(f).mode === "batch" ? batch : fast;
-        el.querySelector(".aiimg-sketch-runhint").innerHTML = note;
+        const { cur } = run.refresh();
         el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(cur);
         const refs = sketchRefs();
         const block = !cur ? "" : !cur.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(cur.providerLabel) })
@@ -170,15 +150,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       f.description?.addEventListener("input", refreshRun);
       // another model paints another size: the preview (and its size line) is redrawn at it, the price follows
       // ... and may have other thinking levels (or none): the list follows, the GM's pick kept when the new model has it
-      const thinkRow = el.querySelector(".aiimg-sketch-think");
-      const setThinking = () => {
-        if (!f.thinking) return;
-        const opts = thinkOpts(parseModelChoice(f.model?.value), f.thinking.value || typeThink());
-        f.thinking.innerHTML = thinkHtml(opts);
-        f.thinking.value = opts.find((o) => o.selected)?.id ?? "";
-        if (thinkRow) thinkRow.hidden = !opts.length;
-      };
-      f.model?.addEventListener("change", () => { setThinking(); redraw(); refreshRun(); });
+      f.model?.addEventListener("change", () => { run.setThinking(); redraw(); refreshRun(); });
       f.thinking?.addEventListener("change", refreshRun);
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", refreshRun));
       // the style is the scene's like the view: saved at once, so the next painting (and the agent's) uses it

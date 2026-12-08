@@ -22,8 +22,8 @@ export function genBatchLine(depth, src, { id, style = false, typeKey = "", appl
   if (!BATCH_ID_RE.test(String(id ?? ""))) throw new Error(`Depth batch: bad item id "${id}".`);
   const cfg = genDepthConfig(depth, src);
   const line = {
-    id: String(id), prompt: genPrompt(depth, { style: !!style }), width: cfg.width, height: cfg.height, quality: cfg.quality,
-    transparent: false, imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, target: {},
+    id: String(id), prompt: genPrompt(depth, { style: !!style, cfg }), width: cfg.width, height: cfg.height, quality: cfg.quality,
+    transparent: false, ...(cfg.opaque ? { opaque: true } : {}), imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, target: {},
     meta: {
       typeKey, name: name || String(id), description: "depth map", apply, caller, docType: "depth",
       ...(saveTo ? { saveTo: { dir: String(saveTo.dir ?? ""), name: String(saveTo.name ?? "") } } : {}),
@@ -41,7 +41,7 @@ const defaultDeps = async () => {
     import("./run.mjs"), import("../ref-convert.mjs"), import("../providers/index.mjs"), import("../batch/index.mjs"), import("../batch/external.mjs")
   ]);
   return {
-    loadImage: (p) => run.loadImage(p),
+    loadImage: (p, o) => run.loadImage(p, o),
     prepareRefs: (blobs, cfg, purposes) => refs.prepareRefs(blobs, cfg, purposes),
     supportsBatchFor: prov.supportsBatchFor,
     submitBatch: (o) => batch.submitBatch(o),
@@ -58,11 +58,13 @@ const defaultDeps = async () => {
  * @param {{id:string, path:string, style?:string, name?:string, saveTo?:{dir:string,name:string}, payload?:object}[]} o.items
  *   path = the source picture (Data path); style = the style-example depth map ("" = none)
  * @param {string} [o.typeKey] [o.caller]
+ * @param {number} [o.maxSide]  read each source at most this long (2026-12-09, scene maps: the size the Now run reads, so the
+ *   Gemini "auto" tier and the price are the same in both modes)
  * @param {object} [deps]  tests: {loadImage, prepareRefs, supportsBatchFor, submitBatch, hasHandler}
  * @returns {Promise<object>} the batch record ({id, status:"pending", estimatedCost, ...})
  *   Errors carry `code`: "noHandler", "noBatch" (model / provider without a Batch API), "styleRef", "source".
  */
-export async function submitGenerativeDepthBatch({ depth, apply, items = [], typeKey = "", caller = "depth" } = {}, deps = null) {
+export async function submitGenerativeDepthBatch({ depth, apply, items = [], typeKey = "", caller = "depth", maxSide = 0 } = {}, deps = null) {
   const d = deps ?? (await defaultDeps());
   if (!apply || !d.hasHandler(apply)) throw Object.assign(new Error(`No batch handler "${apply}" is registered (registerBatchApply).`), { code: "noHandler" });
   if (!items.length) throw new Error("Depth batch: no items.");
@@ -81,7 +83,7 @@ export async function submitGenerativeDepthBatch({ depth, apply, items = [], typ
   for (const it of items) {
     const stylePath = typeof it.style === "string" ? it.style.trim() : String(depth?.gen?.styleRef ?? "").trim();
     let src;
-    try { src = await d.loadImage(it.path); }
+    try { src = await d.loadImage(it.path, maxSide > 0 ? { maxSide } : undefined); }
     catch (e) { throw Object.assign(new Error(`Source ${it.path}: ${e?.message ?? e}`), { code: "source", path: it.path }); }
     if (!(src?.w > 0 && src?.h > 0) || !src.blob) throw Object.assign(new Error(`Source ${it.path} could not be read.`), { code: "source", path: it.path });
     const style = stylePath ? await loadStyle(stylePath) : null;

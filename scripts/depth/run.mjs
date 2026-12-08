@@ -329,7 +329,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const gdeps = deps.genDeps ?? (await (async () => {
       const F = await import("../generate-flow.mjs");
       const { estimateSettings } = await import("../ref-convert.mjs");
-      return { estimate: (cfg, refCount = 1) => F.estimateInfo(cfg, refCount, "sync"), execute: (args) => F.executeGeneration(args), prices: estimateSettings(), runware: runwareDepthCall };
+      return { estimate: (cfg, refCount = 1, o) => F.estimateInfo(cfg, refCount, "sync", o), execute: (args) => F.executeGeneration(args), prices: estimateSettings(), runware: runwareDepthCall };
     })());
     // W6-M: optional style-example depth map (path in the Depth settings), loaded before the estimate so its size is costed
     let style = null;

@@ -15,7 +15,8 @@ import { readLayout, layoutEmpty, labelList, roomList, viewClass, sceneFrame, sp
 import { planFrame, cropRect, paintedSize, plannedMap, mapEdge, measureDrift, undoDrift, driftEdges } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, DRIFT_REF, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
-import { STYLE_FLAG, STYLES_SETTING, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
+import { STYLE_FLAG, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
+import { savedStyles } from "./sketch-styles-app.mjs";
 
 /**
  * Live checks / tests, never a paid call: `generate` replaces api.generateImage (same arguments, resolves {path, cost});
@@ -36,10 +37,8 @@ const U = () => import("../upscale/upscale-flow.mjs");
 /** The scene's paint state (flag), or null. */
 export const sketchState = (scene) => scene?.getFlag?.(MODULE_ID, SKETCH_FLAG) ?? null;
 
-/** The GM's style texts and own styles (world setting; {} when unreadable). */
-export function savedStyles() {
-  try { return game.settings.get(MODULE_ID, STYLES_SETTING) ?? {}; } catch { return {}; }
-}
+/** The GM's style texts and own styles (world setting; {} when unreadable; sketch-styles-app.mjs, shared with "Generuj scenę"). */
+export { savedStyles };
 const localizeOr = (k, f) => (game.i18n?.has?.(k) ? game.i18n.localize(k) : f);
 
 /** The style a painting of `scene` uses: `id` (given) or the scene's (STYLE_FLAG, else its last painting's); null = none. */
@@ -250,8 +249,8 @@ export async function placeObjectWalls(scene, layout, levelId) {
 const sketchDir = (scene) => `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
 /** The sketch's fingerprint (map-history-core: walls, words, heights, objects, lights, rooms, grid, rect; never ids or order). */
 export const layoutSig = (layout) => layoutFingerprint(layoutFile(layout));
-/** Paint run modes: "fast" (Now: the picker at once) or "batch" (the provider's Batch API: half price, within 24 h). */
-export const RUN_MODES = Object.freeze(["fast", "batch"]);
+/** Paint run modes: "fast" (Now: the picker at once) or "batch" (the provider's Batch API: half price, within 24 h); model-choice.mjs. */
+export { RUN_MODES } from "../model-choice.mjs";
 const runMode = (m) => (m === "batch" ? "batch" : "fast");
 
 /** The checks every painting passes, a new one and a batch result arriving (GM, scene, top-down, no other tool's result over it). */

@@ -12,7 +12,7 @@ globalThis.game = { settings: { get: () => undefined }, user: { isGM: true } };
 
 const M = await import("../scripts/scene/scene-mode.mjs");
 const U = await import("../scripts/upscale/upscale-core.mjs");
-const G = await import("../scripts/scene/scene-gen.mjs");
+const G = await import("../scripts/scene/scene-gen-plan.mjs");
 const T = await import("../scripts/tile/tile-core.mjs");
 
 let passed = 0;
@@ -81,9 +81,10 @@ await test("generated scene: a map gets a square grid of `squares` across; theat
 await test("scene generation uses the mode's type for price, key, settings and the call (scene-gen.mjs)", () => {
   const s = src("scripts/scene/scene-gen.mjs");
   assert.ok(!/import[^\n]*UPSCALE_TYPE_KEY|typeKey: UPSCALE_TYPE_KEY/.test(s), "no fixed map type left");
-  assert.match(s, /const typeKey = sceneTypeKey\(a\.mode\);/);
-  assert.match(s, /api\.generateImage\(\{\s*typeKey, description/);
-  assert.match(s, /sceneData\(\{[^}]*mode: a\.mode \}\)/);
+  // (2026-12-09: the type is picked once, in estimateScene, and the run uses the estimate's typeKey; dev/test-scene-gen.mjs drives it)
+  assert.match(s, /const mode = normalizeSceneMode\(o\.mode\);\s*const typeKey = sceneTypeKey\(mode\);/);
+  assert.match(s, /typeKey: e\.typeKey, description, name: a\.name/);
+  assert.match(s, /sceneData\(\{ name, src, w, h, squares, mode, style \}\)/);
 });
 
 await test("depth: the floor is levelled only on a map; the scene's type gives the settings; the hook says the mode (scene-map.mjs)", () => {

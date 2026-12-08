@@ -398,6 +398,16 @@
               <select id="aiimg-dgs" name="depth.gen.imageSize" {{#unless isGM}}disabled{{/unless}}>
                 {{#each depth.gen.sizes}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
               </select>
+              <p class="hint">{{localize "AIIMG.Depth.GenSizeHint"}}</p>
+            </div>
+            {{/if}}
+            {{#if depth.gen.thinking.length}}
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-dgthink">{{localize "AIIMG.Config.Thinking"}}</label>
+              <select id="aiimg-dgthink" name="depth.gen.thinkingLevel" {{#unless isGM}}disabled{{/unless}}>
+                {{#each depth.gen.thinking}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              <p class="hint">{{localize "AIIMG.Depth.GenThinkingHint"}}</p>
             </div>
             {{/if}}
             {{#if depth.gen.estimate}}<p class="hint">{{depth.gen.estimate}}</p>{{/if}}

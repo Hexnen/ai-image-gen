@@ -13,6 +13,10 @@
 //    Parallax carries its own per-map values (found file, bake, hand-painted edits) to the new picture;
 //  - ensureMapDepth (after an upscale or a generated scene): no map yet and the type has depth on -> one is made in the
 //    background, without any download.
+// 2026-12-09 (owner "dodaj nb3 do generowania głębi"): a run the GM starts may choose its own engine and image model (Nano
+// Banana 3 with its size tier and thinking: scene-depth-run.mjs, the Scenes tab's button), Now or through the Batch API
+// (submitSceneDepthBatch; the result comes back to applySceneDepthBatchItem, which saves it like a Now run). The automatic run
+// (ensureMapDepth) still takes only the type's settings.
 // 2026-12-08: the scene's mode (scene-mode.mjs) picks the type: a theatre-of-the-mind scene uses the "Theatre of the mind"
 // type's Depth tab and its floor is NOT levelled (an eye-level picture's floor really runs away from the camera); the hook
 // carries the mode, so Map Parallax may treat the picture as a scene, not a map.
@@ -21,11 +25,13 @@ import { getConfig } from "../config-store.mjs";
 import { isVideoPath } from "../upscale/upscale-core.mjs";
 import { sceneModeOf, sceneTypeKey, levelsFloor } from "./scene-mode.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
-import { depthOnFor } from "../depth-settings.mjs";
+import { depthOnFor, withRunChoice, normalizeDepth } from "../depth-settings.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 /** Longest side of a scene map's depth: what Map Parallax shows at most (its DEPTH_MAX_SIDE); a 7680 px map is read at 4096. */
 export const MAP_DEPTH_MAX_SIDE = 4096;
+/** Batch handler id of a scene map's depth (registered at every start: depth/entry.mjs). */
+export const SCENE_DEPTH_APPLY_ID = "aiimg.scene-depth";
 /** After a scene map's depth was saved: {scene, levelId, src, depth, rev, format, why, mode} (mode: scene-mode.mjs). */
 export const SCENE_DEPTH_HOOK = "moinensAiGen.sceneDepthSaved";
 /** A scene level gets another map of the same framing: {scene, levelId, from, to, kind: "upscale" | "restore", relinked, wait}
@@ -47,24 +53,79 @@ export const mapDepthSettings = (scene = null) => getConfig(sceneTypeKey(scene))
 
 /**
  * The scene map's depth by the Scene map type's settings. GM only. `noDownload`: an automatic run never downloads (code
- * "needsDownload"). `why`: "button" | "auto" (passed on in the hook). Big arrays are dropped from the result.
+ * "needsDownload"). `why`: "button" | "auto" | "batch" (passed on in the hook). Big arrays are dropped from the result.
+ * 2026-12-09: `engine` / `gen` = the GM's choice for this run ("" / null = the type's; depth-settings.mjs withRunChoice);
+ * `recover` = a paid picture already on disk ({candidatePath}: a batch result, no new call); `src` = the map it was made for
+ * (a batch result the GM picked after the level got another map).
  * @returns {Promise<object>} runDepth's result + {src, levelId}
  */
-export async function sceneDepth({ scene, levelId = "", signal = null, onStatus = null, onProgress = null, noDownload = false, why = "button" } = {}) {
+export async function sceneDepth({ scene, levelId = "", engine = "", gen = null, recover = null, src = "", signal = null, onStatus = null, onProgress = null, noDownload = false, why = "button" } = {}) {
   if (!game.user?.isGM) throw new Error("Only a GM can add depth.");
   const map = await sceneMapOf(scene, levelId);
+  if (src) map.src = src;
   if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
   const { runDepthAsked } = await import("../depth/entry.mjs");
   const mode = sceneModeOf(scene);
   // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
   // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows). Only on a map:
   // a theatre-of-the-mind picture keeps its real perspective depth (levelsFloor)
-  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode) });
+  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, engine, gen, recover, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode) });
   delete r.raw; delete r.depth; delete r.maskA;
   Object.assign(r, { src: map.src, levelId: map.levelId, mode });
   try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why, mode }); }
   catch (e) { console.warn(`${MODULE_ID} | ${SCENE_DEPTH_HOOK}`, e); }
   return r;
+}
+
+/**
+ * 2026-12-09: the depth settings of one scene-map run: the scene type's, with the GM's choice (`engine`, `gen`), never a mask.
+ * Normalised (a model the provider lacks falls back, "auto" stays for genDepthConfig).
+ */
+export function sceneRunDepth(scene, { engine = "", gen = null } = {}) {
+  return normalizeDepth(withRunChoice(getConfig(sceneTypeKey(scene)).depth ?? {}, { engine, gen, mask: false }), { webgpu: !!globalThis.navigator?.gpu });
+}
+
+/**
+ * 2026-12-09: a scene map's depth through the provider's Batch API (half price, within 24 h): ONE item, the same request as a
+ * Now run (the map read at MAP_DEPTH_MAX_SIDE, so the Gemini "auto" tier is the same), the image model of `gen` over the type's.
+ * The returned picture is kept losslessly in the depth candidates folder under the name a Now run gives it, and turned into the
+ * map by applySceneDepthBatchItem. The CALLER shows the cost and gets the GM's yes first.
+ * @returns {Promise<object>} the batch record
+ */
+export async function submitSceneDepthBatch({ scene, levelId = "", gen = null } = {}) {
+  if (!game.user?.isGM) throw new Error("Only a GM can add depth.");
+  const map = await sceneMapOf(scene, levelId);
+  if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
+  const [{ submitGenerativeDepthBatch }, { depthPathsFor }, { DEPTH_CANDIDATE_DIR }] = await Promise.all([
+    import("../depth/gen-batch.mjs"), import("../depth/post.mjs"), import("../depth/candidates.mjs")
+  ]);
+  const depth = sceneRunDepth(scene, { engine: "generative", gen });
+  const run = Date.now().toString(36);
+  return submitGenerativeDepthBatch({
+    depth, apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene), caller: "sceneDepth", maxSide: MAP_DEPTH_MAX_SIDE,
+    items: [{
+      id: `sd-${run}`, path: map.src, name: scene.name ?? "",
+      saveTo: { dir: DEPTH_CANDIDATE_DIR, name: `${depthPathsFor(depthIndex.keyOf(map.src)).stem}.${run}` },
+      payload: { sceneUuid: scene.uuid, levelId: map.levelId ?? "", src: map.src }
+    }]
+  });
+}
+
+/**
+ * Batch handler (SCENE_DEPTH_APPLY_ID): the provider's picture (saved at `path`) becomes the scene map's depth exactly like a Now
+ * run's (alignment, levelling, saved map, index, the hook Map Parallax attaches from); no new call, no cost. A level that shows
+ * another map now: parked for the GM's pick in the batches window; a picked one is saved for the map it was made for.
+ */
+export async function applySceneDepthBatchItem({ path, payload, batch = {}, picked = false } = {}) {
+  const scene = payload?.sceneUuid ? await fromUuid(payload.sceneUuid).catch(() => null) : null;
+  if (!scene) throw Object.assign(new Error(`Scene ${payload?.sceneUuid ?? "?"} not found.`), { permanent: true });
+  const map = await sceneMapOf(scene, payload.levelId ?? "");
+  if (payload.src && map.src !== payload.src && !picked) return { park: "changed" };
+  const { getModel } = await import("../providers/models.mjs");
+  const model = batch.model ? `${getModel(batch.provider, batch.model)?.label ?? batch.model} (${batch.provider})` : undefined;
+  await sceneDepth({ scene, levelId: map.levelId, src: payload.src || map.src, recover: { candidatePath: path, ...(model ? { model } : {}) }, noDownload: true, why: "batch" });
+  ui.notifications?.info(F("AIIMG.SceneMap.DepthBatchDone", { name: scene.name ?? "" }));
+  return null;
 }
 
 /**

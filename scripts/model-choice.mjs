@@ -30,6 +30,9 @@ export function parseModelChoice(value) {
 export const batchOffKey = (reason, where = "more") =>
   (reason === "model" ? (where === "list" ? "AIIMG.GenUi.BatchOff.modelList" : "AIIMG.GenUi.BatchOff.model") : "AIIMG.GenUi.BatchOff.provider");
 
+/** Run modes of a window's run: "fast" (Now: the picker at once) or "batch" (the provider's Batch API: half price, within 24 h). */
+export const RUN_MODES = Object.freeze(["fast", "batch"]);
+
 /** Every thinking level a model of the catalog may have (providers/models.mjs `thinking`), in order. */
 export const THINKING_LEVELS = Object.freeze(["minimal", "medium", "high"]);
 

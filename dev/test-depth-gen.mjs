@@ -58,7 +58,8 @@ await test("config: provider/model from cfg.depth.gen, source aspect kept inside
   assert.equal(genDepthConfig(normalizeDepth({ gen: { provider: "openai", model: "nope" } }), { width: 10, height: 10 }).model, "gpt-image-2.5-sunburst");
   const g = genDepthConfig(normalizeDepth({ gen: { provider: "gemini", model: "gemini-3.1-flash-lite-image", imageSize: "4K" } }), { width: 1024, height: 1536 });
   assert.equal(g.provider, "gemini"); assert.equal(g.imageSize, "1K", "lite only has 1K");
-  assert.equal(g.width * 3, g.height * 2, "2:3");
+  // 2026-12-09: a Gemini size is the picture the model returns at that tier and aspect (models.mjs GEMINI_DIMS: 2:3 1K = 848x1264)
+  assert.deepEqual([g.width, g.height], [848, 1264], "2:3 row of the table");
   assert.ok(genModelsFor("openrouter").length > 0);
   assert.equal(genPrompt(normalizeDepth({})), GEN_PROMPT_DEFAULT);
   assert.ok(/Pure white: closest objects./.test(GEN_PROMPT_DEFAULT) && /Do not add, remove or modify objects.$/.test(GEN_PROMPT_DEFAULT));

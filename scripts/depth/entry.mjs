@@ -4,22 +4,22 @@ import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { UPSCALE_TYPE_KEY } from "../upscale/upscale-core.mjs";
 import { sceneModeOf, sceneTypeKey } from "../scene/scene-mode.mjs";
-import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth } from "../scene/scene-map.mjs";
-import { fmtUsd } from "../image-cost.mjs";
+import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth, submitSceneDepthBatch, applySceneDepthBatchItem, SCENE_DEPTH_APPLY_ID } from "../scene/scene-map.mjs";
+import { registerBatchApply } from "../batch/external.mjs";
 
 const openApp = (o) => import("./depth-app.mjs").then((m) => m.DepthApp.open(o));
 
 /**
  * One depth run with ai-gen's own questions (download: file, source, size; paid: the estimate): api.depth.run and the scene
  * map's depth (scene/scene-map.mjs) both go through here. Options as api.depth.run.
+ * 2026-12-09: `gen` = this run's own image model / quality / Gemini size tier / thinking (depth-settings.mjs withRunChoice);
+ * the paid question is the depth window's (model, size, tier, thinking, price: depth-app.mjs confirmPaid).
  */
-export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false, subject = null } = {}) {
-  const [{ runDepth }, { normalizeDepth }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
+export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", gen = null, signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false, subject = null } = {}) {
+  const [{ runDepth }, { normalizeDepth, withRunChoice }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
   if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
-  let raw = depth ?? (typeKey ? getConfig(typeKey).depth : {});
-  if (engine) raw = { ...raw, engine };
   // v3: `mask: false` = no figure mask for this run (a map has no figure), whatever the type says
-  if (mask === false) raw = { ...raw, mask: { ...(raw?.mask ?? {}), enabled: false } };
+  const raw = withRunChoice(depth ?? (typeKey ? getConfig(typeKey).depth : {}), { engine, gen, mask });
   const d = normalizeDepth(raw, { webgpu: !!navigator.gpu });
   const { DialogV2 } = foundry.applications.api;
   const ask = (title, text) => DialogV2.confirm({ window: { title }, content: `<p>${foundry.utils.escapeHTML(text)}</p>`, rejectClose: false, modal: true });
@@ -33,7 +33,7 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),
       ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
       confirmDownload: (items) => ask(game.i18n.localize("AIIMG.DepthRun.DlTitle"), items.map((i) => `${i.repo} ${i.dtype} ${i.sizeMB} MB`).join(", ")),
-      confirmPaid: (est) => ask(game.i18n.localize("AIIMG.DepthRun.PaidTitle"), `${est.modelLabel}: ~${fmtUsd(est.usd ?? 0)}`)
+      confirmPaid: (est) => import("./depth-app.mjs").then((m) => m.confirmPaid(est))
     }
   });
 }
@@ -44,6 +44,12 @@ export function registerDepth() {
   registered = true;
   Hooks.on("aiImageGen.ready", (api) => {
     if (!game.user.isGM || !api) return;
+    // 2026-12-09: a scene map's depth through the Batch API: results arrive at any later start (register every time)
+    try {
+      registerBatchApply(SCENE_DEPTH_APPLY_ID, (a) => applySceneDepthBatchItem(a), {
+        describe: (item) => ({ name: item?.meta?.name ?? "?", kind: game.i18n.localize("AIIMG.SceneMap.Depth") })
+      });
+    } catch (e) { console.error("moinens-ai-gen | scene depth batch handler", e); }
     api.depth = {
       /** 2: run() takes `document`, `engine`, `onStatus`, `onProgress`, `noDownload` (2026-12-02, Hover Portraits' "Compute
        *  depth for scene"). A caller that must never pay checks version >= 2 and passes engine: "browser".
@@ -53,8 +59,12 @@ export function registerDepth() {
        *  4 (2026-12-06): engine "runware" (Runware's depth model, its own engine; a key alone never picks it); run() takes
        *  `level` (a map drawn from an oblique camera: its sloping floor taken away, scene maps do it); a result with no relief
        *  (one value, or only a smooth slope) or an empty paid reply is rejected (codes "flat", "flatRamp", "emptyReply") and
-       *  never saved. */
-      version: 4,
+       *  never saved.
+       *  5 (2026-12-09, Nano Banana 3 for depth): run() takes `gen` ({provider, model, quality, imageSize, thinkingLevel} of
+       *  this run only; imageSize "auto" = the Gemini tier from the picture's size); scene.run() takes `engine` and `gen`;
+       *  scene.choose(scene) opens the run window (engine, model, tier, thinking, Now / Batch, price) and does what the GM
+       *  picks; scene.submitBatch({scene, levelId, gen}) sends a scene map's depth as a batch (the CALLER asks about the cost). */
+      version: 5,
       /** Open the window, optionally on an image path and with a type's depth settings. */
       open: ({ path = "", typeKey = "" } = {}) => openApp({ path, typeKey }),
       /**
@@ -109,6 +119,10 @@ export function registerDepth() {
         typeKey: UPSCALE_TYPE_KEY,
         src: async (scene, levelId = "") => (await sceneMapOf(scene, levelId)).src,
         run: (o) => sceneDepth(o),
+        /** The run window of a scene's depth (the Scenes tab's button): the GM's choice, then the run (Now) or the batch.
+         *  @returns {Promise<object|null>} runDepth's result, {batch: record}, or null (closed / failed: already said) */
+        choose: (scene, o = {}) => import("../scene/scene-depth-run.mjs").then((m) => m.chooseAndRunSceneDepth(scene, o)),
+        submitBatch: (o) => submitSceneDepthBatch(o),
         relink: (from, to) => relinkDepth(from, to),
         mode: (scene) => sceneModeOf(scene),
         typeOf: (scene) => sceneTypeKey(scene),

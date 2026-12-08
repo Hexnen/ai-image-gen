@@ -7,6 +7,11 @@ import { STYLES_SETTING, OWN_MAX, TEXT_MAX, NAME_MAX, normalizeSaved, styleList,
 
 const localizeOr = (k, f) => (game.i18n?.has?.(k) ? game.i18n.localize(k) : f);
 
+/** The GM's style texts and own styles (world setting; {} when unreadable). Shared by the sketch window and "Generuj scenę". */
+export function savedStyles() {
+  try { return game.settings.get(MODULE_ID, STYLES_SETTING) ?? {}; } catch { return {}; }
+}
+
 /**
  * The paint window's style options: none ("" = the painting as before) first, then `list` (styleList); `current` (styleFor:
  * may be a recorded style no longer in the list) is added when missing, and selected.
@@ -47,8 +52,7 @@ export function readStyleForm(ids, get) {
 export async function openStyleEditor() {
   if (!game.user?.isGM) return false;
   const { DialogV2 } = foundry.applications.api;
-  const saved = game.settings.get(MODULE_ID, STYLES_SETTING) ?? {};
-  const list = styleList(saved, localizeOr);
+  const list = styleList(savedStyles(), localizeOr);
   const defaults = new Map(list.filter((s) => s.builtin).map((s) => [s.id, s.defaultText]));
   const content = `<p class="hint">${esc(L("AIIMG.Sketch.StylesIntro"))}</p>
     <div class="aiimg-sketch-styles" style="max-height:60vh;overflow-y:auto">${list.map(styleBlock).join("")}</div>

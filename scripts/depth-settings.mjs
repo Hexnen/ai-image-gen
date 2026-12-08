@@ -17,8 +17,12 @@
  *  v5 (2026-12-06, owner "1 podnieś" after the "map 3d" comparison): a registered image type may bring its own depth
  *  defaults (`defaults.depth`, passed to normalizeDepth as `typeDefaults`); the Scene map type runs DA-V2 Large at 770 px
  *  (upscale-core.mjs MAP_DEPTH_DEFAULTS). A pre-v5 save of such a type whose resolution is still the model's old default
- *  moves to the type's resolution; any other value stays. Types without own defaults (portraits, tokens) are unchanged. */
-export const DEPTH_SCHEMA = 5;
+ *  moves to the type's resolution; any other value stays. Types without own defaults (portraits, tokens) are unchanged.
+ *  v6 (2026-12-09, owner "dodaj nb3 do generowania głębi"): Gemini image models (Nano Banana 3) are a first-class depth model:
+ *  `gen.imageSize` may be "auto" (the default: the size tier whose real picture reaches the source as read, models.mjs
+ *  geminiTierFor) and `gen.thinkingLevel` is new (default "minimal": a depth map copies the source's composition, it plans
+ *  nothing). A pre-v6 save that is not on Gemini still holds the old unused "1K": it moves to "auto"; a Gemini save keeps its tier. */
+export const DEPTH_SCHEMA = 6;
 
 /** "generative" (W6-I, experimental) = an image model of the module's own providers draws the depth map (paid call).
  *  "runware" (2026-12-06, owner: Runware one choice among the depth engines, not hidden under the image models) = Runware's
@@ -86,6 +90,16 @@ export const GEN_PROMPT_DEFAULT_V2 = "Convert this image into a depth map. Outpu
 export const GEN_V2_DEFAULTS = Object.freeze({ provider: "openai", model: "gpt-image-2.6-flare", quality: "medium" });
 /** The W6-M default model / quality (schema v3): an untouched v3 gen block moves to the v4 defaults. */
 export const GEN_V3_DEFAULTS = Object.freeze({ provider: "openai", model: "gpt-image-2.6-sunburst", quality: "low" });
+/** v6: the Gemini size tier of a depth map picked from the source's size (generative.mjs genDepthConfig). */
+export const GEN_IMAGE_SIZE_AUTO = "auto";
+/** v6: thinking levels a depth run may ask for (each model keeps only its own: models.mjs fitGeminiThinking). */
+export const GEN_THINKING_LEVELS = Object.freeze(["minimal", "medium", "high"]);
+/**
+ * v6: added after the depth prompt for a Gemini image model (Nano Banana 3). A Gemini picture comes at the tier's own size and
+ * the nearest aspect it has (not the size asked, as OpenAI), so the framing is said in words: the map is stretched over the
+ * source pixel for pixel, a border or a recomposed crop would shift every edge (the alignment check only warns).
+ */
+export const GEN_GEMINI_FRAME = "Image 1 is the source picture. Keep its exact framing edge to edge: the same crop and aspect ratio, every object at the same place and size, no borders, frames, padding, vignette, text or labels.";
 /** Put before the prompt when a style example is sent as the second image (owner's wording). */
 export const GEN_STYLE_PREFIX = "Generate a depth map in the style of image 2 (the style example) for the picture in image 1 (the source). Image 2 only shows the desired look of the depth map; do not copy its content or shape.";
 export const GEN_PROMPT_MAX = 2000;
@@ -181,7 +195,8 @@ export function depthDefaults({ webgpu = true } = {}) {
     post: { normalize: true, lowPct: 1, highPct: 99, flyingPixels: true, guided: true, edgeSnap: 1, dilatePx: 3, smoothPx: 3, gamma: 0.8 },
     output: { format: "png16", maskChannel: true },
     // W6-M: Sunburst 2.6 sync at low was the best in the owner's tests (medium/high gave no gain); others stay selectable
-    gen: { provider: "openai", model: "gpt-image-2.5-sunburst", quality: "low", imageSize: "1K", prompt: GEN_PROMPT_DEFAULT, maxLong: 1280, styleRef: "" },
+    // v6: imageSize / thinkingLevel are read by Gemini models only (auto tier from the source's size, minimal thinking)
+    gen: { provider: "openai", model: "gpt-image-2.5-sunburst", quality: "low", imageSize: GEN_IMAGE_SIZE_AUTO, thinkingLevel: "minimal", prompt: GEN_PROMPT_DEFAULT, maxLong: 1280, styleRef: "" },
     // engine "runware": the AIR id of its depth model ("" = Runware's default depth model, runware-core.mjs fitRunwareModel)
     runware: { model: "" },
     parallax: { strength: 0.5, sway: 0.3, light: true, rim: true, dust: false }
@@ -260,6 +275,9 @@ export function normalizeDepth(raw, env = {}, typeDefaults = null) {
     // v3 -> v4: the untouched v3 default (2.6 Sunburst low) moves to 2.5 Sunburst low (batch-capable, same quality)
     gmodel = d.gen.model; gquality = d.gen.quality;
   }
+  // v6: a pre-v6 save off Gemini still holds the old default "1K" (never read by its model): the auto tier from now on
+  let gsize = gid(g.imageSize, d.gen.imageSize);
+  if (!(Number(r.v) >= 6) && gprovider !== "gemini" && gsize === "1K") gsize = d.gen.imageSize;
   const post = {
     normalize: bool(p.normalize, d.post.normalize),
     lowPct: num(p.lowPct, RANGES.lowPct, d.post.lowPct),
@@ -288,7 +306,8 @@ export function normalizeDepth(raw, env = {}, typeDefaults = null) {
       provider: gprovider,
       model: gid(gmodel, gprovider === d.gen.provider ? d.gen.model : ""),
       quality: gid(gquality, d.gen.quality),
-      imageSize: gid(g.imageSize, d.gen.imageSize),
+      imageSize: gsize,
+      thinkingLevel: pick(g.thinkingLevel, GEN_THINKING_LEVELS, d.gen.thinkingLevel),
       prompt: gprompt,
       maxLong: num(g.maxLong, RANGES.genMaxLong, d.gen.maxLong),
       styleRef: cleanStylePath(g.styleRef)
@@ -302,6 +321,25 @@ export function normalizeDepth(raw, env = {}, typeDefaults = null) {
       dust: bool(x.dust, d.parallax.dust)
     }
   };
+}
+
+/** 2026-12-09: the image-model fields one run may choose for itself (the scene map's run window, api.depth.run `gen`). */
+export const RUN_GEN_KEYS = Object.freeze(["provider", "model", "quality", "imageSize", "thinkingLevel"]);
+
+/**
+ * One run's own choice over a type's depth settings (raw, before normalizeDepth; nothing is saved): `engine` ("" = the type's),
+ * `gen` = RUN_GEN_KEYS of this run only (the prompt and the style example stay the type's), `mask: false` = no figure mask
+ * (a map has no figure). Shared by api.depth.run / the scene map's Now run (entry.mjs) and its Batch run (scene-map.mjs).
+ */
+export function withRunChoice(raw, { engine = "", gen = null, mask = null } = {}) {
+  let d = raw && typeof raw === "object" ? raw : {};
+  if (engine) d = { ...d, engine };
+  if (gen && typeof gen === "object") {
+    const own = Object.fromEntries(RUN_GEN_KEYS.filter((k) => typeof gen[k] === "string" && gen[k]).map((k) => [k, gen[k]]));
+    if (Object.keys(own).length) d = { ...d, gen: { ...(d.gen ?? {}), ...own } };
+  }
+  if (mask === false) d = { ...d, mask: { ...(d.mask ?? {}), enabled: false } };
+  return d;
 }
 
 /**

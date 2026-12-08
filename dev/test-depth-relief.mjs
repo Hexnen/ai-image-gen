@@ -228,7 +228,10 @@ await test("wiring: the scene map's depth uses the Scene map type's own settings
   const sm = read("scripts/scene/scene-map.mjs");
   // 2026-12-08: the scene's mode picks the type; the floor is levelled on a top-down map only (dev/test-scene-mode.mjs)
   assert.match(sm, /runDepthAsked\(\{ path: map\.src, typeKey: sceneTypeKey\(mode\),[^\n]*level: levelsFloor\(mode\) \}\)/);
-  assert.doesNotMatch(sm, /runDepthAsked\(\{[^}]*engine/, "the scene button never forces an engine");
+  // 2026-12-09: a run the GM starts carries its run window's engine / model (scene-depth-run.mjs); the automatic run names none
+  // (the old check here held two backspace characters instead of word boundaries and never matched anything)
+  assert.match(sm, /runDepthAsked\(\{[^}]*[ ,]engine, gen, recover,/);
+  assert.doesNotMatch(sm.slice(sm.indexOf("export async function ensureMapDepth")), /[^a-z]engine[^a-z]/i, "the automatic run never forces an engine");
   const tpl = read("templates/config.hbs");
   assert.match(tpl, /name="depth\.runware\.model"/);
   const app = read("scripts/depth/depth-app.mjs");
