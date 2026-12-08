@@ -21,13 +21,13 @@ import { tokenKeyOf } from "../history-core.mjs";
 import { sceneLevel } from "../tile/tile-image.mjs";
 import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
 import { sceneTypeKey } from "../scene/scene-mode.mjs";
-import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
+import { restoreDecision, buriedBy, readChain, upscalePicture, upscaleKeep } from "../scene/map-chain.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
   normalizeUpscaleSettings, TILE_STATUS, GEMINI_DEFAULT_SIZE, engineOf, canClearTiles, withTilesCleared,
   tilesToClear, TILE_FILE_RE, TOMB_MAX_BYTES, JOB_DIR_RE, JOB_MARKER, jobMarker, upscaleJobIdsOf, busyJobIds, sweepJobDirs,
-  fromStoredJob, jobChanges, stitchPad
+  fromStoredJob, jobChanges, stitchPad, keptRecord
 } from "./upscale-core.mjs";
 import { RUNWARE, RUNWARE_LABEL, UPSCALE_TILE, fitRunwareModel, runwareModel, estimateTask } from "../runware/runware-core.mjs";
 import { runwareTask } from "../runware/runware-client.mjs";
@@ -255,9 +255,10 @@ export async function prepareUpscale(target, { opts, mode = "fast", provider = "
   const up = settingsOf(t);
   const o = normalizeUpscaleOptions(opts ?? up);
   const state = readState(t);
-  // obraz w użyciu to wynik tego zadania: źródłem nadal jest oryginał
+  // obraz w użyciu to wynik upscale'u (tego zadania albo poprzedniego, który przejęło: priorResult): źródłem nadal jest oryginał
   // `source` (map variants): the picture to change (the level's original when it shows one of its variants)
-  const src = source || (state?.applied && state.result === current && state.original ? state.original : current);
+  const shown = upscalePicture(state);
+  const src = source || (shown && shown === current && state.original ? state.original : current);
   const dims = await rpc("load", { url: fileUrl(src) });
   const { cfg, R } = requestOf(t)(t.typeKey, up, { ...(provider ? { provider } : {}), ...(whole ? { aspect: dims.w / dims.h } : {}) });
   const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o, engine: [STEPPE, RUNWARE].includes(cfg.provider) ? cfg.provider : "", whole });
@@ -309,11 +310,17 @@ export async function startJob(prep) {
   const t = prep.target;
   await keepBuriedRecord(t);
   const jobId = foundry.utils.randomID(12);
-  const st = newJobState({
-    jobId, levelId: t.levelId ?? "", field: t.field, typeKey: t.typeKey, src: prep.src, plan: prep.plan, cfg: prep.cfg,
-    opts: prep.opts, prompt: prep.prompt, dir: `${upscaleDir(t)}/${jobId}`, extra: prep.extra
-  });
   const old = readState(t);
+  // 2026-12-08: an earlier upscale still on the map: the new job takes over its result and original (map-chain upscaleKeep),
+  // so the next "Use" and Restore go back to the picture before the FIRST upscale, never to the earlier result
+  const keep = old ? upscaleKeep(old, { current: sourceOf(t), ...(await chainFor(t, old)) }) : null;
+  const st = {
+    ...newJobState({
+      jobId, levelId: t.levelId ?? "", field: t.field, typeKey: t.typeKey, src: prep.src, plan: prep.plan, cfg: prep.cfg,
+      opts: prep.opts, prompt: prep.prompt, dir: `${upscaleDir(t)}/${jobId}`, extra: prep.extra
+    }),
+    ...(keep ? { original: keep.original, priorResult: keep.result } : {})
+  };
   await updateState(t, () => null);
   const next = await updateState(t, () => st);
   await writeJobMarker(t, st);
@@ -672,14 +679,15 @@ export async function useResult(t) {
   const st = readState(t);
   if (!st?.result) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
   const current = sourceOf(t);
-  // the picture this result replaces: the kept original only while this result is still on show (as sketch's `previous`)
-  const original = st.applied && st.result === current ? st.original : current;
+  // the picture this result replaces: the kept original while an upscale (this job's result or the earlier one it took over,
+  // or a map variant of it) is still on show (as sketch's `previous`), else the picture on show
+  const original = upscaleKeep(st, { current, ...(await chainFor(t, st)) })?.original ?? current;
   // 2026-12-04 (scene/scene-map.mjs): the same framing, so the old map's depth (and Map Parallax's per-map values) go to the
   // new picture before it is set; a map without depth gets one afterwards when the type has depth on (never downloads)
   const SM = t.kind === "scene" ? await import("../scene/scene-map.mjs") : null;
   if (SM) await SM.carryMapDepth({ scene: t.doc, levelId: t.levelId, from: current, to: st.result, kind: "upscale" });
   await setSource(t, st.result);
-  const next = await updateState(t, (s) => ({ ...s, original, applied: true }));
+  const next = await updateState(t, (s) => ({ ...s, original, applied: true, priorResult: "" }));
   // D190: the GM took the result: the job is finished, its tiles are emptied (no re-stitch from now on)
   await clearTilesOf(t).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
   if (SM) SM.ensureMapDepth({ scene: t.doc, levelId: t.levelId });
@@ -697,7 +705,7 @@ const chainFor = async (t, st) => (t.kind === "scene" ? readChain(t.doc, t.level
  * it) a new job or a dropped one would forget it (scene/map-chain.mjs buriedBy): refused, that tool's Restore first.
  */
 async function keepBuriedRecord(t, st = readState(t)) {
-  if (!st?.applied || !st.result) return;
+  if (!upscalePicture(st)) return;
   const b = buriedBy("upscale", { current: sourceOf(t), ...(await chainFor(t, st)) });
   if (b) throw onTopError(b);
 }
@@ -719,7 +727,7 @@ export async function restoreOriginal(t) {
     if (t.kind === "scene") await (await import("../scene/scene-map.mjs")).carryMapDepth({ scene: t.doc, levelId: t.levelId, from: current, to: st.original, kind: "restore" });
     await setSource(t, st.original);
   }
-  const next = await updateState(t, (s) => ({ ...s, applied: false }));
+  const next = await updateState(t, (s) => ({ ...s, applied: false, priorResult: "" }));
   return next && { ...next, bgRestored };
 }
 
@@ -731,7 +739,11 @@ export async function restoreOriginal(t) {
 export async function discardJob(t) {
   const st = readState(t);
   await keepBuriedRecord(t, st);
-  const next = await updateState(t, () => null);
+  // 2026-12-08: an upscale still on the map (a used result, or the earlier one this job took over) keeps its original: the
+  // job goes, a record of only that result + original stays (upscale-core keptRecord), so Restore still works
+  const keep = st ? upscaleKeep(st, { current: sourceOf(t), ...(await chainFor(t, st)) }) : null;
+  await updateState(t, () => null);
+  const next = keep ? await updateState(t, () => keptRecord(st, keep)) : readState(t);
   await clearAbandonedTiles(st).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
   return next;
 }

@@ -6,12 +6,14 @@
 // double tiles); no hidden tile is missing from the shown picture unless a painting / a picture set by hand replaced it (no
 // missing look); a refused Restore changes nothing (no lost record); every order of the tools undone last-first ends at the first
 // original; every picture change made by flatten / variants / upscale carries the depth from the picture on show.
+// Repeated upscales (a new job while an earlier upscale is on show, a dropped job) keep ONE original: the picture before the first.
 // Run from the module folder: node dev/test-flatten-chain.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "../scripts/flatten/flatten-core.mjs";
 import * as V from "../scripts/variant/variant-core.mjs";
 import * as M from "../scripts/scene/map-chain.mjs";
+import { keptRecord } from "../scripts/upscale/upscale-core.mjs";
 
 let passed = 0;
 const test = (name, fn) => {
@@ -28,7 +30,8 @@ function level(tiles = ["t1", "t2"]) {
     src: O, n: 0, files: new Map([[O, new Set()]]), carries: [],
     over: new Map([[O, new Set()]]),   // hidden tiles a picture was painted / set over (its look replaced them on purpose)
     tiles: new Map(tiles.map((id) => [id, { id, hidden: false, flag: null }])),
-    flat: null, vrec: null, sketch: null, up: null, job: null
+    flat: null, vrec: null, sketch: null, up: null, job: null,
+    upFiles: new Set()   // every upscale result made (a Restore of the upscale must never bring one of them back)
   };
 }
 const fresh = (L, stem) => `${stem}-${++L.n}.webp`;
@@ -127,22 +130,52 @@ function restoreSketch(L) {
   L.sketch = null;
   return how;
 }
-// upscale-flow useResult / restoreOriginal (same framing, same baked tiles; restore: map-chain restoreDecision "upscale")
-function upscale(L) {
-  const b = L.up?.applied ? M.buriedBy("upscale", chain(L)) : "";   // upscale-flow startJob keepBuriedRecord
+// upscale-flow prepareUpscale / startJob / useResult / discardJob / restoreOriginal (same framing, same baked tiles), with the
+// flows' own pure rules: map-chain upscalePicture / upscaleKeep / buriedBy / restoreDecision "upscale", upscale-core keptRecord.
+// L.up = the one upscale record of the level: a job {src, result, applied, original, priorResult} or keptRecord's.
+/** prepareUpscale: the picture a job is made from (the original while an upscale is on show). */
+function upscaleSource(L) {
+  const shown = M.upscalePicture(L.up);
+  return shown && shown === L.src && L.up.original ? L.up.original : L.src;
+}
+function startUpscale(L) {
+  const b = M.upscalePicture(L.up) ? M.buriedBy("upscale", chain(L)) : "";   // startJob keepBuriedRecord
   if (b) throw err(b);
+  const keep = L.up ? M.upscaleKeep(L.up, chain(L)) : null;
+  const src = upscaleSource(L);
   const U = fresh(L, "u/x2");
-  derive(L, U, L.src);
-  L.up = { applied: true, result: U, original: L.up?.applied && L.up.result === L.src ? L.up.original : L.src };
-  setSrc(L, U);
+  derive(L, U, src); L.upFiles.add(U);   // the stitched result (made now: the model has no tiles)
+  L.up = { src, result: U, applied: false, original: keep?.original ?? "", priorResult: keep?.result ?? "" };
   return U;
 }
+function useUpscale(L) {
+  if (!L.up?.result || L.up.applied || !L.up.src) throw err("noJob");
+  // the window offers "Use" only while the job's source is the picture prepareUpscale reads now (upscale-app `result`)
+  if (L.up.src !== upscaleSource(L)) throw err("otherSource");
+  const original = M.upscaleKeep(L.up, chain(L))?.original ?? L.src;
+  setSrc(L, L.up.result);
+  L.up = { ...L.up, original, applied: true, priorResult: "" };
+  return L.up.result;
+}
+function discardUpscale(L) {
+  if (!L.up) return false;
+  const b = M.upscalePicture(L.up) ? M.buriedBy("upscale", chain(L)) : "";   // discardJob keepBuriedRecord
+  if (b) throw err(b);
+  const keep = M.upscaleKeep(L.up, chain(L));
+  L.up = keep ? keptRecord(L.up, keep) : null;
+  return true;
+}
+/** One upscale used at once (start + "Use"). */
+const upscale = (L) => { startUpscale(L); return useUpscale(L); };
 function restoreUpscale(L) {
-  if (!L.up?.original || !L.up.applied) return false;
+  if (!L.up?.original || !M.upscalePicture(L.up)) return false;
   const how = decide(L, "upscale");
   if (how.refuse) throw err(how.refuse);
-  if (how.bg === "original") setSrc(L, L.up.original);
-  L.up = { ...L.up, applied: false };
+  if (how.bg === "original") {
+    setSrc(L, L.up.original);
+    assert.ok(!L.upFiles.has(L.src), `an upscale Restore brought back an upscale result ${L.src}`);
+  }
+  L.up = { ...L.up, applied: false, priorResult: "" };
   return how;
 }
 // a picture the GM sets by hand (no tool's record knows it; its look replaces whatever is hidden)
@@ -463,19 +496,98 @@ test("a variant job prepared while flattened, finished after the restore: kept i
   assert.equal(L.src, O); noDouble(L, "end");
 });
 
+test("repeated upscales: upscale -> use -> new job -> use -> Restore = the picture before the FIRST upscale", () => {
+  // the bug (2026-12-08): a new job reset the record, so the second Use kept the first result as "original" and Restore went there
+  const L = level();
+  const U1 = upscale(L);
+  startUpscale(L);
+  assert.equal(L.up.src, O, "the new job is made from the original (prepareUpscale)");
+  assert.deepEqual([L.up.original, L.up.priorResult], [O, U1], "the job took over the first upscale's original");
+  assert.equal(L.src, U1, "starting a job changes no picture");
+  const U2 = useUpscale(L);
+  assert.deepEqual(L.carries.at(-1), [U1, U2], "depth carried from the first upscale to the second");
+  assert.equal(L.up.original, O);
+  assert.equal(restoreUpscale(L).bg, "original");
+  assert.equal(L.src, O); assert.deepEqual(L.carries.at(-1), [U2, O], "depth carried back");
+  // three in a row, and through a map variant of the second one
+  const T = level();
+  upscale(T); upscale(T);
+  variant(T, "night");
+  upscale(T);
+  assert.equal(T.up.original, O);
+  restoreUpscale(T); assert.equal(T.src, O);
+});
+
+test("repeated upscales: a Restore while the new job runs, and a dropped job, never lose the original", () => {
+  const L = level();
+  const U1 = upscale(L);
+  startUpscale(L);
+  assert.equal(restoreUpscale(L).bg, "original", "Restore still offered while the new job runs");
+  assert.equal(L.src, O);
+  useUpscale(L);   // the job finishes after the Restore: it replaces the original, which it keeps
+  assert.equal(L.up.original, O);
+  restoreUpscale(L); assert.equal(L.src, O);
+  // dropping the new job keeps the first result's record: Restore still goes to the original
+  const D = level();
+  upscale(D);
+  startUpscale(D);
+  discardUpscale(D);
+  assert.equal(D.src, D.up.result); assert.ok(D.up.applied && D.up.original === O && !D.up.jobId);
+  assert.ok(D.upFiles.has(D.src));
+  // a new job after the drop takes it over again
+  startUpscale(D); useUpscale(D);
+  restoreUpscale(D); assert.equal(D.src, O);
+  // dropping a used job without its Restore (pipeline / variant flows call discardJob directly) keeps it too
+  const E = level();
+  upscale(E); discardUpscale(E);
+  restoreUpscale(E); assert.equal(E.src, O);
+  // nothing of the upscale on show (a picture set by hand): the record goes
+  const H = level();
+  upscale(H); startUpscale(H); const X = byHand(H);
+  discardUpscale(H); assert.equal(H.up, null); assert.equal(H.src, X);
+  // the new job started on a picture set by hand: its original is that picture
+  const K = level();
+  upscale(K); const Y = byHand(K); startUpscale(K);
+  assert.equal(K.up.original, "");
+  useUpscale(K); restoreUpscale(K); assert.equal(K.src, Y);
+});
+
+test("repeated upscales under another tool: a new job / a drop is refused, the first original stays", () => {
+  const L = level();
+  upscale(L);
+  startUpscale(L);
+  sketch(L);   // painted over the first upscale while the new job runs
+  throwsCode(() => startUpscale(L), "sketchOnTop");
+  throwsCode(() => discardUpscale(L), "sketchOnTop");
+  throwsCode(() => restoreUpscale(L), "sketchOnTop");
+  throwsCode(() => useUpscale(L), "otherSource");   // the window hides "Use": its source is not under the painting
+  restoreSketch(L);
+  useUpscale(L);
+  restoreUpscale(L); assert.equal(L.src, O);
+  const F = level();
+  const R = flatten(F);
+  upscale(F); upscale(F);
+  throwsCode(() => restoreFlatten(F), "upscaleOnTop");
+  restoreUpscale(F); assert.equal(F.src, R);
+  restoreFlatten(F); assert.equal(F.src, O); noDouble(F, "end");
+});
+
 test("random orders of every tool: never double tiles, never a switch that hides tiles from view", () => {
   let seed = 7;
-  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  // the high bits (an LCG's low bits repeat with a short period: an even op count then never mixes some tools)
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >>> 12) % n; };
   const ops = [
     (L) => flatten(L), (L) => restoreFlatten(L), (L) => variant(L, "night"), (L) => variant(L, "dusk", { show: false }),
     (L) => { const e = V.entriesOf(L.vrec); if (e.length) switchVariant(L, { path: e[rnd(e.length)].path }); },
     (L) => sketch(L), (L) => restoreSketch(L), (L) => upscale(L), (L) => restoreUpscale(L),
+    (L) => startUpscale(L), (L) => useUpscale(L), (L) => { if (rnd(2) === 0) discardUpscale(L); },
     (L) => { const t = [...L.tiles.values()].find((x) => !x.flag && x.hidden); if (t) t.hidden = false; },
     (L) => { if (rnd(4) === 0) byHand(L); }
   ];
-  const allowed = new Set(["noTiles", "notFlat", "flattened", "flatGone", "flattenOnTop", "sketchOnTop", "upscaleOnTop", "notInList"]);
+  const allowed = new Set(["noTiles", "notFlat", "flattened", "flatGone", "flattenOnTop", "sketchOnTop", "upscaleOnTop", "notInList", "noJob", "otherSource"]);
   const state = (L) => JSON.stringify({ src: L.src, flat: L.flat, sketch: L.sketch, up: L.up, vrec: L.vrec, tiles: [...L.tiles.values()] });
   const refusals = new Map();
+  let carried = 0;   // steps with a job that took over an earlier upscale (repeated upscales)
   for (let run = 0; run < 400; run++) {
     const L = level(["t1", "t2", "t3"]);
     for (const t of L.tiles.values()) t.hidden = rnd(3) === 0;
@@ -488,6 +600,7 @@ test("random orders of every tool: never double tiles, never a switch that hides
         assert.equal(state(L), before, `run ${run} step ${step}: a refusal changes nothing (${e.code})`);
         if (e.code.endsWith("OnTop")) refusals.set(e.code, (refusals.get(e.code) ?? 0) + 1);
       }
+      if (L.up?.priorResult) carried++;
       noDouble(L, `run ${run} step ${step} op ${k}`);
       noMissing(L, `run ${run} step ${step} op ${k}`);
     }
@@ -496,10 +609,11 @@ test("random orders of every tool: never double tiles, never a switch that hides
       try { u(L); } catch (e) { if (!e.code?.endsWith("OnTop") && e.code !== "notFlat") throw e; }
       noDouble(L, `run ${run} undo`); noMissing(L, `run ${run} undo`);
     }
-    assert.ok(!L.flat && !L.sketch && !L.up?.applied, `run ${run}: every record undone`);
+    assert.ok(!L.flat && !L.sketch && !M.upscalePicture(L.up), `run ${run}: every record undone`);
     assert.equal(flagged(L).length, 0);
   }
   for (const c of ["flattenOnTop", "sketchOnTop", "upscaleOnTop"]) assert.ok(refusals.get(c) > 0, `the random orders reach ${c}`);
+  assert.ok(carried > 0, "the random orders reach a new upscale job over an earlier one");
 });
 
 // ---------- the flows use these rules ----------
@@ -529,7 +643,22 @@ test("flows: flatten, sketch and upscale Restore all ask map-chain restoreDecisi
   assert.match(up, /readChain\(t\.doc, t\.levelId, \{ upscale: st \}\)/);
   assert.ok(ro.indexOf("if (how.refuse) throw") < ro.indexOf("setSource") && ro.indexOf("if (how.refuse) throw") < ro.indexOf("updateState"), "refused before anything changes");
   assert.match(ro, /if \(bgRestored\) \{/);
-  assert.match(up, /const original = st\.applied && st\.result === current \? st\.original : current;/);
+  // repeated upscales (2026-12-08): the same pure rules the model runs
+  assert.match(up, /const original = upscaleKeep\(st, \{ current, \.\.\.\(await chainFor\(t, st\)\) \}\)\?\.original \?\? current;/);
+  assert.match(up, /\{ \.\.\.s, original, applied: true, priorResult: "" \}/);
+  assert.match(ro, /\{ \.\.\.s, applied: false, priorResult: "" \}/);
+  const sj = up.slice(up.indexOf("export async function startJob"), up.indexOf("export function batchFinished"));
+  assert.match(sj, /const keep = old \? upscaleKeep\(old, \{ current: sourceOf\(t\), \.\.\.\(await chainFor\(t, old\)\) \}\) : null;/);
+  assert.match(sj, /\.\.\.\(keep \? \{ original: keep\.original, priorResult: keep\.result \} : \{\}\)/);
+  const dj = up.slice(up.indexOf("export async function discardJob"));
+  assert.match(dj, /const keep = st \? upscaleKeep\(st, \{ current: sourceOf\(t\), \.\.\.\(await chainFor\(t, st\)\) \}\) : null;/);
+  assert.match(dj, /keep \? await updateState\(t, \(\) => keptRecord\(st, keep\)\)/);
+  assert.match(up, /const shown = upscalePicture\(state\);\s+const src = source \|\| \(shown && shown === current && state\.original \? state\.original : current\);/);
+  assert.match(up, /async function keepBuriedRecord\(t, st = readState\(t\)\) \{\s+if \(!upscalePicture\(st\)\) return;/);
+  assert.match(read("scripts/upscale/upscale-app.mjs"), /applied: !!upscalePicture\(st\) && !!st\?\.original/);
+  // depth carry stays on every picture change of the upscale (use: old map -> result; restore: picture on show -> original)
+  assert.match(up, /carryMapDepth\(\{ scene: t\.doc, levelId: t\.levelId, from: current, to: st\.result, kind: "upscale" \}\)/);
+  assert.match(ro, /carryMapDepth\(\{ scene: t\.doc, levelId: t\.levelId, from: current, to: st\.original, kind: "restore" \}\)/);
   for (const g of ["flatten/flatten-flow.mjs", "sketch/sketch-flow.mjs", "upscale/upscale-flow.mjs", "variant/variant-flow.mjs"]) {
     assert.doesNotMatch(read(`scripts/${g}`), /function (chainOf|layerOf|restoreDecision)\b/, `${g}: the rule lives only in map-chain`);
   }

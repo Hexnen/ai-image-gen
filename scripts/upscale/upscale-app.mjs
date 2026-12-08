@@ -16,6 +16,7 @@ import { getKey } from "../settings.mjs";
 import { getConfig } from "../config-store.mjs";
 import * as providers from "../providers/index.mjs";
 import { SCALES, OUT_EDGES, normalizeUpscaleOptions, jobProgress, todoTiles } from "./upscale-core.mjs";
+import { upscalePicture } from "../scene/map-chain.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { fmtUsd as money } from "../image-cost.mjs";
 
@@ -226,7 +227,7 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
         w: this.lastStitch.width, h: this.lastStitch.height, s: (this.lastStitch.ms.total / 1000).toFixed(1),
         mb: (this.lastStitch.bytes / 1048576).toFixed(1)
       }) : "",
-      applied: !!st?.applied && !!st?.original,
+      applied: !!upscalePicture(st) && !!st?.original,   // a new job keeps the earlier upscale's Restore (priorResult)
       useLabel: L(isScene ? "AIIMG.Upscale.UseMap" : "AIIMG.Upscale.Use"),
       canUse: !!result && !this.busy && !(st?.applied && p?.current === result),
       hasState: !!st

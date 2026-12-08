@@ -25,7 +25,7 @@ const MAX_DEPTH = 64;
 /**
  * Which tool made picture `p` and the picture under it, or null (no tool's: the scene's own map or one set by hand).
  * `chain` = {flat: flatten record, markOf(path): the flattened file a picture holds (default: the record's own files), vrec: the
- * variants record, sketch: the sketch record {painted, previous}, upscale: the upscale record {applied, result, original}}.
+ * variants record, sketch: the sketch record {painted, previous}, upscale: the upscale record {applied, result, original, priorResult}}.
  * A flattened file and every variant holding it are flatten's (flatten-core "the chain"); another variant is the picture it was
  * made from ("variant": looked through, never on top).
  * @returns {{tool: "flatten" | "sketch" | "upscale" | "variant", below: string} | null}
@@ -35,7 +35,8 @@ export function layerOf(p, { flat = null, markOf = null, vrec = null, sketch = n
   const mark = markOf ?? ((q) => flatMarkOf(flat, vrec, q));
   if (flat && inLineage(flat, mark(p))) return { tool: "flatten", below: flat.original ?? "" };
   if (sketch?.painted && sketch.painted === p) return { tool: "sketch", below: sketch.previous ?? "" };
-  if (upscale?.applied && upscale.result && upscale.result === p) return { tool: "upscale", below: upscale.original ?? "" };
+  const up = upscalePicture(upscale);
+  if (up && up === p) return { tool: "upscale", below: upscale.original ?? "" };
   const it = vrec?.items?.find((i) => i.path === p && i.preset !== "original" && i.from && i.from !== p);
   if (it) return { tool: "variant", below: it.from };
   return null;
@@ -57,6 +58,26 @@ export function restoreDecision(tool, { current = "", ...chain } = {}) {
     p = l.below;
   }
   return { bg: "keep" };
+}
+
+/**
+ * The upscale's picture on the map of record `up`: its used result, or (a new job started while an earlier upscale was on
+ * show) the earlier job's used result it took over (`priorResult`), or "". Consecutive upscales share ONE original: the picture
+ * on show before the first of them (each job is made from that original: upscale-flow prepareUpscale), so their Restore goes
+ * straight back to it, one step like flatten's added-up record.
+ */
+export const upscalePicture = (up) => (up?.applied ? up.result || "" : up?.priorResult || "");
+
+/**
+ * What a new upscale job / a dropped one must keep of record `st` while the level shows `current`: the upscale's picture
+ * (directly or under map variants made from it: restoreDecision "original") and the original under it, or null (nothing on show
+ * is the upscale's: the record may go). `chain` = readChain's records ({upscale} is `st`).
+ * @returns {{original: string, result: string} | null}
+ */
+export function upscaleKeep(st, { current = "", ...chain } = {}) {
+  const result = upscalePicture(st);
+  if (!st?.original || !result) return null;
+  return restoreDecision("upscale", { current, ...chain, upscale: st }).bg === "original" ? { original: st.original, result } : null;
 }
 
 /** "" or the refusal code ("<tool>OnTop") while `tool`'s own result lies under another tool's (restoreDecision's refusal). */

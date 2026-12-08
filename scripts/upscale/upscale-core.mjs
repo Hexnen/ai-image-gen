@@ -557,6 +557,19 @@ export function newJobState({ jobId, levelId, src, plan, cfg, opts, dir, field =
   };
 }
 
+/**
+ * The record left when a job is dropped while an upscale of it is on the map (map-chain upscaleKeep `keep`): no job (no tiles,
+ * nothing to resume or stitch), only the used result and its original, as after "Use", so Restore still goes back to the
+ * original. @returns {object}
+ */
+export function keptRecord(st, keep) {
+  return {
+    v: 1, jobId: "", levelId: st?.levelId ?? "", field: st?.field ?? "", typeKey: st?.typeKey ?? "", src: keep.original,
+    status: [], paths: [], errors: [], spent: 0, batchId: "", result: keep.result, original: keep.original, applied: true,
+    tilesCleared: true, createdAt: st?.createdAt ?? 0
+  };
+}
+
 /** Czy zapisany stan pasuje do planu i konfiguracji (wznawianie tylko wtedy; inaczej nowe zadanie). */
 export function sameJob(st, { src, plan, cfg, opts, field, prompt }) {
   if (!st || st.v !== 1) return false;
