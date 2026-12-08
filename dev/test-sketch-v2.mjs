@@ -234,8 +234,8 @@ await test("schematic: the agent's view keeps every word at least the asked size
 
 await test("painter prompt: exact openings list, strict door wording, lighting that agrees with the light sources, the new marks; ASCII", () => {
   const p = Rn.SKETCH_PROMPT;
-  for (const w of ["CLOSED door", "flush inside the wall line", "the same thickness as the wall", "FORBIDDEN", "swing arcs", "never move, merge, remove or add any", "a wall line with no bar on it has NO opening",
-    "pale green shapes", "deeper shade stands on it", "never paint them as colour", "dashed teal outline", "cross ticks", "wide gate", "lit only by their own light sources", "no glowing light where there is no dot"]) assert.ok(p.includes(w), w);
+  for (const w of ["CLOSED DOOR exactly filling that stretch", "set into the wall", "FORBIDDEN", "swing arcs", "never move, merge, remove or add any", "a band with no cut in it has NO opening",
+    "pale beige shapes", "deeper shade stands on it", "never paint their grey tones", "dashed teal outline", "cross ticks", "wide gate", "lit only by their own light sources", "no glowing light where there is no dot"]) assert.ok(p.includes(w), w);
   assert.ok(!/even lighting/.test(p), "no 'even lighting' fighting the light dots");
   assert.ok(/^[\x20-\x7e]+$/.test(p));
   const lay = { rect: { x: 0, y: 0, w: 1000, h: 1000 }, grid: { size: 100, distance: 5 }, walls: [

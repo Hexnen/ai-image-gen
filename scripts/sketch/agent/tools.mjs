@@ -181,7 +181,7 @@ export function toolDefs() {
     },
     {
       name: "view_sketch",
-      description: "Look at the sketch as the painter will see it (a picture: black walls, orange doors and gates, blue windows, dark ticked bars, purple dashed secret doors, grey dotted open passages (gaps), blue labelled objects in deeper shades where they stand on others, pale green ground areas, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
+      description: "Look at the sketch as the painter will see it (a picture like an architect's plan in greys: walls as outlined grey bands, doors and gates as light hatched slabs between two jambs in a cut of the band, windows as three thin lines in such a cut, low walls as thin double lines, dark ticked bars, purple dashed secret doors (the painter sees plain wall), grey dotted open passages (gaps), grey blue-outlined labelled objects in deeper shades where they stand on others, pale beige ground areas with a dashed green outline, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
       input_schema: obj({ marks: { type: "boolean", description: "Circle the check's problems; default true." } }, [])
     }
   ];

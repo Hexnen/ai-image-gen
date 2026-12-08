@@ -178,10 +178,10 @@ await test("schematic: padding, floor, clip, grid lines per square, walls before
   assert.equal(ops.at(-1).op, "unclip");
   const grid = ops.filter((o) => o.grid);
   assert.equal(grid.length, 11 + 9, "10 x 8 squares: 11 vertical + 9 horizontal lines");
-  near(sizes.wall, Math.max(3, square * 0.07), 1e-9);
-  assert.ok(sizes.door > sizes.wall && sizes.window > sizes.wall && sizes.low < sizes.wall);
+  near(sizes.wall, Math.max(6, square * 0.2), 1e-9);
+  assert.ok(sizes.wallEdge < sizes.wall / 4 && sizes.low < sizes.wall);
   const idx = (pred) => ops.findIndex(pred);
-  const wallI = idx((o) => o.op === "line" && o.color === Rn.COLORS.wall);
+  const wallI = idx((o) => o.op === "line" && o.color === Rn.COLORS.wall && o.kind === "wall");
   const doorI = idx((o) => o.op === "line" && o.color === Rn.COLORS.door);
   const textI = idx((o) => o.op === "text");
   const shapeI = idx((o) => o.op === "shape");
@@ -189,9 +189,13 @@ await test("schematic: padding, floor, clip, grid lines per square, walls before
   // the wall w1 runs along the top edge of the scene in the picture
   const w1 = ops[wallI];
   assert.deepEqual([w1.a, w1.b], [Fr.toImage(F0, 250, 200), Fr.toImage(F0, 1250, 200)]);
-  // secret door: drawn as a wall AND dashed purple over it
-  assert.equal(ops.filter((o) => o.op === "line" && o.color === Rn.COLORS.wall).length, 2, "wall + secret");
-  assert.ok(ops.some((o) => o.color === Rn.COLORS.secret && o.dash));
+  // secret door: plain wall for the painter (face + core, no mark); the agent's view adds the purple dashes
+  const faces = ops.filter((o) => o.op === "line" && o.kind === "wall" && !o.core), cores = ops.filter((o) => o.op === "line" && o.kind === "wall" && o.core);
+  assert.equal(faces.length, 2, "wall + secret"); assert.equal(cores.length, 2);
+  assert.ok(faces.every((f) => f.color === Rn.COLORS.wall && f.width === sizes.wall) && cores.every((c) => c.color === Rn.COLORS.wallCore && c.width < sizes.wall));
+  assert.ok(ops.indexOf(cores[0]) > ops.indexOf(faces.at(-1)), "every face before every core: joined walls merge into one band");
+  assert.ok(!ops.some((o) => o.color === Rn.COLORS.secret), "the painter never sees a secret door");
+  assert.ok(Rn.schematicOps(L, F0, { secrets: true }).ops.some((o) => o.color === Rn.COLORS.secret && o.dash));
   assert.equal(ops.filter((o) => o.op === "circle").length, 1);
   const labels = ops.filter((o) => o.op === "text").map((o) => o.text);
   assert.deepEqual(labels, ["stół", "studnia", "kominek", "stół", "łóżko"]);
@@ -208,6 +212,9 @@ await test("schematic: options (no grid, no lights, walls only for the drift ref
   const w = Rn.schematicOps(L, F0, { wallsOnly: true }).ops;
   assert.ok(w.every((o) => o.op === "rect" || (o.op === "line" && o.color === Rn.COLORS.wall)));
   assert.equal(w.filter((o) => o.op === "line").length, L.walls.length);
+  // the drift reference keeps its thin v2 lines (the painter's bands are thicker; the reference is the wall's centre)
+  const S0 = 100 * F0.k;
+  assert.ok(w.filter((o) => o.op === "line").every((o) => Math.abs(o.width - Math.max(3, S0 * 0.07)) < 1e-9 || Math.abs(o.width - Math.max(3, S0 * 0.07) / 2) < 1e-9));
   assert.equal(w[0].fill, Rn.COLORS.floor, "no grey padding in the reference");
   const gl = Rn.schematicOps({ ...L, grid: { ...L.grid, type: 0 } }, F0).ops;
   assert.equal(gl.filter((o) => o.grid).length, 0);
@@ -238,11 +245,36 @@ await test("paintOps: every op reaches the context (recording stub); a long labe
   assert.ok(fonts.at(-1) < 30 && fonts.at(-1) >= 9, String(fonts));
 });
 
-await test("prompt: the legend names the schematic's colours; {description} = GM words + scale + labels; plain ASCII template", () => {
+await test("schematic v3: openings in a cut of the wall band (floor, two jambs, a slab or three thin lines), fences as double lines, neutral greys", () => {
+  const lay = { rect: { x: 0, y: 0, w: 1000, h: 1000 }, grid: { size: 100, type: 1, distance: 5 }, objects: [], lights: [], rooms: [], walls: [
+    { kind: "wall", a: [0, 0], b: [1000, 0] }, { kind: "door", a: [200, 0], b: [300, 0] }, { kind: "gate", a: [400, 1000], b: [800, 1000] },
+    { kind: "window", a: [1000, 200], b: [1000, 300] }, { kind: "low", a: [0, 1000], b: [400, 1000] }] };
+  const f = Fr.planFrame({ rect: lay.rect, outW: 1000, outH: 1000 });
+  const { ops, sizes } = Rn.schematicOps(lay, f, { grid: false });
+  const cuts = ops.filter((o) => o.cut), jambs = ops.filter((o) => o.jamb);
+  assert.equal(cuts.length, 3); assert.equal(jambs.length, 6, "two jambs per opening");
+  assert.ok(cuts.every((c) => c.color === Rn.COLORS.floor && c.width > sizes.wall), "the cut clears the whole band");
+  const glass = ops.filter((o) => o.kind === "window" && !o.cut);
+  assert.equal(glass.length, 3, "a window = three thin lines");
+  const slabs = ops.filter((o) => (o.kind === "door" || o.kind === "gate") && !o.cut && !o.outline);
+  assert.equal(slabs.length, 2);
+  assert.ok(slabs.every((s) => s.color === Rn.COLORS.door && s.width < sizes.wall));
+  assert.ok(ops.filter((o) => o.hatch).length >= 4, "door slabs are hatched across");
+  assert.ok(ops.indexOf(cuts[0]) > ops.findLastIndex((o) => o.kind === "wall"), "openings over the walls");
+  assert.equal(ops.filter((o) => o.seam).length, 1, "a 4-square gate: 2 leaves, 1 seam");
+  const low = ops.filter((o) => o.kind === "low");
+  assert.equal(low.length, 2); assert.ok(low[1].core && low[1].width < low[0].width, "a fence: dark faces, light core");
+  // no saturated marker colour in the painter's picture (only the light dots, the grid ruler and the thin object outline carry hue)
+  const sat = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)); return Math.max(r, g, b) - Math.min(r, g, b); };
+  for (const k of ["wall", "wallCore", "door", "seam", "window", "low", "objFill"]) assert.ok(sat(Rn.COLORS[k]) <= 8, k);
+  for (const s of [...Rn.STACK_SHADES.object, ...Rn.STACK_SHADES.floor]) assert.ok(sat(s) <= 45, s);
+});
+
+await test("prompt: the legend names the schematic's marks; {description} = GM words + scale + labels; plain ASCII template", () => {
   const p = Rn.SKETCH_PROMPT;
-  for (const w of ["thick black lines are walls", "orange bars are doors", "light-blue bars are windows", "purple dashes", "thin grey lines", "blue outlined shapes", "yellow dots", "magenta grid", "grey border", "no words", "{description}"]) assert.ok(p.includes(w), w);
+  for (const w of ["outlined grey band is a WALL", "light hatched slab between two short cross lines is a CLOSED DOOR", "three thin parallel lines is a CLOSED WINDOW", "thin dark double line is a LOW WALL", "thin blue outline and a word are objects", "yellow dots", "magenta grid", "grey border", "no words", "{description}"]) assert.ok(p.includes(w), w);
+  assert.ok(!/purple|orange|light-blue/.test(p), "no legend colour the painter never sees");
   assert.ok(/^[\x20-\x7e]+$/.test(p));
-  assert.equal(Rn.COLORS.door, "#ff7a00");
   const d = Rn.sketchDescription({ gm: "karczma w lesie. ", labels: ["stół x2", "łóżko"], grid: { distance: 5, units: "ft" } });
   assert.equal(d, "The place: karczma w lesie. One grid square is 5 ft. Words written on the plan (paint these things, never the words): stół x2, łóżko.");
   assert.equal(Rn.sketchDescription({}), "");

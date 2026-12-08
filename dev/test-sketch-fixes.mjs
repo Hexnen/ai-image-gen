@@ -261,9 +261,10 @@ await test("14: ground areas and things overhead get dashed outlines on the GM's
 });
 
 await test("15: a saved painter template equal to an earlier default is replaced by the current one; own templates stay", () => {
-  assert.ok(Rn.LEGACY_SKETCH_PROMPTS.length >= 2);
+  assert.ok(Rn.LEGACY_SKETCH_PROMPTS.length >= 3);
   for (const p of Rn.LEGACY_SKETCH_PROMPTS) assert.ok(Rn.isLegacySketchPrompt(p.replace(/ /g, "\n ")));
-  assert.ok(Rn.LEGACY_SKETCH_PROMPTS.every((p) => p.includes("{description}") && /often Polish/.test(p)));
+  assert.ok(Rn.LEGACY_SKETCH_PROMPTS.every((p) => p.includes("{description}")));
+  assert.ok(Rn.LEGACY_SKETCH_PROMPTS.some((p) => /orange bars are doors/.test(p)), "v2 (coloured marks) is a legacy default too");
   assert.ok(!Rn.isLegacySketchPrompt(Rn.SKETCH_PROMPT));
   assert.ok(!Rn.isLegacySketchPrompt(`${Rn.LEGACY_SKETCH_PROMPTS[0]} Paint it at night.`));
   assert.match(src("scripts/sketch/sketch-entry.mjs"), /patchSavedConfig\(SKETCH_TYPE_KEY, \(s\) => \(isLegacySketchPrompt\(s\.promptTemplate\) \? \{ promptTemplate: SKETCH_PROMPT \} : null\)\)/);

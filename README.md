@@ -107,10 +107,13 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
    thing should have. Drawings without text are your notes and are
    ignored. A Tile flagged `flags.moinens-ai-gen.sketchObject.label` is a placeholder too. Only documents of the viewed
    level count (no levels = every level).
-2. The window shows the ONE picture that is sent (the schematic, at the model's size): white floor, thick black walls
-   (~7% of a square), orange door bars drawn inside the wall's thickness (a seam splits a double door, a gate shows its
-   leaves), light-blue window bars, purple dashes over secret doors (painted as plain wall), thin grey low walls, grey
-   bars with cross ticks, pale green dashed **ground areas** (roads, plazas, gardens, water, rugs), blue outlined objects,
+2. The window shows the ONE picture that is sent (the schematic, at the model's size), drawn like an architect's plan in
+   neutral greys so no marker colour leaks into the painting (v3; the coloured v2 marks came back as orange plank doors,
+   flat blue window strips and flat black line walls): white floor, walls as outlined grey bands (~a fifth of a square
+   thick: dark faces, light core), a door or gate as a light hatched slab between two jambs in a cut of the band (a seam
+   splits a double door, a gate shows its leaves), a window as three thin lines in such a cut, secret doors as plain wall
+   (only the agent's view shows their purple dashes), low walls and fences as a thin double line, dark bars with cross
+   ticks, pale beige **ground areas** with a dashed green outline (roads, plazas, gardens, water, rugs), grey objects with a thin blue outline,
    dashed teal outlines of things **overhead** (cranes, balconies, catwalks: drawn over the walls, no fill), yellow light
    dots, a thin magenta grid as a ruler, plain grey padding around. Things standing on each other get a deeper shade per
    level (plaza -> well -> bucket; rug -> table -> cups; deterministic, from containment), so stacked shapes read
@@ -121,8 +124,10 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
    "closed, flush in the wall, the same thickness, no swing arcs, nothing else is an opening"). Write a description, choose the grid ruler / light dots, the number of versions and what
    happens to the shapes afterwards; the price line is shown before anything is sent.
 3. **Paint**: the type **Map from sketch** (settings window, group Upscale: provider, model, size, quality, prompt,
-   STYLE references; its prompt explains the legend and asks for a strict 90° top-down painting with every mark and word
-   removed) edits the schematic. The picker opens (versions, again). The chosen picture is cropped back to the scene,
+   STYLE references; its prompt explains the legend and what each mark BECOMES: real walls of a material fitting the place,
+   real doors / windows / gates of the setting, every fence painted, open sides left open; a strict view from directly
+   above for every thing (hearths, wells, stairs, cranes, machines and figures named as the usual offenders); underground
+   places in solid rock; no rugs or furniture the plan does not name; every mark and word removed) edits the schematic. The picker opens (versions, again). The chosen picture is cropped back to the scene,
    checked and set as the level's map:
    - **one uniform scale**: the scene rectangle is fitted into the model's size (the type's size reshaped to the scene's
      proportions by the model's rules) at one scale and centred; the result is cropped back with the same numbers, so a

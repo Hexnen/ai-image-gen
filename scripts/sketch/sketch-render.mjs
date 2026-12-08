@@ -1,7 +1,11 @@
 // 2026-12-08 "Mapa ze szkicu": the schematic picture the model paints over, and the prompt that explains it (pure:
-// dev/test-sketch.mjs). BatlGrid's recipe: white floor, thick black wall lines (~7% of a square), doors / windows as bars
-// in their own colours, light sources as dots, objects as outlined shapes with a word in them, a magenta grid as a ruler,
-// plain grey padding around the scene. The prompt's legend names exactly these colours: change one, change the other.
+// dev/test-sketch.mjs). v3 (owner, after the first real paints: orange plank doors, flat blue window strips, flat black
+// line walls, objects in front view): the schematic is drawn like an architect's plan in NEUTRAL GREYS, so no marker
+// colour can leak into the painting: walls are outlined bands (dark faces, light grey core, ~a fifth of a square thick),
+// a door is a grey slab between two jambs in a cut of the wall band, a window two thin glass lines in such a cut, low
+// walls a thin double line, objects grey shapes with a thin blue outline and a word, ground areas pale beige with a dashed
+// green outline, light sources yellow dots, a magenta grid as a ruler, plain grey padding around the scene. The painter
+// never sees secret doors (plain wall). The prompt's legend names exactly these marks: change one, change the other.
 // schematicOps() turns a layout (sketch-layout.mjs) into a list of drawing operations in schematic px; paintOps() runs
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
 import { toImage } from "./sketch-frame.mjs";
@@ -14,18 +18,19 @@ export const SKETCH_TYPE_KEY = "moinens-ai-gen.sketch-map";
 export const COLORS = Object.freeze({
   pad: "#9a9a9a",       // outside the scene (padding up to the model's proportions)
   floor: "#ffffff",
-  wall: "#000000",
-  door: "#ff7a00",      // orange bar (a seam across a double door / between the leaves of a gate)
-  seam: "#3a3a3a",
-  window: "#00b7ff",    // light-blue bar
-  secret: "#a020f0",    // purple dashes over a wall
-  low: "#7a7a7a",       // thin grey line
+  wall: "#000000",      // a wall band's faces (and the drift reference's wall lines)
+  wallCore: "#bdbdbd",  // a wall band's light grey core (the wall's body: the painter gives it a material)
+  door: "#e2e2e2",      // a door / gate leaf: a light slab, outlined and hatched across (never mistaken for more wall) in a cut of the wall band (a seam splits the leaves)
+  seam: "#1c1c1c",      // seams, jambs and the outline of a door slab
+  window: "#1c1c1c",    // a window: three thin lines in a cut of the wall band (no colour that could leak)
+  secret: "#a020f0",    // purple dashes over a wall (the agent's view only: the painter sees plain wall)
+  low: "#4a4a4a",       // a low wall / fence: a thin double line (dark faces, light core)
   bars: "#2f2f2f",      // thin dark line with cross ticks
   grid: "#ff00ff",
-  objFill: "#dbe8ff",
+  objFill: "#ececec",   // grey object shapes (a blue fill came back as blue beds, mechs and barrels)
   objStroke: "#1f4fd8",
   objText: "#0b2a8a",
-  areaFill: "#e9f3dd",  // ground areas / floor coverings (road, plaza, garden, water, rug)
+  areaFill: "#f3efe4",  // ground areas / floor coverings (road, plaza, garden, water, rug): pale beige, never grass-green
   areaStroke: "#5f8f3f",
   areaText: "#24451a",
   overhead: "#0f766e",  // things overhead: dashed teal outline, no fill
@@ -41,21 +46,22 @@ export const COLORS = Object.freeze({
  * from it and its word stays legible (dark words with a white halo on every shade). Index = level, the last one repeats.
  */
 export const STACK_SHADES = Object.freeze({
-  object: Object.freeze(["#dbe8ff", "#b5cdfb", "#8fb1f2", "#7aa0ea"]),
-  floor: Object.freeze(["#e9f3dd", "#d2e6bb", "#bad898", "#a6cb7f"])
+  object: Object.freeze(["#ececec", "#d6d6d6", "#c0c0c0", "#ababab"]),
+  floor: Object.freeze(["#f3efe4", "#e6e0cf", "#d8d0ba", "#cac0a6"])
 });
 export const shadeOf = (layer, depth) => { const s = STACK_SHADES[layer === "floor" ? "floor" : "object"]; return s[Math.min(s.length - 1, Math.max(0, depth | 0))]; };
 
 /** Sizes as a share of one grid square in the schematic (with a floor in px so a dense map stays legible). */
 export const SIZES = Object.freeze({
-  // doors and windows only a little thicker than the wall (BatlGrid: "flush in the wall, the same thickness")
-  wall: [0.07, 3], door: [0.12, 5], window: [0.1, 4], low: [0.035, 2], bars: [0.03, 2], grid: [0.012, 1], objStroke: [0.03, 2],
+  // v3: a wall is a band about a fifth of a square thick (a real wall's thickness on a battle map), its faces wallEdge
+  // thick; doors and windows sit in a cut of that band (the same thickness: "flush in the wall")
+  wall: [0.2, 6], wallEdge: [0.035, 1.5], refWall: [0.07, 3], low: [0.08, 3], bars: [0.03, 2], grid: [0.012, 1], objStroke: [0.03, 2],
   light: [0.11, 4], label: [0.32, 10]
 });
 const size = (S, [frac, min]) => Math.max(min, S * frac);
 
 /** Default options: the grid ruler and the light dots on. */
-export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true, gaps: false });
+export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true, gaps: false, secrets: false });
 /** An object's word never shrinks below this share of the label size nor below OBJECT_MIN_PX schematic px (a smaller word
  *  goes beside its thing instead: a word the painter cannot read is worse than one beside its shape). */
 export const OBJECT_MIN_LABEL = 0.7;
@@ -82,6 +88,8 @@ const roomPoly = (r) => (r.shape === "polygon" && r.points?.length >= 3 ? r.poin
  *   minLabelPx?:number, labelScale?:number, measure?:(text:string, px:number)=>number}} [opts]
  *   rooms: room names (grey words, no outline) inside their room, at its visual centre clear of the furniture
  *   wallsOnly: walls (all kinds, black) on white, nothing else (the drift measurement's reference)
+ *   gaps / secrets: open passages (dotted grey) and secret doors (purple dashes): the agent's view; the painter sees open
+ *   floor and plain wall
  *   minLabelPx / labelScale: bigger words (the agent's own view: readable at 1,024 px); measure: the real font's width
  * @returns {{ops:object[], square:number, sizes:object, labels:Map}}  square = one grid square in schematic px
  */
@@ -95,7 +103,7 @@ export function schematicOps(layout, frame, opts = {}) {
   ops.push({ op: "rect", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch, fill: COLORS.floor });
   if (o.wallsOnly) {
     // an open passage is painted as open floor: not in the drift reference either
-    for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: w.kind === "low" || w.kind === "bars" ? sz.low : sz.wall, color: COLORS.wall, cap: "round" });
+    for (const w of layout.walls) if (w.kind !== "gap") ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: w.kind === "low" || w.kind === "bars" ? sz.refWall / 2 : sz.refWall, color: COLORS.wall, cap: "round" });
     return { ops, square: S, sizes: sz, labels: new Map() };
   }
   // the content is clipped to the scene rectangle (a wall drawn past the scene edge must not paint the padding)
@@ -122,23 +130,48 @@ export function schematicOps(layout, frame, opts = {}) {
   };
   for (const i of order) if (rank(objects[i]) < 2) ops.push(shapeOp(objects[i], i));
   const byKind = (k) => layout.walls.filter((w) => w.kind === k);
-  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: "round" });
+  const edge = sz.wallEdge, core = Math.max(1, sz.wall - 2 * edge);
+  // low walls / fences: a thin double line (dark faces, light core), drawn whole so the painter paints the whole run
+  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.low, cap: "round", kind: "low" });
+  for (const w of byKind("low")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: Math.max(1, sz.low - 2 * Math.max(1, edge * 0.8)), color: COLORS.wallCore, cap: "round", kind: "low", core: true });
   // bars: a thin dark line with short ticks across it every quarter square
   for (const w of byKind("bars")) {
     const a = P(...w.a), b = P(...w.b), L = segLen(a, b) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], n = [-u[1], u[0]], t = S * 0.09;
     ops.push({ op: "line", a, b, width: sz.bars, color: COLORS.bars, cap: "butt", kind: "bars" });
     for (let d = S * 0.125; d < L; d += S * 0.25) { const m = [a[0] + u[0] * d, a[1] + u[1] * d]; ops.push({ op: "line", a: [m[0] - n[0] * t, m[1] - n[1] * t], b: [m[0] + n[0] * t, m[1] + n[1] * t], width: sz.bars, color: COLORS.bars, cap: "butt", tick: true }); }
   }
-  // secret doors are walls in the picture (with purple dashes on top, below)
-  for (const w of [...byKind("wall"), ...byKind("secret")]) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall, color: COLORS.wall, cap: "round" });
-  for (const w of byKind("window")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.window, color: COLORS.window, cap: "butt" });
-  for (const w of [...byKind("door"), ...byKind("gate")]) {
-    const a = P(...w.a), b = P(...w.b);
-    ops.push({ op: "line", a, b, width: sz.door, color: COLORS.door, cap: "butt", kind: w.kind });
-    const L = segLen(a, b) || 1, n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L], h = sz.door * 0.55;
-    for (const m of doorSeams(a, b, S, w.kind)) ops.push({ op: "line", a: [m[0] - n[0] * h, m[1] - n[1] * h], b: [m[0] + n[0] * h, m[1] + n[1] * h], width: Math.max(1, sz.wall * 0.4), color: COLORS.seam, cap: "butt", seam: true });
+  // walls: outlined bands. All dark faces first, then all light cores (round caps), so joined walls merge into one band
+  // with no face line across a corner. Secret doors are plain wall in the painter's picture.
+  const solid = [...byKind("wall"), ...byKind("secret")];
+  for (const w of solid) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall, color: COLORS.wall, cap: "round", kind: "wall" });
+  for (const w of solid) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: core, color: COLORS.wallCore, cap: "round", kind: "wall", core: true });
+  // doors, gates and windows sit in a cut of the band: the cut is cleared to floor (a neighbouring wall's round cap
+  // must not fill it), framed by a jamb at each end (a short line across the band, sticking out a little on both sides:
+  // the opening reads apart from the wall), then the opening's own mark
+  const cut = (w) => {
+    const a = P(...w.a), b = P(...w.b), L = segLen(a, b) || 1, u = [(b[0] - a[0]) / L, (b[1] - a[1]) / L], n = [-u[1], u[0]], h = sz.wall * 0.75;
+    ops.push({ op: "line", a, b, width: sz.wall + 2, color: COLORS.floor, cap: "butt", kind: w.kind, cut: true });
+    for (const m of [a, b]) ops.push({ op: "line", a: [m[0] - n[0] * h, m[1] - n[1] * h], b: [m[0] + n[0] * h, m[1] + n[1] * h], width: edge, color: COLORS.wall, cap: "butt", jamb: true });
+    return { a, b, L, u, n };
+  };
+  // a window: three thin lines along the cut (frame, glass, frame: the architect's window)
+  for (const w of byKind("window")) {
+    const { a, b, n } = cut(w), off = sz.wall * 0.3;
+    for (const sd of [-1, 0, 1]) ops.push({ op: "line", a: [a[0] + n[0] * off * sd, a[1] + n[1] * off * sd], b: [b[0] + n[0] * off * sd, b[1] + n[1] * off * sd], width: Math.max(1, edge * 0.7), color: COLORS.window, cap: "butt", kind: "window" });
   }
-  for (const w of byKind("secret")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall * 2.2, color: COLORS.secret, cap: "butt", dash: [sz.wall * 2, sz.wall * 2] });
+  // a door / gate: a light slab (outlined) about two thirds of the band thick, hatched across at 45 degrees (a first
+  // real paint lost a dark slab that read as more wall), seams split the leaves
+  for (const w of [...byKind("door"), ...byKind("gate")]) {
+    const { a, b, n, L, u } = cut(w), slab = sz.wall * 0.7, pad = edge;
+    const ins = (p, q) => { const L = segLen(p, q) || 1, v = [(q[0] - p[0]) / L, (q[1] - p[1]) / L]; return [[p[0] + v[0] * pad, p[1] + v[1] * pad], [q[0] - v[0] * pad, q[1] - v[1] * pad]]; };
+    const [a2, b2] = ins(a, b);
+    ops.push({ op: "line", a: a2, b: b2, width: slab, color: COLORS.seam, cap: "butt", kind: w.kind, outline: true });
+    ops.push({ op: "line", a: a2, b: b2, width: Math.max(1, slab - 2 * Math.max(1, edge * 0.6)), color: COLORS.door, cap: "butt", kind: w.kind });
+    const h = slab * 0.5, hw = Math.max(1, edge * 0.6), hs = Math.max(4, slab * 0.9);
+    for (let d = pad + h + hw; d <= L - pad - h - hw; d += hs) ops.push({ op: "line", a: [a[0] + u[0] * (d - h) - n[0] * h, a[1] + u[1] * (d - h) - n[1] * h], b: [a[0] + u[0] * (d + h) + n[0] * h, a[1] + u[1] * (d + h) + n[1] * h], width: hw, color: COLORS.seam, cap: "butt", hatch: true });
+    for (const m of doorSeams(a, b, S, w.kind)) ops.push({ op: "line", a: [m[0] - n[0] * h, m[1] - n[1] * h], b: [m[0] + n[0] * h, m[1] + n[1] * h], width: Math.max(1, edge), color: COLORS.seam, cap: "butt", seam: true });
+  }
+  if (o.secrets) for (const w of byKind("secret")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.wall * 1.2, color: COLORS.secret, cap: "butt", dash: [sz.wall, sz.wall] });
   // open passages (gaps): only in the agent's view, a dotted grey line (the painter gets open floor there)
   if (o.gaps) for (const w of byKind("gap")) ops.push({ op: "line", a: P(...w.a), b: P(...w.b), width: sz.low, color: COLORS.gap, cap: "butt", dash: [sz.low * 1.2, sz.low * 2], kind: "gap" });
   // things overhead over the walls (a gantry crane spans the hall)
@@ -260,12 +293,49 @@ export function paintOps(ctx, ops) {
 
 /**
  * Default template of the "Map from sketch" type (EN, GM-editable in its Image tab). Fields: {description} = the GM's
- * words + the exact openings + the list of labels (sketchDescription). The legend matches COLORS. v2 (2026-12-08): the
- * door / window wording of BatlGrid's architectural indicators (closed, flush, same thickness, exact count, every other
- * stretch solid), ground areas, things overhead, bars, gates, stacking shades, and lighting that agrees with the scene's
- * light sources (lit only where the dots are; open ground by daylight).
+ * words + the exact openings + the list of labels (sketchDescription). The legend matches the schematic (COLORS, SIZES).
+ * v3 (2026-12-08, owner's verdict on the first real paints): the marks are neutral greys and the prompt says what each
+ * one BECOMES (real walls with material and thickness, real doors / windows / gates fitting the setting, every fence
+ * painted), a strict view-from-above clause with the usual offenders (hearths, wells, stairs, cranes, machines, figures),
+ * underground places in solid rock, and no rugs or furniture the plan does not name.
  */
 export const SKETCH_PROMPT = [
+  "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
+  "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
+  "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
+  "VIEW: strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
+  "A fireplace or forge is its hearth and fire pit seen from above against the wall; a well is a stone ring around a dark round hole (a roof over it is seen as roof surface from above); stairs are parallel treads seen from above; a crane, bridge or gantry is its beams and rails seen from above; vehicles, machines, robots, mechs and statues show only their roofs, heads and shoulders from above, lying flat in their shape, never standing upright facing the viewer; trees are crowns seen from above.",
+  "Legend (the plan's marks are only geometry: never paint their grey tones, outlines or line style):",
+  "an outlined grey band is a WALL: paint a real, solid wall of that thickness (or a little thicker) along the whole band, built of a material that fits the place (dressed or rough stone, timber, wattle and daub, plaster over brick, concrete, steel plating, rock), with visible texture, a lit top surface and crisp edges; never flat black or flat grey lines;",
+  "where a band ends the wall ends: an open side stays open, never close it; a band with no cut in it has NO opening;",
+  "a cut in a wall band holding a light hatched slab between two short cross lines is a CLOSED DOOR exactly filling that stretch: paint a real closed door seen from above, made to fit the place and its wall (planked wood with iron bands in a stone or timber building, an iron-studded gate in a fortress, a steel or sliding sci-fi bulkhead with a hazard-striped frame in a hangar or ship, a panelled modern door in a modern house), its frame set into the wall; a dark seam across a slab splits it into the leaves of a double door or a wide gate; a slab in a fence is a closed fence gate of the fence's material;",
+  "a cut in a wall band holding three thin parallel lines is a CLOSED WINDOW: paint a real window seen from above set into the wall thickness: a frame (wood, stone mullions, metal) holding glass panes with a sill, the glass catching a faint reflection; in a sci-fi place a reinforced viewport;",
+  "FORBIDDEN for every door, gate and window: open or ajar leaves, swing arcs, quarter circles, leaves at an angle, gaps or empty doorways in the wall, flat coloured or flat grey strips; keep the exact count and position of doors and windows, never move, merge, remove or add any;",
+  "a thin dark double line is a LOW WALL, FENCE, HEDGE or RAILING: paint every one along its whole length, joined to its gates (a wooden fence, a dry-stone wall, a hedge or a metal railing as fits the place); a thin dark line with short cross ticks is a row of iron bars or a grate (see-through);",
+  "white is floor or open ground; grey shapes with a thin blue outline and a word are objects: the word names what to paint there, filling that shape at that size, seen from above;",
+  "pale beige shapes with a thin dashed green outline are ground areas or floor coverings (a road, plaza, garden, water, rug): paint that surface filling the shape, under whatever stands on it;",
+  "a shape drawn inside another one in a deeper shade stands on it (a bucket on a well, a table on a rug): paint the thing on top over the thing below; the shades only show what stands on what;",
+  "a dashed teal outline with no fill is something overhead (a gantry crane, a balcony, beams, a canopy): paint it from above over what lies under it, as its word says;",
+  "a grey italic word with no outline names the room it stands in (e.g. kitchen, bedroom): paint that room's floor to fit it;",
+  "yellow dots are the light sources of the scene (lamps, torches, candles, braziers, fireplaces): paint a fitting light there with a soft warm glow around it.",
+  "Furnish only what the plan names: no rugs or carpets and no extra furniture where the plan has none; small details on and around the named things (cups, candles, tools, straw, crates beside a stack of crates) are welcome.",
+  "Ground: outdoors, open ground fits the place (grass, dirt, cobbles, tarmac, sand); underground (a dungeon, cave, crypt, cellar, sewer, mine, bunker) everything outside the rooms and corridors is solid rock or packed earth, never grass, sky or open ground; inside a building, every room has a floor fitting it.",
+  "Lighting: enclosed rooms are shielded from daylight and lit only by their own light sources (no light source in a room: dim and even, never pitch black); open ground has soft, even daylight; no strong directional sunbeams, no glowing light where there is no dot, no coloured light pools beyond the dots.",
+  "The thin magenta grid is only a ruler of the game grid; the plain grey border outside the plan is padding: continue the surroundings into it.",
+  "Remove every schematic mark from the result: no grid, no words, letters or labels, no outlines, no dots, no grey blocks or bands.",
+  "Consistent scale (a person fills about one square), soft shadows, rich detail.",
+  "{description}"
+].join(" ");
+
+/**
+ * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
+ * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
+ * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
+ * here whenever SKETCH_PROMPT changes.
+ */
+export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  // fc112f0 (v2: coloured marks: orange doors, light-blue windows, black wall lines)
+  [
   "The image is a schematic floor plan of a top-down battle map for a tabletop role-playing game.",
   "Paint it as a finished, detailed battle map seen straight from above (orthographic, strict 90-degree top-down view, no perspective, no horizon, never the sides of walls), keeping the layout exactly:",
   "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
@@ -285,15 +355,7 @@ export const SKETCH_PROMPT = [
   "Remove every schematic mark from the result: no grid, no words, letters or labels, no legend colours, no blue, green or teal outlines, no dots, no shading blocks.",
   "Consistent scale (a person fills about one square), soft shadows, rich detail.",
   "{description}"
-].join(" ");
-
-/**
- * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
- * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
- * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
- * here whenever SKETCH_PROMPT changes.
- */
-export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  ].join(" "),
   // d18e930 (first version)
   [
     "The image is a schematic floor plan of a top-down battle map for a tabletop role-playing game.",

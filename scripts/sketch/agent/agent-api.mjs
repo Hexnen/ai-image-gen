@@ -51,7 +51,7 @@ export async function agentView(scene, { marks = [], edge = VIEW_EDGE } = {}) {
   const k = (edge - M - 6) / Math.max(rect.w, rect.h);
   const W = Math.max(16, Math.round(rect.w * k)), H = Math.max(16, Math.round(rect.h * k));
   // the agent reads the words at ~1,000 px: never below VIEW_MIN_LABEL_PX (they wrap / avoid each other as the painter's do); open passages (gaps) dotted grey
-  const sch = await renderSchematic(scene, { width: W, height: H, minLabelPx: VIEW_MIN_LABEL_PX, labelScale: 1.15, gaps: true });
+  const sch = await renderSchematic(scene, { width: W, height: H, minLabelPx: VIEW_MIN_LABEL_PX, labelScale: 1.15, gaps: true, secrets: true });
   const bmp = await createImageBitmap(sch.blob);
   const c = new OffscreenCanvas(W + M + 6, H + M + 6), ctx = c.getContext("2d");
   ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height);
