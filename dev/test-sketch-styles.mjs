@@ -126,7 +126,7 @@ await test("persistence: the paint window saves the style on the scene at once a
 
 await test("persistence: paintFromSketch saves a given style on the scene before painting, sends it, and records it in the sketch state", () => {
   const f = src("scripts/sketch/sketch-flow.mjs");
-  const body = f.slice(f.indexOf("export async function paintFromSketch"), f.indexOf("export async function restoreSketch"));
+  const body = f.slice(f.indexOf("async function preparePaint"), f.indexOf("export async function restoreSketch"));
   const iSave = body.indexOf("[`flags.${MODULE_ID}.${STYLE_FLAG}`]: o.style"), iDesc = body.indexOf("paintDescription(layout, o.description, style)"), iGen = body.indexOf("const res = await gen(");
   assert.ok(iSave > 0 && iDesc > iSave && iGen > iDesc, `${iSave} ${iDesc} ${iGen}`);
   assert.match(body, /const style = styleFor\(scene, typeof o\.style === "string" \? o\.style : sceneStyleId\(scene\)\)/);

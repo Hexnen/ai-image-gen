@@ -3,21 +3,26 @@
 // (transparency, drift), set it as the level's map, put the placeholders away, all of it undoable (restoreSketch).
 // Walls, doors and lights are never touched: they ARE the layout the picture was painted over.
 // Pure parts: sketch-layout.mjs (model, builders), sketch-frame.mjs (mapping, drift), sketch-render.mjs (schematic, prompt).
-import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
+import { MODULE_ID, DATA_ROOT, SKETCH_APPLY_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { saveImageBlobEx, slug, slugWith } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain, settleHistory } from "../scene/map-chain.mjs";
+import { layoutFile, layoutFingerprint } from "../maphistory/map-history-core.mjs";
 import { readLayout, layoutEmpty, labelList, roomList, viewClass, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
 import { planFrame, cropRect, paintedSize, measureDrift, undoDrift } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
 import { STYLE_FLAG, STYLES_SETTING, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
 
-/** Live checks / tests: `generate` replaces api.generateImage (same arguments, resolves {path, cost}); never a paid call. */
-export const sketchTestHooks = { generate: null };
+/**
+ * Live checks / tests, never a paid call: `generate` replaces api.generateImage (same arguments, resolves {path, cost});
+ * `submit` replaces api.submitImageBatch (same arguments, resolves the batch record); `report` replaces sketch-app
+ * reportPainting (the GM's notices after a batch result).
+ */
+export const sketchTestHooks = { generate: null, submit: null, report: null };
 /** What happens to the placeholders after painting. */
 export const PLACEHOLDER_MODES = Object.freeze(["remove", "hide", "keep"]);
 /** Drift analysis: the shorter side of the compared pictures (px). */
@@ -69,12 +74,16 @@ export async function layoutOf(scene, { levelId } = {}) {
 /**
  * Size the model will return for this scene (the type's size reshaped to the scene's proportions) + its price. `description`
  * = the painter's {description} (paintDescription) when known: the long sketch prompt is billed as text input too (fix
- * 2026-12-09: ~2,000 text tokens were priced as 150).
+ * 2026-12-09: ~2,000 text tokens were priced as 150). `mode` "batch" = the Batch API's rate (canBatch / noBatchReason say
+ * whether the model has one); `provider` / `model` = the paint window's choice for this run (default: the type's own).
  */
-export function estimateSketch(scene, { count = 1, description } = {}) {
+export function estimateSketch(scene, { count = 1, description, mode = "fast", provider, model } = {}) {
   const { rect } = sceneFrame(scene);
   const api = game.modules.get(MODULE_ID)?.api;
-  return api.estimateGeneration({ typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count, ...(typeof description === "string" ? { description } : {}) });
+  return api.estimateGeneration({
+    typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count, mode: mode === "batch" ? "batch" : "sync",
+    ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(typeof description === "string" ? { description } : {})
+  });
 }
 
 /** Draw operations onto a new OffscreenCanvas (labels laid out with the real font's widths). */
@@ -222,31 +231,43 @@ export async function placeObjectWalls(scene, layout, levelId) {
   return docs.map((d) => d.id);
 }
 
-/**
- * Paint the scene's sketch. GM only. Opens the picker (versions, regenerate); the chosen picture becomes the level's map.
- * @param {Scene} scene
- * @param {{description?:string, count?:number, grid?:boolean, lights?:boolean, placeholders?:"remove"|"hide"|"keep",
- *   objectWalls?:boolean, view?:{mode?:"flat"|"perspective", strength?:number, cx?:number, cy?:number}, style?:string, signal?:AbortSignal}} [o]
- *   style: the art style id (sketch-styles.mjs; "" = none; default: the scene's own, STYLE_FLAG; given, it is saved there first)
- *   objectWalls (default on): walls around solid / low objects; view: the paint mode (default: the scene's own, VIEW_FLAG;
- *   given, it is saved on the scene first, so the agent's next look and the next painting use the same)
- * @returns {Promise<{path:string, raw:string, cost:number, drift:object, transparent:number, stretched:boolean, state:object}>}
- */
-export async function paintFromSketch(scene, o = {}) {
+/** The folder of a scene's paintings (the raw picture and the map). */
+const sketchDir = (scene) => `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
+/** The sketch's fingerprint (map-history-core: walls, words, heights, objects, lights, rooms, grid, rect; never ids or order). */
+export const layoutSig = (layout) => layoutFingerprint(layoutFile(layout));
+/** Paint run modes: "fast" (Now: the picker at once) or "batch" (the provider's Batch API: half price, within 24 h). */
+export const RUN_MODES = Object.freeze(["fast", "batch"]);
+const runMode = (m) => (m === "batch" ? "batch" : "fast");
+
+/** The checks every painting passes, a new one and a batch result arriving (GM, scene, top-down, no other tool's result over it). */
+async function paintChecks(scene, target) {
   if (!game.user?.isGM) throw err("gm", "Only a GM can paint a sketch.");
   if (!scene) throw err("noScene", "No scene.");
   if (sceneModeOf(scene) === "totm") throw err("totm", "A theatre-of-the-mind scene has no top-down layout.");
-  const target = await targetOf(scene);
-  const layout = await layoutOf(scene, { levelId: target.levelId });
-  if (layoutEmpty(layout)) throw err("empty", "The scene has no walls and no labelled shapes.");
-  const count = Math.max(1, Math.min(4, Math.round(Number(o.count) || 1)));
-  const est = estimateSketch(scene, { count });
-  if (!est.hasKey && !sketchTestHooks.generate) throw err("noKey", `No API key for ${est.providerLabel}.`);
   // one sketch record per level: an earlier painting lying under another tool's result would be forgotten (map-chain buriedBy)
   if (sketchState(scene)) {
     const b = buriedBy("sketch", { current: (await U()).sourceOf(target), ...(await readChain(scene, target.levelId)) });
     if (b) throw err(b, `The earlier painting lies under another tool's result (${b}): undo that first.`);
   }
+}
+
+/**
+ * Everything before the paid call, the same for Now and Batch: the checks, the price for the run's mode and model, the view and
+ * style saved on the scene, the schematic (and map-history version 0), the painter's description.
+ */
+async function preparePaint(scene, o = {}) {
+  if (!game.user?.isGM) throw err("gm", "Only a GM can paint a sketch.");
+  if (!scene) throw err("noScene", "No scene.");
+  const target = await targetOf(scene);
+  await paintChecks(scene, target);
+  const layout = await layoutOf(scene, { levelId: target.levelId });
+  if (layoutEmpty(layout)) throw err("empty", "The scene has no walls and no labelled shapes.");
+  const mode = runMode(o.mode);
+  const count = Math.max(1, Math.min(4, Math.round(Number(o.count) || 1)));
+  const est = estimateSketch(scene, { count, mode, provider: o.provider, model: o.model });
+  if (!est.hasKey && !sketchTestHooks.generate && !sketchTestHooks.submit) throw err("noKey", `No API key for ${est.providerLabel}.`);
+  if (mode === "batch" && !est.canBatch) throw err(est.noBatchReason === "provider" ? "noBatchProvider" : "noBatchModel", `${est.modelLabel} (${est.providerLabel}) has no Batch API.`);
+  if (sketchRefs() > est.maxRefs) throw err("tooManyRefs", `${est.modelLabel} takes at most ${est.maxRefs} pictures; the sketch needs ${sketchRefs()}.`);
   // the paint view: one source of truth on the scene (VIEW_FLAG); a view given here is saved there first
   if (o.view && typeof o.view === "object") {
     const v = normalizeView({ ...layout.view, ...o.view });
@@ -264,15 +285,104 @@ export async function paintFromSketch(scene, o = {}) {
   // the accepted sketch is version 0 of the level's map history (scripts/maphistory/): before the paid call, never blocking it
   game.modules.get(MODULE_ID).api.history?.recordSketch?.(scene, layout, schematic, { levelId: target.levelId })?.catch?.((e) => console.warn(`${MODULE_ID} | sketch version`, e));
   const description = paintDescription(layout, o.description, style);
-  const dir = `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
+  return { target, layout, view, style, frame, schematic, description, dir: sketchDir(scene), count, mode, est };
+}
+
+/** Pictures a painting sends: the schematic + the type's own style references (the model's maxRefs must take them). */
+export const sketchRefs = () => 1 + (getConfig(SKETCH_TYPE_KEY)?.refs?.length ?? 0);
+
+/** The run's model choice as generateImage / submitImageBatch overrides (none = the type's own). */
+const modelOf = (o) => ({ ...(o.provider ? { provider: o.provider } : {}), ...(o.model ? { model: o.model } : {}) });
+
+/**
+ * Paint the scene's sketch. GM only. Now (default): opens the picker (versions, regenerate); the chosen picture becomes the
+ * level's map. `mode: "batch"`: sent through the Batch API instead (submitSketchBatch) and applied when it arrives.
+ * @param {Scene} scene
+ * @param {{description?:string, count?:number, grid?:boolean, lights?:boolean, placeholders?:"remove"|"hide"|"keep",
+ *   objectWalls?:boolean, view?:{mode?:"flat"|"perspective", strength?:number, cx?:number, cy?:number}, style?:string,
+ *   mode?:"fast"|"batch", provider?:string, model?:string, signal?:AbortSignal}} [o]
+ *   style: the art style id (sketch-styles.mjs; "" = none; default: the scene's own, STYLE_FLAG; given, it is saved there first)
+ *   objectWalls (default on): walls around solid / low objects; view: the paint mode (default: the scene's own, VIEW_FLAG;
+ *   given, it is saved on the scene first, so the agent's next look and the next painting use the same)
+ *   provider / model: this run's model (default: the "Map from sketch" type's)
+ * @returns {Promise<{path:string, raw:string, cost:number, drift:object, transparent:number, stretched:boolean, state:object}
+ *   | {mode:"batch", batch:object, count:number}>}
+ */
+export async function paintFromSketch(scene, o = {}) {
+  if (runMode(o.mode) === "batch") return submitSketchBatch(scene, o);
+  const p = await preparePaint(scene, o);
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
-    typeKey: SKETCH_TYPE_KEY, description, name: `${scene.name} (sketch)`, editImage: schematic,
-    aspectRatio: layout.rect.w / layout.rect.h, count, pick: true, output: { passthrough: true },
-    saveTo: { dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
+    typeKey: SKETCH_TYPE_KEY, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic, ...modelOf(o),
+    aspectRatio: p.layout.rect.w / p.layout.rect.h, count: p.count, pick: true, output: { passthrough: true },
+    saveTo: { dir: p.dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
   });
   if (!res?.path) throw err("noResult", "No picture came back.");
-  const fin = await finishPainting(res.path, frame, layout, view);
+  return { ...(await finishPaint(scene, p, res.path, o)), cost: res.cost ?? 0 };
+}
+
+/**
+ * Send the painting through the provider's Batch API (half price, within 24 h): the same request as Now (prepared by
+ * preparePaint), `count` items (more than one = the module's batch picker when they arrive). Each result goes to
+ * applySketchBatchItem on whichever GM page receives the batch, also after a reload (the record is a world setting).
+ * The record's payload holds what the apply needs and no secrets; the art style's text goes as the item's `secret`.
+ * @returns {Promise<{mode:"batch", batch:object, count:number}>}
+ */
+export async function submitSketchBatch(scene, o = {}) {
+  const p = await preparePaint(scene, { ...o, mode: "batch" });
+  const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
+  const stem = slugWith(scene.name, "-raw", "scene");
+  const payload = {
+    sceneId: scene.id, levelId: p.target.levelId, jobId, outW: p.frame.outW, outH: p.frame.outH,
+    // what the picture was painted over: a sketch or map changed since makes the result wait for the GM's pick
+    sig: layoutSig(p.layout), map: (await U()).sourceOf(p.target), view: p.view, styleId: p.style?.id ?? "",
+    placeholders: PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove", objectWalls: o.objectWalls !== false
+  };
+  const items = Array.from({ length: p.count }, (_, i) => ({
+    id: `${jobId}-${i}`, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic,
+    aspectRatio: p.layout.rect.w / p.layout.rect.h, saveTo: { dir: p.dir, name: `${stem}-${jobId}-${i}` }, payload,
+    secret: { style: styleRecord(p.style) }
+  }));
+  const submit = sketchTestHooks.submit ?? game.modules.get(MODULE_ID).api.submitImageBatch;
+  const batch = await submit({ typeKey: SKETCH_TYPE_KEY, apply: SKETCH_APPLY_ID, items, pick: p.count > 1, caller: MODULE_ID, ...modelOf(o) });
+  return { mode: "batch", batch, count: p.count };
+}
+
+/**
+ * A batch result (registerBatchApply SKETCH_APPLY_ID; any GM page, the batch machinery picks which one, also after a reload).
+ * Stale target: the scene gone = a permanent error; the sketch (layoutSig) or the level's map changed since it was sent =
+ * nothing applied, the result waits in the batches window for the GM's pick (`{park: "changed"}`, as the module's own document
+ * batches do); a picked one is applied over the CURRENT sketch (the GM chose it; warned when the sketch changed). Then the same
+ * post-paint path as Now (finishPaint).
+ */
+export async function applySketchBatchItem({ path, payload, secret = null, picked = false } = {}) {
+  const p = payload ?? {};
+  const scene = game.scenes?.get?.(p.sceneId);
+  if (!scene) throw Object.assign(new Error(`Document not found: Scene ${p.sceneId}`), { permanent: true, userMessage: localizeOr("AIIMG.Sketch.Err.sceneGone", "The scene of this painting no longer exists."), code: "sceneGone" });
+  if (p.levelId && (scene.levels?.size ?? 0) > 0 && !scene.levels.get?.(p.levelId)) throw Object.assign(new Error(`Document not found: Level ${p.levelId}`), { permanent: true, userMessage: localizeOr("AIIMG.Sketch.Err.sceneGone", "The scene of this painting no longer exists."), code: "sceneGone" });
+  const Uf = await U();
+  const target = Uf.targetFor(scene, { levelId: p.levelId });
+  const layout = await layoutOf(scene, { levelId: target.levelId });
+  const changed = layoutSig(layout) !== p.sig || Uf.sourceOf(target) !== p.map;
+  if (changed && !picked) return { park: "changed" };
+  try { await paintChecks(scene, target); }
+  catch (e) { throw Object.assign(e, { userMessage: localizeOr(`AIIMG.Sketch.Err.${e.code}`, e.message) }); }
+  layout.view = normalizeView(p.view ?? layout.view);
+  const style = secret?.style ?? styleFor(scene, p.styleId ?? "");
+  const frame = planFrame({ rect: layout.rect, outW: p.outW, outH: p.outH });
+  const r = await finishPaint(scene, { target, layout, view: layout.view, style, frame, dir: sketchDir(scene) }, path, p);
+  const report = sketchTestHooks.report ?? (await import("./sketch-app.mjs")).reportPainting;
+  report(scene, r, layout, { changed });
+  return r;
+}
+
+/**
+ * After the picture arrives (Now and Batch, one path): crop / scale, drift, the level's map, object walls, the placeholders put
+ * away, the sketch record (style, view), depth. `p` = preparePaint's {target, layout, view, style, frame, dir}; `raw` = the
+ * provider's picture (Data path); `o` = {placeholders, objectWalls}.
+ */
+export async function finishPaint(scene, { target, layout, view, style, frame, dir }, raw, o = {}) {
+  const fin = await finishPainting(raw, frame, layout, view);
   const { path } = await saveImageBlobEx(fin.blob, { dir, name: slugWith(scene.name, "-map", "scene"), optimize: { ...outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)), alpha: false } });
   // the level's map: the picture it replaces is kept for restoreSketch (a repaint keeps the ORIGINAL one)
   const Uf = await U();
@@ -285,7 +395,7 @@ export async function paintFromSketch(scene, o = {}) {
   const mode = PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove";
   const put = await storePlaceholders(scene, layout, mode, new Set((before?.hidden ?? []).map((h) => h.id)));
   const state = {
-    v: 1, painted: path, raw: res.path, previous, levelId: target.levelId, at: Date.now(),
+    v: 1, painted: path, raw, previous, levelId: target.levelId, at: Date.now(),
     removed: [...(before?.removed ?? []), ...put.removed],
     hidden: [...(before?.hidden ?? []).filter((h) => scene.getEmbeddedDocument(h.documentName, h.id)), ...put.hidden],
     objectWalls: objectWalls.length,
@@ -302,7 +412,7 @@ export async function paintFromSketch(scene, o = {}) {
   await scene.update({ [`flags.${MODULE_ID}.${SCENE_MODE_FLAG}`]: "map", [`flags.${MODULE_ID}.${SKETCH_FLAG}`]: state });
   // depth for the new map when the Scene map type has depth on (free engine, never a download)
   import("../scene/scene-map.mjs").then((m) => m.ensureMapDepth({ scene, levelId: target.levelId })).catch(() => {});
-  return { path, raw: res.path, cost: res.cost ?? 0, drift: fin.drift, driftWarn: !fin.drift.measured, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
+  return { path, raw, drift: fin.drift, driftWarn: !fin.drift.measured, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
 }
 
 /**

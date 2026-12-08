@@ -17,6 +17,7 @@ import { resolveTypeKey, detectImageTypes } from "./image-types.mjs";
 import { getConfig, setConfig, isConfigured, clampCount, sizePresetsFor } from "./config-store.mjs";
 import { supportsTransparent, supportsBatchFor, noBatchReason, PROVIDERS, listModels, modelCaps } from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
+import { modelGroups, parseModelChoice, batchOffKey } from "./model-choice.mjs";
 import { tierChoice, kindOfTypeKey, TIERS } from "./tiers.mjs";
 import {
   initialChoices, tierOverrides, choiceOverrides, rememberDescription, initialDescription, templateUsesName, runButton, tierPriceNotes
@@ -438,7 +439,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       notes.best ? F(`AIIMG.GenUi.PriceNote.best.${notes.best}`, { provider: r.providerLabel }) : ""
     ].filter(Boolean).join(" ");
     // Timing: Teraz / Taniej, później (off with the reason when the model has no Batch API).
-    const batchTip = r.canBatch ? "" : F(r.noBatchReason === "model" ? "AIIMG.GenUi.BatchOff.model" : "AIIMG.GenUi.BatchOff.provider", { model: r.modelLabel, provider: r.providerLabel });
+    const batchTip = r.canBatch ? "" : F(batchOffKey(r.noBatchReason), { model: r.modelLabel, provider: r.providerLabel });
     const modes = [
       { id: "fast", label: L("AIIMG.GenUi.Mode.fast"), price: upTo(fastI.cost), checked: mode === "fast", disabled: !!this.busy, tip: L("AIIMG.GenUi.ModeTip.fast") },
       { id: "batch", label: L("AIIMG.GenUi.Mode.batch"), price: batchI ? upTo(batchI.cost) : L("AIIMG.GenUi.ModeOff"), checked: mode === "batch", disabled: !r.canBatch || !!this.busy, tip: batchTip || L("AIIMG.GenUi.ModeTip.batch") }
@@ -563,10 +564,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** "Więcej opcji" model list: every provider's models, the run's one selected; a provider without a key says so. */
   #modelGroups(cfg) {
-    return Object.entries(PROVIDERS).map(([id, p]) => ({
-      label: getKey(id) ? p.label : `${p.label} (${game.i18n.localize("AIIMG.GenUi.NoKey")})`,
-      models: listModels(id).map((m) => ({ value: `${id}|${m.id}`, label: m.label, selected: id === cfg.provider && m.id === cfg.model }))
-    }));
+    return modelGroups(cfg, { hasKey: (id) => !!getKey(id), noKey: game.i18n.localize("AIIMG.GenUi.NoKey") });
   }
 
   /** The quality select of "Więcej opcji": OpenAI quality, Gemini image size, nothing for OpenRouter. */
@@ -710,7 +708,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     }));
     // "Więcej opcji": a model or quality chosen here overrides the tier (it then shows "Własne")
     el.querySelector("select[name=model]")?.addEventListener("change", (ev) => {
-      const [provider, model] = ev.target.value.split("|");
+      const { provider, model } = parseModelChoice(ev.target.value);
+      if (!provider) return;
       const cur = this.#currentCfg();
       // same provider: keep the quality (OpenAI) or image size (Gemini) the run had; another provider: its model's defaults
       const keep = provider !== cur.provider ? {} : provider === "gemini" ? { imageSize: cur.imageSize, thinkingLevel: cur.thinkingLevel } : { quality: cur.quality };

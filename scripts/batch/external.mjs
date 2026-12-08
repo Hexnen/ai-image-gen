@@ -7,8 +7,10 @@ export const APPLY_ID_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 
 /**
  * Register (or replace) the handler for batch items with `meta.apply === id`.
- * The handler gets `{ path, item: {id, meta}, batch: {id, provider, model}, payload, cost }` and may be async; a throw
- * keeps the saved file and the item is retried at the next check (`permanent: true` on the error = do not retry).
+ * The handler gets `{ path, item: {id, meta}, batch: {id, provider, model}, payload, cost, secret, picked? }` and may be
+ * async; a throw keeps the saved file and the item is retried at the next check (`permanent: true` on the error = do not
+ * retry). Returning `{park: "changed"}` = its target changed since sending, nothing applied: the result waits for the GM's
+ * pick in the batches window, and the pick calls the handler again with `picked: true` (apply it: the GM chose it).
  * @returns {() => void} unregister
  */
 export function registerBatchApply(id, fn, ui = null) {

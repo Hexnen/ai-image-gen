@@ -244,18 +244,20 @@ export async function generateImage(o = {}) {
  * @param {string} o.typeKey                      image type (prompt template, refs, size rules)
  * @param {string} o.apply                        id of a registered handler (e.g. "my-module.thing")
  * @param {{id:string, description?:string, name?:string, refs?:(Blob|string)[], editImage?:(Blob|string), width?:number,
- *   height?:number, quality?:string, saveTo?:{dir:string, name:string}, payload?:object}[]} o.items
+ *   height?:number, aspectRatio?:(number|string), quality?:string, saveTo?:{dir:string, name:string}, payload?:object}[]} o.items
  *   id: [A-Za-z0-9_-]{1,64}, unique; editImage: the picture to edit, sent first at full size (refs are shrunk);
  *   payload: small JSON for the handler (kept in the batch record, a world setting every client reads: no secrets);
  *   secret: JSON for the handler kept only in the sending GM's browser (handler arg `secret`, null in another browser).
  *   The description is never stored in the record either (bugfix H-06).
  * @param {string} [o.provider] [o.model] [o.quality]  overrides for all items
+ * @param {boolean} [o.pick]  the items are versions of ONE picture: they wait in the candidates folder for the GM's pick (the
+ *   batches window / notification opens the picker) and only the chosen one goes to the handler, with `picked: true`
  * @param {string} [o.caller]
  * @returns {Promise<object>} the batch record ({id, status: "pending", estimatedCost, ...})
  */
 export async function submitImageBatch(o = {}) {
   assertGM();
-  const { typeKey, apply, items = [], provider, model, quality } = o;
+  const { typeKey, apply, items = [], provider, model, quality, pick = false } = o;
   if (!typeKey) throw new Error("typeKey is required.");
   if (!apply || !batchApplyHandler(apply)) throw new Error(`No batch handler "${apply}" is registered (registerBatchApply).`);
   if (!items.length) throw new Error("No items.");
@@ -268,7 +270,7 @@ export async function submitImageBatch(o = {}) {
   const out = [];
   let cfg0 = null;
   for (const it of items) {
-    const cfg = configFor(typeKey, { width: it.width, height: it.height, provider, model, quality: it.quality ?? quality });
+    const cfg = configFor(typeKey, { width: it.width, height: it.height, aspectRatio: it.aspectRatio, provider, model, quality: it.quality ?? quality });
     if (cfg0 && (cfg.provider !== cfg0.provider || cfg.model !== cfg0.model)) throw new Error("All items of a batch must use one provider and model.");
     cfg0 ??= cfg;
     const refs = it.refs ?? [];
@@ -298,5 +300,5 @@ export async function submitImageBatch(o = {}) {
       }
     });
   }
-  return submitBatch({ provider: cfg0.provider, model: cfg0.model, items: out });
+  return submitBatch({ provider: cfg0.provider, model: cfg0.model, items: out, pick: !!pick && out.length > 1 });
 }

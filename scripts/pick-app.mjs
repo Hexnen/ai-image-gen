@@ -2,7 +2,8 @@ import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
 import { commitCandidate, defaultTargets } from "./generate-flow.mjs";
 import { applyTargets, notifyApplied, itemTargets, fieldValue, candidateUsers } from "./history.mjs";
 import { getBatch, patchBatch, claimPick, releasePick } from "./batch/record.mjs";
-import { keepPicked, candidateDir } from "./batch/apply.mjs";
+import { keepPicked, candidateDir, applyPickedExternal } from "./batch/apply.mjs";
+import { batchUi } from "./batch/external.mjs";
 import { inFolder } from "./history-core.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
@@ -307,8 +308,12 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     await this.render();
     try {
       if (this.commitFn) {
+        // 2026-12-09: another module's partia waiting for a pick (source "disk"): claimed first, closed after its handler
+        const disk = this.source !== "memory";
+        if (disk && !(await this.#stillAwaiting())) return;
         const path = await this.commitFn(chosen);
-        const others = this.#keep ? await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false }) : [];
+        const others = this.#keep && !disk ? await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false }) : [];
+        if (disk) await this.#finishBatch({ status: "done", picked: path, parked: undefined });
         this.#decided = true;
         this.#resolved = true;
         this.onPicked?.({ path, others, candidate: chosen });
@@ -465,6 +470,18 @@ export async function openPickForBatch(batchId) {
   if (first?.meta?.tile) {
     const { openTileBatchPick } = await import("./tile/tile-app.mjs");
     return openTileBatchPick(rec);
+  }
+  // 2026-12-09: another module's items (api.submitImageBatch, e.g. the sketch painting): its handler applies the chosen one
+  if (first?.meta?.apply) {
+    let d = null;
+    try { d = batchUi(first.meta.apply)?.describe?.({ id: first.id, meta: first.meta }) ?? null; } catch { /* its own describe failed */ }
+    const name = d?.name || first.meta?.name || "";
+    return PickApp.open({
+      document: null, source: "disk", batchId, parked: rec.parked, meta: { name, typeKey: first.meta?.typeKey },
+      title: d?.kind ? `${d.kind}: ${name}` : undefined,
+      candidates: rec.candidates.map((c) => ({ id: c.id, path: c.path, cost: c.cost })),
+      commit: (c) => applyPickedExternal(getBatch(batchId) ?? rec, c)
+    });
   }
   const doc = await fromUuid(first?.target?.uuid);
   if (!doc) {

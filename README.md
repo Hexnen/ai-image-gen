@@ -39,9 +39,12 @@ Modules that should also work with the old id look it up as
   provider's bytes untouched (OpenAI returns PNG: no resize, no WebP re-encode; still uploaded `optimized: true`).
   `provider` / `model` / `quality` override the type's own for this call. `editImage` (Blob or Data path) is the picture
   to edit: sent first and at full size (`refs` are shrunk to save tokens).
-- `submitImageBatch({ typeKey, apply, items, provider?, model?, quality?, caller? })` → the batch record. Batch for other
+- `submitImageBatch({ typeKey, apply, items, provider?, model?, quality?, pick?, caller? })` → the batch record. Batch for other
   modules (half price; OpenAI gpt-image-2.5 and Gemini, not gpt-image-2.6). Each item is
-  `{ id, description, name?, refs?, editImage?, width?, height?, quality?, saveTo: { dir, name }, payload? }`; nothing is
+  `{ id, description, name?, refs?, editImage?, width?, height?, aspectRatio?, quality?, saveTo: { dir, name }, payload?, secret? }`;
+  `pick: true` = the items are versions of one picture: they wait for the GM's pick (batches window) and only the chosen one
+  reaches the handler (with `picked: true`); a handler returning `{ park: "changed" }` applied nothing (its target changed
+  since sending): the result waits for that pick too. Otherwise nothing is
   applied to a document: each result is saved losslessly under `saveTo` (exact name, provider bytes) and handed to the
   handler registered with `registerBatchApply(apply, fn)` as `{ path, payload, cost, item, batch }`. Register the
   handler at every start (`aiImageGen.ready`). A handler that throws (or is missing because its module is off) keeps the
@@ -136,7 +139,14 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
    STYLE references; its prompt explains the legend and what each mark BECOMES: real walls of a material fitting the place,
    real doors / windows / gates of the setting, every fence painted, open sides left open; a strict view from directly
    above for every thing (hearths, wells, stairs, cranes, machines and figures named as the usual offenders); underground
-   places in solid rock; no rugs or furniture the plan does not name; every mark and word removed) edits the schematic. The picker opens (versions, again). The chosen picture is cropped back to the scene,
+   places in solid rock; no rugs or furniture the plan does not name; every mark and word removed) edits the schematic. **Model** and **Mode** in the window (2026-12-09): any model the module
+   lists (default: the type's), **Now** (the picker opens: versions, again) or **Batch** (the provider's Batch API, about
+   half price, within 24 h; off with the reason for a model without one, e.g. GPT Image 2.6 or OpenRouter); the price
+   shows the chosen mode's rate. A batch painting (`api.sketch.paint(scene, {mode: "batch", provider, model})`, item handler
+   `moinens-ai-gen.sketch`) is applied on arrival by whichever GM page receives it (also after a reload) through the same
+   steps as Now; more versions wait for a pick in the batches window. A result whose sketch (walls, words, objects, lights)
+   or level map changed since it was sent is not applied: it waits for the GM's pick there (applied over the current
+   sketch, with a warning); a deleted scene fails for good (the picture stays saved). The chosen picture is cropped back to the scene,
    checked and set as the level's map:
    - **one uniform scale**: the scene rectangle is fitted into the model's size (the type's size reshaped to the scene's
      proportions by the model's rules) at one scale and centred; the result is cropped back with the same numbers, so a

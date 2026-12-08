@@ -285,7 +285,7 @@ await test("16: a far too large scene gets a hint (no warning: counts and auto_f
 
 await test("map history: the sketch sent to painting is recorded as version 0, after the schematic is made and before the paid call, never awaited", () => {
   const f = src("scripts/sketch/sketch-flow.mjs");
-  const body = f.slice(f.indexOf("export async function paintFromSketch"), f.indexOf("export async function restoreSketch"));
+  const body = f.slice(f.indexOf("async function preparePaint"), f.indexOf("export async function restoreSketch"));
   const iBlob = body.indexOf("const schematic = await c.convertToBlob"), iRec = body.indexOf("api.history?.recordSketch?.(scene, layout, schematic, { levelId: target.levelId })"), iGen = body.indexOf("const res = await gen(");
   assert.ok(iBlob > 0 && iRec > iBlob && iGen > iRec, `${iBlob} ${iRec} ${iGen}`);
   const line = body.slice(iRec - 60, body.indexOf("\n", iRec));

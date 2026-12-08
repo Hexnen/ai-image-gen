@@ -8,6 +8,7 @@ import { outputOptsFromConfig } from "../optimize.mjs";
 import { DATA_ROOT } from "../constants.mjs";
 import { batchApplyHandler } from "./external.mjs";
 import { itemSecret } from "./secrets.mjs";
+import { inFolder } from "../history-core.mjs";
 
 /** Katalog kandydatów batcha z wieloma wersjami (Foundry nie pozwala modułowi kasować plików). */
 export const candidateDir = (batchId) => `${DATA_ROOT}/_candidates/${batchId}`;
@@ -99,33 +100,62 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
  * Pozycja innego modułu: plik zapisany bezstratnie (passthrough) pod `meta.saveTo` (dokładna nazwa; plik z wcześniejszej,
  * przerwanej próby jest użyty ponownie), potem handler z registerBatchApply. Brak handlera (moduł wyłączony) albo jego
  * błąd: obraz zostaje na dysku, pozycja jest ponawiana (ingest: odstępy, potem „retry available").
+ * 2026-12-09 (sketch batch): a partia with versions (`rec.pick`) only saves them to the candidates folder (no handler: the
+ * GM's pick calls it, applyPickedExternal); a handler that returns `{park: "changed"}` applied nothing because its target
+ * changed since the batch was sent: the result waits for a pick like a document batch's (`parked`).
  */
 async function applyExternal(item, blob, rec, savedPath, info) {
   let path = savedPath, stats = null, called = false;
   try {
     if (!path) {
       const to = item.meta.saveTo ?? {};
-      const r = await saveImageBlobEx(blob, to.dir && to.name
+      const r = await saveImageBlobEx(blob, to.dir && to.name && !rec?.pick
         ? { dir: to.dir, name: to.name, exactName: true, passthrough: true, ifExists: "reuse" }
-        : { dir: candidateDir(rec?.id ?? "batch"), name: item.meta?.name ?? item.id, passthrough: true });
+        : { dir: candidateDir(rec?.id ?? "batch"), name: to.name || item.meta?.name || item.id, passthrough: true });
       path = r.path;
       stats = r.stats;
     }
+    if (rec?.pick) return { ok: true, path, candidate: true, stats };
     const handler = batchApplyHandler(item.meta.apply);
     if (!handler) throw new Error(`No handler "${item.meta.apply}" is registered (is its module active?); the image is saved at ${path}.`);
     if (info?.gate && !(await info.gate(path))) return { ok: false, lost: true, path, stats };
     called = true;
-    await handler({
-      path, item: { id: item.id, meta: item.meta }, payload: item.meta.payload ?? null, cost: Number(info?.cost) || 0,
-      // bugfix H-06: the item's `secret` (api.submitImageBatch) from this browser; null when another browser sent it
-      secret: (rec?.id && itemSecret(rec.id, item.id)?.secret) ?? null,
-      batch: { id: rec?.id ?? "", provider: rec?.provider ?? "", model: rec?.model ?? "" }
-    });
+    const out = await handler(externalArgs(item, rec, path, info?.cost));
+    if (out?.park) return { ok: true, path, candidate: true, parked: true, stats };
   } catch (e) {
     const own = called ? moduleErrorText(e) : "";
     return { ok: false, error: own || String(e?.message ?? e), path, permanent: !!e?.permanent, ...(e?.reason ? { reason: e.reason } : {}) };
   }
   return { ok: true, path, stats };
+}
+
+/** What a module's handler gets for one item (registerBatchApply). */
+const externalArgs = (item, rec, path, cost, extra = {}) => ({
+  path, item: { id: item.id, meta: item.meta }, payload: item.meta.payload ?? null, cost: Number(cost) || 0,
+  // bugfix H-06: the item's `secret` (api.submitImageBatch) from this browser; null when another browser sent it
+  secret: (rec?.id && itemSecret(rec.id, item.id)?.secret) ?? null,
+  batch: { id: rec?.id ?? "", provider: rec?.provider ?? "", model: rec?.model ?? "" },
+  ...extra
+});
+
+/**
+ * The GM picked a version of another module's partia waiting for a pick (pick-app.mjs, the pick already claimed): the
+ * file leaves the candidates folder for the item's `saveTo` folder (bugfix H-04; the candidate itself when the copy fails),
+ * then the module's handler gets it with `picked: true` (apply it, the GM chose it). `cand` = {id, path, cost}.
+ * @returns {Promise<string>} the path handed to the handler
+ */
+export async function applyPickedExternal(rec, cand) {
+  const item = rec?.items?.find((i) => i.id === cand?.id) ?? rec?.items?.[0];
+  if (!item?.meta?.apply) throw new Error("Not a module's batch item.");
+  const handler = batchApplyHandler(item.meta.apply);
+  if (!handler) throw new Error(`No handler "${item.meta.apply}" is registered (is its module active?); the image is saved at ${cand.path}.`);
+  let path = cand.path;
+  if (inFolder(path, `${DATA_ROOT}/_candidates`)) {
+    try { path = await keepPicked(cand.path, { dir: item.meta.saveTo?.dir || undefined, name: item.meta.saveTo?.name || item.meta.name }); }
+    catch (e) { console.warn("moinens-ai-gen | pick: copying the chosen version out of the candidates folder failed", e); }
+  }
+  await handler(externalArgs(item, rec, path, cand.cost, { picked: true }));
+  return path;
 }
 
 /**

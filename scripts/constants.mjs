@@ -6,6 +6,8 @@ export const OLD_MODULE_ID = "ai-image-gen";
 // point there, Foundry cannot move files, and the local-media-optimizer profile matches this prefix. Never derive it from MODULE_ID.
 export const DATA_ROOT = "ai-image-gen";
 export const PROVIDER_IDS = ["openai", "gemini", "openrouter"];
+/** Batch results of a "Map from sketch" painting (registerBatchApply id: sketch-entry.mjs registers, sketch-flow.mjs sends). */
+export const SKETCH_APPLY_ID = `${MODULE_ID}.sketch`;
 // Hidden flags of the one-time copy from OLD_MODULE_ID (migrate-id.mjs): per GM browser (client) and per world.
 export const MIGRATED_CLIENT = "migratedFromAiImageGen";
 export const MIGRATED_WORLD = "migratedFromAiImageGenWorld";

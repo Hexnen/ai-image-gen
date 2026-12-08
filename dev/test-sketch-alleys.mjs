@@ -193,7 +193,7 @@ await test("6: the painter's schematic has only ruler ticks at the scene's edges
 
 await test("6: the paint, the paint window's preview and renderSchematic send the ruler; the agent asks for lines; the prompt says ticks", () => {
   const f = src("scripts/sketch/sketch-flow.mjs");
-  const paint = f.slice(f.indexOf("export async function paintFromSketch"), f.indexOf("export async function restoreSketch"));
+  const paint = f.slice(f.indexOf("async function preparePaint"), f.indexOf("export async function restoreSketch"));
   assert.match(paint, /grid: o\.grid !== false && PAINT_GRID/);
   assert.match(f, /const o = \{ \.\.\.RENDER_DEFAULTS, grid: PAINT_GRID, \.\.\.opts \};/);
   assert.match(src("scripts/sketch/sketch-app.mjs"), /renderSchematic\(scene, \{ grid: f\.grid\.checked && PAINT_GRID,/);
@@ -207,7 +207,9 @@ await test("6: the paint, the paint window's preview and renderSchematic send th
 // ---------- 3. the window's price prices the prompt's text ----------
 
 await test("3: the sketch window and the paint's limit price the long prompt's text (estimateGeneration description, prompt length)", () => {
-  assert.match(src("scripts/sketch/sketch-app.mjs"), /estimateSketch\(scene, \{ description: paintDescription\(first\.layout, "", styleFor\(scene\)\) \}\)/);
+  // (2026-12-09 batch: the same description priced per run mode and model)
+  assert.match(src("scripts/sketch/sketch-app.mjs"), /const desc0 = paintDescription\(first\.layout, "", styleFor\(scene\)\);/);
+  assert.match(src("scripts/sketch/sketch-app.mjs"), /estimateSketch\(scene, \{ description: desc0, \.\.\.c \}\)/);
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /\.\.\.\(typeof description === "string" \? \{ description \} : \{\}\)/);
   const api = src("scripts/api.mjs");
   // second alleys run: no description = no prompt length (the learned median); the picker shows the expected price (paint-run2 tests)

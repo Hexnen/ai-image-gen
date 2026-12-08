@@ -3,6 +3,8 @@
 // a sketch". Pure parts (readLayout, builders, schematic ops, mapping) are re-exported for it as `api.sketch.lib`.
 import { SKETCH_TYPE_KEY, SKETCH_PROMPT, isLegacySketchPrompt } from "./sketch-render.mjs";
 import { installSketchDashes } from "./sketch-canvas.mjs";
+import { registerBatchApply } from "../batch/external.mjs";
+import { SKETCH_APPLY_ID } from "../constants.mjs";
 
 export const SKETCH_API_VERSION = 1;
 
@@ -27,6 +29,14 @@ export function registerSketch(api) {
     .catch((e) => console.warn("moinens-ai-gen | sketch prompt migration", e));
   const flow = () => import("./sketch-flow.mjs");
   const sceneOf = (s) => s ?? globalThis.canvas?.scene ?? null;
+  // 2026-12-09 batch paintings: results arrive at any later start (any GM page the batch machinery picks): register every time
+  try {
+    registerBatchApply(SKETCH_APPLY_ID, (a) => flow().then((m) => m.applySketchBatchItem(a)), {
+      describe: (item) => ({ name: game.scenes?.get?.(item?.meta?.payload?.sceneId)?.name ?? item?.meta?.name ?? "?", kind: game.i18n.localize("AIIMG.Sketch.Title") }),
+      open: ({ item }) => { const scene = game.scenes?.get?.(item?.meta?.payload?.sceneId); if (scene) import("./sketch-app.mjs").then((m) => m.openSketch({ scene })); else ui.notifications.warn(game.i18n.localize("AIIMG.Sketch.Err.sceneGone")); },
+      openLabel: game.i18n.localize("AIIMG.Sketch.OpenWindow")
+    });
+  } catch (e) { console.error("moinens-ai-gen | sketch batch handler", e); }
   api.sketch = {
     version: SKETCH_API_VERSION,
     typeKey: SKETCH_TYPE_KEY,
@@ -42,7 +52,11 @@ export function registerSketch(api) {
     renderSchematic: (scene, o) => flow().then((m) => m.renderSchematic(sceneOf(scene), o)),
     /** Price and size of one painting (no call). */
     estimate: (scene, o) => flow().then((m) => m.estimateSketch(sceneOf(scene), o)),
-    /** Paint (PAID: opens the picker) -> {path, raw, cost, drift, transparent, stretched, state}. */
+    /**
+     * Paint (PAID). {mode: "fast"} (default): opens the picker -> {path, raw, cost, drift, transparent, stretched, state};
+     * {mode: "batch"}: the Batch API (half price, within 24 h; applied when it arrives) -> {mode: "batch", batch, count}.
+     * {provider, model}: this run's model (default: the type's).
+     */
     paint: (scene, o) => flow().then((m) => m.paintFromSketch(sceneOf(scene), o)),
     /** Undo a painting (earlier map and the placeholders back). */
     restore: (scene) => flow().then((m) => m.restoreSketch(sceneOf(scene))),

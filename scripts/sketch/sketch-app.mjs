@@ -6,7 +6,10 @@ import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, STRENGTH_RANGE, VIEW_FLAG } from "./sketch-layout.mjs";
 import { SKETCH_TYPE_KEY, PAINT_GRID } from "./sketch-render.mjs";
-import { PLACEHOLDER_MODES, estimateSketch, paintDescription, paintFromSketch, renderSchematic, restoreSketch, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
+import { PLACEHOLDER_MODES, RUN_MODES, estimateSketch, paintDescription, paintFromSketch, renderSchematic, restoreSketch, sketchRefs, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
+import { getKey } from "../settings.mjs";
+import { getConfig } from "../config-store.mjs";
+import { modelGroups, parseModelChoice, batchOffKey } from "../model-choice.mjs";
 import { STYLE_FLAG, sceneStyleId, styleList } from "./sketch-styles.mjs";
 import { openStyleEditor, styleOptionsHtml } from "./sketch-styles-app.mjs";
 
@@ -26,10 +29,16 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   const first = await renderSchematic(scene).catch((e) => { console.error(`${MODULE_ID} | sketch schematic`, e); return null; });
   if (!first) { ui.notifications.error(F("AIIMG.Sketch.Failed", { error: "schematic" })); return null; }
   const counts = layoutCounts(first.layout);
-  let est = null;
-  // the price prices the long sketch prompt too (its text input): the description as it would go now
-  try { est = estimateSketch(scene, { description: paintDescription(first.layout, "", styleFor(scene)) }); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); }
-  const priceLine = (e, n = 1) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage * n) }) : "");
+  // the price prices the long sketch prompt too (its text input): the description as it would go now; per run mode and model
+  // (the window's choice: the type's model by default, any model the module lists; Now or the provider's Batch API)
+  const desc0 = paintDescription(first.layout, "", styleFor(scene));
+  const estOf = (c = {}) => { try { return estimateSketch(scene, { description: desc0, ...c }); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); return null; } };
+  const est = estOf();
+  const choice0 = { provider: est?.provider ?? getConfig(SKETCH_TYPE_KEY).provider, model: est?.model ?? getConfig(SKETCH_TYPE_KEY).model };
+  const priceLine = (e) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage) }) : "");
+  const modelOpts = modelGroups(choice0, { hasKey: (id) => !!getKey(id), noKey: L("AIIMG.GenUi.NoKey") })
+    .map((g) => `<optgroup label="${esc(g.label)}">${g.models.map((m) => `<option value="${esc(m.value)}"${m.selected ? " selected" : ""}>${esc(m.label)}</option>`).join("")}</optgroup>`).join("");
+  const runOpts = RUN_MODES.map((m) => `<label class="aiimg-seg-opt" data-tooltip="${esc(L(`AIIMG.GenUi.ModeTip.${m}`))}"><input type="radio" name="run" value="${m}"${m === "fast" ? " checked" : ""}> <b>${esc(L(`AIIMG.GenUi.Mode.${m}`))}</b> <small data-run-price="${m}"></small></label>`).join(" ");
   const st = sketchState(scene);
   // the paint view starts as the scene's own (scene flag, the agent's set_paint_mode or an earlier painting)
   const v0 = first.layout.view;
@@ -56,13 +65,17 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div><p class="hint">${esc(L("AIIMG.Sketch.ObjectWallsHint"))}</p></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.AfterLabel"))}</label><div class="form-fields"><select name="placeholders">${PLACEHOLDER_MODES.map((m) => `<option value="${m}">${esc(L(`AIIMG.Sketch.After.${m}`))}</option>`).join("")}</select></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Count"))}</label><div class="form-fields"><input type="number" name="count" min="1" max="4" step="1" value="1"></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Config.Model"))}</label><div class="form-fields"><select name="model">${modelOpts}</select></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.GenUi.When"))}</label><div class="form-fields aiimg-sketch-run">${runOpts}</div><p class="hint aiimg-sketch-runhint"></p></div>
     <p class="hint aiimg-sketch-price">${priceLine(est)}</p>
-    <p class="hint">${est && !est.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(est.providerLabel) }) : ""}</p>
+    <p class="hint aiimg-sketch-block">${est && !est.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(est.providerLabel) }) : ""}</p>
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> ${esc(F("AIIMG.SceneMap.Settings", { type: L("AIIMG.Sketch.TypeLabel") }))}</a></p>`;
+  // the run's model ("provider|model") and mode (radio "run": "fast" | "batch")
+  const runIn = (f) => ({ ...parseModelChoice(f.model?.value), mode: f.run?.value === "batch" ? "batch" : "fast" });
   const viewIn = (f) => ({ mode: f.mode?.value ?? v0.mode, strength: Number(f.strength?.value) / 100, cx: Number(f.cx?.value) / 100, cy: Number(f.cy?.value) / 100 });
   const read = (b) => {
     const f = b.form.elements;
-    return { description: f.description.value.trim(), style: f.style?.value ?? sceneStyleId(scene), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1, view: viewIn(f) };
+    return { description: f.description.value.trim(), style: f.style?.value ?? sceneStyleId(scene), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1, view: viewIn(f), ...runIn(f) };
   };
   const buttons = [{ action: "paint", label: L("AIIMG.Sketch.Run"), icon: "fa-solid fa-paintbrush", default: true, callback: (ev, b) => ({ action: "paint", ...read(b) }) }];
   // 2026-12-08: the sketch agent builds / edits the sketch from a description (sketch/agent/); this window closes
@@ -103,7 +116,34 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       for (const k of ["strength", "cx", "cy"]) f[k]?.addEventListener("change", viewChanged);
       f.grid?.addEventListener("change", redraw);
       f.lights?.addEventListener("change", redraw);
-      f.count?.addEventListener("change", () => { el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(est, Math.max(1, Math.min(4, Number(f.count.value) || 1))); });
+      // price, Batch on / off, key and reference checks for the run as chosen (count, model, mode); a blocked run cannot be started
+      const paintBtn = el.querySelector('button[data-action="paint"]');
+      const refreshRun = () => {
+        const n = Math.max(1, Math.min(4, Number(f.count?.value) || 1));
+        const pick = parseModelChoice(f.model?.value);
+        const fast = estOf({ ...pick, count: n }), batch = fast?.canBatch ? estOf({ ...pick, count: n, mode: "batch" }) : null;
+        const radios = [...el.querySelectorAll('input[name="run"]')];
+        const rb = radios.find((r) => r.value === "batch");
+        let note = "";
+        if (rb) {
+          rb.disabled = !batch;
+          if (!batch && rb.checked) { rb.checked = false; radios.find((r) => r.value === "fast").checked = true; }
+          if (!batch && fast) note = F(batchOffKey(fast.noBatchReason), { model: esc(fast.modelLabel), provider: esc(fast.providerLabel) });
+        }
+        for (const [m, e] of [["fast", fast], ["batch", batch]]) { const s = el.querySelector(`[data-run-price="${m}"]`); if (s) s.textContent = e ? fmtUsd(e.cost) : L("AIIMG.GenUi.ModeOff"); }
+        const cur = runIn(f).mode === "batch" ? batch : fast;
+        el.querySelector(".aiimg-sketch-runhint").innerHTML = note;
+        el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(cur);
+        const refs = sketchRefs();
+        const block = !cur ? "" : !cur.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(cur.providerLabel) })
+          : refs > cur.maxRefs ? F("AIIMG.Gen.Block.tooManyRefs", { total: refs, max: cur.maxRefs }) : "";
+        el.querySelector(".aiimg-sketch-block").innerHTML = block;
+        if (paintBtn) paintBtn.disabled = !cur || (!!block && cur.hasKey);
+      };
+      refreshRun();
+      f.count?.addEventListener("change", refreshRun);
+      f.model?.addEventListener("change", refreshRun);
+      el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", refreshRun));
       // the style is the scene's like the view: saved at once, so the next painting (and the agent's) uses it
       f.style?.addEventListener("change", () => {
         if (f.style.value !== sceneStyleId(scene)) scene.update({ [`flags.${MODULE_ID}.${STYLE_FLAG}`]: f.style.value }).catch((e) => console.warn(`${MODULE_ID} | sketch style`, e));
@@ -126,20 +166,31 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     return null;
   }
   if (layoutEmpty(first.layout)) { ui.notifications.warn(L("AIIMG.Sketch.Err.empty")); return null; }
-  ui.notifications.info(F("AIIMG.Sketch.Working", { name: esc(scene.name) }));
+  if (choice.mode !== "batch") ui.notifications.info(F("AIIMG.Sketch.Working", { name: esc(scene.name) }));
   let r;
   try { r = await paintFromSketch(scene, choice); }
   catch (e) {
     if (!e?.cancelled) { console.error(`${MODULE_ID} | sketch paint`, e); ui.notifications.error(errText(e)); }
     return null;
   }
+  // Batch: sent; the result is applied (or offered for a pick) when it arrives, by applySketchBatchItem -> reportPainting
+  if (r?.mode === "batch") { ui.notifications.info(F(r.count > 1 ? "AIIMG.Sketch.BatchSentPick" : "AIIMG.Sketch.BatchSent", { name: esc(scene.name), n: r.count })); return r; }
+  reportPainting(scene, r, first.layout);
+  return r;
+}
+
+/**
+ * The GM's notices after a painting is applied (Now from this window; Batch on the page that applied the result): done, the
+ * drift, transparency, stretch, sharpness; `changed` = a batch result the GM picked although the sketch changed since sending.
+ */
+export function reportPainting(scene, r, layout, { changed = false } = {}) {
   ui.notifications.info(F("AIIMG.Sketch.Done", { name: esc(scene.name) }));
+  if (changed) ui.notifications.warn(L("AIIMG.Sketch.ChangedSince"), { permanent: true });
   // drift in grid squares and size (sketch-frame.mjs measureDrift); a picture that could not be measured is said, never silent
-  const sq = first.layout.grid.size || 100, r1 = (v) => Math.round(v * 10) / 10;
+  const sq = layout?.grid?.size || 100, r1 = (v) => Math.round(v * 10) / 10;
   if (r.drift?.used) ui.notifications.info(F("AIIMG.Sketch.DriftMoved", { dx: r1(r.drift.dx / sq), dy: r1(r.drift.dy / sq), pct: r1(((r.drift.scale ?? 1) - 1) * 100) }));
   else if (r.driftWarn) ui.notifications.warn(L("AIIMG.Sketch.DriftUnmeasured"), { permanent: true });
   if (r.alphaWarn) ui.notifications.warn(F("AIIMG.Sketch.AlphaWarn", { pct: Math.round(r.transparent * 1000) / 10 }));
   if (r.stretched) ui.notifications.warn(L("AIIMG.Sketch.Stretched"));
   if (r.state?.pxPerSquare < SHARP_PX) ui.notifications.info(F("AIIMG.Sketch.LowRes", { px: r.state.pxPerSquare }));
-  return r;
 }
