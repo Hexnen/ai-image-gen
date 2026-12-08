@@ -340,9 +340,9 @@ await test("NB3 size (fix 2026-12-08, first real NB3 sketch: planned 1536x1152, 
   assert.ok(est.width * est.height >= gpt.width * gpt.height * 0.85, "not half the map OpenAI paints");
   // the old way (the type's 1K): a quarter of the pixels
   assert.ok(est.width * est.height > 4 * 1120 * 895 * 0.9);
-  // the price: 2K image + medium thinking + the schematic + the prompt's text, Now ~= 2x Batch
+  // the price: 2K image + medium thinking at 2K (899 measured, catalogue thoughtsBySize) + the schematic + the prompt's text, Now ~= 2x Batch
   const batch = Fl.estimateSketch(S3, { ...nb3, description: "x", mode: "batch" });
-  assert.ok(est.perImage > 0.0504 + 1580 * 7.5 / 1e6, `2K + thinking: ${est.perImage}`);
+  assert.ok(est.perImage > 0.0504 + 899 * 7.5 / 1e6, `2K + thinking: ${est.perImage}`);
   assert.ok(Math.abs(batch.perImage * 2 - est.perImage) < 1e-9);
   // the Batch line asks for 2K at 5:4 and the record plans the crop on the real size
   const before = sent.gemini.length;
@@ -639,10 +639,68 @@ await test("window preview (fix 2026-12-08: the caption kept 2416x1744 after Nan
   } finally { DialogV2.wait = wait0; }
   const g = Fl.estimateSketch(S, openaiCfg), n = Fl.estimateSketch(S, { provider: "gemini", model: "gemini-nano-banana-3" });
   assert.match(seen.content, /<span class="aiimg-sketch-size">\d+×\d+ px · \d+ px \//, "the size line is its own element");
-  assert.match(seen.nb3[0], new RegExp(`^${n.width}×${n.height} px · `), `NB3: ${seen.nb3[0]}`);
-  assert.match(seen.nb3[1], new RegExp(`"w":${n.width},"h":${n.height}`), "the price line too");
-  assert.match(seen.gpt[0], new RegExp(`^${g.width}×${g.height} px · `), `back to GPT: ${seen.gpt[0]}`);
+  // (fix 2026-12-09) the caption is the MAP as saved: the 1000 x 800 scene cut out of the returned picture (one scale), its
+  // px per square; the returned picture's size is the price line's
+  const mapOf = (e) => { const q = Math.min(e.width / 1000, e.height / 800); return `${Math.round(1000 * q)}×${Math.round(800 * q)} px · ${Math.round(q * 100)} px / `; };
+  assert.ok(seen.nb3[0].startsWith(mapOf(n)), `NB3: ${seen.nb3[0]} (want ${mapOf(n)})`);
+  assert.match(seen.nb3[1], new RegExp(`"w":${n.width},"h":${n.height}`), "the price line: the returned picture");
+  assert.ok(seen.gpt[0].startsWith(mapOf(g)), `back to GPT: ${seen.gpt[0]}`);
   assert.notEqual(seen.nb3[0], seen.gpt[0]);
+});
+
+// fix 2026-12-09, real NB3 4K / 8K paints (4672x3504, 9344x7008): the type's maxEdge 4096 was not on the saved-file list and
+// became 3072, so both maps were saved at 3072 (85 px / square) while the window promised 130 / 260 and the record said 130 / 228
+await test("saved map size (fix 2026-12-09): the paid 4K / 8K resolution is kept up to the map cap (8192) or the GM's limit; pxPerSquare and the caption are the saved map's", async () => {
+  const { getConfig, setConfig, normalizeOutput } = await import("../scripts/config-store.mjs");
+  const O = await import("../scripts/optimize.mjs");
+  const Fr = await import("../scripts/sketch/sketch-frame.mjs");
+  // the list has the edges the types ask for; nothing a registered type asks for is rounded down any more
+  for (const e of [4096, 6144, 8192]) { assert.ok(O.MAX_EDGES.includes(e), `${e} on the list`); assert.equal(normalizeOutput({ outMaxEdge: e }).outMaxEdge, e); }
+  assert.equal(Rn.SKETCH_TYPE_DEFAULTS.output.maxEdge, Fr.PAINT_MAX_EDGE);
+  assert.equal(getConfig(Rn.SKETCH_TYPE_KEY).outMaxEdge, 8192, "the unsaved sketch type keeps its default (was 3072)");
+  for (const f of ["scripts/module.mjs", "scripts/variant/variant-entry.mjs"]) {
+    for (const m of src(f).matchAll(/output: \{ maxEdge: (\d+)/g)) assert.equal(normalizeOutput({ outMaxEdge: Number(m[1]) }).outMaxEdge, Number(m[1]), `${f} ${m[1]}`);
+  }
+  // the real paints on a 1000 x 800 scene (5:4 inside NB3's 4:3 picture)
+  const S = mkScene("SK8", "Big"); scenes.set(S.id, S);
+  const raw = "ai-image-gen/sketch/big/big-raw-test.jpg";
+  disk.set(raw, new Blob([PNG], { type: "image/png" }));
+  const drawn = [];
+  const OC = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = class extends OC { constructor(w, h) { super(w, h); drawn.push([w, h]); } };
+  const paint = async (w, h) => {
+    bitmapSize = { width: w, height: h };
+    drawn.length = 0;
+    const r = await Fl.applySketchBatchItem({ path: raw, payload: { sceneId: S.id, levelId: "L1", outW: w, outH: h }, picked: true });
+    const map = (await Fl.renderSchematic(S, { width: w, height: h })).map;
+    return { st: r.state, map, big: drawn.find(([a, b]) => a >= 1000 || b >= 1000) };
+  };
+  try {
+    // 4K: the whole crop (4380 x 3504, 438 px / square), not 3072
+    let p = await paint(4672, 3504);
+    assert.deepEqual(p.big, [4380, 3504], "the map drawn at the crop's own size");
+    assert.equal(p.st.pxPerSquare, 438);
+    assert.deepEqual([p.map.width, p.map.height, p.map.pxPerSquare], [4380, 3504, 438], "the window's caption = the saved map");
+    // 8K: the crop is 8760 x 7008, the map cap 8192 x 6554 (819 px / square, recorded from the map as saved)
+    p = await paint(9344, 7008);
+    assert.deepEqual(p.big, [8192, 6554]);
+    assert.equal(p.st.pxPerSquare, 819);
+    assert.deepEqual([p.map.width, p.map.height, p.map.pxPerSquare], [8192, 6554, 819]);
+    // a GM's lower limit (Output tab): drawn at that size straight away, the record and the caption follow it
+    await setConfig(Rn.SKETCH_TYPE_KEY, { ...getConfig(Rn.SKETCH_TYPE_KEY), outMaxEdge: 3072 });
+    assert.equal(getConfig(Rn.SKETCH_TYPE_KEY).outMaxEdge, 3072);
+    p = await paint(9344, 7008);
+    assert.deepEqual(p.big, [3072, 2458]);
+    assert.equal(p.st.pxPerSquare, 307);
+    assert.equal(p.map.pxPerSquare, 307);
+  } finally {
+    globalThis.OffscreenCanvas = OC;
+    await setConfig(Rn.SKETCH_TYPE_KEY, { ...getConfig(Rn.SKETCH_TYPE_KEY), outMaxEdge: 8192 });
+  }
+  // the saver's measured width wins when it reports one (an optimizer that shrank it after all)
+  const flow = src("scripts/sketch/sketch-flow.mjs");
+  assert.match(flow, /const savedW = Number\(stats\?\.width\) > 0 \? Number\(stats\.width\) : fin\.width;/);
+  assert.match(flow, /pxPerSquare: Math\.round\(savedW \/ layout\.rect\.w \* layout\.grid\.size\)/);
 });
 
 await test("wiring: the handler and its batches-window entry (scene name, kind, Open) are registered at every start; api.sketch.paint takes the mode", () => {
@@ -653,6 +711,129 @@ await test("wiring: the handler and its batches-window entry (scene name, kind, 
   assert.match(e, /paint: \(scene, o\) => flow\(\)\.then\(\(m\) => m\.paintFromSketch\(sceneOf\(scene\), o\)\)/);
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /if \(runMode\(o\.mode\) === "batch"\) return submitSketchBatch\(scene, o\);/);
   assert.match(src("scripts/api.mjs"), /return submitBatch\(\{ provider: cfg0\.provider, model: cfg0\.model, items: out, pick: !!pick && out\.length > 1 \}\);/);
+});
+
+// ---------- thinking level (2026-12-08, owner "dodaj": a per-run choice in the sketch window, like the type settings') ----------
+await test("thinking options (model-choice.mjs, shared with the type settings window): the model's own catalog levels, current or default selected", () => {
+  const lab = (k) => k.split(".").pop();
+  assert.deepEqual(MC.thinkingOptions("gemini", "gemini-nano-banana-3", "high", lab).map((o) => [o.id, o.selected, o.label]),
+    [["minimal", false, "minimal"], ["medium", false, "medium (default)"], ["high", true, "high"]]);
+  // NB2 has no "medium": a level the model lacks = its default selected
+  assert.deepEqual(MC.thinkingOptions("gemini", "gemini-3.1-flash-image", "medium", lab).map((o) => [o.id, o.selected]), [["minimal", true], ["high", false]]);
+  // no levels (OpenAI; Nano Banana Pro always thinks): no choice
+  assert.deepEqual(MC.thinkingOptions("openai", "gpt-image-2.5-sunburst", "high", lab), []);
+  assert.deepEqual(MC.thinkingOptions("gemini", "gemini-3-pro-image", "high", lab), []);
+  // the settings window's form: every level, the missing ones disabled
+  assert.deepEqual(MC.thinkingOptions("gemini", "gemini-3.1-flash-image", "", lab, { all: true }).map((o) => [o.id, o.disabled, o.selected]),
+    [["minimal", false, true], ["medium", true, false], ["high", false, false]]);
+  assert.match(src("scripts/config-app.mjs"), /thinkingLevels: thinkingOptions\(cfg\.provider, cfg\.model, cfg\.thinkingLevel, L, \{ all: true \}\)/);
+});
+
+await test("thinking: the estimate takes the run's level (a level the model lacks = its default; none = the type's); Batch lines and the record follow it", async () => {
+  const S = mkScene("TH", "Think"); scenes.set(S.id, S);
+  const nb3 = { provider: "gemini", model: "gemini-nano-banana-3" };
+  const lo = Fl.estimateSketch(S, { ...nb3, description: "x", thinkingLevel: "minimal" });
+  const mid = Fl.estimateSketch(S, { ...nb3, description: "x" });
+  const hi = Fl.estimateSketch(S, { ...nb3, description: "x", thinkingLevel: "high" });
+  assert.deepEqual([lo.thinkingLevel, mid.thinkingLevel, hi.thinkingLevel], ["minimal", "medium", "high"]);
+  assert.ok(lo.perImage < mid.perImage && mid.perImage < hi.perImage, `${lo.perImage} < ${mid.perImage} < ${hi.perImage}`);
+  assert.equal(Fl.estimateSketch(S, { provider: "gemini", model: "gemini-3.1-flash-image", thinkingLevel: "medium" }).thinkingLevel, "minimal");
+  assert.equal(Fl.estimateSketch(S, { ...openaiCfg, thinkingLevel: "high" }).thinkingLevel, undefined);
+  // Batch: the line asks for the level (the model's default is not sent: batch/gemini.mjs thinkingCfg), the submit log row and the
+  // record's price follow it
+  const logs = [];
+  const call0 = Hooks.callAll;
+  Hooks.callAll = (h, e) => { if (h === "aiImageGen.logUpdate") logs.push(e); };
+  try {
+    const recs = {};
+    for (const lvl of ["high", "minimal"]) {
+      const before = sent.gemini.length;
+      const r = await Fl.paintFromSketch(S, { mode: "batch", count: 1, description: "think", ...nb3, thinkingLevel: lvl });
+      const line = sent.gemini[before][0];
+      assert.deepEqual(line.request.generation_config.thinking_config, { thinking_level: lvl }, JSON.stringify(line.request.generation_config));
+      recs[lvl] = R.getBatch(r.batch.id);
+      assert.equal(logs.at(-1).thinkingLevel, lvl, "the call log row");
+      await R.removeBatch(recs[lvl].id);
+    }
+    assert.ok(recs.minimal.estimatedCost < recs.high.estimatedCost, `record price: ${recs.minimal.estimatedCost} < ${recs.high.estimatedCost}`);
+  } finally { Hooks.callAll = call0; }
+});
+
+await test("thinking in the window: shown only for a model with levels, starts on the type's saved level, reprices, follows the model, goes to the paint", async () => {
+  const S = mkScene("TW", "Think window"); scenes.set(S.id, S);
+  const CS = await import("../scripts/config-store.mjs");
+  const cfg0 = CS.getConfig(Rn.SKETCH_TYPE_KEY);
+  await CS.setConfig(Rn.SKETCH_TYPE_KEY, { ...cfg0, provider: "gemini", model: "gemini-nano-banana-3", thinkingLevel: "high" });
+  const m = modules.get(MODULE_ID);
+  const realEst = m.api.estimateGeneration;
+  const calls = [];
+  m.api = { ...m.api, estimateGeneration: (o) => { const e = realEst(o); calls.push({ o, e }); return e; } };
+  const node = (props = {}) => {
+    const ls = {};
+    return { ...props, listeners: ls, style: {}, addEventListener(t, fn) { (ls[t] ??= []).push(fn); }, fire(t) { for (const fn of ls[t] ?? []) fn({}); } };
+  };
+  const radios = ["fast", "batch"].map((v) => node({ value: v, checked: v === "fast", disabled: false }));
+  const f = {
+    description: node({ value: "" }), style: node({ value: "" }), mode: node({ value: "flat" }), strength: node({ value: "50" }), cx: node({ value: "50" }), cy: node({ value: "50" }),
+    grid: node({ checked: true }), lights: node({ checked: true }), objectWalls: node({ checked: true }), placeholders: node({ value: "remove" }), count: node({ value: "1" }),
+    model: node({ value: "gemini|gemini-nano-banana-3" }), thinking: node({ value: "high", innerHTML: "" }), run: { get value() { return radios.find((r) => r.checked)?.value; } }
+  };
+  const row = node({ hidden: false });
+  const sel = {
+    form: { elements: f }, ".aiimg-sketch-preview img": node(), ".aiimg-sketch-busy": node(), ".aiimg-sketch-size": node(), ".aiimg-sketch-think": row, 'button[data-action="paint"]': node(),
+    '[data-run-price="fast"]': node(), '[data-run-price="batch"]': node(), ".aiimg-sketch-runhint": node(), ".aiimg-sketch-price": node(), ".aiimg-sketch-block": node()
+  };
+  const el = { matches: () => false, querySelector: (s) => sel[s] ?? null, querySelectorAll: (s) => (s === 'input[name="run"]' ? radios : []) };
+  // the window's price calls (they carry the prompt); the preview's redraw only asks for the size
+  const last = () => calls.filter((c) => typeof c.o.description === "string").at(-1);
+  const seen = {};
+  const { DialogV2 } = foundry.applications.api;
+  const wait0 = DialogV2.wait;
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0)); };
+  let gen = null;
+  Fl.sketchTestHooks.generate = async (o) => { gen = o; throw Object.assign(new Error("cancelled"), { cancelled: true }); };
+  DialogV2.wait = async ({ render, content, buttons }) => {
+    seen.content = content;
+    render(null, { element: el });
+    seen.start = [last().o.thinkingLevel, last().e.cost];
+    f.thinking.value = "minimal"; f.thinking.fire("change");
+    seen.minimal = [last().o.thinkingLevel, last().e.cost, sel['[data-run-price="fast"]'].textContent];
+    // OpenAI: no levels, the row hidden, nothing sent
+    f.model.value = "openai|gpt-image-2.5-sunburst"; f.model.fire("change"); await settle();
+    seen.openai = [row.hidden, f.thinking.value, f.thinking.innerHTML, "thinkingLevel" in last().o];
+    // Nano Banana 2 (minimal / high): back on the type's saved level
+    f.model.value = "gemini|gemini-3.1-flash-image"; f.model.fire("change"); await settle();
+    seen.nb2 = [row.hidden, f.thinking.value, last().o.thinkingLevel, (f.thinking.innerHTML.match(/<option/g) ?? []).length];
+    // NB3 keeps the GM's "high"; "medium" picked, then NB2 (no medium): its default
+    f.model.value = "gemini|gemini-nano-banana-3"; f.model.fire("change"); await settle();
+    seen.nb3 = f.thinking.value;
+    f.thinking.value = "medium"; f.thinking.fire("change");
+    f.model.value = "gemini|gemini-3.1-flash-image"; f.model.fire("change"); await settle();
+    seen.nb2b = f.thinking.value;
+    // NB3 high, the paint button: the level goes to the paid call
+    f.model.value = "gemini|gemini-nano-banana-3"; f.model.fire("change"); await settle();
+    f.thinking.value = "high"; f.thinking.fire("change");
+    return buttons[0].callback(null, { form: { elements: f } });
+  };
+  try {
+    const { openSketch } = await import("../scripts/sketch/sketch-app.mjs");
+    assert.equal(await openSketch({ scene: S }), null);
+  } finally {
+    DialogV2.wait = wait0; m.api = { ...m.api, estimateGeneration: realEst }; Fl.sketchTestHooks.generate = null;
+    await CS.setConfig(Rn.SKETCH_TYPE_KEY, cfg0);
+  }
+  // the row: the type settings window's words, the type's saved level selected
+  assert.match(seen.content, /<div class="form-group aiimg-sketch-think"><label>AIIMG\.Config\.Thinking<\/label><div class="form-fields"><select name="thinking"><option value="minimal">AIIMG\.Thinking\.minimal<\/option><option value="medium">AIIMG\.Thinking\.medium \(AIIMG\.Thinking\.default\)<\/option><option value="high" selected>AIIMG\.Thinking\.high<\/option><\/select>/);
+  assert.equal(seen.start[0], "high");
+  assert.equal(seen.minimal[0], "minimal");
+  assert.ok(seen.minimal[1] < seen.start[1], `minimal reprices down: ${seen.start[1]} -> ${seen.minimal[1]}`);
+  assert.ok(seen.minimal[2].startsWith("$"));
+  assert.deepEqual(seen.openai, [true, "", "", false]);
+  assert.deepEqual(seen.nb2, [false, "high", "high", 2]);
+  assert.equal(seen.nb3, "high");
+  assert.equal(seen.nb2b, "minimal");
+  assert.equal(gen?.thinkingLevel, "high", "Now: the generate call gets the window's level");
+  assert.equal(gen?.model, "gemini-nano-banana-3");
 });
 
 console.log(`${passed} sketch batch tests passed`);

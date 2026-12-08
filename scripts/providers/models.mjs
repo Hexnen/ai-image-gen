@@ -198,6 +198,10 @@ export const MODELS = {
       // a 47-token portrait prompt, 1,579 for a 3,212-token sketch prompt + schematic; the dearer one). minimal / high: NOT
       // measured (assumed a quarter / twice medium) until the log has real runs (the learned price then takes over).
       thoughts: { minimal: 400, medium: 1580, high: 3160 },
+      // thinking grows with the size tier (real batch sketch paints at medium, 2026-12-08: 1K 1,522 / 1,579, 2K 899, 4K 1,026,
+      // 8K 5,580: the 8K estimate was 8 % low): the measured tokens per tier at the default level; the other levels scale by
+      // the same share (geminiThoughtTokens). A tier missing here keeps `thoughts`.
+      thoughtsBySize: { "1K": 1580, "2K": 899, "4K": 1026, "8K": 5580 },
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       transparent: true,
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402 },
@@ -427,10 +431,17 @@ export function geminiTierFor(modelId, width, height, floor = "") {
   return tiers.find((s) => px(s) >= want * GEMINI_TIER_FILL) ?? tiers.at(-1) ?? m.defaultSize;
 }
 
-/** Thinking tokens one picture is billed for at `level` (catalogue `thoughts`; "" / unknown = the model's default level; 0 = no figure). */
-export function geminiThoughtTokens(modelId, level) {
+/**
+ * Thinking tokens one picture is billed for at `level` (catalogue `thoughts`; "" / unknown = the model's default level; 0 = no
+ * figure) and size tier `size` (catalogue `thoughtsBySize`, measured at the default level: the level's figure scaled by the
+ * tier's share of the default level's; no `size` or an unmeasured tier = `thoughts` alone).
+ */
+export function geminiThoughtTokens(modelId, level, size = "") {
   const m = getModel("gemini", modelId);
-  return Number(m?.thoughts?.[fitGeminiThinking(modelId, level)]) || 0;
+  const base = Number(m?.thoughts?.[fitGeminiThinking(modelId, level)]) || 0;
+  const bySize = size ? Number(m?.thoughtsBySize?.[fitGeminiSize(modelId, size)]) : 0;
+  const ref = Number(m?.thoughts?.[m?.defaultThinking]) || 0;
+  return bySize > 0 && ref > 0 ? Math.round(base * bySize / ref) : base;
 }
 
 /** Thinking dopuszczalny dla modelu; brak wsparcia → "". */

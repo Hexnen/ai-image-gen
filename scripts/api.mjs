@@ -40,7 +40,7 @@ export function parseAspect(a) {
  * so callers that plan on them (the sketch's schematic, its crop) get the true size. (fix 2026-12-08, first real NB3 sketch:
  * planned 1536x1152 for "1K", 1152x864 came back: a map at 32 px per square against 67 on GPT)
  */
-function configFor(typeKey, { width, height, aspectRatio, transparent, provider, model, quality, imageSize } = {}) {
+function configFor(typeKey, { width, height, aspectRatio, transparent, provider, model, quality, imageSize, thinkingLevel } = {}) {
   const cfg = { ...getConfig(typeKey) };
   if (provider !== undefined && provider !== cfg.provider) {
     if (!providers.PROVIDERS[provider]) throw new Error(`Unknown provider "${provider}".`);
@@ -52,6 +52,8 @@ function configFor(typeKey, { width, height, aspectRatio, transparent, provider,
     cfg.model = model;
   }
   if (quality !== undefined) cfg.quality = quality;
+  // Gemini thinking level for this call (the sketch window's choice); a level the model lacks becomes its default (fitConfig)
+  if (thinkingLevel) cfg.thinkingLevel = thinkingLevel;
   let w = Number(width), h = Number(height);
   if (!(w > 0 && h > 0)) {
     const ar = parseAspect(aspectRatio);
@@ -80,9 +82,9 @@ const cancelled = () => Object.assign(new Error("cancelled"), { name: "AbortErro
  * @returns {{cost:number, perImage:number, source:"learned"|"table", samples:number, provider:string, providerLabel:string, model:string, modelLabel:string,
  *   width:number, height:number, hasKey:boolean, configured:boolean, requiresRef:boolean, maxRefs:number, estimated:true}}
  */
-export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, height, aspectRatio, provider, model, quality, imageSize, mode = "sync", description } = {}) {
+export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, height, aspectRatio, provider, model, quality, imageSize, thinkingLevel, mode = "sync", description } = {}) {
   assertGM();
-  const cfg = configFor(typeKey, { width, height, aspectRatio, provider, model, quality, imageSize });
+  const cfg = configFor(typeKey, { width, height, aspectRatio, provider, model, quality, imageSize, thinkingLevel });
   const batchMode = mode === "batch";
   // the prompt is billed as text input: the template's own text plus the {description} when the caller knows it (unknown: the
   // table prices the template alone and the learned price is the median of whole costs, estimateInfo)
@@ -107,6 +109,7 @@ export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, h
     width: cfg.width,
     height: cfg.height,
     imageSize: cfg.provider === "gemini" ? cfg.imageSize : undefined,   // the Gemini tier this run uses ("auto" resolved)
+    thinkingLevel: cfg.provider === "gemini" ? cfg.thinkingLevel : undefined,   // the Gemini thinking level this run uses ("" = none to set)
     hasKey: !!getKey(cfg.provider),
     configured: isConfigured(typeKey),
     requiresRef: !!getVirtualType(typeKey)?.requiresRef,
@@ -143,6 +146,7 @@ async function toBlobs(refs) {
  *   the type's own; `passthrough: true` = save the provider's bytes untouched (OpenAI: lossless PNG; no resize/re-encode)
  * @param {string} [o.provider] [o.model] [o.quality]  override the type's provider / model / quality for this call
  * @param {string} [o.imageSize]  Gemini size tier for this call, or "auto" (the tier that reaches the planned pixel size)
+ * @param {string} [o.thinkingLevel]  Gemini thinking level ("minimal" | "medium" | "high"; one the model lacks = its default)
  * @param {Blob|string} [o.editImage]  the picture to EDIT (Blob or Data path): sent first and at full size (references
  *   in `refs` are shrunk to save tokens; an edit source must keep its detail)
  * @param {string} [o.caller]         shown in the call log
@@ -261,6 +265,7 @@ export async function generateImage(o = {}) {
  *   The description is never stored in the record either (bugfix H-06).
  * @param {string} [o.provider] [o.model] [o.quality]  overrides for all items
  * @param {string} [o.imageSize]  Gemini size tier for all items, or "auto" (per item: the tier that reaches its planned pixel size)
+ * @param {string} [o.thinkingLevel]  Gemini thinking level ("minimal" | "medium" | "high"; one the model lacks = its default)
  * @param {boolean} [o.pick]  the items are versions of ONE picture: they wait in the candidates folder for the GM's pick (the
  *   batches window / notification opens the picker) and only the chosen one goes to the handler, with `picked: true`
  * @param {string} [o.caller]
@@ -268,7 +273,7 @@ export async function generateImage(o = {}) {
  */
 export async function submitImageBatch(o = {}) {
   assertGM();
-  const { typeKey, apply, items = [], provider, model, quality, imageSize, pick = false } = o;
+  const { typeKey, apply, items = [], provider, model, quality, imageSize, thinkingLevel, pick = false } = o;
   if (!typeKey) throw new Error("typeKey is required.");
   if (!apply || !batchApplyHandler(apply)) throw new Error(`No batch handler "${apply}" is registered (registerBatchApply).`);
   if (!items.length) throw new Error("No items.");
@@ -281,7 +286,7 @@ export async function submitImageBatch(o = {}) {
   const out = [];
   let cfg0 = null;
   for (const it of items) {
-    const cfg = configFor(typeKey, { width: it.width, height: it.height, aspectRatio: it.aspectRatio, provider, model, quality: it.quality ?? quality, imageSize });
+    const cfg = configFor(typeKey, { width: it.width, height: it.height, aspectRatio: it.aspectRatio, provider, model, quality: it.quality ?? quality, imageSize, thinkingLevel });
     if (cfg0 && (cfg.provider !== cfg0.provider || cfg.model !== cfg0.model)) throw new Error("All items of a batch must use one provider and model.");
     cfg0 ??= cfg;
     const refs = it.refs ?? [];

@@ -8,7 +8,7 @@
 // never sees secret doors (plain wall). The prompt's legend names exactly these marks: change one, change the other.
 // schematicOps() turns a layout (sketch-layout.mjs) into a list of drawing operations in schematic px; paintOps() runs
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
-import { toImage, planFrame } from "./sketch-frame.mjs";
+import { toImage, planFrame, PAINT_MAX_EDGE } from "./sketch-frame.mjs";
 import { GRID_SQUARE, pxToSquares, canonicalLayout, viewClass, seeThrough } from "./sketch-layout.mjs";
 import { bbox, shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
@@ -966,11 +966,14 @@ export const SKETCH_PROMPT = [
  * save). Owner's ruling 2026-12-08: Nano Banana 3 paints sketches by default (was the module default, GPT Image 2.6 Flare
  * high). imageSize "1K" is only the floor: a painting asks for the tier "auto" (sketch-flow.mjs PAINT_SIZE), 2K for typical
  * maps. quality only matters when a GM switches the type to an OpenAI model.
+ * output.maxEdge = the map's own cap (PAINT_MAX_EDGE): the map keeps the size tier the GM paid for (fix 2026-12-09, real NB3
+ * 4K / 8K paints: the old 4096 was not on the saved-file list, became 3072 and every 4K / 8K map was saved at 3072); a GM
+ * may set a lower limit in the type's Output tab (the paint window's caption follows it, sketch-frame plannedMap).
  */
 export const SKETCH_TYPE_DEFAULTS = Object.freeze({
   provider: "gemini", model: "gemini-nano-banana-3", imageSize: "1K",
   promptTemplate: SKETCH_PROMPT, width: 2048, height: 2048, quality: "high", refPurpose: "max", refMaxEdge: 768,
-  output: Object.freeze({ maxEdge: 4096, format: "webp", quality: 0.92 })
+  output: Object.freeze({ maxEdge: PAINT_MAX_EDGE, format: "webp", quality: 0.92 })
 });
 
 /**

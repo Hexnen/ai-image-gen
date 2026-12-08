@@ -12,7 +12,7 @@ import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain, settleHistory } from "../scene/map-chain.mjs";
 import { layoutFile, layoutFingerprint } from "../maphistory/map-history-core.mjs";
 import { readLayout, layoutEmpty, labelList, roomList, viewClass, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
-import { planFrame, cropRect, paintedSize, measureDrift, undoDrift, driftEdges } from "./sketch-frame.mjs";
+import { planFrame, cropRect, paintedSize, plannedMap, mapEdge, measureDrift, undoDrift, driftEdges } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, DRIFT_REF, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
 import { STYLE_FLAG, STYLES_SETTING, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
@@ -85,12 +85,12 @@ const PAINT_SIZE = Object.freeze({ imageSize: "auto" });
  * 2026-12-09: ~2,000 text tokens were priced as 150). `mode` "batch" = the Batch API's rate (canBatch / noBatchReason say
  * whether the model has one); `provider` / `model` = the paint window's choice for this run (default: the type's own).
  */
-export function estimateSketch(scene, { count = 1, description, mode = "fast", provider, model } = {}) {
+export function estimateSketch(scene, { count = 1, description, mode = "fast", provider, model, thinkingLevel } = {}) {
   const { rect } = sceneFrame(scene);
   const api = game.modules.get(MODULE_ID)?.api;
   return api.estimateGeneration({
     typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count, mode: mode === "batch" ? "batch" : "sync", ...PAINT_SIZE,
-    ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(typeof description === "string" ? { description } : {})
+    ...modelOf({ provider, model, thinkingLevel }), ...(typeof description === "string" ? { description } : {})
   });
 }
 
@@ -107,7 +107,8 @@ function drawn(layout, frame, opts) {
  * The schematic of a scene, at the model's size (or `width` x `height`; `provider` / `model` = the run's model, default the
  * type's: the size it returns, estimateSketch). `grid` defaults to the painter's ruler (PAINT_GRID: what a painting sends);
  * `grid: true` = lines across the plan (the agent's view), false = none.
- * @returns {Promise<{blob:Blob, frame:object, layout:object, square:number}>}  square = one grid square in px
+ * @returns {Promise<{blob:Blob, frame:object, layout:object, square:number, map:object}>}  square = one grid square in px of
+ *   the schematic; map = the map the painting is saved as ({width, height, q, pxPerSquare}: sketch-frame plannedMap)
  */
 export async function renderSchematic(scene, { width, height, levelId, provider, model, ...opts } = {}) {
   const layout = await layoutOf(scene, { levelId });
@@ -116,7 +117,8 @@ export async function renderSchematic(scene, { width, height, levelId, provider,
   const frame = planFrame({ rect: layout.rect, outW: W, outH: H });
   const o = { ...RENDER_DEFAULTS, grid: PAINT_GRID, ...opts };
   const { c } = drawn(layout, frame, o);
-  return { blob: await c.convertToBlob({ type: "image/png" }), frame, layout, square: layout.grid.size * frame.k };
+  const map = plannedMap(frame, getConfig(SKETCH_TYPE_KEY).outMaxEdge, layout.grid.size);
+  return { blob: await c.convertToBlob({ type: "image/png" }), frame, layout, square: layout.grid.size * frame.k, map };
 }
 
 async function loadBitmap(path) {
@@ -131,12 +133,12 @@ async function loadBitmap(path) {
  * transparent, moved back (shift and scale) when it drifted. `view` = the paint view (perspective: the drift is measured
  * on the walls' footprints and tops as drawn). @returns {Promise<{blob, width, height, q, transparent, drift, stretched}>}
  *   drift: {dx, dy (scene px), scale, used, measured, gain, margin}; measured false = no clear measurement (tell the GM);
- *   q = map px per scene px
+ *   q = map px per scene px; `maxEdge` = the map's longest side (mapEdge: the type's saved-file limit)
  */
-export async function finishPainting(path, frame, layout, view = layout.view) {
+export async function finishPainting(path, frame, layout, view = layout.view, { maxEdge = mapEdge(0) } = {}) {
   const bmp = await loadBitmap(path);
   const crop = cropRect(frame, bmp.width, bmp.height);
-  const { width: W, height: H, q } = paintedSize(frame, crop, 8192);
+  const { width: W, height: H, q } = paintedSize(frame, crop, maxEdge);
   let c = new OffscreenCanvas(W, H);
   let ctx = c.getContext("2d", { willReadFrequently: true });
   ctx.imageSmoothingQuality = "high";
@@ -277,7 +279,7 @@ async function preparePaint(scene, o = {}) {
   if (layoutEmpty(layout)) throw err("empty", "The scene has no walls and no labelled shapes.");
   const mode = runMode(o.mode);
   const count = Math.max(1, Math.min(4, Math.round(Number(o.count) || 1)));
-  const est = estimateSketch(scene, { count, mode, provider: o.provider, model: o.model });
+  const est = estimateSketch(scene, { count, mode, ...modelOf(o) });
   if (!est.hasKey && !sketchTestHooks.generate && !sketchTestHooks.submit) throw err("noKey", `No API key for ${est.providerLabel}.`);
   if (mode === "batch" && !est.canBatch) throw err(est.noBatchReason === "provider" ? "noBatchProvider" : "noBatchModel", `${est.modelLabel} (${est.providerLabel}) has no Batch API.`);
   if (sketchRefs() > est.maxRefs) throw err("tooManyRefs", `${est.modelLabel} takes at most ${est.maxRefs} pictures; the sketch needs ${sketchRefs()}.`);
@@ -305,7 +307,8 @@ async function preparePaint(scene, o = {}) {
 export const sketchRefs = () => 1 + (getConfig(SKETCH_TYPE_KEY)?.refs?.length ?? 0);
 
 /** The run's model choice as generateImage / submitImageBatch overrides (none = the type's own). */
-const modelOf = (o) => ({ ...(o.provider ? { provider: o.provider } : {}), ...(o.model ? { model: o.model } : {}) });
+/** + the run's Gemini thinking level (the paint window's choice; none = the type's own, fitted to the model). */
+const modelOf = (o) => ({ ...(o.provider ? { provider: o.provider } : {}), ...(o.model ? { model: o.model } : {}), ...(o.thinkingLevel ? { thinkingLevel: o.thinkingLevel } : {}) });
 
 /**
  * Paint the scene's sketch. GM only. Now (default): opens the picker (versions, regenerate); the chosen picture becomes the
@@ -313,7 +316,7 @@ const modelOf = (o) => ({ ...(o.provider ? { provider: o.provider } : {}), ...(o
  * @param {Scene} scene
  * @param {{description?:string, count?:number, grid?:boolean, lights?:boolean, placeholders?:"remove"|"hide"|"keep",
  *   objectWalls?:boolean, view?:{mode?:"flat"|"perspective", strength?:number, cx?:number, cy?:number}, style?:string,
- *   mode?:"fast"|"batch", provider?:string, model?:string, signal?:AbortSignal}} [o]
+ *   mode?:"fast"|"batch", provider?:string, model?:string, thinkingLevel?:string, signal?:AbortSignal}} [o]
  *   style: the art style id (sketch-styles.mjs; "" = none; default: the scene's own, STYLE_FLAG; given, it is saved there first)
  *   objectWalls (default on): walls around solid / low objects; view: the paint mode (default: the scene's own, VIEW_FLAG;
  *   given, it is saved on the scene first, so the agent's next look and the next painting use the same)
@@ -395,8 +398,14 @@ export async function applySketchBatchItem({ path, payload, secret = null, picke
  * provider's picture (Data path); `o` = {placeholders, objectWalls}.
  */
 export async function finishPaint(scene, { target, layout, view, style, frame, dir }, raw, o = {}) {
-  const fin = await finishPainting(raw, frame, layout, view);
-  const { path } = await saveImageBlobEx(fin.blob, { dir, name: slugWith(scene.name, "-map", "scene"), optimize: { ...outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)), alpha: false } });
+  // the map is drawn at its final size (the type's limit, mapEdge) and saved with that same limit: never shrunk a second time
+  const out = outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY));
+  const maxEdge = mapEdge(out.maxEdge);
+  const fin = await finishPainting(raw, frame, layout, view, { maxEdge });
+  const { path, stats } = await saveImageBlobEx(fin.blob, { dir, name: slugWith(scene.name, "-map", "scene"), optimize: { ...out, maxEdge, alpha: false } });
+  // px per square of the map AS SAVED (Map Parallax and others read it; fix 2026-12-09: it was the picture's before the save
+  // shrank it, 130 / 228 recorded for a real 85): the saver's measured width when it reports one, else the drawn width
+  const savedW = Number(stats?.width) > 0 ? Number(stats.width) : fin.width;
   // the level's map: the picture it replaces is kept for restoreSketch (a repaint keeps the ORIGINAL one)
   const Uf = await U();
   const before = sketchState(scene);
@@ -413,7 +422,7 @@ export async function finishPaint(scene, { target, layout, view, style, frame, d
     hidden: [...(before?.hidden ?? []).filter((h) => scene.getEmbeddedDocument(h.documentName, h.id)), ...put.hidden],
     objectWalls: objectWalls.length,
     drift: fin.drift, transparent: Math.round(fin.transparent * 1000) / 1000, stretched: fin.stretched,
-    pxPerSquare: Math.round(fin.q * layout.grid.size),
+    pxPerSquare: Math.round(savedW / layout.rect.w * layout.grid.size),
     // how it was painted (Map Parallax may use it: a perspective map already leans from this centre, cx / cy = shares of
     // the scene, strength = a full wall's lean per distance; wallHeight / heights in grid squares, sketch-persp.mjs)
     // cameraHeight (squares above the ground under the centre) = the projection p' = C + (p - C) * Hc / (Hc - z)

@@ -52,16 +52,35 @@ export function cropRect(f, resW, resH) {
   return { sx, sy, sw: f.cw * sX, sh: f.ch * sY, sX, sY, stretched };
 }
 
+/** Longest side of a painted map: what WebGL textures take everywhere (an 8192 x 5916 WebP: 6.4 MB, loaded in 0.58 s). */
+export const PAINT_MAX_EDGE = 8192;
+
+/**
+ * Longest side of the painted map as saved: the sketch type's saved-file limit (`outMaxEdge`, GM-editable; 0 = no limit),
+ * never above PAINT_MAX_EDGE. The map is drawn at this size straight away, so the save never shrinks it again.
+ */
+export const mapEdge = (outMaxEdge) => (Number(outMaxEdge) > 0 ? Math.min(Number(outMaxEdge), PAINT_MAX_EDGE) : PAINT_MAX_EDGE);
+
 /**
  * Size of the painted map: the crop's own pixels, in the scene's exact proportions (one scale q = result px per scene
  * px), at most `maxEdge` on the longer side.
  * @returns {{width, height, q}}
  */
-export function paintedSize(f, crop, maxEdge = 8192) {
+export function paintedSize(f, crop, maxEdge = PAINT_MAX_EDGE) {
   let q = Math.min(crop.sw / f.rect.w, crop.sh / f.rect.h);
   const long = Math.max(f.rect.w, f.rect.h) * q;
   if (long > maxEdge) q *= maxEdge / long;
   return { width: Math.max(1, Math.round(f.rect.w * q)), height: Math.max(1, Math.round(f.rect.h * q)), q };
+}
+
+/**
+ * The map a painting of frame `f` is saved as when the model returns the asked size (the paint window's caption):
+ * paintedSize under the type's limit (mapEdge). pxPerSquare = map px per grid square of `gridSize` scene px.
+ * @returns {{width, height, q, pxPerSquare:number}}
+ */
+export function plannedMap(f, outMaxEdge, gridSize) {
+  const s = paintedSize(f, cropRect(f, f.outW, f.outH), mapEdge(outMaxEdge));
+  return { ...s, pxPerSquare: Math.round(s.q * gridSize) };
 }
 
 /** Largest drift searched, in grid squares (a real run drifted up to 1.4). */

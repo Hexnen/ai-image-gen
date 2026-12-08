@@ -207,8 +207,27 @@ await test("4: the sketch's tier reaches the planned map (2416x1744 -> 2K), neve
   assert.equal(M.geminiTierFor("gemini-3.1-flash-image", 900, 600, "0.5K"), "1K");
   // the alleys paint at 2K: $0.0504 image + thinking + the schematic + the prompt's text
   const p2k = C.estimateSyncCost("gemini", NB3, [{ imageSize: "2K", thinkingLevel: "medium", refs: [1], promptChars: ALLEYS_PROMPT_CHARS }]);
-  near(p2k, (1680 * 30 + 1580 * 7.5 + (Math.ceil(ALLEYS_PROMPT_CHARS / 4) + 1120) * 1.5) / 1e6, 1e-12);
+  near(p2k, (1680 * 30 + 899 * 7.5 + (Math.ceil(ALLEYS_PROMPT_CHARS / 4) + 1120) * 1.5) / 1e6, 1e-12);
   console.log(`     alleys paint, NB3 2K medium: Now $${p2k.toFixed(4)}, Batch $${(p2k / 2).toFixed(4)} (1K was billed $${ALLEYS_BILLED.toFixed(4)})`);
+});
+
+// ---------- 5. thinking by size tier (fix 2026-12-09, real NB3 4K / 8K batch sketch paints) ----------
+// the alleys sketch prompt (13,809 chars of text) + its schematic, Batch: billed 4K $0.06379875, 8K $0.19427625 (8K thought
+// 5,580 tokens, 2K 899, 4K 1,026, 1K 1,522 / 1,579 at medium); the table estimate was 8 % low at 8K (thinking priced as 1,580)
+await test("5: thinking is estimated per size tier where measured: NB3 8K / 4K real batch paints within 1 % (8K was 8 % low)", () => {
+  const t = (level, size) => M.geminiThoughtTokens(NB3, level, size);
+  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 1026, 5580]);
+  assert.equal(t("medium", ""), 1580, "no size: the level's figure, as before");
+  assert.equal(t("", "8K"), 5580, "the default level = medium");
+  assert.equal(t("high", "8K"), Math.round(3160 * 5580 / 1580), "other levels scale by the tier's share");
+  assert.ok(t("minimal", "8K") < t("medium", "8K") && t("medium", "8K") < t("high", "8K"));
+  // a model without measured tiers keeps its level figure at every size
+  assert.equal(M.geminiThoughtTokens("gemini-nano-banana-2.1", "medium", "4K"), M.geminiThoughtTokens("gemini-nano-banana-2.1", "medium"));
+  assert.equal(C.geminiEstimateTokens(NB3, { imageSize: "8K", thinkingLevel: "medium" }).thoughts, 5580, "the estimate path reads the tier");
+  const item = (imageSize) => ({ imageSize, thinkingLevel: "medium", refs: [1], promptChars: 13809 });
+  within(C.estimateBatchCost("gemini", NB3, [item("8K")]), 0.19427625, 0.01);
+  within(C.estimateBatchCost("gemini", NB3, [item("4K")]), 0.06379875, 0.01);
+  near(C.estimateSyncCost("gemini", NB3, [item("8K")]), C.estimateBatchCost("gemini", NB3, [item("8K")]) * 2, 1e-12);
 });
 
 console.log(`${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

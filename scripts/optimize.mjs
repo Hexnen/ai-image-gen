@@ -19,8 +19,11 @@ export const DEFAULT_OUTPUT = Object.freeze({ maxEdge: 0, quality: 0.85, format:
 export const PROFILE_EDGE = 2048;
 /** Referencje wgrywane do _refs/ trzymamy trochę większe: to materiał wejściowy dla modelu. */
 export const REF_OUTPUT = Object.freeze({ maxEdge: 2048, quality: 0.9, format: "webp" });
-/** Wartości z listy w konfiguracji typu; 0 = bez zmniejszania. */
-export const MAX_EDGES = Object.freeze([0, 128, 256, 512, 768, 1024, 1536, 2048, 3072]);
+/** Wartości z listy w konfiguracji typu; 0 = bez zmniejszania.
+ *  (fix 2026-12-09, real NB3 4K / 8K sketch paints: the list ended at 3072, so config-store nearestEdge turned every type
+ *  default of 4096 (sketch, AI Tile, scene map, theatre of the mind, map variants) into 3072 and the paid 4K / 8K maps were
+ *  saved at 3072; 4096 / 6144 / 8192 are real choices now, 8192 = the sketch map's own cap, sketch-frame PAINT_MAX_EDGE) */
+export const MAX_EDGES = Object.freeze([0, 128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192]);
 export const FORMATS = Object.freeze(["webp", "jpeg", "png"]);
 
 const MIME = { webp: "image/webp", jpeg: "image/jpeg", png: "image/png" };

@@ -8,6 +8,7 @@ import * as providers from "./providers/index.mjs";
 import { getUsage } from "./limits.mjs";
 import { saveRefFile, saveTestExampleEx } from "./save-image.mjs";
 import { getKey } from "./settings.mjs";
+import { thinkingOptions } from "./model-choice.mjs";
 import { buildTestPrompt, fitTestConfig, estimateTest, estimateTestInfo, generateTest, estimateInfo } from "./generate-flow.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { TestDrawerApp } from "./test-drawer-app.mjs";
@@ -40,7 +41,6 @@ import { copyFrom, applyGroup, starter } from "./config-copy.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_RUNS = 10;
-const ALL_THINKING = ["minimal", "medium", "high"];
 /** Gemini sizes only one model family has (0.5K: Nano Banana 2; 8K: Nano Banana 3): listed only for a model that has them. */
 const EDGE_SIZES = ["0.5K", "8K"];
 const filePicker = () => foundry.applications.apps.FilePicker.implementation;
@@ -624,11 +624,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
         id: v, label: v, selected: v === cfg.imageSize, disabled: !(caps?.sizes ?? []).includes(v)
       })),
       hasThinking: !!caps?.thinking?.length,
-      thinkingLevels: ALL_THINKING.map((v) => ({
-        id: v, selected: v === (cfg.thinkingLevel || caps?.defaultThinking),
-        label: L(`AIIMG.Thinking.${v}`) + (v === caps?.defaultThinking ? ` (${L("AIIMG.Thinking.default")})` : ""),
-        disabled: !(caps?.thinking ?? []).includes(v)
-      })),
+      thinkingLevels: thinkingOptions(cfg.provider, cfg.model, cfg.thinkingLevel, L, { all: true }),
       modelInfo: this.#modelInfo(cfg, caps),
       retiredNote: cfg.retiredModel ? game.i18n.format("AIIMG.Config.ModelRetired", { old: cfg.retiredModel, new: models.find((m) => m.selected)?.label ?? cfg.model }) : "",
       estPer: this.#estPer(cfg),

@@ -1,7 +1,7 @@
 // A run's model choice, shared by the windows that offer one (the generate dialog's "Więcej opcji", the sketch paint
 // window): every provider's models grouped, the run's one selected, a provider without a key marked; the select's
 // "provider|model" value read back; the reason a model has no Batch API as a lang key. Pure (the key check is passed in).
-import { PROVIDERS, listModels } from "./providers/index.mjs";
+import { PROVIDERS, listModels, modelCaps } from "./providers/index.mjs";
 
 /**
  * @param {{provider:string, model:string}} cfg  the run's config (its model is the selected option)
@@ -29,3 +29,24 @@ export function parseModelChoice(value) {
  */
 export const batchOffKey = (reason, where = "more") =>
   (reason === "model" ? (where === "list" ? "AIIMG.GenUi.BatchOff.modelList" : "AIIMG.GenUi.BatchOff.model") : "AIIMG.GenUi.BatchOff.provider");
+
+/** Every thinking level a model of the catalog may have (providers/models.mjs `thinking`), in order. */
+export const THINKING_LEVELS = Object.freeze(["minimal", "medium", "high"]);
+
+/**
+ * The thinking-level choice of a model, shared by the windows that offer one (the type settings window, the sketch paint
+ * window): the model's own levels from its catalog entry (none = no choice: a model without levels, or one that always
+ * thinks), `current` selected when the model has it (else the model's default), the default marked. `all` = every level,
+ * the ones the model lacks `disabled` (the settings window greys them). `label(key)` localizes.
+ * @returns {{id:string, label:string, selected:boolean, disabled:boolean}[]}
+ */
+export function thinkingOptions(provider, model, current, label = (k) => k, { all = false } = {}) {
+  const caps = modelCaps(provider, model);
+  const has = caps?.thinking ?? [];
+  if (!has.length) return [];
+  const sel = has.includes(current) ? current : caps.defaultThinking;
+  return THINKING_LEVELS.filter((v) => all || has.includes(v)).map((v) => ({
+    id: v, selected: v === sel, disabled: !has.includes(v),
+    label: label(`AIIMG.Thinking.${v}`) + (v === caps.defaultThinking ? ` (${label("AIIMG.Thinking.default")})` : "")
+  }));
+}

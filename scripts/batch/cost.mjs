@@ -102,7 +102,8 @@ export const textTokenPrice = (provider, mode = "sync", model = "") => {
 export function geminiEstimateTokens(model, { imageSize, thinkingLevel, refs = 0, promptChars } = {}) {
   const m = getModel("gemini", model);
   const image = m?.tokens?.[fitGeminiSize(model, imageSize)] ?? 2000; // nieznany model: ostrożnie
-  return { in: textTokens(promptChars) + GEMINI_REF_TOKENS * refs, image, thoughts: geminiThoughtTokens(model, thinkingLevel) };
+  // thinking also by the size tier where measured (NB3 8K thinks ~3.5x as long as 1K: catalogue `thoughtsBySize`)
+  return { in: textTokens(promptChars) + GEMINI_REF_TOKENS * refs, image, thoughts: geminiThoughtTokens(model, thinkingLevel, imageSize) };
 }
 
 /**
