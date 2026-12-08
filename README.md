@@ -23,8 +23,8 @@ Modules that should also work with the old id look it up as
   configuration: `promptTemplate`, `width`, `height`, `refs`, `quality`, `provider`, `model` and
   `output: { maxEdge, format, quality }`. Registrations live in memory: register again at every start.
   `unregisterImageType(key)` removes it, `listImageTypes()` lists everything.
-- `estimateGeneration({ typeKey, count?, refsCount?, width?, height?, aspectRatio?, provider?, model?, quality?, mode? })`:
-  estimated cost, model, size, whether a key is set, whether the type needs a reference, and `canBatch` /
+- `estimateGeneration({ typeKey, count?, refsCount?, width?, height?, aspectRatio?, provider?, model?, quality?, mode?, description? })`:
+  estimated cost (`description`: the text the call will send, priced as text input with the template), model, size, whether a key is set, whether the type needs a reference, and `canBatch` /
   `noBatchReason` for that model. `mode: "batch"` estimates at batch rates. No network call.
 - `generateImage({ typeKey, description?, name?, refs?, editImage?, width?, height?, aspectRatio?, provider?, model?, quality?, count?, pick?, saveTo?, output?, caller?, signal?, title? })`
   → `{ paths, path, cost, candidates, failed, prompt, picked }`. It uses the same core as "Now" mode (budget
@@ -211,8 +211,9 @@ rectangle's top-left corner where `units: "squares"` is given.
   rotation?} | {label, shape: "polygon", points: [[x,y],…]}] }, { units: "px"|"squares", levelId? })` → new ids per
   document class (`Wall`, `AmbientLight`, `Drawing`). Light radii: squares with `units: "squares"` (default bright 2,
   dim 4), else the scene's distance units.
-- `renderSchematic(scene?, { width?, height?, grid?, lights? })` → `{ blob (PNG), frame, layout, square }` (no call).
-- `estimate(scene?, { count? })` → `estimateGeneration` of one painting (price, size, key). No call.
+- `renderSchematic(scene?, { width?, height?, grid?, lights? })` → `{ blob (PNG), frame, layout, square }` (no call). `grid`:
+  `"ruler"` (default: what the painter gets, short ticks along the edges), `true` (lines across the plan) or `false`.
+- `estimate(scene?, { count?, description? })` → `estimateGeneration` of one painting (price, size, key). No call.
 - `paint(scene?, { description, count, grid, lights, placeholders: "remove"|"hide"|"keep" })` → PAID, opens the picker;
   `{ path, raw, cost, drift, transparent, stretched, state }`. `restore(scene?)`, `state(scene?)`, `open({ scene })`.
 - `view(scene?)` / `setView(scene?, {mode, strength?, cx?, cy?})` the paint view; `setHeight(doc, height|null)` a

@@ -935,7 +935,7 @@
   "AIIMG.Settings.EstOutPrice.Name": "Estimate: image output price (USD per 1M tokens)",
   "AIIMG.Settings.EstOutPrice.Hint": "Used only for the output cost estimates shown in the windows (OpenAI GPT Image, sync rate; batch is half). Default 30.",
   "AIIMG.Settings.EstOutTokens.Name": "Estimate: output token table (JSON, optional)",
-  "AIIMG.Settings.EstOutTokens.Hint": "Overrides the third-party output token figures, e.g. {\"gpt-image-2.6\":{\"square\":{\"low\":824},\"wide\":{\"low\":664}}}. square = 1024×1024, wide = 1536×1024. Leave empty for the built-in figures. Invalid JSON is ignored.",
+  "AIIMG.Settings.EstOutTokens.Hint": "Overrides the 1024×1024 output token figures, e.g. {\"gpt-image-2.6\":{\"square\":{\"low\":824}}}. Other sizes follow the size curve measured on our own billed calls. Leave empty for the built-in figures. Invalid JSON is ignored.",
   "AIIMG.Tabs.Label": "Settings sections",
   "AIIMG.Tabs.Image": "Image",
   "AIIMG.Tabs.Depth": "Depth",

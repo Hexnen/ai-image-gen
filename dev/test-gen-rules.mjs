@@ -164,7 +164,8 @@ test("one price: the dialog estimate and the test estimate use estimateInfo().li
   const flow = src("generate-flow.mjs");
   assert.match(flow, /return \{ cost: i\.limit \* count, perImage: i\.limit, source: i\.source, n: i\.n \};/);
   assert.match(flow, /return \{ cost: i\.limit \* count, source: i\.source, n: i\.n \};/);
-  assert.match(flow, /const one = estimateFast\(cfg, refsTotal\);/);
+  // (the prompt's length prices its text input: fix 2026-12-09, the long sketch prompt)
+  assert.match(flow, /const one = estimateFast\(cfg, refsTotal, \{ promptChars: String\(prompt \?\? ""\)\.length \}\);/);
   assert.match(flow, /reserveBudget\(est, \{ count, perRequest: one \}\)/, "per image on every provider");
 });
 test("pre-flight refusals are not logged (no preFail for empty prompt / no key / validation)", () => {

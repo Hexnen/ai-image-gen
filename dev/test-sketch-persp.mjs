@@ -390,7 +390,8 @@ await test("wall words: a word stays on the pieces given (2026-12-09: never roun
     assert.ok(words.includes("CURTAIN WALL") && words.includes("TIMBER PALISADE"), `${view.mode}: ${words}`);
     assert.ok(ops.filter((o) => o.op === "text" && o.wallWord).every((o) => o.italic), "a style of their own");
   }
-  assert.match(Rn.wallWordsText(L), /curtain wall, timber palisade|timber palisade, curtain wall/);
+  // each named run with the mark it is drawn as (fix 2026-12-09, alleys test: a named chain-link fence came back as a ledge)
+  assert.match(Rn.wallWordsText(L), /curtain wall \(a wall band\); timber palisade \(a thin double line\)|timber palisade \(a thin double line\); curtain wall \(a wall band\)/);
   assert.equal(Rn.wallWordsText(Ly.readLayout(room().scene)), "");
   assert.match(src("scripts/sketch/sketch-flow.mjs"), /walls: wallWordsText\(layout\)/);
   // by hand: the field edits the same flag

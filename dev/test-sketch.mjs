@@ -198,7 +198,9 @@ await test("schematic: padding, floor, clip, grid lines per square, walls before
   assert.ok(Rn.schematicOps(L, F0, { secrets: true }).ops.some((o) => o.color === Rn.COLORS.secret && o.dash));
   assert.equal(ops.filter((o) => o.op === "circle").length, 1);
   const labels = ops.filter((o) => o.op === "text").map((o) => o.text);
-  assert.deepEqual(labels, ["stół", "studnia", "kominek", "stół", "łóżko"]);
+  // in the content order (sketch-layout canonicalLayout), never the scene's document order
+  assert.deepEqual([...labels].sort(), ["kominek", "studnia", "stół", "stół", "łóżko"]);
+  assert.deepEqual(labels, Ly.canonicalLayout(L).objects.map((o) => o.label));
   const rot = ops.find((o) => o.op === "shape" && o.id === "d5");
   assert.equal(rot.rotation, 45);
   const [cx, cy] = Fr.toImage(F0, 350, 500);
@@ -272,7 +274,7 @@ await test("schematic v3: openings in a cut of the wall band (floor, two jambs, 
 
 await test("prompt: the legend names the schematic's marks; {description} = GM words + scale + labels; plain ASCII template", () => {
   const p = Rn.SKETCH_PROMPT;
-  for (const w of ["outlined grey band is a WALL", "light hatched slab between two short cross lines is a CLOSED DOOR", "three thin parallel lines is a CLOSED WINDOW", "thin dark double line is a LOW WALL", "thin blue outline and a word are objects", "yellow dots", "magenta grid", "grey border", "no words", "{description}"]) assert.ok(p.includes(w), w);
+  for (const w of ["outlined grey band is a WALL", "light hatched slab between two short cross lines is a CLOSED DOOR", "three thin parallel lines is a CLOSED WINDOW", "thin dark double line is a LOW WALL", "thin blue outline and a word are objects", "yellow dots", "short magenta ticks along the edges of the plan", "no ruler ticks", "grey border", "no words", "{description}"]) assert.ok(p.includes(w), w);
   assert.ok(!/purple|orange|light-blue/.test(p), "no legend colour the painter never sees");
   assert.ok(/^[\x20-\x7e]+$/.test(p));
   const d = Rn.sketchDescription({ gm: "karczma w lesie. ", labels: ["stół x2", "łóżko"], grid: { distance: 5, units: "ft" } });

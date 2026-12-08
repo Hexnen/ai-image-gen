@@ -30,28 +30,42 @@ export const BUILTIN_STYLES = Object.freeze([
   }),
   Object.freeze({
     id: "ink", nameKey: "AIIMG.Sketch.StyleName.ink", name: "Ink",
-    text: "Hand-inked map drawn with a fine pen on warm parchment, like an old-school adventure module: the artist's own confident black ink linework on every edge, surfaces and textures shown with stippling and cross-hatching, wall tops solid or densely hatched, shading as hatching rather than soft gradients, a muted palette of ink, sepia and parchment with sparse washes of faded watercolour, light sources as small warm washes. No photographic textures, no glossy rendering, no paper edges, no compass, no title, no lettering."
+    text: "Pen-and-ink drawing on warm cream parchment, like a hand-drawn map in an old-school adventure module, scanned from the printed page. Everything is drawn by hand with black ink: confident outlines of uneven weight on every edge, and ALL tone made only with ink marks: parallel hatching, cross-hatching for darker tone, stippled dots for rough or soft surfaces, short strokes for grain and cracks; wall tops solid black or densely cross-hatched; shadows as denser hatching beside things. Colour, if any, is a few flat, pale, transparent washes (sepia, faded olive, dusty blue, ochre) laid under the ink, never modelled or shaded. Bare parchment shows between the lines, and large plain surfaces stay mostly bare parchment with a few sparse marks. Light sources as small pale warm washes ringed with stippling. It must read as a drawing made of lines and dots, not a painting or a render: no smooth gradients, no airbrush, no soft blending, no photographic or painted texture, no glossy highlights, no paper edges, no compass, no title, no lettering."
   }),
   Object.freeze({
     id: "comic", nameKey: "AIIMG.Sketch.StyleName.comic", name: "Comic",
-    text: "Modern comic-book art: the artist's own bold, clean black ink outlines of varying weight, flat cel-shaded colour with one or two hard-edged shadow tones, a bright saturated palette, simple graphic texture marks (a few strokes for grain, cracks or tufts) instead of photographic detail, light sources as crisp glowing shapes with hard-edged pools of light, halftone dots only in the deepest shadows. No gradients, no photographic textures, no panels, no speech balloons, no lettering."
+    text: "Modern comic-book art, inked and coloured like a printed comic page. Bold, clean black ink contour lines of varying weight around every shape, thinner ink lines inside. FLAT cel colour: each surface is one solid flat colour with at most one or two hard-edged darker shadow shapes cut into it; no soft shading, no gradients, no painted or blended texture. Surface texture only as a few graphic black ink strokes on the flat colour (cracks, grain, tufts, scuffs). Ben-Day halftone dot screens (regular round dots, clearly visible) fill the shadow shapes and some mid-tones. A bright, saturated, limited palette. Light sources as crisp bright shapes with hard-edged pools of flat lighter colour around them. It must read as a coloured comic drawing, not a painting or a render: no photographic or painterly texture, no airbrush, no soft glow, no panels, no speech balloons, no lettering."
   })
 ]);
 const BUILTIN = new Map(BUILTIN_STYLES.map((s) => [s.id, s]));
+/**
+ * Earlier default texts of the built-ins: a saved text equal to one of these is no edit of the GM's (the job
+ * LEGACY_SKETCH_PROMPTS does for the template), so the better default reaches that world too. Add the old text here whenever
+ * a built-in text changes.
+ */
+export const LEGACY_STYLE_TEXTS = Object.freeze({
+  // a983525 (the first three; alleys test 2026-12-09: Ink still looked rendered with little hatching, Comic looked painted)
+  ink: Object.freeze(["Hand-inked map drawn with a fine pen on warm parchment, like an old-school adventure module: the artist's own confident black ink linework on every edge, surfaces and textures shown with stippling and cross-hatching, wall tops solid or densely hatched, shading as hatching rather than soft gradients, a muted palette of ink, sepia and parchment with sparse washes of faded watercolour, light sources as small warm washes. No photographic textures, no glossy rendering, no paper edges, no compass, no title, no lettering."]),
+  comic: Object.freeze(["Modern comic-book art: the artist's own bold, clean black ink outlines of varying weight, flat cel-shaded colour with one or two hard-edged shadow tones, a bright saturated palette, simple graphic texture marks (a few strokes for grain, cracks or tufts) instead of photographic detail, light sources as crisp glowing shapes with hard-edged pools of light, halftone dots only in the deepest shadows. No gradients, no photographic textures, no panels, no speech balloons, no lettering."])
+});
 
-/** Fixed frame of every style text in the prompt (the layout rules stay, the plan's words win over the style). */
-export const STYLE_HEAD = "ART STYLE (it decides only the look and replaces the realistic look asked for above; the layout, the view, the walls, doors, windows, lights and every other rule above stay exactly as they are):";
-export const STYLE_TAIL = "What each thing is and what it is made of still comes from the plan, its words, the named walls and the description of the place below; the style decides only how it is drawn.";
+/**
+ * Fixed frame of every style text in the prompt (the layout rules stay, the plan's words win over the style). v2 (fix
+ * 2026-12-09, alleys test: with a style the painter invented layout: inner walls, bathrooms and beds in an empty apartment
+ * block, a low wall across an alley): the style is the rendering only and the frame says what it may never change.
+ */
+export const STYLE_HEAD = "ART STYLE (the look only: how things are drawn, coloured and shaded; it replaces only the realistic look asked for above; the plan stays binding: the layout, the view, the walls, doors, windows, lights and every other rule above stay exactly as they are):";
+export const STYLE_TAIL = "The style never changes the plan's structure or its things: it adds no walls, partitions, doorways, ledges, fences, railings or other barriers the plan does not draw, removes nothing the plan draws and moves nothing. What each thing is and what it is made of still comes from the plan, its words, the named walls and the description of the place below; the style decides only how it is drawn.";
 
 const norm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
 const cut = (t, n) => norm(t).slice(0, n).trim();
 
-/** The setting cleaned up: {texts: {builtinId: text}, own: [{id, name, text}]} (unknown ids, empty and default texts gone). */
+/** The setting cleaned up: {texts: {builtinId: text}, own: [{id, name, text}]} (unknown ids, empty, default and earlier default texts gone). */
 export function normalizeSaved(raw) {
   const texts = {};
   for (const [id, t] of Object.entries(raw?.texts ?? {})) {
     const s = BUILTIN.get(id), v = cut(t, TEXT_MAX);
-    if (s && v && v !== norm(s.text)) texts[id] = v;
+    if (s && v && v !== norm(s.text) && !(LEGACY_STYLE_TEXTS[id] ?? []).some((x) => norm(x) === v)) texts[id] = v;
   }
   const own = [], seen = new Set();
   for (const o of Array.isArray(raw?.own) ? raw.own : []) {

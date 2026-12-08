@@ -935,7 +935,7 @@
   "AIIMG.Settings.EstOutPrice.Name": "Szacunek: cena wyjścia obrazu (USD za 1M tokenów)",
   "AIIMG.Settings.EstOutPrice.Hint": "Tylko do szacunków kosztu obrazu wyjściowego w oknach (OpenAI GPT Image, stawka trybu Teraz; w partii połowa). Domyślnie 30.",
   "AIIMG.Settings.EstOutTokens.Name": "Szacunek: tabela tokenów wyjścia (JSON, opcjonalnie)",
-  "AIIMG.Settings.EstOutTokens.Hint": "Nadpisuje liczby tokenów wyjścia z pomiarów osób trzecich, np. {\"gpt-image-2.6\":{\"square\":{\"low\":824},\"wide\":{\"low\":664}}}. square = 1024×1024, wide = 1536×1024. Puste = wbudowane liczby. Błędny JSON jest pomijany.",
+  "AIIMG.Settings.EstOutTokens.Hint": "Nadpisuje liczby tokenów wyjścia obrazu 1024×1024, np. {\"gpt-image-2.6\":{\"square\":{\"low\":824}}}. Inne rozmiary idą krzywą rozmiaru zmierzoną na naszych płatnych wywołaniach. Puste = wbudowane liczby. Błędny JSON jest pomijany.",
   "AIIMG.Tabs.Label": "Sekcje ustawień",
   "AIIMG.Tabs.Image": "Obraz",
   "AIIMG.Tabs.Depth": "Głębia",

@@ -12,7 +12,7 @@ import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
 import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
 import { planFrame, cropRect, paintedSize, measureDrift, undoDrift } from "./sketch-frame.mjs";
-import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, LABEL_FONT } from "./sketch-render.mjs";
+import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, PAINT_GRID, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
 import { STYLE_FLAG, STYLES_SETTING, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
 
@@ -42,12 +42,14 @@ export function styleFor(scene, id = sceneStyleId(scene)) {
   return pickStyle(id, savedStyles(), sketchState(scene)?.style ?? null, localizeOr);
 }
 
+const isOverhead = (o) => o.layer === "overhead";
 /**
- * The painter's {description} field for a layout (its paint view = layout.view): the GM's words, scale, rooms, labels, view,
- * terrain, wall words, openings (sketch-render sketchDescription), with the art style first (none: unchanged).
+ * The painter's {description} field for a layout (its paint view = layout.view): the GM's words, scale, rooms, labels, things
+ * overhead (listed apart), view, terrain, wall words, openings (sketch-render sketchDescription), with the art style first
+ * (none: unchanged).
  */
 export const paintDescription = (layout, gm = "", style = null) =>
-  withStyle(sketchDescription({ gm, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view: layout.view, terrain: terrainText(layout), walls: wallWordsText(layout) }), style);
+  withStyle(sketchDescription({ gm, labels: labelList(layout, (o) => !isOverhead(o)), overhead: labelList(layout, isOverhead), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view: layout.view, terrain: terrainText(layout), walls: wallWordsText(layout) }), style);
 
 /** The level the sketch belongs to (the viewed one of the viewed scene, else the first: the same rule as upscale). */
 async function targetOf(scene) { return (await U()).targetFor(scene); }
@@ -58,11 +60,15 @@ export async function layoutOf(scene, { levelId } = {}) {
   return readLayout(scene, { levelId: lv, extraObjects: sketchState(scene)?.removed ?? [] });
 }
 
-/** Size the model will return for this scene (the type's size reshaped to the scene's proportions) + its price. */
-export function estimateSketch(scene, { count = 1 } = {}) {
+/**
+ * Size the model will return for this scene (the type's size reshaped to the scene's proportions) + its price. `description`
+ * = the painter's {description} (paintDescription) when known: the long sketch prompt is billed as text input too (fix
+ * 2026-12-09: ~2,000 text tokens were priced as 150).
+ */
+export function estimateSketch(scene, { count = 1, description } = {}) {
   const { rect } = sceneFrame(scene);
   const api = game.modules.get(MODULE_ID)?.api;
-  return api.estimateGeneration({ typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count });
+  return api.estimateGeneration({ typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count, ...(typeof description === "string" ? { description } : {}) });
 }
 
 /** Draw operations onto a new OffscreenCanvas (labels laid out with the real font's widths). */
@@ -75,7 +81,8 @@ function drawn(layout, frame, opts) {
 }
 
 /**
- * The schematic of a scene, at the model's size (or `width` x `height`).
+ * The schematic of a scene, at the model's size (or `width` x `height`). `grid` defaults to the painter's ruler (PAINT_GRID:
+ * what a painting sends); `grid: true` = lines across the plan (the agent's view), false = none.
  * @returns {Promise<{blob:Blob, frame:object, layout:object, square:number}>}  square = one grid square in px
  */
 export async function renderSchematic(scene, { width, height, levelId, ...opts } = {}) {
@@ -83,7 +90,7 @@ export async function renderSchematic(scene, { width, height, levelId, ...opts }
   let W = Number(width), H = Number(height);
   if (!(W > 0 && H > 0)) ({ width: W, height: H } = estimateSketch(scene));
   const frame = planFrame({ rect: layout.rect, outW: W, outH: H });
-  const o = { ...RENDER_DEFAULTS, ...opts };
+  const o = { ...RENDER_DEFAULTS, grid: PAINT_GRID, ...opts };
   const { c } = drawn(layout, frame, o);
   return { blob: await c.convertToBlob({ type: "image/png" }), frame, layout, square: layout.grid.size * frame.k };
 }
@@ -150,6 +157,27 @@ export async function finishPainting(path, frame, layout, view = layout.view) {
   };
 }
 
+/**
+ * What a put-away placeholder keeps (`data` = its document's toObject()): everything, its id too (fix 2026-12-09, alleys test:
+ * a Restore made new ids, and the sketch agent works by id); one an earlier painting hid is kept as it was before (visible).
+ */
+export const putAwayData = (data, wasOurs = false) => (wasOurs ? { ...data, hidden: false } : { ...data });
+
+/**
+ * The create batches of a Restore: {documentName -> data[]} from the sketch state's `removed`, each with its own id unless a
+ * document of that id is on the scene again (`exists(documentName, id)`): then it gets a new one (never a clash). Pure.
+ */
+export function restoreBatches(removed = [], exists = () => false) {
+  const out = new Map();
+  for (const r of removed ?? []) {
+    if (!r?.documentName || !r.data) continue;
+    const d = { ...r.data };
+    if (d._id && exists(r.documentName, d._id)) delete d._id;
+    out.set(r.documentName, [...(out.get(r.documentName) ?? []), d]);
+  }
+  return out;
+}
+
 /** Put the placeholders (and room names) away after painting ("remove": deleted, their data kept in the flag; "hide"; "keep"). */
 async function storePlaceholders(scene, layout, mode, ourHidden = new Set()) {
   const removed = [], hidden = [];
@@ -159,13 +187,8 @@ async function storePlaceholders(scene, layout, mode, ourHidden = new Set()) {
     const ids = marks.filter((o) => o.source === source && !o.stored).map((o) => o.id).filter((id) => scene.getEmbeddedDocument(source, id));
     if (!ids.length) continue;
     if (mode === "remove") {
-      for (const id of ids) {
-        const data = scene.getEmbeddedDocument(source, id).toObject();
-        delete data._id;
-        // one an earlier painting hid is stored as it was before (a restore brings it back visible)
-        if (ourHidden.has(id)) data.hidden = false;
-        removed.push({ documentName: source, data });
-      }
+      // (a restore brings each back with its own id; one an earlier painting hid comes back visible)
+      for (const id of ids) removed.push({ documentName: source, data: putAwayData(scene.getEmbeddedDocument(source, id).toObject(), ourHidden.has(id)) });
       await scene.deleteEmbeddedDocuments(source, ids);
     } else {
       const toHide = ids.filter((id) => !scene.getEmbeddedDocument(source, id).hidden);
@@ -229,7 +252,8 @@ export async function paintFromSketch(scene, o = {}) {
   if (typeof o.style === "string" && o.style !== sceneStyleId(scene)) await scene.update({ [`flags.${MODULE_ID}.${STYLE_FLAG}`]: o.style });
   const style = styleFor(scene, typeof o.style === "string" ? o.style : sceneStyleId(scene));
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
-  const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false, perspective: view });
+  // the painter's grid is a ruler along the edges (PAINT_GRID), never lines across the plan
+  const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false && PAINT_GRID, lights: o.lights !== false, perspective: view });
   const schematic = await c.convertToBlob({ type: "image/png" });
   // the accepted sketch is version 0 of the level's map history (scripts/maphistory/): before the paid call, never blocking it
   game.modules.get(MODULE_ID).api.history?.recordSketch?.(scene, layout, schematic, { levelId: target.levelId })?.catch?.((e) => console.warn(`${MODULE_ID} | sketch version`, e));
@@ -293,9 +317,8 @@ export async function restoreSketch(scene) {
   if (how.refuse) throw err(how.refuse, `Undo the tool whose result lies over the painting first (${how.refuse}).`);
   const bgRestored = how.bg === "original";
   if (bgRestored) await Uf.setSource(target, st.previous || null);
-  const byClass = new Map();
-  for (const r of st.removed ?? []) byClass.set(r.documentName, [...(byClass.get(r.documentName) ?? []), r.data]);
-  for (const [cls, data] of byClass) await scene.createEmbeddedDocuments(cls, data);
+  // the placeholders come back with their own ids (keepId; an id taken since gets a new one): the same sketch as before
+  for (const [cls, data] of restoreBatches(st.removed, (c, id) => !!scene.getEmbeddedDocument(c, id))) await scene.createEmbeddedDocuments(cls, data, { keepId: true });
   for (const cls of ["Drawing", "Tile"]) {
     const ids = (st.hidden ?? []).filter((h) => h.documentName === cls && scene.getEmbeddedDocument(cls, h.id)).map((h) => h.id);
     if (ids.length) await scene.updateEmbeddedDocuments(cls, ids.map((_id) => ({ _id, hidden: false })));

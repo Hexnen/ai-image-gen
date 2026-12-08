@@ -310,15 +310,32 @@ export function layoutCounts(layout) {
 /** Nothing to paint from: no walls and no placeholders. */
 export const layoutEmpty = (layout) => !(layout?.walls?.length || layout?.objects?.length);
 
+/** What a layout item IS (its content), never which document holds it: no id, no stored / hidden state, no Drawing / Tile. */
+const NOT_CONTENT = new Set(["id", "stored", "hidden", "source"]);
+export const contentKey = (item) => JSON.stringify(item, (k, v) => (NOT_CONTENT.has(k) ? undefined : v));
+const byContent = (list) => (list ?? []).map((x) => [contentKey(x), x]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).map((x) => x[1]);
+
+/**
+ * The layout with its walls, lights, objects and rooms in one order that follows their CONTENT, never the scene's document
+ * order (fix 2026-12-09, alleys test: a Restore re-created the placeholders in another order and the schematic changed where two
+ * ground areas overlap: the renderer breaks ties by list position). Everything that draws or describes a layout for the painter
+ * reads it through this (sketch-render schematicOps, openingsText, terrainText, wallWordsText; labelList / roomList here), so
+ * the same sketch always gives the same picture and the same words. Items of equal content keep their relative order.
+ */
+export const canonicalLayout = (layout) => (layout ? { ...layout, walls: byContent(layout.walls), lights: byContent(layout.lights), objects: byContent(layout.objects), rooms: byContent(layout.rooms) } : layout);
+
 /** The room names in reading order, unique. */
 export function roomList(layout) {
-  const rs = [...(layout?.rooms ?? [])].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x - b.x));
+  const rs = [...(canonicalLayout(layout)?.rooms ?? [])].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x - b.x));
   return [...new Set(rs.map((r) => r.label))];
 }
 
-/** The placeholder labels, unique, in reading order (top to bottom, left to right), with counts: "stół ×2". */
-export function labelList(layout) {
-  const objs = [...(layout?.objects ?? [])].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x - b.x));
+/**
+ * The placeholder labels, unique, in reading order (top to bottom, left to right), with counts: "stół ×2". `which` picks the
+ * objects (default all; the painter's description lists things overhead apart from the rest).
+ */
+export function labelList(layout, which = () => true) {
+  const objs = (canonicalLayout(layout)?.objects ?? []).filter(which).sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || (a.x - b.x));
   const seen = new Map();
   for (const o of objs) seen.set(o.label, (seen.get(o.label) ?? 0) + 1);
   return [...seen].map(([label, n]) => (n > 1 ? `${label} x${n}` : label));

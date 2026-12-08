@@ -165,7 +165,7 @@ await test("prompt: each style sits after every layout rule (template body untou
       const iPlace = p.indexOf("The place: "), iWalls = p.indexOf("Walls named on the plan"), iOpen = p.indexOf("Exact openings");
       assert.ok(iStyle === BODY.length && iText > iStyle && iTail > iText, s.id);
       assert.ok(iPlace > iTail && iWalls > iPlace && iOpen > iWalls, `${s.id} ${view.mode}: ${iPlace} ${iWalls} ${iOpen}`);
-      assert.match(p, /Walls named on the plan[^:]*: palisade: paint each named run as exactly that structure/);
+      assert.match(p, /Walls named on the plan[^:]*: palisade \(a wall band, a gate\)\. Paint each named run as exactly that structure/);
       assert.equal(p.includes("VIEW: CENTRAL PERSPECTIVE"), view.mode === "perspective", `${s.id}: perspective note kept`);
       assert.equal(p.split(S.STYLE_HEAD).length, 2, "one style block");
     }
@@ -173,10 +173,33 @@ await test("prompt: each style sits after every layout rule (template body untou
 });
 
 await test("prompt: the fixed frame keeps the layout and lets the plan's words win over the style's look", () => {
-  assert.match(S.STYLE_HEAD, /only the look/);
-  assert.match(S.STYLE_HEAD, /layout, the view, the walls, doors, windows, lights and every other rule above stay exactly/);
+  assert.match(S.STYLE_HEAD, /the look only/);
+  assert.match(S.STYLE_HEAD, /replaces only the realistic look/);
+  assert.match(S.STYLE_HEAD, /the plan stays binding: the layout, the view, the walls, doors, windows, lights and every other rule above stay exactly/);
   assert.match(S.STYLE_TAIL, /what it is made of still comes from the plan, its words, the named walls and the description of the place/);
   assert.equal(S.styleText({ text: "   " }), "", "an empty text adds nothing");
+});
+
+await test("prompt (fix 2026-12-09, alleys test: the Painted style furnished an empty apartment block, Comic added a low wall): the frame forbids the style any layout change, whatever the GM's text", () => {
+  assert.match(S.STYLE_TAIL, /never changes the plan.s structure or its things: it adds no walls, partitions, doorways, ledges, fences, railings or other barriers the plan does not draw, removes nothing the plan draws and moves nothing/);
+  const own = { id: "own-x", name: "Loose", text: "Feel free to add interiors and rooms wherever you like." };
+  const t = S.styleText(own);
+  assert.ok(t.startsWith(S.STYLE_HEAD) && t.endsWith(S.STYLE_TAIL), "a GM's text sits inside the frame, the binding words after it");
+});
+
+await test("styles (fix 2026-12-09, alleys test: Comic looked painted, Ink looked rendered): each look is named by its own marks", () => {
+  const ink = S.BUILTIN_STYLES.find((s) => s.id === "ink").text, comic = S.BUILTIN_STYLES.find((s) => s.id === "comic").text;
+  for (const w of [/hatching/, /cross-hatching/, /stippl/, /only with ink marks/, /flat, pale, transparent washes/, /not a painting or a render/, /no smooth gradients/]) assert.match(ink, w);
+  for (const w of [/FLAT cel colour/, /one solid flat colour/, /no gradients/, /halftone dot screens/, /contour lines/, /not a painting or a render/, /no photographic or painterly texture/]) assert.match(comic, w);
+});
+
+await test("styles: a saved text equal to an EARLIER default is no edit (the better default reaches the world, as LEGACY_SKETCH_PROMPTS does)", () => {
+  for (const [id, olds] of Object.entries(S.LEGACY_STYLE_TEXTS)) {
+    assert.ok(olds.length && olds.every((t) => t !== S.BUILTIN_STYLES.find((b) => b.id === id).text), id);
+    const saved = S.normalizeSaved({ texts: { [id]: `  ${olds[0]} ` } });
+    assert.deepEqual(saved.texts, {}, id);
+    assert.equal(S.resolveStyle(id, saved).text, S.BUILTIN_STYLES.find((b) => b.id === id).text, id);
+  }
 });
 
 // ---------- the GM's own texts and styles ----------

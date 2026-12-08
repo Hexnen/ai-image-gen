@@ -63,8 +63,18 @@ export function openaiBatchCost(u) {
 }
 
 /**
- * SZACUNEK kosztu batcha przed wysłaniem (do limitów). OpenAI: tokeny skalowane jakością i
- * polem obrazu; Gemini: tokeny wg rozmiaru z katalogu modeli, ~260 tok. na obraz wejściowy.
+ * Tokeny tekstu promptu (wejście): ~4 znaki na token (zmierzone 2026-12: prompt szkicu 8 450 znaków = 1 991 tokenów
+ * text_tokens), nie mniej niż TEXT_TOKENS_MIN (krótkie prompty: zmierzone ~140). Bez znanej długości: TEXT_TOKENS_MIN.
+ * (fix 2026-12-09: długi prompt mapy ze szkicu był liczony jak 150 tokenów; prawdziwe ~2 000 to ~$0,01 na obraz)
+ */
+export const TEXT_TOKENS_MIN = 150;
+export const CHARS_PER_TOKEN = 4;
+export const textTokens = (promptChars) => Math.max(TEXT_TOKENS_MIN, Math.ceil((Number(promptChars) || 0) / CHARS_PER_TOKEN));
+
+/**
+ * SZACUNEK kosztu batcha przed wysłaniem (do limitów). OpenAI: tokeny wyjścia wg jakości i rozmiaru (outputShape), tekst
+ * promptu wg jego długości (`promptChars` pozycji, textTokens); Gemini: tokeny wg rozmiaru z katalogu modeli, ~260 tok. na
+ * obraz wejściowy.
  */
 export function estimateBatchCost(provider, model, items) {
   let total = 0;
@@ -76,7 +86,7 @@ export function estimateBatchCost(provider, model, items) {
       // tokeny z pomiarów niezależnych testerów (models.mjs), bez skalowania liniowego po polu; tabela wg rodziny (2.6 / 2.5).
       // gpt-image-2.6 nie ma Batch API: dla niego liczy się tylko estimateSyncCost (= ta kwota × 2, czyli stawki standard).
       const outCost = openaiOutputTokens(model, quality, w, h) * OPENAI_BATCH_OUT;
-      total += outCost + refs * 1536 * OPENAI_BATCH_IMAGE_IN + 150 * OPENAI_BATCH_TEXT_IN;
+      total += outCost + refs * 1536 * OPENAI_BATCH_IMAGE_IN + textTokens(it.promptChars) * OPENAI_BATCH_TEXT_IN;
     } else if (provider === "gemini") {
       const r = GEMINI_BATCH[geminiTierOf(model)];
       const m = getModel("gemini", model);

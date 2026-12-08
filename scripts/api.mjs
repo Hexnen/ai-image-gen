@@ -9,7 +9,7 @@ import { getKey } from "./settings.mjs";
 import { getVirtualType } from "./image-types.mjs";
 import { getConfig, fitConfig, renderPrompt, isConfigured } from "./config-store.mjs";
 import * as providers from "./providers/index.mjs";
-import { executeGeneration, estimateInfo, loadRefs, normalizeRef, maxRefsFor, MAX_VERSIONS, sendableRefs } from "./generate-flow.mjs";
+import { executeGeneration, estimateInfo, templateChars, loadRefs, normalizeRef, maxRefsFor, MAX_VERSIONS, sendableRefs } from "./generate-flow.mjs";
 import { submitBatch } from "./batch/index.mjs";
 import { batchApplyHandler } from "./batch/external.mjs";
 import { saveImageBlobEx, slug } from "./save-image.mjs";
@@ -68,14 +68,17 @@ const cancelled = () => Object.assign(new Error("cancelled"), { name: "AbortErro
 
 /**
  * Estimated cost and readiness for a generation (no network call, no side effects).
+ * `description` (optional): the {description} the call will send; its length is priced as text input with the template's.
  * @returns {{cost:number, perImage:number, source:"learned"|"table", samples:number, provider:string, providerLabel:string, model:string, modelLabel:string,
  *   width:number, height:number, hasKey:boolean, configured:boolean, requiresRef:boolean, maxRefs:number, estimated:true}}
  */
-export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, height, aspectRatio, provider, model, quality, mode = "sync" } = {}) {
+export function estimateGeneration({ typeKey, count = 1, refsCount = 0, width, height, aspectRatio, provider, model, quality, mode = "sync", description } = {}) {
   assertGM();
   const cfg = configFor(typeKey, { width, height, aspectRatio, provider, model, quality });
   const batchMode = mode === "batch";
-  const info = estimateInfo(cfg, (cfg.refs?.length ?? 0) + Math.max(0, Number(refsCount) || 0), batchMode ? "batch" : "sync");
+  // the prompt is billed as text input: the template's own text, plus the {description} when the caller knows it
+  const promptChars = templateChars(cfg) + (typeof description === "string" ? description.trim().length : 0);
+  const info = estimateInfo(cfg, (cfg.refs?.length ?? 0) + Math.max(0, Number(refsCount) || 0), batchMode ? "batch" : "sync", { promptChars });
   const perImage = info.display;
   // batch: one item per image, so `count` is not capped by the versions limit of one Now call
   const n = batchMode ? Math.max(1, Math.floor(Number(count)) || 1) : Math.max(1, Math.min(MAX_VERSIONS, Math.floor(Number(count)) || 1));
@@ -219,7 +222,7 @@ export async function generateImage(o = {}) {
       // p2fix R-4: the label says what run(count) sends and what its limit check reserves
       regenerateInfo: () => ({
         count,
-        cost: estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra.length + (editImage ? 1 : 0), "sync").limit * count
+        cost: estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra.length + (editImage ? 1 : 0), "sync", { promptChars: prompt.length }).limit * count
       }),
       onPicked: ({ path, others, candidate }) => resolve({ ...summary([path, ...others], true, [candidate]), path }),
       onCancel: () => reject(cancelled())

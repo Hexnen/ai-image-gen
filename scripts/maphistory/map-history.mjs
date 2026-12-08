@@ -212,26 +212,39 @@ async function saveJson(scene, obj, name) {
  * Keep a sketch as a version of the level's map history ("version 0" of the painting it is sent to): its layout (sketch-layout
  * readLayout's, kept in grid squares in a JSON file) and its schematic picture (a Blob; its thumbnail). GM only.
  * Call it when the GM sends the sketch to be painted (sketch-flow paintFromSketch, after the schematic is drawn).
+ * A sketch sent again unchanged (core sameLayout: the same fingerprint, whatever its document order) is the same version: its
+ * `seen` moves, no new file, thumbnail or entry (fix 2026-12-09: three paints of one sketch made three identical versions).
  * @param {Scene} scene
  * @param {object} layout  readLayout / sketch-flow layoutOf result (canvas px)
  * @param {Blob} [schematic]  the schematic sent to the painter
  * @param {{levelId?: string, note?: string, auto?: boolean}} [o]
- * @returns {Promise<object>} the new entry
+ * @returns {Promise<object>} the new entry (or the existing one of the same sketch)
  */
 export async function recordSketch(scene, layout, schematic = null, { levelId = "", note = "", auto = false } = {}) {
   if (!isGM()) throw err("gm", "Only a GM can record a sketch.");
   if (!scene || !layout) throw err("noLayout", "No sketch layout.");
   const lid = levelId || (await U()).targetFor(scene).levelId;
   const spec = H.layoutToSpec(layout);
-  const layoutPath = await saveJson(scene, H.layoutFile(layout, spec), `${scene.name}-sketch`);
+  const file = H.layoutFile(layout, spec), fp = H.layoutFingerprint(file);
+  if (H.sameLayout(H.recordOf(scene, lid), fp)) {
+    const at = Date.now();
+    const rec = await writeLevel(scene, lid, (r) => { const e = H.sameLayout(r, fp); return e ? H.withLayoutSeen(r, e.id, at) : r; });
+    const e = H.sameLayout(rec, fp);
+    if (e) return e;
+  }
+  const layoutPath = await saveJson(scene, file, `${scene.name}-sketch`);
   let thumb = "";
   if (schematic) {
     try { thumb = await saveThumb(scene, await thumbBlob(schematic), `${scene.name}-sketch`); }
     catch (e) { console.warn(`${MODULE_ID} | map history: sketch thumbnail`, e); }
   }
-  const id = newId();
-  await writeLevel(scene, lid, (rec) => H.withLayout(rec, { id, layout: layoutPath, thumb, at: Date.now(), note, info: { ...H.specCounts(spec), ...(auto ? { auto: true } : {}) } }));
-  return H.recordOf(scene, lid)?.items?.find((e) => e.id === id) ?? null;
+  const id = newId(), at = Date.now();
+  // (written one at a time per scene: a twin recorded meanwhile wins, this one's files stay unused)
+  const rec = await writeLevel(scene, lid, (r) => {
+    const twin = H.sameLayout(r, fp);
+    return twin ? H.withLayoutSeen(r, twin.id, at) : H.withLayout(r, { id, layout: layoutPath, thumb, at, note, fp, info: { ...H.specCounts(spec), ...(auto ? { auto: true } : {}) } });
+  });
+  return H.sameLayout(rec, fp);
 }
 
 /**

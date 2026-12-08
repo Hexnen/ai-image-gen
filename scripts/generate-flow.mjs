@@ -217,9 +217,15 @@ function describe(document, description, overrides = {}, typeKey, { extraCount =
   return { key, cfg, prompt, meta };
 }
 
-/** Cautious table estimate of one image (sync = standard rates, batch = half). Never 0 on a failed calculation. */
-function tableEstimate(cfg, refCount, mode) {
-  const item = { refs: new Array(refCount), width: cfg.width, height: cfg.height, quality: cfg.quality, imageSize: cfg.imageSize };
+/** Length of the prompt a type sends without its {description} (the template's own text: billed as text input too). */
+export const templateChars = (cfg) => String(cfg?.promptTemplate ?? "").replace("{description}", "").length;
+
+/**
+ * Cautious table estimate of one image (sync = standard rates, batch = half). Never 0 on a failed calculation.
+ * `promptChars`: the prompt's length when known, else the type's template alone (templateChars).
+ */
+function tableEstimate(cfg, refCount, mode, promptChars = templateChars(cfg)) {
+  const item = { refs: new Array(refCount), width: cfg.width, height: cfg.height, quality: cfg.quality, imageSize: cfg.imageSize, promptChars };
   try {
     return mode === "batch" ? estimateBatchCost(cfg.provider, cfg.model, [item]) : estimateSyncCost(cfg.provider, cfg.model, [item]);
   } catch {
@@ -231,10 +237,11 @@ function tableEstimate(cfg, refCount, mode) {
  * Cost of one image, two ways. `display`: what the UI shows (the learned median of REAL costs from the log when there
  * are enough runs, else the table). `limit`: what the budget limits and reservations use (learned median with a
  * margin, never below the dearest of the last 3 runs; else the cautious table).
+ * `promptChars`: the whole prompt's length when known (the table prices its text; default: the template alone).
  * @returns {{display:number, limit:number, source:"learned"|"table", n:number}}
  */
-export function estimateInfo(cfg, refCount, mode = "sync") {
-  const table = tableEstimate(cfg, refCount, mode);
+export function estimateInfo(cfg, refCount, mode = "sync", { promptChars } = {}) {
+  const table = tableEstimate(cfg, refCount, mode, promptChars ?? templateChars(cfg));
   const l = lookupLearned({
     provider: cfg.provider, model: cfg.model, quality: cfg.quality, width: cfg.width, height: cfg.height,
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, refsCount: refCount
@@ -244,8 +251,8 @@ export function estimateInfo(cfg, refCount, mode = "sync") {
 }
 
 /** Cost of one sync request for the LIMITS (see estimateInfo). */
-export function estimateFast(cfg, refCount) {
-  return estimateInfo(cfg, refCount, "sync").limit;
+export function estimateFast(cfg, refCount, o) {
+  return estimateInfo(cfg, refCount, "sync", o).limit;
 }
 
 /**
@@ -375,7 +382,7 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   const provLabel = providers.PROVIDERS[cfg.provider]?.label ?? cfg.provider;
   if (!apiKey) throw preflight("no-key", "AIIMG.Err.NoKeyFor", { provider: provLabel }, `No API key for ${provLabel}.`);
   refsTotal = validateRun(cfg, count, extraRefs, subjectRef, sheetRef) + (editImage ? 1 : 0);
-  const one = estimateFast(cfg, refsTotal);
+  const one = estimateFast(cfg, refsTotal, { promptChars: String(prompt ?? "").length });
   const est = one * count;
   // Rezerwacja: równoległe wywołania (inne okno, szuflada testu, regenerate) widzą ten szacunek, zanim koszt zostanie zaksięgowany.
   // Limit na żądanie znaczy to samo u każdego dostawcy: szacunek JEDNEGO obrazu (OpenAI wysyła n obrazów w jednym żądaniu).

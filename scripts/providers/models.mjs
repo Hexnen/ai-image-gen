@@ -21,30 +21,40 @@ export const OPENAI_RATES = {
 // Tokeny wyjścia na obraz: NIEZALEŻNE POMIARY osób trzecich (nie dane OpenAI; OpenAI podaje tylko stawki za 1M tokenów
 // i kalkulator, którego nie da się odczytać): tosea.ai (2048x1152, 41 wywołań), OneWave (1024x1024 high $0,0532),
 // kirahina note.com (1536x1024 high 1372 tok.). Liczba tokenów NIE rośnie liniowo z pikselami (kwadrat 1024² jest droższy
-// niż 2048x1152), więc nie skalujemy po polu: do ~2,4 Mpx bierzemy ostrożną górną granicę (wiersz 1024²), powyżej
-// rośnie liniowo do ~1,9× przy 3840x2160 (zmierzone: high 3336 vs 1772, max 13342 vs 7024).
+// niż 2048x1152), więc nie skalujemy po polu: inne rozmiary idą krzywą outputShape (niżej), dopasowaną do naszych płatnych wywołań.
 // Uczący się szacunek (cost-learning.mjs) ma pierwszeństwo po 3 próbkach z logu.
 export const OPENAI_25_TOKENS = {
   low: 196, medium: 439, high: 1772, xhigh: 3122, max: 7024, auto: 1772, // 1024x1024, górna granica
 };
 // gpt-image-2.6 (Flare; Sunburst tyle samo przy low/medium, przy high +19 tok.): tokeny wyjścia 1024x1024 z podsumowania
-// właściciela (pomiary osób trzecich, nie dane OpenAI). Kwadrat jest droższy niż 1536x1024, więc to górna granica do ~2,4 Mpx;
-// 4K high ≈ $0,10 z podsumowania zgadza się ze wzrostem ~1,9× (1756 × 1,9 ≈ 3336 tok. ≈ $0,100). auto = high.
+// właściciela (pomiary osób trzecich, nie dane OpenAI; low / medium / high potwierdzone naszymi płatnymi wywołaniami 1024x1024:
+// 824 / 1449 / 1758). Inne rozmiary: outputShape (niżej). auto = high.
 // Uwaga: 2.6 przy low/medium jest ok. 4× droższy niż 2.5.
 export const OPENAI_26_TOKENS = {
   low: 824, medium: 1449, high: 1756, xhigh: 3122, max: 7024, auto: 1756, // 1024x1024
 };
-const PX_FLAT = 2_400_000, PX_4K = 3840 * 2160, GROWTH_4K = 1.9;
+/**
+ * How a picture's output tokens follow its size (fix 2026-12-09: the window showed $0.0803 for a 2416x1744 high sketch paint
+ * that was billed $0.099; the old rule, the 1024x1024 count flat up to ~2.4 Mpx then +90% by 4K, priced 2,243 output tokens for
+ * the 2,574 billed, and 2,234 for the 3,569 a 2048x2048 high picture is billed). FITTED TO OUR OWN BILLED CALLS (usage
+ * output_tokens in the call log, Data/ai-image-gen/_log 2026-10..12: 24 sizes from 720x912 to 2512x1680, 2.5 and 2.6, low /
+ * medium / high, every one within 8%): tokens = tokens(1024x1024) x s^short x L^long x exp(aspect x ln(L/s)^2), s / L = the
+ * shorter / longer side in units of 1024 px. The same curve for every quality and both families (1536x1024 / 1024x1024 =
+ * 0.78 to 0.81 in all of them). Not measured: xhigh / max (the same curve is assumed) and sides over 2,560 px (extrapolated).
+ */
+export const OUTPUT_SHAPE = Object.freeze({ short: 1.388, long: -0.428, aspect: -0.23 });
+/** tokens(width x height) / tokens(1024 x 1024) by OUTPUT_SHAPE (1 for a 1024 square). */
+export function outputShape(width, height) {
+  const w = Number(width) || 1024, h = Number(height) || 1024;
+  const s = Math.log(Math.min(w, h) / 1024), L = Math.log(Math.max(w, h) / 1024), r = L - s;
+  return Math.exp(OUTPUT_SHAPE.short * s + OUTPUT_SHAPE.long * L + OUTPUT_SHAPE.aspect * r * r);
+}
 
 /** Tabela tokenów wyjścia (1024x1024) dla id modelu OpenAI (także "openai/…" przez OpenRouter): 2.6 albo 2.5. */
 export const openaiTokenTable = (modelId = "") => (/gpt-image-2\.6/i.test(String(modelId)) ? OPENAI_26_TOKENS : OPENAI_25_TOKENS);
 
 function scaleTokens(table, quality, width, height) {
-  const base = table[quality] ?? table.medium;
-  const px = (Number(width) || 1024) * (Number(height) || 1024);
-  if (px <= PX_FLAT) return base;
-  const k = Math.min(1, (px - PX_FLAT) / (PX_4K - PX_FLAT));
-  return Math.round(base * (1 + (GROWTH_4K - 1) * k));
+  return Math.round((table[quality] ?? table.medium) * outputShape(width, height));
 }
 
 /** Ostrożna liczba tokenów wyjścia obrazu dla gpt-image-2.5. */

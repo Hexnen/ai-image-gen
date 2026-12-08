@@ -6,7 +6,8 @@
 // ONE TIMELINE PER SCENE LEVEL (scene flag `mapHistory.<levelId>` = {v, items, flats}): every map picture the level has shown,
 // once per file (shown again = the same entry, `seen` moves): the original, a flattening, a sketch painting, an upscale, a map
 // variant, a picture set by hand; plus the SKETCH LAYOUTS (kind "layout": the walls / lights / objects / rooms of a sketch the GM
-// sent to be painted, "version 0" of that painting, a JSON file in squares + the schematic as its thumbnail). An entry holds
+// sent to be painted, "version 0" of that painting, a JSON file in squares + the schematic as its thumbnail), once per content
+// too (fingerprint `fp`, whatever the documents' order: the same sketch sent again = the same entry, `seen` moves). An entry holds
 // paths and a little metadata only (v14 sends scene flags to every client): thumbnails are small WebP files next to the module's
 // other files, never data URLs.
 //
@@ -36,6 +37,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { resultsOf, flatTilesOf, isFlatDoc, FLAT_FLAG } from "../flatten/flatten-core.mjs";
 import { layerOf, heldMark } from "../scene/map-chain.mjs";
+import { hashKey } from "../depth/post.mjs";
 
 /** Scene flag with the level timelines; scene flag with the AI tile list (named in the always-loaded entry). */
 export { HISTORY_FLAG, TILE_HISTORY_FLAG } from "./map-history-entry.mjs";
@@ -186,12 +188,26 @@ export function withEntry(rec, id, patch) {
   return { ...rec, items: rec.items.map((e) => (e.id === id ? { ...e, ...(typeof patch === "function" ? patch(e) : patch) } : e)) };
 }
 
-/** The timeline with a new sketch layout entry (version 0 of a painting): {id, layout (JSON path), thumb, at, note, info}. */
-export function withLayout(rec, { id, layout, thumb = "", at = Date.now(), note = "", info = {} } = {}) {
+/**
+ * The timeline with a new sketch layout entry (version 0 of a painting): {id, layout (JSON path), thumb, at, note, info, fp}.
+ * `fp` = layoutFingerprint of its file: a layout sent again unchanged is the SAME entry (sameLayout / withLayoutSeen), as a
+ * picture shown again is.
+ */
+export function withLayout(rec, { id, layout, thumb = "", at = Date.now(), note = "", info = {}, fp = "" } = {}) {
   const items = [...(rec?.items ?? [])];
-  items.push({ id, kind: "layout", layout, path: "", thumb, at, seen: at, note: clip(note), info, deps: uniq([layout]) });
+  items.push({ id, kind: "layout", layout, path: "", thumb, at, seen: at, note: clip(note), info, deps: uniq([layout]), ...(fp ? { fp } : {}) });
   return { v: 1, items, flats: [...flatsOf(rec)] };
 }
+
+/**
+ * The layout entry holding exactly this sketch (fingerprint `fp`), or null (fix 2026-12-09, alleys test: three paints of an
+ * unchanged sketch added three identical "layout" versions, each with its own JSON and thumbnail). The rule of the pictures:
+ * ONE ENTRY PER CONTENT, sent again = the same entry, its `seen` moves. Entries from before fingerprints never match.
+ */
+export const sameLayout = (rec, fp) => (fp ? rec?.items?.find((e) => e.kind === "layout" && e.fp === fp) ?? null : null);
+
+/** The timeline after layout entry `id` was sent again at `at` (its `seen` moves; nothing else changes). */
+export const withLayoutSeen = (rec, id, at = Date.now()) => withEntry(rec, id, (e) => ({ seen: Math.max(e.seen ?? 0, at) }));
 
 /** The entries in the window's order: oldest first. */
 export const entriesOf = (rec) => [...(rec?.items ?? [])].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
@@ -241,11 +257,14 @@ export function layoutToSpec(layout) {
   const pts = (list) => (list ?? []).map((p) => P(p[0], p[1]));
   const box = (o) => { const [x, y] = P(o.x, o.y); return { x, y, w: sq(o.w, size), h: sq(o.h, size) }; };
   return {
-    walls: (layout?.walls ?? []).map((w) => ({ a: P(...w.a), b: P(...w.b), kind: w.kind })),
+    // a wall's own height and word (a named run: "chain-link fence") are part of the sketch (fix 2026-12-09: lost on a restore)
+    walls: (layout?.walls ?? []).map((w) => ({ a: P(...w.a), b: P(...w.b), kind: w.kind, ...(w.height != null ? { height: w.height } : {}), ...(w.label ? { label: w.label } : {}) })),
     lights: (layout?.lights ?? []).map((l) => { const [x, y] = P(l.x, l.y); return { x, y, bright: sq(l.bright, size), dim: sq(l.dim, size), ...(l.color ? { color: l.color } : {}) }; }),
     objects: (layout?.objects ?? []).map((o) => ({
       label: o.label, shape: o.shape ?? "rect", ...(o.shape === "polygon" ? { points: pts(o.points) } : box(o)),
-      ...(o.rotation ? { rotation: o.rotation } : {}), ...(o.layer && o.layer !== "object" ? { layer: o.layer } : {}), ...(o.block ? { block: o.block } : {})
+      ...(o.rotation ? { rotation: o.rotation } : {}), ...(o.layer && o.layer !== "object" ? { layer: o.layer } : {}), ...(o.block ? { block: o.block } : {}),
+      // its own height and terrain (raised / sunken ground, slope, ramp) too (sketch-layout terrainFields)
+      ...(o.height != null ? { height: o.height } : {}), ...(o.elevation != null ? { elevation: o.elevation } : {}), ...(o.slope != null ? { slope: o.slope } : {}), ...(o.ramp != null ? { ramp: o.ramp } : {})
     })),
     rooms: (layout?.rooms ?? []).map((r) => ({ label: r.label, shape: r.shape ?? "rect", ...(r.shape === "polygon" ? { points: pts(r.points) } : box(r)), ...(r.open ? { open: true } : {}) }))
   };
@@ -256,6 +275,18 @@ export const specCounts = (spec) => ({ w: spec?.walls?.length ?? 0, l: spec?.lig
 
 /** The JSON file of a sketch layout version. */
 export const layoutFile = (layout, spec = layoutToSpec(layout)) => ({ v: 1, kind: "sketch-layout", grid: layout?.grid ?? null, rect: layout?.rect ?? null, spec });
+
+/**
+ * A layout file's fingerprint: the same sketch gives the same one whatever the order of its documents (each list sorted by
+ * content: a Restore re-creates documents in another order) and whichever documents hold it. Different walls, words, heights,
+ * lights, objects, rooms, grid or scene rectangle give another. A short string (scene flags go to every client).
+ */
+export function layoutFingerprint(file) {
+  const sorted = (list) => (list ?? []).map((x) => JSON.stringify(x)).sort();
+  const sp = file?.spec ?? {};
+  const g = file?.grid ?? {};
+  return hashKey(JSON.stringify({ grid: [g.size, g.distance, g.units, g.type], rect: file?.rect ?? null, walls: sorted(sp.walls), lights: sorted(sp.lights), objects: sorted(sp.objects), rooms: sorted(sp.rooms) }));
+}
 
 /**
  * The documents a layout restore replaces on the level (a fresh readLayout of the scene, no put-away placeholders):

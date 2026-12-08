@@ -6,8 +6,8 @@ import {
   planRef, openaiInputTokens, clampMaxEdge, rulesFor, outputFamily, outputTokens, estimateRequest, cheaperSize,
   mergeTables, usd, REF_PURPOSES, OUTPUT_TABLES, DEFAULTS, bigRef, usdDigits, fmtUsd
 } from "../scripts/image-cost.mjs";
-import { OPENAI_26_TOKENS, openaiOutputTokens, openaiPriceFloor } from "../scripts/providers/models.mjs";
-import { estimateSyncCost, estimateBatchCost } from "../scripts/batch/cost.mjs";
+import { OPENAI_26_TOKENS, openaiOutputTokens, openaiPriceFloor, outputShape } from "../scripts/providers/models.mjs";
+import { estimateSyncCost, estimateBatchCost, textTokens, TEXT_TOKENS_MIN } from "../scripts/batch/cost.mjs";
 
 let passed = 0;
 const test = (name, fn) => {
@@ -143,30 +143,64 @@ test("output family by model", () => {
   assert.equal(outputFamily("openrouter", "openai/gpt-image-2.5-sunburst"), "gpt-image-2.5");
   assert.equal(outputFamily("gemini", "gemini-3-pro-image"), null);
 });
-test("2.6 output table (owner's section 4)", () => {
+test("2.6 output table: the 1024 square per quality, other sizes on the one size curve (landscape = portrait)", () => {
   const f = "gpt-image-2.6";
-  const exp = { low: [824, 664], medium: [1449, 1132], high: [1756, 1353], xhigh: [3122, 2470], max: [7024, 5500] };
-  for (const [q, [a, b]] of Object.entries(exp)) {
+  const exp = { low: 824, medium: 1449, high: 1756, xhigh: 3122, max: 7024 };
+  for (const [q, a] of Object.entries(exp)) {
     assert.equal(outputTokens(f, q, 1024, 1024), a, q);
-    assert.equal(outputTokens(f, q, 1536, 1024), b, q);
-    assert.equal(outputTokens(f, q, 1024, 1536), b, `${q} portrait`);
+    assert.equal(outputTokens(f, q, 1536, 1024), Math.round(a * outputShape(1536, 1024)), q);
+    assert.equal(outputTokens(f, q, 1024, 1536), outputTokens(f, q, 1536, 1024), `${q} portrait`);
   }
+  assert.equal(outputShape(1024, 1024), 1);
   assert.equal(usd(outputTokens(f, "low", 1024, 1024), 30).toFixed(4), "0.0247");
   assert.equal(usd(outputTokens(f, "medium", 1024, 1024), 30).toFixed(4), "0.0435");
   assert.equal(usd(outputTokens(f, "high", 1024, 1024), 30).toFixed(4), "0.0527");
 });
-test("2.5 output: square = catalogue upper bound, wide from the summary ($0.0051/$0.0107/$0.0415)", () => {
+test("2.5 output: square = catalogue, 1536x1024 on the size curve (billed 158 / 343 / 1372)", () => {
   const f = "gpt-image-2.5";
   assert.equal(outputTokens(f, "medium", 1024, 1024), 439);
-  assert.equal(usd(outputTokens(f, "low", 1536, 1024), 30).toFixed(4), "0.0051");
-  assert.equal(usd(outputTokens(f, "medium", 1536, 1024), 30).toFixed(4), "0.0107");
-  assert.equal(usd(outputTokens(f, "high", 1536, 1024), 30).toFixed(4), "0.0415");
+  for (const [q, billed] of [["low", 158], ["medium", 343], ["high", 1372]]) {
+    const t = outputTokens(f, q, 1536, 1024);
+    assert.ok(Math.abs(t / billed - 1) < 0.06, `${q}: ${t} vs billed ${billed}`);
+  }
   assert.equal(outputTokens(f, "auto", 1024, 1024), outputTokens(f, "high", 1024, 1024), "auto = high");
 });
-test("partial images +100 tokens each; 4K grows ~1.9x; unknown family = null", () => {
+test("partial images +100 tokens each; unknown family = null", () => {
   assert.equal(outputTokens("gpt-image-2.6", "low", 1024, 1024, { partialImages: 2 }), 1024);
-  assert.equal(outputTokens("gpt-image-2.6", "high", 3840, 2160), Math.round(1353 * 1.9));
   assert.equal(outputTokens("nope", "low", 1024, 1024), null);
+});
+
+/**
+ * Output tokens BILLED by OpenAI (usage.output_tokens of our own calls, Data/ai-image-gen/_log 2026-10..12; one row per
+ * family / quality / size). The estimate must follow them (fix 2026-12-09: the sketch window showed $0.0803 for a 2416x1744
+ * high paint billed $0.099; the old flat-then-1.9x rule priced 2,243 of the 2,574 output tokens and 2,234 of the 3,569 of a
+ * 2048x2048 high picture).
+ */
+const BILLED = [
+  ["2.6", "low", 1024, 1024, 824], ["2.6", "medium", 1024, 1024, 1449], ["2.6", "high", 1024, 1024, 1758],
+  ["2.6", "low", 720, 1280, 446], ["2.6", "medium", 1056, 704, 872], ["2.6", "medium", 1536, 1024, 1132], ["2.6", "medium", 2048, 1376, 1528],
+  ["2.6", "medium", 1984, 2048, 2763], ["2.6", "medium", 1936, 2048, 2720], ["2.6", "medium", 2048, 1488, 1700], ["2.6", "medium", 1008, 2048, 967],
+  ["2.6", "medium", 1056, 2048, 990], ["2.6", "medium", 2048, 1968, 2749], ["2.6", "medium", 2048, 1808, 2373], ["2.6", "medium", 720, 912, 1000],
+  ["2.6", "medium", 1392, 2048, 1538], ["2.6", "medium", 784, 848, 1162], ["2.6", "high", 2048, 2048, 3569], ["2.6", "high", 2512, 1680, 2352],
+  ["2.6", "high", 2416, 1744, 2574],
+  ["2.5", "low", 1024, 1024, 196], ["2.5", "medium", 1024, 1024, 439], ["2.5", "high", 1024, 1024, 1756], ["2.5", "low", 1536, 1024, 158],
+  ["2.5", "medium", 1536, 1024, 343], ["2.5", "high", 1536, 1024, 1372], ["2.5", "low", 832, 1248, 134]
+];
+test("billed sizes: every measured size, both families, low / medium / high within 8% (tables of both modules)", () => {
+  for (const [fam, q, w, h, billed] of BILLED) {
+    const t = outputTokens(`gpt-image-${fam}`, q, w, h);
+    assert.ok(Math.abs(t / billed - 1) < 0.08, `${fam} ${q} ${w}x${h}: ${t} vs billed ${billed}`);
+    // the catalogue (limits, batch estimate, fallback price) uses the same curve
+    assert.equal(openaiOutputTokens(`gpt-image-${fam}-flare`, q, w, h), t, `${fam} ${q} ${w}x${h} one curve`);
+  }
+});
+test("the alleys sketch paint (2.6 Flare, high, 2416x1744, the schematic as 1 edit image, an 8,450-character prompt) is priced as billed ($0.0992)", () => {
+  // billed: 2,574 output + 1,518 image input + ~1,990 text input tokens = $0.0992 (log 2026-12-08, 3 calls); the window said $0.0803
+  const est = estimateSyncCost("openai", "gpt-image-2.6-flare", [{ quality: "high", width: 2416, height: 1744, refs: [1], promptChars: 8450 }]);
+  assert.ok(Math.abs(est / 0.0992 - 1) < 0.04, String(est));
+  assert.equal(textTokens(8450), 2113);
+  assert.equal(textTokens(0), TEXT_TOKENS_MIN, "unknown or short prompt: the measured floor");
+  assert.equal(textTokens(300), TEXT_TOKENS_MIN);
 });
 test("request estimate: owner's final table formula (output + k x 0.0046), 2.6 low 1024, 1 ref at 384", () => {
   const r = estimateRequest({ outTokens: 824, refTokens: [576] });
@@ -184,12 +218,12 @@ test("request estimate: owner's final table formula (output + k x 0.0046), 2.6 l
 test("cheaper frame hint: 1536x1024 vs square, only for squares", () => {
   const h = cheaperSize("gpt-image-2.6", "medium", 1024, 1024);
   assert.equal(h.width, 1536);
-  assert.equal(h.savingTokens, 1449 - 1132);
-  assert.equal(h.pct, 22);
+  assert.equal(h.savingTokens, 1449 - outputTokens("gpt-image-2.6", "medium", 1536, 1024));
+  assert.ok(h.pct >= 15 && h.pct <= 25, String(h.pct));
   assert.equal(cheaperSize("gpt-image-2.6", "medium", 1536, 1024), null);
   assert.equal(cheaperSize(null, "medium", 1024, 1024), null);
-  // 2.5 xhigh: no wide data, no hint
-  assert.equal(cheaperSize("gpt-image-2.5", "xhigh", 1024, 1024), null);
+  // every quality follows the one size curve (no "wide" column any more): xhigh gets the hint too
+  assert.ok(cheaperSize("gpt-image-2.5", "xhigh", 1024, 1024)?.savingTokens > 0);
 });
 test("table overrides from the world setting (JSON), bad input ignored", () => {
   const t = mergeTables('{"gpt-image-2.6":{"square":{"low":900}},"gpt-image-3":{"wide":{"low":10},"square":{"low":20}}}');
@@ -217,9 +251,8 @@ test("W6-F: catalogue output tokens / price floor pick the 2.6 table by model id
   assert.equal(openaiOutputTokens("gpt-image-2.6-sunburst", "medium", 1024, 1024), 1449);
   assert.equal(openaiOutputTokens("openai/gpt-image-2.6-flare", "high", 1024, 1024), 1756);
   assert.equal(openaiOutputTokens("gpt-image-2.5-flare", "low", 1024, 1024), 196);
-  assert.equal(openaiOutputTokens("gpt-image-2.6-flare", "high", 3840, 2160), Math.round(1756 * 1.9));
-  // owner's summary: 4K high ≈ $0.10
-  assert.ok(Math.abs(usd(openaiOutputTokens("gpt-image-2.6-flare", "high", 3840, 2160), 30) - 0.10) < 0.005);
+  // the 2048 square high: billed 3,569 (the old flat-then-1.9x rule said 2,234)
+  assert.ok(Math.abs(openaiOutputTokens("gpt-image-2.6-flare", "high", 2048, 2048) / 3569 - 1) < 0.05);
   assert.equal(openaiPriceFloor("low", 1024, 1024, "gpt-image-2.6-flare").toFixed(4), "0.0247");
   assert.equal(openaiPriceFloor("low", 1024, 1024).toFixed(5), (196 * 30 / 1e6).toFixed(5), "no model = old 2.5 floor");
 });

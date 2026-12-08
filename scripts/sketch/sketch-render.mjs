@@ -9,7 +9,7 @@
 // schematicOps() turns a layout (sketch-layout.mjs) into a list of drawing operations in schematic px; paintOps() runs
 // them on any 2D context (OffscreenCanvas in the browser; a recording stub in the tests), so the geometry is testable.
 import { toImage, planFrame } from "./sketch-frame.mjs";
-import { GRID_SQUARE, pxToSquares } from "./sketch-layout.mjs";
+import { GRID_SQUARE, pxToSquares, canonicalLayout } from "./sketch-layout.mjs";
 import { bbox, shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
 import { perspCamera, topOnly, prismFaces, wallBand, wallSteps, stepInFront, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
@@ -123,8 +123,16 @@ export const SIZES = Object.freeze({
 });
 const size = (S, [frac, min]) => Math.max(min, S * frac);
 
-/** Default options: the grid ruler and the light dots on. */
+/** Default options: the grid lines and the light dots on (the agent's own view reads squares off the grid lines). */
 export const RENDER_DEFAULTS = Object.freeze({ grid: true, lights: true, labels: true, objects: true, rooms: true, gaps: false, secrets: false });
+/**
+ * The grid of the schematic the PAINTER gets (fix 2026-12-09, alleys test of the art styles: the Ink painting kept faint lines
+ * one square apart on the roofs): only short ruler ticks along the scene's edges, never lines across the plan, so no grid can
+ * be copied into a floor, roof or paving. The agent's view keeps the full grid lines (grid: true).
+ */
+export const PAINT_GRID = "ruler";
+/** A ruler tick's length, as a share of one grid square. */
+export const RULER_TICK = 0.3;
 /** An object's word never shrinks below this share of the label size nor below OBJECT_MIN_PX schematic px (a smaller word
  *  goes beside its thing instead: a word the painter cannot read is worse than one beside its shape). */
 export const OBJECT_MIN_LABEL = 0.7;
@@ -174,6 +182,8 @@ const roomPoly = (r) => (r.shape === "polygon" && r.points?.length >= 3 ? r.poin
 
  */
 export function schematicOps(layout, frame, opts = {}) {
+  // one order from the content, never the scene's document order (a Restore re-creates documents in another order)
+  layout = canonicalLayout(layout);
   const o = { ...RENDER_DEFAULTS, ...opts };
   const S = layout.grid.size * frame.k;
   const sz = Object.fromEntries(Object.entries(SIZES).map(([k, v]) => [k, size(S, v)]));
@@ -201,10 +211,17 @@ export function schematicOps(layout, frame, opts = {}) {
   }
   // the content is clipped to the scene rectangle (a wall drawn past the scene edge must not paint the padding)
   ops.push({ op: "clip", x: frame.ox, y: frame.oy, w: frame.cw, h: frame.ch });
-  // the grid ruler (drawn over the ground areas and room floors)
+  // the grid (drawn over the ground areas and room floors): lines across the plan (the agent's view), or the painter's ruler
+  // (PAINT_GRID: short ticks along the scene's edges only)
   const gridOps = () => {
     if (!(o.grid && layout.grid.type === GRID_SQUARE && S >= 4)) return;
     const x0 = frame.ox, y0 = frame.oy, x1 = frame.ox + frame.cw, y1 = frame.oy + frame.ch;
+    if (o.grid === PAINT_GRID) {
+      const t = S * RULER_TICK, w = Math.max(1, sz.grid * 1.5);
+      for (let i = 0; i * S <= frame.cw + 0.5; i++) for (const [y, d] of [[y0, t], [y1, -t]]) ops.push({ op: "line", a: [x0 + i * S, y], b: [x0 + i * S, y + d], width: w, color: COLORS.grid, alpha: 0.8, grid: true, ruler: true });
+      for (let j = 0; j * S <= frame.ch + 0.5; j++) for (const [x, d] of [[x0, t], [x1, -t]]) ops.push({ op: "line", a: [x, y0 + j * S], b: [x + d, y0 + j * S], width: w, color: COLORS.grid, alpha: 0.8, grid: true, ruler: true });
+      return;
+    }
     for (let i = 0; i * S <= frame.cw + 0.5; i++) ops.push({ op: "line", a: [x0 + i * S, y0], b: [x0 + i * S, y1], width: sz.grid, color: COLORS.grid, alpha: 0.55, grid: true });
     for (let j = 0; j * S <= frame.ch + 0.5; j++) ops.push({ op: "line", a: [x0, y0 + j * S], b: [x1, y0 + j * S], width: sz.grid, color: COLORS.grid, alpha: 0.55, grid: true });
   };
@@ -847,8 +864,47 @@ export function paintOps(ctx, ops) {
  * one BECOMES (real walls with material and thickness, real doors / windows / gates fitting the setting, every fence
  * painted), a strict view-from-above clause with the usual offenders (hearths, wells, stairs, cranes, machines, figures),
  * underground places in solid rock, and no rugs or furniture the plan does not name.
+ * v4 (2026-12-09, the alleys painted in three styles): strictly top-down for tall things and appliances, named walls painted as
+ * named, things overhead as raised structures, a ruler instead of a grid; and (owner's ruling) the painter brings the place to
+ * life with furniture, clutter and signs of use beyond the plan, while building no wall, partition or barrier the plan lacks.
  */
 export const SKETCH_PROMPT = [
+  "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
+  "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
+  "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
+  "VIEW (unless the notes at the end ask for CENTRAL PERSPECTIVE): strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
+  "A fireplace or forge is its hearth and fire pit seen from above against the wall; a well is a stone ring around a dark round hole (a roof over it is seen as roof surface from above); stairs are parallel treads seen from above; a crane, bridge or gantry is its beams and rails seen from above; vehicles, machines, robots, mechs and statues show only their roofs, heads and shoulders from above, lying flat in their shape, never standing upright facing the viewer; trees are crowns seen from above; nothing tall is ever laid down flat to show its length or its front: a lamp post, street light, pole, post, column or sign is only its small top (a cap or the lamp head, its glow around it), never a pole lying on the ground; washing machines, dryers, stoves, fridges, cabinets and other appliances show only their flat tops and lids, never their front doors, round glass portholes, dials or drawers.",
+  "Legend (the plan's marks are only geometry: never paint their grey tones, outlines or line style):",
+  "an outlined grey band is a WALL: paint a real, solid wall of that thickness (or a little thicker) along the whole band, built of a material that fits the place (dressed or rough stone, timber, wattle and daub, plaster over brick, concrete, steel plating, rock), with visible texture, a lit top surface and crisp edges; never flat black or flat grey lines;",
+  "where a band ends the wall ends: an open side stays open, never close it; a band with no cut in it has NO opening;",
+  "a cut in a wall band holding a light hatched slab between two short cross lines is a CLOSED DOOR exactly filling that stretch: paint a real closed door seen from above, made to fit the place and its wall (planked wood with iron bands in a stone or timber building, an iron-studded gate in a fortress, a steel or sliding sci-fi bulkhead with a hazard-striped frame in a hangar or ship, a panelled modern door in a modern house), its frame set into the wall; a dark seam across a slab splits it into the leaves of a double door or a wide gate; a slab in a fence is a closed fence gate of the fence's material;",
+  "a cut in a wall band holding three thin parallel lines is a CLOSED WINDOW: paint a real window seen from above set into the wall thickness: a frame (wood, stone mullions, metal) holding glass panes with a sill, the glass catching a faint reflection; in a sci-fi place a reinforced viewport;",
+  "FORBIDDEN for every door, gate and window: open or ajar leaves, swing arcs, quarter circles, leaves at an angle, gaps or empty doorways in the wall, flat coloured or flat grey strips; keep the exact count and position of doors and windows, never move, merge, remove or add any;",
+  "a thin dark double line is a LOW WALL, FENCE, HEDGE or RAILING: paint every one along its whole length, joined to its gates, as thin as drawn; one named by a word beside it is exactly what the word says (see the named walls at the end), an unnamed one a wooden fence, a dry-stone wall, a hedge or a metal railing as fits the place; a thin dark line with short cross ticks is a row of iron bars or a grate (see-through);",
+  "white is floor or open ground; grey shapes with a thin blue outline and a word are objects: the word names what to paint there, filling that shape at that size, seen from above;",
+  "pale beige shapes with a thin dashed green outline are ground areas or floor coverings (a road, plaza, garden, water, rug): paint that surface filling the shape, under whatever stands on it;",
+  "a shape drawn inside another one in a deeper shade stands on it (a bucket on a well, a table on a rug): paint the thing on top over the thing below; the shades only show what stands on what;",
+  "a dashed teal outline with no fill is something OVERHEAD, raised above the ground (a fire escape, a balcony, a walkway, a gantry crane, beams, a canopy, an awning): paint exactly the structure its word names, filling that outline, seen from above over what lies under it (a fire escape is steel-grating landings with railings and stairs, fixed to the wall it touches); never turn it into a thing standing on the ground (a dumpster, crate, grate, fence or a ladder lying flat);",
+  "a grey italic word with no outline names the room it stands in (e.g. kitchen, bedroom): it chooses that room's floor and what fills it (a room is never painted as a roof);",
+  "yellow dots are the light sources of the scene (lamps, torches, candles, braziers, fireplaces): paint a fitting light there with a soft warm glow around it.",
+  "Bring the place to life: beyond what the plan names, fill it with the furniture, clutter, props, wear and signs of use and life that fit each room and spot and the description of the place (a room with nothing drawn in it is still a lived-in room of its kind; streets and yards have their litter, crates, puddles and stains), while every planned thing stays itself, in its place. These added details stand free: they never block a door, gate, window, stair or passage of the plan and never read as a wall, fence or barrier. Build no structure the plan does not draw: no walls, partitions, inner rooms, doorways, low walls, fences, railings or ledges beyond the plan's bands and lines.",
+  "Ground: outdoors, open ground fits the place (grass, dirt, cobbles, tarmac, sand); underground (a dungeon, cave, crypt, cellar, sewer, mine, bunker) everything outside the rooms and corridors is solid rock or packed earth, never grass, sky or open ground; inside a building, every room has a floor fitting it.",
+  "Lighting: enclosed rooms are shielded from daylight and lit only by their own light sources (no light source in a room: dim and even, never pitch black); open ground has soft, even daylight; no strong directional sunbeams, no glowing light where there is no dot, no coloured light pools beyond the dots.",
+  "The short magenta ticks along the edges of the plan only mark the squares of the game grid (a ruler; the painting has no grid); the plain grey border outside the plan is padding: continue the surroundings into it.",
+  "Remove every schematic mark from the result: no grid, no ruler ticks, no lines or seams that repeat the game grid, no words, letters or labels, no outlines, no dots, no grey blocks or bands.",
+  "Consistent scale (a person fills about one square), soft shadows, rich detail.",
+  "{description}"
+].join(" ");
+
+/**
+ * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
+ * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
+ * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
+ * here whenever SKETCH_PROMPT changes.
+ */
+export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  // f41f782 (v3 + the perspective note: before the alleys test of the art styles: a lamp post lying down, no chain-link, no fire escapes, a grid ghost)
+  [
   "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
   "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
   "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
@@ -874,15 +930,7 @@ export const SKETCH_PROMPT = [
   "Remove every schematic mark from the result: no grid, no words, letters or labels, no outlines, no dots, no grey blocks or bands.",
   "Consistent scale (a person fills about one square), soft shadows, rich detail.",
   "{description}"
-].join(" ");
-
-/**
- * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
- * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
- * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default
- * here whenever SKETCH_PROMPT changes.
- */
-export const LEGACY_SKETCH_PROMPTS = Object.freeze([
+  ].join(" "),
   // 42d77ec (v3: architect's grey plan, before the perspective mode)
   [
   "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
@@ -977,6 +1025,7 @@ export const OPENINGS_MAX = 60;
  * @returns {string} "" when there is none
  */
 export function openingsText(layout) {
+  layout = canonicalLayout(layout);
   const f = (x, y) => pxToSquares(layout, x, y).map((v) => Math.round(v * 100) / 100).join(",");
   const S = layout.grid.size;
   // one entry per opening: the chords of a door on a curve are one door (from its first to its last end)
@@ -1012,7 +1061,7 @@ export function perspectiveText(view) {
 
 /** The terrain note of the {description} (sketch-persp.mjs terrainModel): what the banks and ramps on the plan are, or "". */
 export function terrainText(layout) {
-  const tm = terrainModel(layout);
+  const tm = terrainModel(canonicalLayout(layout));
   if (!tm.areas.length && !tm.ramps.length) return "";
   const sq = (v) => `${Math.round(Math.abs(v) * 10) / 10} square${Math.abs(v) === 1 ? "" : "s"}`;
   const areas = tm.areas.map((t) => `${t.o.label} (${t.e > 0 ? "raised" : "sunken"} ${sq(t.e)})`);
@@ -1033,19 +1082,32 @@ export function perspectiveHidden(layout, view = layout?.view) {
 
 /** The wall-word note of the {description} (wallRuns): which runs are named, or "". */
 export function wallWordsText(layout) {
-  const words = [...new Set(wallRuns(layout?.walls ?? []).map((r) => r.label).filter(Boolean))];
-  if (!words.length) return "";
-  return `Walls named on the plan (dark italic words beside a run of wall): ${words.join(", ")}: paint each named run as exactly that structure (its material and build), all along that run and nowhere else; unnamed walls are walls fitting the place. Never paint these words.`;
+  const runs = wallRuns(canonicalLayout(layout)?.walls ?? []).filter((r) => r.label);
+  if (!runs.length) return "";
+  // fix 2026-12-09 (alleys test: a named "chain-link fence" came back left out or as a stone ledge in all three styles): each
+  // named run with the mark it is drawn as, and what "exactly that structure" excludes
+  const named = new Map();
+  for (const r of runs) { const k = r.label.toLowerCase(); if (!named.has(k)) named.set(k, { label: r.label, marks: new Set() }); named.get(k).marks.add(WALL_MARK_WORDS[r.kind] ?? WALL_MARK_WORDS.wall); }
+  const order = Object.values(WALL_MARK_WORDS);
+  const list = [...named.values()].map((n) => `${n.label} (${[...n.marks].sort((x, y) => order.indexOf(x) - order.indexOf(y)).join(", ")})`).join("; ");
+  return `Walls named on the plan (dark italic capitals beside a run of wall or fence): ${list}. Paint each named run as exactly that structure, with its own material and build, all along that run and nowhere else: a see-through one (a chain-link fence, wire, a railing, bars) shows the ground through it, a hedge is a hedge, a palisade is a row of stakes; never a solid wall, ledge or kerb of another material, never left out. Unnamed walls are walls fitting the place. Never paint these words.`;
 }
+/** How each wall kind is drawn on the plan (the named-walls note says which mark a word belongs to; listed in this order). */
+export const WALL_MARK_WORDS = Object.freeze({ wall: "a wall band", secret: "a wall band", low: "a thin double line", bars: "a line with cross ticks", door: "a door", gate: "a gate", window: "a window" });
 
-/** The {description} field: the GM's words, the scale, the rooms, the labels on the plan, the exact openings, the view, the terrain, the wall words. */
-export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [], openings = "", view = null, terrain = "", walls = "" } = {}) {
+/**
+ * The {description} field: the GM's words, the scale, the rooms, the labels on the plan, the things overhead, the view, the
+ * terrain, the wall words, the exact openings. `overhead` (fix 2026-12-09, alleys test: dashed fire escapes came back as
+ * dumpsters, a grate, a fence or ladders) = the labels of the things overhead, listed apart as raised structures.
+ */
+export function sketchDescription({ gm = "", labels = [], grid = null, rooms = [], openings = "", view = null, terrain = "", walls = "", overhead = [] } = {}) {
   const parts = [];
   const t = String(gm ?? "").trim();
   if (t) parts.push(`The place: ${t.replace(/[.\s]+$/, "")}.`);
   if (grid?.distance) parts.push(`One grid square is ${grid.distance} ${grid.units || "ft"}.`);
   if (rooms.length) parts.push(`Rooms named on the plan (grey words): ${rooms.join(", ")}.`);
   if (labels.length) parts.push(`Words written on the plan (paint these things, never the words): ${labels.join(", ")}.`);
+  if (overhead.length) parts.push(`Overhead (dashed teal outlines: raised structures seen from above, each exactly what its word says, over the ground or floor under it): ${overhead.join(", ")}.`);
   const pv = perspectiveText(view);
   if (pv) parts.push(pv);
   if (terrain) parts.push(terrain);

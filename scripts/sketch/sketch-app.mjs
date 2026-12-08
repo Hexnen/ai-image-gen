@@ -5,8 +5,8 @@ import { MODULE_ID } from "../constants.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, STRENGTH_RANGE, VIEW_FLAG } from "./sketch-layout.mjs";
-import { SKETCH_TYPE_KEY } from "./sketch-render.mjs";
-import { PLACEHOLDER_MODES, estimateSketch, paintFromSketch, renderSchematic, restoreSketch, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
+import { SKETCH_TYPE_KEY, PAINT_GRID } from "./sketch-render.mjs";
+import { PLACEHOLDER_MODES, estimateSketch, paintDescription, paintFromSketch, renderSchematic, restoreSketch, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
 import { STYLE_FLAG, sceneStyleId, styleList } from "./sketch-styles.mjs";
 import { openStyleEditor, styleOptionsHtml } from "./sketch-styles-app.mjs";
 
@@ -27,7 +27,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   if (!first) { ui.notifications.error(F("AIIMG.Sketch.Failed", { error: "schematic" })); return null; }
   const counts = layoutCounts(first.layout);
   let est = null;
-  try { est = estimateSketch(scene); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); }
+  // the price prices the long sketch prompt too (its text input): the description as it would go now
+  try { est = estimateSketch(scene, { description: paintDescription(first.layout, "", styleFor(scene)) }); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); }
   const priceLine = (e, n = 1) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage * n) }) : "");
   const st = sketchState(scene);
   // the paint view starts as the scene's own (scene flag, the agent's set_paint_mode or an earlier painting)
@@ -83,7 +84,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       const redraw = async () => {
         const n = ++seq;
         setBusy(true);
-        const r = await renderSchematic(scene, { grid: f.grid.checked, lights: f.lights.checked, perspective: viewIn(f) }).catch(() => null);
+        const r = await renderSchematic(scene, { grid: f.grid.checked && PAINT_GRID, lights: f.lights.checked, perspective: viewIn(f) }).catch(() => null);
         if (n !== seq) return;
         if (r) img.src = urlOf(r.blob);
         setBusy(false);

@@ -11,7 +11,7 @@
 // Co z tego robimy przy wysyłce (planRef): drabinka progów 512 → 384 → 304 → 208, cel wg „przeznaczenia” referencji,
 // nigdy nie powiększamy (poza dociągnięciem do pełnego kafelka, < 16 px), boki w wielokrotnościach 16, nigdy 513–1023.
 // Proporcje szersze niż 3:1 są tylko oznaczane (wide): obcinać ich nie wolno, a padding i tak dolicza openaiInputTokens.
-import { OPENAI_25_TOKENS, OPENAI_26_TOKENS } from "./providers/models.mjs";
+import { OPENAI_25_TOKENS, OPENAI_26_TOKENS, outputShape } from "./providers/models.mjs";
 
 export const TILE = 16;
 /** Progi dłuższego boku wysyłanej referencji (OpenAI). Kolejność: od największego. */
@@ -154,21 +154,16 @@ export const fmtUsd = (v) => (v == null ? "?" : `$${usdDigits(v)}`);
 // ---------- wyjście ----------
 
 /**
- * Tokeny wyjścia na obraz (SZACUNEK, pomiary osób trzecich). square = 1024x1024, wide = 1536x1024 (i 1024x1536).
- * gpt-image-2.6: tabela z podsumowania właściciela (sekcja 4; xhigh/max wide oznaczone tam „~”).
- * gpt-image-2.5: square = OPENAI_25_TOKENS z katalogu (ostrożna górna granica, jak dotąd); wide low/medium/high z
- * podsumowania (2.5 Flare 1536x1024: $0,0051 / $0,0107 / $0,0415 przy $30/1M → 170 / 357 / 1383); xhigh/max wide: brak
- * danych, więc = square (ostrożnie).
+ * Tokeny wyjścia obrazu 1024x1024 (square) wg rodziny i jakości: OPENAI_26_TOKENS / OPENAI_25_TOKENS z katalogu (jedno
+ * źródło). Inne rozmiary: × outputShape(w, h) z katalogu (krzywa dopasowana do naszych płatnych wywołań, fix 2026-12-09;
+ * dawna kolumna „wide” 1536x1024 leży na tej krzywej i nie jest już osobną liczbą).
  */
 export const OUTPUT_TABLES = Object.freeze({
   "gpt-image-2.6": {
-    // square = OPENAI_26_TOKENS z katalogu (jedno źródło, W6-F): 824 / 1449 / 1756 / 3122 / 7024
-    square: { low: OPENAI_26_TOKENS.low, medium: OPENAI_26_TOKENS.medium, high: OPENAI_26_TOKENS.high, xhigh: OPENAI_26_TOKENS.xhigh, max: OPENAI_26_TOKENS.max },
-    wide: { low: 664, medium: 1132, high: 1353, xhigh: 2470, max: 5500 }
+    square: { low: OPENAI_26_TOKENS.low, medium: OPENAI_26_TOKENS.medium, high: OPENAI_26_TOKENS.high, xhigh: OPENAI_26_TOKENS.xhigh, max: OPENAI_26_TOKENS.max }
   },
   "gpt-image-2.5": {
-    square: { low: OPENAI_25_TOKENS.low, medium: OPENAI_25_TOKENS.medium, high: OPENAI_25_TOKENS.high, xhigh: OPENAI_25_TOKENS.xhigh, max: OPENAI_25_TOKENS.max },
-    wide: { low: 170, medium: 357, high: 1383, xhigh: OPENAI_25_TOKENS.xhigh, max: OPENAI_25_TOKENS.max }
+    square: { low: OPENAI_25_TOKENS.low, medium: OPENAI_25_TOKENS.medium, high: OPENAI_25_TOKENS.high, xhigh: OPENAI_25_TOKENS.xhigh, max: OPENAI_25_TOKENS.max }
   }
 });
 
@@ -181,7 +176,7 @@ export function outputFamily(provider, model = "") {
   return null;
 }
 
-/** Tabele z nadpisaniami (JSON z ustawienia świata). Złe wpisy są pomijane, nigdy nie rzuca. */
+/** Tabele z nadpisaniami (JSON z ustawienia świata: kolumna square; dawna „wide” jest pomijana). Złe wpisy są pomijane, nigdy nie rzuca. */
 export function mergeTables(override, base = OUTPUT_TABLES) {
   const out = JSON.parse(JSON.stringify(base));
   let o = override;
@@ -189,35 +184,23 @@ export function mergeTables(override, base = OUTPUT_TABLES) {
   if (!o || typeof o !== "object") return out;
   for (const [fam, t] of Object.entries(o)) {
     if (!t || typeof t !== "object") continue;
-    out[fam] ??= { square: {}, wide: {} };
-    for (const col of ["square", "wide"]) {
-      for (const [q, v] of Object.entries(t[col] ?? {})) if (Number(v) > 0) out[fam][col][q] = Number(v);
-    }
+    out[fam] ??= { square: {} };
+    for (const [q, v] of Object.entries(t.square ?? {})) if (Number(v) > 0) out[fam].square[q] = Number(v);
   }
   return out;
 }
 
-const PX_FLAT = 2_400_000, PX_4K = 3840 * 2160, GROWTH_4K = 1.9;
-
 /**
- * Tokeny wyjścia jednego obrazu. Proporcje między 1:1 a 3:2 interpolowane (w skali log) między kolumnami; szersze niż 3:2
- * jak 3:2 (brak danych). Powyżej ~2,4 Mpx rośnie do ~1,9× przy 4K (jak dotychczasowy szacunek w models.mjs).
- * auto liczymy jak high. Partial images: +100 tokenów każdy.
+ * Tokeny wyjścia jednego obrazu: square[jakość] × outputShape(w, h) (providers/models.mjs, ta sama krzywa co limity i
+ * cena awaryjna). auto liczymy jak high. Partial images: +100 tokenów każdy.
  */
 export function outputTokens(family, quality, width, height, { partialImages = 0, tables = OUTPUT_TABLES } = {}) {
   const t = tables?.[family];
   if (!t) return null;
   const q = quality === "auto" ? "high" : quality;
   const sq = t.square?.[q] ?? t.square?.medium;
-  const wd = t.wide?.[q] ?? sq;
   if (!(sq > 0)) return null;
-  const w = Number(width) || 1024, h = Number(height) || 1024;
-  const r = Math.max(w, h) / Math.min(w, h);
-  const k = Math.min(1, Math.max(0, Math.log(r) / Math.log(1.5)));
-  let tok = sq + (wd - sq) * k;
-  const px = w * h;
-  if (px > PX_FLAT) tok *= 1 + (GROWTH_4K - 1) * Math.min(1, (px - PX_FLAT) / (PX_4K - PX_FLAT));
-  return Math.round(tok + Math.max(0, Math.floor(Number(partialImages) || 0)) * DEFAULTS.partialTokens);
+  return Math.round(sq * outputShape(width, height) + Math.max(0, Math.floor(Number(partialImages) || 0)) * DEFAULTS.partialTokens);
 }
 
 /**
