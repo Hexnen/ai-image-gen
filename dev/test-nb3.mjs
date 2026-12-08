@@ -102,7 +102,7 @@ await test("Now (Interactions): 1K, default thinking omitted, store:false, refs 
   assert.equal(b.store, false);
   assert.deepEqual(b.input.map((p) => p.type), ["image", "text"]);
   assert.equal(b.input[1].text, "a fox");
-  assert.deepEqual(b.response_format, { type: "image", delivery: "inline", aspect_ratio: "1:1", image_size: "1K" });
+  assert.deepEqual(b.response_format, { type: "image", aspect_ratio: "1:1", image_size: "1K" });
   assert.equal(b.generation_config, undefined, "medium is the model's default: not sent");
   assert.equal(r.route, "interactions");
   assert.equal(r.blob.type, "image/png");
@@ -112,14 +112,14 @@ await test("Now (Interactions): 8K + thinking high + 16:9 + transparent -> image
   await gemini.generate({ apiKey: KEY, model: NB3, prompt: "p", width: 1920, height: 1080, imageSize: "8K", thinkingLevel: "high", transparent: true });
   const b = calls[0].body;
   assert.equal(b.input, "p", "no refs: plain text input");
-  assert.deepEqual(b.response_format, { type: "image", delivery: "inline", aspect_ratio: "16:9", image_size: "8K", background: "transparent", mime_type: "image/png" });
+  assert.deepEqual(b.response_format, { type: "image", aspect_ratio: "16:9", image_size: "8K", background: "transparent", mime_type: "image/png" });
   assert.deepEqual(b.generation_config, { thinking_level: "high" });
 });
 await test("Now (Interactions): thinking minimal sent; opaque edit -> background opaque (no mime); unknown 0.5K -> 1K", async () => {
   const calls = mockFetch(() => [200, ixAnswer({})]);
   await gemini.generate({ apiKey: KEY, model: NB3, prompt: "p", refs: [picture], width: 768, height: 1024, imageSize: "0.5K", thinkingLevel: "minimal", opaque: true });
   const b = calls[0].body;
-  assert.deepEqual(b.response_format, { type: "image", delivery: "inline", aspect_ratio: "3:4", image_size: "1K", background: "opaque" });
+  assert.deepEqual(b.response_format, { type: "image", aspect_ratio: "3:4", image_size: "1K", background: "opaque" });
   assert.deepEqual(b.generation_config, { thinking_level: "minimal" });
 });
 await test("older Gemini models never get a background field (transparent ignored)", async () => {
@@ -200,12 +200,12 @@ await test("price table (Google's per-image rows): Now 1K/2K/4K/8K = $0.0336/0.0
     near(M.getModel("gemini", NB3).tokens[s] * 15 / 1e6, batch[s], 1e-9);
   }
 });
-await test("estimates: batch = tokens x $15/M + (260/ref + 150) x $0.75/M; Now = 2x batch; tokens 1,120 .. 11,340", () => {
+await test("estimates: batch = tokens x $15/M + thinking (medium 1,580) x $3.75/M + (1,120/ref + 150 text) x $0.75/M; Now = 2x batch", () => {
   const exp = { "1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340 };
   for (const [s, tok] of Object.entries(exp)) {
     const it = [{ imageSize: s, refs: [1, 2] }];
     const batch = C.estimateBatchCost("gemini", NB3, it);
-    near(batch, tok * 15 / 1e6 + (260 * 2 + 150) * 0.75 / 1e6, 1e-12);
+    near(batch, tok * 15 / 1e6 + 1580 * 3.75 / 1e6 + (1120 * 2 + 150) * 0.75 / 1e6, 1e-12);
     near(C.estimateSyncCost("gemini", NB3, it), batch * 2, 1e-12);
   }
   // an image alone (no prompt / refs) matches Google's per-image price at both rates

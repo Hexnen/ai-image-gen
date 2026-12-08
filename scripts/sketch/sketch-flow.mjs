@@ -72,7 +72,15 @@ export async function layoutOf(scene, { levelId } = {}) {
 }
 
 /**
- * Size the model will return for this scene (the type's size reshaped to the scene's proportions) + its price. `description`
+ * Gemini size tier of a painting: "auto" = the tier whose real picture reaches the map's planned pixel size (the type's size
+ * reshaped to the scene, what OpenAI is sent), never below the type's own tier (api configFor, models.mjs geminiTierFor).
+ * (fix 2026-12-08, first real NB3 sketch: the type's 1K came back 1152x864, a map at 32 px per square against 67 on GPT)
+ */
+const PAINT_SIZE = Object.freeze({ imageSize: "auto" });
+
+/**
+ * Size the model will return for this scene (the type's size reshaped to the scene's proportions; Gemini: the real picture of
+ * the tier PAINT_SIZE picks) + its price. `description`
  * = the painter's {description} (paintDescription) when known: the long sketch prompt is billed as text input too (fix
  * 2026-12-09: ~2,000 text tokens were priced as 150). `mode` "batch" = the Batch API's rate (canBatch / noBatchReason say
  * whether the model has one); `provider` / `model` = the paint window's choice for this run (default: the type's own).
@@ -81,7 +89,7 @@ export function estimateSketch(scene, { count = 1, description, mode = "fast", p
   const { rect } = sceneFrame(scene);
   const api = game.modules.get(MODULE_ID)?.api;
   return api.estimateGeneration({
-    typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count, mode: mode === "batch" ? "batch" : "sync",
+    typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count, mode: mode === "batch" ? "batch" : "sync", ...PAINT_SIZE,
     ...(provider ? { provider } : {}), ...(model ? { model } : {}), ...(typeof description === "string" ? { description } : {})
   });
 }
@@ -96,14 +104,15 @@ function drawn(layout, frame, opts) {
 }
 
 /**
- * The schematic of a scene, at the model's size (or `width` x `height`). `grid` defaults to the painter's ruler (PAINT_GRID:
- * what a painting sends); `grid: true` = lines across the plan (the agent's view), false = none.
+ * The schematic of a scene, at the model's size (or `width` x `height`; `provider` / `model` = the run's model, default the
+ * type's: the size it returns, estimateSketch). `grid` defaults to the painter's ruler (PAINT_GRID: what a painting sends);
+ * `grid: true` = lines across the plan (the agent's view), false = none.
  * @returns {Promise<{blob:Blob, frame:object, layout:object, square:number}>}  square = one grid square in px
  */
-export async function renderSchematic(scene, { width, height, levelId, ...opts } = {}) {
+export async function renderSchematic(scene, { width, height, levelId, provider, model, ...opts } = {}) {
   const layout = await layoutOf(scene, { levelId });
   let W = Number(width), H = Number(height);
-  if (!(W > 0 && H > 0)) ({ width: W, height: H } = estimateSketch(scene));
+  if (!(W > 0 && H > 0)) ({ width: W, height: H } = estimateSketch(scene, { provider, model }));
   const frame = planFrame({ rect: layout.rect, outW: W, outH: H });
   const o = { ...RENDER_DEFAULTS, grid: PAINT_GRID, ...opts };
   const { c } = drawn(layout, frame, o);
@@ -317,7 +326,7 @@ export async function paintFromSketch(scene, o = {}) {
   const p = await preparePaint(scene, o);
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
-    typeKey: SKETCH_TYPE_KEY, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic, ...modelOf(o),
+    typeKey: SKETCH_TYPE_KEY, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic, ...modelOf(o), ...PAINT_SIZE,
     aspectRatio: p.layout.rect.w / p.layout.rect.h, count: p.count, pick: true, output: { passthrough: true },
     saveTo: { dir: p.dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
   });
@@ -348,7 +357,7 @@ export async function submitSketchBatch(scene, o = {}) {
     secret: { style: styleRecord(p.style) }
   }));
   const submit = sketchTestHooks.submit ?? game.modules.get(MODULE_ID).api.submitImageBatch;
-  const batch = await submit({ typeKey: SKETCH_TYPE_KEY, apply: SKETCH_APPLY_ID, items, pick: p.count > 1, caller: MODULE_ID, ...modelOf(o) });
+  const batch = await submit({ typeKey: SKETCH_TYPE_KEY, apply: SKETCH_APPLY_ID, items, pick: p.count > 1, caller: MODULE_ID, ...modelOf(o), ...PAINT_SIZE });
   return { mode: "batch", batch, count: p.count };
 }
 

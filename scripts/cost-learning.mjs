@@ -49,19 +49,21 @@ export function isSample(e) {
  * median of whole costs, so a perspective prompt ~900 characters longer got the same price and the estimate was 2.5-4 % low):
  * the logged text tokens (input minus its image part, `tokens.in - tokens.img`) at the table's text rate; 0 when the log does
  * not split them or the provider's table does not price the prompt (then the whole cost counts as the rest, as before).
+ * Gemini too since 2026-12-08 (tokens.img from usage promptTokensDetails / input_tokens_by_modality, the model's input rate).
  */
 export function textCostOf(e, mode = modeOfKind(e?.kind)) {
-  const price = textTokenPrice(e?.provider, mode);
+  const price = textTokenPrice(e?.provider, mode, e?.model);
   const inT = Number(e?.tokens?.in), img = Number(e?.tokens?.img);
   return price > 0 && Number.isFinite(inT) && Number.isFinite(img) && inT >= img ? (inT - img) * price : 0;
 }
 
 /**
  * @param {object[]} entries log entries (any order)
- * @returns {Map<string,{median:number, n:number, max3:number, base:number, baseMax3:number}>} per key; only keys with at least
+ * @returns {Map<string,{median:number, n:number, max3:number, base:number, baseMax3:number, split:boolean}>} per key; only keys with at least
  *   `minSamples` usable runs. median: of the newest `window` samples without outliers; max3: the dearest of the 3 newest raw
  *   samples; base / baseMax3: the same of the costs WITHOUT their prompt text (textCostOf), so a request with a longer or
- *   shorter prompt is priced as base + its own text (learnedPrice)
+ *   shorter prompt is priced as base + its own text (learnedPrice); split = every sample counted had its prompt text logged
+ *   apart (else learnedPrice keeps the median of whole costs)
  */
 export function summarize(entries, { minSamples = MIN_SAMPLES, window = WINDOW, outlier = OUTLIER } = {}) {
   const groups = new Map();
@@ -70,7 +72,10 @@ export function summarize(entries, { minSamples = MIN_SAMPLES, window = WINDOW, 
     const mode = modeOfKind(e.kind);
     const k = learnKey(e, mode);
     const g = groups.get(k) ?? [];
-    if (g.length < window) g.push({ cost: Number(e.cost), base: Number(e.cost) - textCostOf(e, mode) });
+    // split: the log separates this sample's prompt text (tokens.in / tokens.img); an older Gemini row without tokens.img is
+    // not split, its base still holds the text, so a group with one never adds the prompt's text again (learnedPrice)
+    const split = textTokenPrice(e.provider, mode, e.model) > 0 && Number.isFinite(Number(e.tokens?.in)) && Number.isFinite(Number(e.tokens?.img));
+    if (g.length < window) g.push({ cost: Number(e.cost), base: Number(e.cost) - textCostOf(e, mode), split });
     groups.set(k, g);
   }
   const out = new Map();
@@ -80,7 +85,8 @@ export function summarize(entries, { minSamples = MIN_SAMPLES, window = WINDOW, 
     if (kept.length < minSamples) continue;
     out.set(k, {
       median: median(kept.map((x) => x.cost)), n: kept.length, max3: Math.max(...list.slice(0, 3).map((x) => x.cost)),
-      base: median(kept.map((x) => x.base)), baseMax3: Math.max(...list.slice(0, 3).map((x) => x.base))
+      base: median(kept.map((x) => x.base)), baseMax3: Math.max(...list.slice(0, 3).map((x) => x.base)),
+      split: kept.every((x) => x.split) && list.slice(0, 3).every((x) => x.split)
     });
   }
   return out;
@@ -95,9 +101,9 @@ export const learnedLimit = (l) => Math.max(l.median * LIMIT_MARGIN, l.max3);
  * table's own textTokens), the limit with the margin, never below the dearest of the last 3 runs (as base) + this text.
  * Unknown length: the median of whole costs, as before (learnedLimit).
  */
-export function learnedPrice(l, { provider, mode = "sync", promptChars } = {}) {
-  const price = textTokenPrice(provider, mode);
-  if (!(price > 0) || !Number.isFinite(promptChars) || !Number.isFinite(l?.base)) return { display: l.median, limit: learnedLimit(l) };
+export function learnedPrice(l, { provider, model, mode = "sync", promptChars } = {}) {
+  const price = textTokenPrice(provider, mode, model);
+  if (!(price > 0) || !Number.isFinite(promptChars) || !Number.isFinite(l?.base) || l?.split === false) return { display: l.median, limit: learnedLimit(l) };
   const text = textTokens(promptChars) * price, display = l.base + text;
   return { display, limit: Math.max(display * LIMIT_MARGIN, l.baseMax3 + text) };
 }
@@ -157,7 +163,7 @@ export function estimateBatchInfo(provider, model, items) {
       imageSize: it.imageSize, thinkingLevel: it.thinkingLevel, refsCount: it.refs?.length ?? 0
     }, "batch");
     if (l) {
-      const p = learnedPrice(l, { provider, mode: "batch", promptChars });
+      const p = learnedPrice(l, { provider, model, mode: "batch", promptChars });
       display += p.display; limit += p.limit;
     } else {
       const t = estimateBatchCost(provider, model, [{ ...it, promptChars }]);

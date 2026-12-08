@@ -329,6 +329,31 @@ await test("submit (Gemini Nano Banana 2): batchGenerateContent lines, ref1 = th
   await R.removeBatch(rec.id);
 });
 
+await test("NB3 size (fix 2026-12-08, first real NB3 sketch: planned 1536x1152, 1K came back 1152x864): the tier that reaches the planned map, its real size everywhere", async () => {
+  const S3 = mkScene("S3", "Vault"); scenes.set(S3.id, S3);
+  const nb3 = { provider: "gemini", model: "gemini-nano-banana-3" };
+  // the type plans 2048x2048 reshaped to the scene (1000 x 800 -> 5:4, ~4.2 Mpx, what OpenAI is sent): NB3 2K 5:4 = 2272x1817
+  const gpt = Fl.estimateSketch(S3, openaiCfg);
+  const est = Fl.estimateSketch(S3, { ...nb3, description: "x" });
+  assert.equal(est.imageSize, "2K");
+  assert.deepEqual([est.width, est.height], [2272, 1817], "the real NB3 picture (AI Studio table), not the type's size reshaped");
+  assert.ok(est.width * est.height >= gpt.width * gpt.height * 0.85, "not half the map OpenAI paints");
+  // the old way (the type's 1K): a quarter of the pixels
+  assert.ok(est.width * est.height > 4 * 1120 * 895 * 0.9);
+  // the price: 2K image + medium thinking + the schematic + the prompt's text, Now ~= 2x Batch
+  const batch = Fl.estimateSketch(S3, { ...nb3, description: "x", mode: "batch" });
+  assert.ok(est.perImage > 0.0504 + 1580 * 7.5 / 1e6, `2K + thinking: ${est.perImage}`);
+  assert.ok(Math.abs(batch.perImage * 2 - est.perImage) < 1e-9);
+  // the Batch line asks for 2K at 5:4 and the record plans the crop on the real size
+  const before = sent.gemini.length;
+  const r = await Fl.paintFromSketch(S3, { mode: "batch", count: 1, description: "vault", ...nb3 });
+  const rec = R.getBatch(r.batch.id);
+  const line = sent.gemini[before][0];
+  assert.deepEqual(line.request.generation_config.image_config, { aspect_ratio: "5:4", image_size: "2K" });
+  assert.deepEqual([rec.items[0].meta.payload.outW, rec.items[0].meta.payload.outH], [2272, 1817]);
+  await R.removeBatch(rec.id);
+});
+
 await test("submit refusals: a model without a Batch API (2.6, OpenRouter) and a missing key send nothing", async () => {
   const n = sent.calls.length;
   await assert.rejects(Fl.paintFromSketch(S1, { mode: "batch", provider: "openai", model: "gpt-image-2.6-flare" }), (e) => e.code === "noBatchModel");
@@ -545,6 +570,50 @@ await test("window price (fix 2026-12-10): every input that changes the prompt r
   const app = src("scripts/sketch/sketch-app.mjs");
   assert.match(app, /f\.description\?\.addEventListener\("input", refreshRun\);/);
   assert.match(app, /const viewChanged = \(\) => \{ saveView\(\); redraw\(\); refreshRun\(\); \};/);
+});
+
+await test("window preview (fix 2026-12-08: the caption kept 2416x1744 after Nano Banana 3 was picked): the size line and price follow the chosen model", async () => {
+  const S = mkScene("SV", "Preview"); scenes.set(S.id, S);
+  const node = (props = {}) => {
+    const ls = {};
+    return { ...props, listeners: ls, style: {}, addEventListener(t, fn) { (ls[t] ??= []).push(fn); }, fire(t) { for (const fn of ls[t] ?? []) fn({}); } };
+  };
+  const radios = ["fast", "batch"].map((v) => node({ value: v, checked: v === "fast", disabled: false }));
+  const f = {
+    description: node({ value: "" }), style: node({ value: "" }), mode: node({ value: "flat" }), strength: node({ value: "50" }), cx: node({ value: "50" }), cy: node({ value: "50" }),
+    grid: node({ checked: true }), lights: node({ checked: true }), objectWalls: node({ checked: true }), placeholders: node({ value: "remove" }), count: node({ value: "1" }),
+    model: node({ value: "openai|gpt-image-2.5-sunburst" }), run: { get value() { return radios.find((r) => r.checked)?.value; } }
+  };
+  const sel = {
+    form: { elements: f }, ".aiimg-sketch-preview img": node(), ".aiimg-sketch-busy": node(), ".aiimg-sketch-size": node({ innerHTML: "" }), 'button[data-action="paint"]': node(),
+    '[data-run-price="fast"]': node(), '[data-run-price="batch"]': node(), ".aiimg-sketch-runhint": node(), ".aiimg-sketch-price": node(), ".aiimg-sketch-block": node()
+  };
+  const el = { matches: () => false, querySelector: (s) => sel[s] ?? null, querySelectorAll: (s) => (s === 'input[name="run"]' ? radios : []) };
+  const seen = {};
+  const { DialogV2 } = foundry.applications.api;
+  const wait0 = DialogV2.wait;
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0)); };
+  DialogV2.wait = async ({ render, content }) => {
+    seen.content = content;
+    render(null, { element: el });
+    f.model.value = "gemini|gemini-nano-banana-3"; f.model.fire("change");
+    await settle();
+    seen.nb3 = [sel[".aiimg-sketch-size"].innerHTML, sel[".aiimg-sketch-price"].innerHTML];
+    f.model.value = "openai|gpt-image-2.5-sunburst"; f.model.fire("change");
+    await settle();
+    seen.gpt = [sel[".aiimg-sketch-size"].innerHTML, sel[".aiimg-sketch-price"].innerHTML];
+    return null;
+  };
+  try {
+    const { openSketch } = await import("../scripts/sketch/sketch-app.mjs");
+    assert.equal(await openSketch({ scene: S }), null);
+  } finally { DialogV2.wait = wait0; }
+  const g = Fl.estimateSketch(S, openaiCfg), n = Fl.estimateSketch(S, { provider: "gemini", model: "gemini-nano-banana-3" });
+  assert.match(seen.content, /<span class="aiimg-sketch-size">\d+×\d+ px · \d+ px \//, "the size line is its own element");
+  assert.match(seen.nb3[0], new RegExp(`^${n.width}×${n.height} px · `), `NB3: ${seen.nb3[0]}`);
+  assert.match(seen.nb3[1], new RegExp(`"w":${n.width},"h":${n.height}`), "the price line too");
+  assert.match(seen.gpt[0], new RegExp(`^${g.width}×${g.height} px · `), `back to GPT: ${seen.gpt[0]}`);
+  assert.notEqual(seen.nb3[0], seen.gpt[0]);
 });
 
 await test("wiring: the handler and its batches-window entry (scene name, kind, Open) are registered at every start; api.sketch.paint takes the mode", () => {

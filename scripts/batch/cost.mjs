@@ -1,4 +1,4 @@
-import { OPENAI_RATES, getModel, fitGeminiSize, fitOpenAIQuality, openaiSizeFor, openaiOutputTokens, openrouterEstimate } from "../providers/models.mjs";
+import { OPENAI_RATES, GEMINI_REF_TOKENS, getModel, fitGeminiSize, fitOpenAIQuality, geminiThoughtTokens, openaiSizeFor, openaiOutputTokens, openrouterEstimate } from "../providers/models.mjs";
 
 // Stawki batch (USD / token) i koszt z usage. Port z roleplay workshopBatch/cost.ts.
 // OpenAI batch = sync ÷ 2: text-in $2.50, image-in $4, image-out $15 za 1M tok.
@@ -78,15 +78,37 @@ export const textTokens = (promptChars) => Math.max(TEXT_TOKENS_MIN, Math.ceil((
 
 /**
  * Cena jednego tokenu tekstu promptu (wejście) w trybie `mode` ("sync" = stawki standard = 2× batch, "batch"); 0 tam, gdzie
- * tabela nie wycenia długości promptu (Gemini, OpenRouter). Ta sama stawka, co w estimateBatchCost / estimateSyncCost.
+ * tabela nie wycenia długości promptu (OpenRouter). Ta sama stawka, co w estimateBatchCost / estimateSyncCost. Gemini: stawka
+ * wejścia tieru modelu (`model`; bez modelu: nieznany = najdroższy tier, jak geminiTierOf).
  * (fix 2026-12-09: wyuczona cena — mediana z logu — pomijała długość promptu: perspektywa ~900 znaków dłuższa, ta sama cena)
+ * (fix 2026-12-08, NB3: Gemini też — prompt szkicu to 3 212 tokenów tekstu, prawdziwe wywołanie)
  */
-export const textTokenPrice = (provider, mode = "sync") => (provider === "openai" ? OPENAI_BATCH_TEXT_IN * (mode === "batch" ? 1 : 2) : 0);
+export const textTokenPrice = (provider, mode = "sync", model = "") => {
+  const k = mode === "batch" ? 1 : 2;
+  if (provider === "openai") return OPENAI_BATCH_TEXT_IN * k;
+  if (provider === "gemini") return GEMINI_BATCH[geminiTierOf(model)].in * k;
+  return 0;
+};
+
+/**
+ * Tokeny jednego obrazu Gemini przed wysłaniem (Teraz i Batch, okna i rekord batcha): obraz wyjścia wg rozmiaru (katalog
+ * `tokens`), thinking wg poziomu (katalog `thoughts`, geminiThoughtTokens), tekst promptu wg długości (textTokens, jak OpenAI),
+ * GEMINI_REF_TOKENS na obraz wejściowy (referencje, schemat szkicu).
+ * (fix 2026-12-08, dwa prawdziwe wywołania NB3 1K: portret 47 tok. tekstu + 1 120 obrazu + 1 522 thinking = $0.0451 przy
+ * szacunku $0.0338; szkic 3 212 tekstu + 1 120 schematu + 1 120 + 1 579 thinking = $0.0519 przy $0.0342: thinking, tekst
+ * i schemat nie były liczone)
+ * @returns {{in:number, image:number, thoughts:number}}
+ */
+export function geminiEstimateTokens(model, { imageSize, thinkingLevel, refs = 0, promptChars } = {}) {
+  const m = getModel("gemini", model);
+  const image = m?.tokens?.[fitGeminiSize(model, imageSize)] ?? 2000; // nieznany model: ostrożnie
+  return { in: textTokens(promptChars) + GEMINI_REF_TOKENS * refs, image, thoughts: geminiThoughtTokens(model, thinkingLevel) };
+}
 
 /**
  * SZACUNEK kosztu batcha przed wysłaniem (do limitów). OpenAI: tokeny wyjścia wg jakości i rozmiaru (outputShape), tekst
- * promptu wg jego długości (`promptChars` pozycji, textTokens); Gemini: tokeny wg rozmiaru z katalogu modeli, ~260 tok. na
- * obraz wejściowy.
+ * promptu wg jego długości (`promptChars` pozycji, textTokens); Gemini: geminiEstimateTokens (obraz wg rozmiaru, thinking wg
+ * poziomu, tekst promptu, obrazy wejściowe).
  */
 export function estimateBatchCost(provider, model, items) {
   let total = 0;
@@ -101,9 +123,8 @@ export function estimateBatchCost(provider, model, items) {
       total += outCost + refs * 1536 * OPENAI_BATCH_IMAGE_IN + textTokens(it.promptChars) * OPENAI_BATCH_TEXT_IN;
     } else if (provider === "gemini") {
       const r = GEMINI_BATCH[geminiTierOf(model)];
-      const m = getModel("gemini", model);
-      const tokens = m?.tokens?.[fitGeminiSize(model, it.imageSize)] ?? 2000; // nieznany model: ostrożnie
-      total += tokens * r.outImage + (260 * refs + 150) * r.in;
+      const t = geminiEstimateTokens(model, { imageSize: it.imageSize, thinkingLevel: it.thinkingLevel, refs, promptChars: it.promptChars });
+      total += t.image * r.outImage + t.thoughts * r.outText + t.in * r.in;
     }
   }
   return total;

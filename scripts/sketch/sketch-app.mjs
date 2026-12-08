@@ -49,6 +49,9 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   const st = sketchState(scene);
   // the paint view starts as the scene's own (scene flag, the agent's set_paint_mode or an earlier painting)
   const v0 = first.layout.view;
+  // the preview's size line: the picture the CHOSEN model returns (redrawn when the model changes; fix 2026-12-08: it kept
+  // saying 2416×1744 (GPT) after Nano Banana 3 was picked, which paints 2336×1752 / 1152×864)
+  const sizeText = (r) => `${r.frame.outW}×${r.frame.outH} px · ${Math.round(r.square)} px / ${esc(L("AIIMG.Sketch.Square"))}`;
   const urls = [];
   const urlOf = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
   // the art style (sketch-styles.mjs): the scene's, else its last painting's; "" = none (painted as before)
@@ -60,7 +63,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     ${st ? `<p class="hint aiimg-sketch-painted"><i class="fa-solid fa-paintbrush" inert></i> ${esc(F("AIIMG.Sketch.Painted", { date: when }))}</p>` : ""}
     <figure class="aiimg-sketch-preview" style="margin:0 0 .5em;text-align:center">
       <img alt="${esc(L("AIIMG.Sketch.Preview"))}" style="max-width:100%;max-height:300px;border:1px solid var(--color-border, #888);background:#fff">
-      <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · ${first.frame.outW}×${first.frame.outH} px · ${Math.round(first.square)} px / ${esc(L("AIIMG.Sketch.Square"))}<span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
+      <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · <span class="aiimg-sketch-size">${sizeText(first)}</span><span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
     </figure>
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.Sketch.StyleHint"))}</p></div>
@@ -99,14 +102,14 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       let seq = 0;
       // (fix 2026-12-08, second real test: a preview takes seconds and showed nothing meanwhile) the old picture is dimmed
       // and the caption says it is being redrawn until the newest one is in
-      const img = el.querySelector(".aiimg-sketch-preview img"), busy = el.querySelector(".aiimg-sketch-busy");
+      const img = el.querySelector(".aiimg-sketch-preview img"), busy = el.querySelector(".aiimg-sketch-busy"), size = el.querySelector(".aiimg-sketch-size");
       const setBusy = (on) => { if (busy) busy.hidden = !on; if (img) img.style.opacity = on ? "0.45" : ""; };
       const redraw = async () => {
         const n = ++seq;
         setBusy(true);
-        const r = await renderSchematic(scene, { grid: f.grid.checked && PAINT_GRID, lights: f.lights.checked, perspective: viewIn(f) }).catch(() => null);
+        const r = await renderSchematic(scene, { grid: f.grid.checked && PAINT_GRID, lights: f.lights.checked, perspective: viewIn(f), ...parseModelChoice(f.model?.value) }).catch(() => null);
         if (n !== seq) return;
-        if (r) img.src = urlOf(r.blob);
+        if (r) { img.src = urlOf(r.blob); if (size) size.innerHTML = sizeText(r); }
         setBusy(false);
       };
       // the paint view is the scene's (VIEW_FLAG, one source of truth): a change here is saved at once, as the hint says, so
@@ -152,7 +155,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       f.count?.addEventListener("change", refreshRun);
       // every input that changes the prompt reprices: the GM's words (as typed), the art style (below), the view (viewChanged)
       f.description?.addEventListener("input", refreshRun);
-      f.model?.addEventListener("change", refreshRun);
+      // another model paints another size: the preview (and its size line) is redrawn at it, the price follows
+      f.model?.addEventListener("change", () => { redraw(); refreshRun(); });
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", refreshRun));
       // the style is the scene's like the view: saved at once, so the next painting (and the agent's) uses it
       f.style?.addEventListener("change", () => {

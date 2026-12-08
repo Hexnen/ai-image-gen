@@ -102,19 +102,5 @@ export async function mimeOf(blob) {
   return blob.type || "image/png";
 }
 
-/** Najbliższy z dozwolonych aspektów ("w:h") dla zadanych wymiarów/aspektu. */
-export function nearestAspect({ aspectRatio, width, height }, allowed) {
-  let r;
-  if (aspectRatio && /^\d+:\d+$/.test(aspectRatio)) {
-    const [w, h] = aspectRatio.split(":").map(Number);
-    r = w / h;
-  } else if (width && height) r = width / height;
-  else return allowed.includes("1:1") ? "1:1" : allowed[0];
-  let best = allowed[0], bd = Infinity;
-  for (const a of allowed) {
-    const [w, h] = a.split(":").map(Number);
-    const d = Math.abs(Math.log(w / h / r));
-    if (d < bd) { bd = d; best = a; }
-  }
-  return best;
-}
+// nearestAspect lives in models.mjs (pure: the catalogue uses it for the real Gemini sizes); re-exported for the providers
+export { nearestAspect } from "./models.mjs";

@@ -59,9 +59,16 @@ export function tokensFrom(obj) {
   const inT = u.input_tokens ?? u.prompt_tokens ?? u.promptTokenCount ?? u.prompt_token_count ?? u.total_input_tokens;
   const outT = u.output_tokens ?? u.completion_tokens ?? u.candidatesTokenCount ?? u.candidates_token_count ?? u.total_output_tokens;
   if (!Number.isFinite(Number(inT)) && !Number.isFinite(Number(outT))) return null;
-  // OpenAI: część wejścia, która była obrazami (referencje), do porównania z szacunkiem referencji (W6-D)
-  const img = Number(u.input_tokens_details?.image_tokens);
-  return { in: Number(inT) || 0, out: Number(outT) || 0, ...(Number.isFinite(img) ? { img } : {}) };
+  // OpenAI: część wejścia, która była obrazami (referencje), do porównania z szacunkiem referencji (W6-D); Gemini: suma modalności
+  // IMAGE z promptTokensDetails (generateContent) / input_tokens_by_modality (Interactions), 0 gdy wejście to sam tekst
+  const det = u.promptTokensDetails ?? u.prompt_tokens_details ?? u.input_tokens_by_modality;
+  const img = u.input_tokens_details ? Number(u.input_tokens_details.image_tokens)
+    : Array.isArray(det) ? det.filter((d) => String(d?.modality ?? "").toUpperCase() === "IMAGE").reduce((a, d) => a + (Number(d?.tokenCount ?? d?.token_count ?? d?.tokens) || 0), 0)
+      : NaN;
+  // Gemini thinking: billed (text-output rate) but OUTSIDE candidatesTokenCount / total_output_tokens (real NB3 call 2026-12-08:
+  // totalTokenCount 2689 = 47 in + 1120 out + 1522 thoughts), so the log keeps it apart: in + out + thoughts = what was billed
+  const thoughts = Number(u.thoughtsTokenCount ?? u.thoughts_token_count ?? u.total_thought_tokens);
+  return { in: Number(inT) || 0, out: Number(outT) || 0, ...(Number.isFinite(img) ? { img } : {}), ...(thoughts > 0 ? { thoughts } : {}) };
 }
 
 /** Limity długości pól tekstowych (plik miesiąca jest przepisywany w całości przy każdym wpisie). */
@@ -463,7 +470,7 @@ export async function settleBatchLog(rec) {
 // ---------- export ----------
 
 export const CSV_COLUMNS = ["ts", "kind", "status", "provider", "model", "route", "durationMs", "cost", "costKind",
-  "tokensIn", "tokensOut", "cacheRead", "cacheWrite", "size", "quality", "imageSize", "thinkingLevel", "refsCount", "docName", "docUuid",
+  "tokensIn", "tokensOut", "tokensThoughts", "cacheRead", "cacheWrite", "size", "quality", "imageSize", "thinkingLevel", "refsCount", "docName", "docUuid",
   "typeKey", "batchId", "bytesBefore", "bytesAfter", "optimizedVia", "transparent", "caller", "user", "description", "prompt", "error"];
 
 const csvCell = (v) => {
@@ -474,7 +481,7 @@ const csvCell = (v) => {
 
 export function toCSV(entries) {
   const rows = entries.map((e) => CSV_COLUMNS.map((c) =>
-    csvCell(c === "tokensIn" ? e.tokens?.in : c === "tokensOut" ? e.tokens?.out : e[c])));
+    csvCell(c === "tokensIn" ? e.tokens?.in : c === "tokensOut" ? e.tokens?.out : c === "tokensThoughts" ? e.tokens?.thoughts : e[c])));
   return [CSV_COLUMNS.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
 }
 

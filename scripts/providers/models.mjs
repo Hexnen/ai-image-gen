@@ -85,6 +85,72 @@ export const GEMINI_SIZES = Object.freeze(["0.5K", "1K", "2K", "4K", "8K"]);
 /** Edge of a square picture at each Gemini size tier (a tier fixes the pixel budget, the aspect only reshapes it). */
 export const GEMINI_EDGE = Object.freeze({ "0.5K": 512, "1K": 1024, "2K": 2048, "4K": 4096, "8K": 8192 });
 
+/** Najbliższy z dozwolonych aspektów ("w:h") dla zadanych wymiarów/aspektu. */
+export function nearestAspect({ aspectRatio, width, height }, allowed) {
+  let r;
+  if (aspectRatio && /^\d+:\d+$/.test(aspectRatio)) {
+    const [w, h] = aspectRatio.split(":").map(Number);
+    r = w / h;
+  } else if (width && height) r = width / height;
+  else return allowed.includes("1:1") ? "1:1" : allowed[0];
+  let best = allowed[0], bd = Infinity;
+  for (const a of allowed) {
+    const [w, h] = a.split(":").map(Number);
+    const d = Math.abs(Math.log(w / h / r));
+    if (d < bd) { bd = d; best = a; }
+  }
+  return best;
+}
+
+/**
+ * The REAL pixel size of a Gemini picture per aspect and size tier (AI Studio image guide, "Aspect ratios and image size",
+ * 2026-12-08): a tier is not a square edge reshaped (NB3 4:3 1K = 1152x864, checked on a real call 2026-12-08; 4:5 2K =
+ * 1817x2272). Two tables: Nano Banana 3 ("nb3", 1K..8K) and the older models ("classic": 3.1 Flash Image 0.5K..4K; Nano
+ * Banana 2.1, 2 Lite and Pro return the same rows for the tiers and aspects they have).
+ */
+const dimsTable = (sizes, rows) => Object.freeze(Object.fromEntries(rows.trim().split("\n").map((l) => {
+  const [aspect, ...dims] = l.trim().split(/\s+/);
+  return [aspect, Object.freeze(Object.fromEntries(dims.map((d, i) => [sizes[i], d.split("x").map(Number)])))];
+})));
+export const GEMINI_DIMS = Object.freeze({
+  nb3: dimsTable(["1K", "2K", "4K", "8K"], `
+    1:1 1024x1024 2048x2048 4096x4096 8192x8192
+    1:4 512x2048 1024x4096 2048x8192 4096x16384
+    1:8 352x2816 704x5632 1408x11264 2816x22528
+    2:3 832x1248 1664x2496 3328x4992 6656x9984
+    3:2 1248x832 2496x1664 4992x3328 9984x6656
+    3:4 864x1152 1752x2336 3504x4672 7008x9344
+    4:1 2048x512 4096x1024 8192x2048 16384x4096
+    4:3 1152x864 2336x1752 4672x3504 9344x7008
+    4:5 895x1120 1817x2272 3634x4544 7268x9088
+    5:4 1120x895 2272x1817 4544x3634 9088x7268
+    8:1 2816x352 5632x704 11264x1408 22528x2816
+    9:16 756x1344 1530x2720 3060x5440 6120x10880
+    16:9 1344x756 2720x1530 5440x3060 10880x6120
+    21:9 1493x640 3061x1312 6122x2624 12244x5248`),
+  classic: dimsTable(["0.5K", "1K", "2K", "4K"], `
+    1:1 512x512 1024x1024 2048x2048 4096x4096
+    1:4 256x1024 512x2048 1024x4096 2048x8192
+    1:8 192x1536 384x3072 768x6144 1536x12288
+    2:3 424x632 848x1264 1696x2528 3392x5056
+    3:2 632x424 1264x848 2528x1696 5056x3392
+    3:4 448x600 896x1200 1792x2400 3584x4800
+    4:1 1024x256 2048x512 4096x1024 8192x2048
+    4:3 600x448 1200x896 2400x1792 4800x3584
+    4:5 464x576 928x1152 1856x2304 3712x4608
+    5:4 576x464 1152x928 2304x1856 4608x3712
+    8:1 1536x192 3072x384 6144x768 12288x1536
+    9:16 384x688 768x1376 1536x2752 3072x5504
+    16:9 688x384 1376x768 2752x1536 5504x3072
+    21:9 792x168 1584x672 3168x1344 6336x2688`),
+});
+
+/**
+ * Input tokens of one picture sent to a Gemini 3 image model (a reference, the sketch's schematic): 1,120 (the default
+ * "high" media resolution; real call 2026-12-08: the 1536x1152 schematic = promptTokensDetails IMAGE 1120).
+ */
+export const GEMINI_REF_TOKENS = 1120;
+
 const ASPECTS_BASE = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 const ASPECTS_WIDE = [...ASPECTS_BASE, "1:4", "4:1", "1:8", "8:1"];
 
@@ -123,11 +189,15 @@ export const MODELS = {
       // per 1M; batch half); per image 1K $0.0336 (1,120 tok), 2K $0.0504 (1,680), 4K $0.113 (3,780), 8K $0.3402 (11,340).
       // 8K needs the v1beta API version (we use v1beta). Thinking minimal / medium (default) / high. Up to 14 references.
       // Native alpha: response_format.background "transparent" (Interactions) / image_config.background (generateContent).
-      // NOT verified with a real key: every request shape here (no paid call was made).
+      // Real calls 2026-12-08 (1K, medium): generateContent works; Interactions refused `delivery` (fixed, not re-sent yet).
       id: "gemini-nano-banana-3", label: "Nano Banana 3", note: "nb3",
       api: "interactions", // like 2.1: AI Studio's image guide shows Interactions; fallback -> generateContent
-      tier: "nb3", sizes: ["1K", "2K", "4K", "8K"], defaultSize: "1K",
+      tier: "nb3", dims: "nb3", sizes: ["1K", "2K", "4K", "8K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
+      // thinking tokens billed per picture (at the text-output rate), by level: medium = the real calls of 2026-12-08 (1,522 for
+      // a 47-token portrait prompt, 1,579 for a 3,212-token sketch prompt + schematic; the dearer one). minimal / high: NOT
+      // measured (assumed a quarter / twice medium) until the log has real runs (the learned price then takes over).
+      thoughts: { minimal: 400, medium: 1580, high: 3160 },
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       transparent: true,
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402 },
@@ -139,6 +209,7 @@ export const MODELS = {
       api: "interactions", // dokumentacja pokazuje tylko Interactions API; fallback → generateContent
       tier: "nb21", sizes: ["1K", "2K", "4K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
+      thoughts: { minimal: 400, medium: 1580, high: 3160 }, // NOT measured for 2.1: assumed like Nano Banana 3 (same levels)
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113 },
       batchPrice: { "1K": 0.0168, "2K": 0.0252, "4K": 0.0567 },
@@ -313,6 +384,45 @@ export function fitGeminiSize(modelId, size) {
     if (d < bd) { bd = d; best = s; }
   }
   return best;
+}
+
+/**
+ * Real pixel size of a Gemini picture: the model's table row (GEMINI_DIMS) for the aspect the model will be sent (the nearest
+ * it takes to width / height, as providers/gemini.mjs does) at the tier it will be sent (fitGeminiSize). Null for a model
+ * outside the catalogue (OpenRouter ids too).
+ * @returns {{width:number, height:number, aspect:string, size:string} | null}
+ */
+export function geminiDims(modelId, size, width, height) {
+  const m = getModel("gemini", modelId);
+  if (!m) return null;
+  const aspect = nearestAspect({ width: Number(width) || 1024, height: Number(height) || 1024 }, m.aspects ?? ASPECTS_BASE);
+  const tier = fitGeminiSize(modelId, size);
+  const wh = GEMINI_DIMS[m.dims ?? "classic"]?.[aspect]?.[tier];
+  return wh ? { width: wh[0], height: wh[1], aspect, size: tier } : null;
+}
+
+/** Share of the wanted pixel count a Gemini tier may fall short by and still count as reaching it (NB3 4:3 2K = 4.09 Mpx for 4.21). */
+export const GEMINI_TIER_FILL = 0.85;
+
+/**
+ * The Gemini size tier for a picture planned at width x height (the sketch map's pixel size, the way OpenAI is sent that size):
+ * the smallest tier the model has whose real picture (geminiDims) reaches the planned pixel count (GEMINI_TIER_FILL), never
+ * below `floor` (the type's own tier: a GM's higher choice stays); the largest when none reaches it.
+ */
+export function geminiTierFor(modelId, width, height, floor = "") {
+  const m = getModel("gemini", modelId);
+  if (!m) return fitGeminiSize(modelId, floor);
+  const want = (Number(width) || 0) * (Number(height) || 0);
+  const min = GEMINI_SIZES.indexOf(fitGeminiSize(modelId, floor || m.defaultSize));
+  const tiers = m.sizes.filter((s) => GEMINI_SIZES.indexOf(s) >= min);
+  const px = (s) => { const d = geminiDims(modelId, s, width, height); return d ? d.width * d.height : GEMINI_EDGE[s] ** 2; };
+  return tiers.find((s) => px(s) >= want * GEMINI_TIER_FILL) ?? tiers.at(-1) ?? m.defaultSize;
+}
+
+/** Thinking tokens one picture is billed for at `level` (catalogue `thoughts`; "" / unknown = the model's default level; 0 = no figure). */
+export function geminiThoughtTokens(modelId, level) {
+  const m = getModel("gemini", modelId);
+  return Number(m?.thoughts?.[fitGeminiThinking(modelId, level)]) || 0;
 }
 
 /** Thinking dopuszczalny dla modelu; brak wsparcia → "". */

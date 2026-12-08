@@ -2,9 +2,11 @@
 //  • gemini-nano-banana-2.1: oficjalna dokumentacja pokazuje WYŁĄCZNIE Interactions API
 //    (POST /v1beta/interactions). Próbujemy go najpierw; gdy zwróci błąd "nie wspierane /
 //    nie znaleziono" (404/400/405/501), spadamy na models/<model>:generateContent.
-//    NIEZWERYFIKOWANE z prawdziwym kluczem: kształt body Interactions i odpowiedzi.
 //  • gemini-nano-banana-3: ta sama ścieżka co 2.1 (Interactions, fallback generateContent); rozmiar do 8K, thinking
-//    minimal/medium/high i natywna alfa (`transparent`: tło przezroczyste, PNG). NIEZWERYFIKOWANE z prawdziwym kluczem.
+//    minimal/medium/high i natywna alfa (`transparent`: tło przezroczyste, PNG).
+//    Prawdziwe wywołania 2026-12-08 (NB3, 1K): Interactions odrzucił `response_format.delivery: "inline"` (400 "Image
+//    delivery mode is not supported."), generateContent zadziałał. Body Interactions BEZ `delivery` (jak w przykładach
+//    przewodnika obrazów AI Studio) NIE był jeszcze wysłany z prawdziwym kluczem.
 //  • pozostałe modele: generateContent (port z roleplay imageGen/gemini.ts).
 import { GEN_TIMEOUT_MS, withTimeout, scaledTimeout, httpError, b64ToBlob, blobToB64, mimeOf, nearestAspect } from "./util.mjs";
 import { getModel, fitGeminiSize, fitGeminiThinking, supportsTransparent } from "./models.mjs";
@@ -97,8 +99,11 @@ export function buildInteractionsBody({ model, prompt, parts, aspect, size, thin
     // image_size: enum "512" | "1K" | "2K" | "4K" ("0.5K" z katalogu to w Interactions "512"); Nano Banana 3 także "8K"
     // (przewodnik obrazów AI Studio, 2026-12-08; schemat OpenAPI jeszcze go nie zna).
     // background (Nano Banana 3): "transparent" wymaga PNG (z JPEG serwer zwraca 400), więc wtedy prosimy o image/png.
+    // BEZ `delivery`: schemat OpenAPI ma delivery "inline" | "uri", ale serwer odrzuca je dla obrazów (prawdziwe wywołanie
+    // NB3 2026-12-08: 400 "Image delivery mode is not supported."); przykłady przewodnika go nie wysyłają, obraz wraca
+    // inline (steps[].type "model_output" -> content[].type "image" -> data, mime_type).
     response_format: {
-      type: "image", delivery: "inline", aspect_ratio: aspect, image_size: size === "0.5K" ? "512" : size,
+      type: "image", aspect_ratio: aspect, image_size: size === "0.5K" ? "512" : size,
       ...(background ? { background } : {}),
       ...(background === "transparent" ? { mime_type: "image/png" } : {}),
     },
@@ -133,10 +138,14 @@ async function viaInteractions(ctx) {
 /**
  * Odporne wyszukanie obrazu: interaction.output_image.data (wynik końcowy), a w pozostałych kształtach
  * OSTATNI obraz w odpowiedzi; części `thought: true` (szkice myślenia) są pomijane.
+ * Interakcja (`steps`): szukamy TYLKO w krokach "model_output" (przewodnik: steps[].type == "model_output" ->
+ * content[].type == "image"); krok "user_input" może powtarzać nasze wejście (schemat referencji / szkic), a "thought"
+ * niesie szkice myślenia: żaden z nich nie jest wynikiem (odmowa nie może zwrócić naszego własnego schematu jako obrazu).
  */
 export function findImage(json) {
   const direct = json?.output_image ?? json?.outputImage;
   if (typeof direct?.data === "string" && direct.data) return { data: direct.data, mime: direct.mime_type || direct.mimeType || "image/png" };
+  if (Array.isArray(json?.steps)) return findImage(json.steps.filter((st) => st?.type === "model_output").map((st) => st.content ?? []));
   let found = null;
   const walk = (n, depth = 0) => {
     if (!n || typeof n !== "object" || depth > 8) return;
@@ -157,6 +166,8 @@ export function findImage(json) {
 
 function findText(json) {
   if (typeof json?.output_text === "string") return json.output_text;
+  // interakcja: tekst modelu (nie nasz prompt z kroku "user_input")
+  if (Array.isArray(json?.steps)) return findText(json.steps.filter((st) => st?.type === "model_output").map((st) => st.content ?? []));
   const out = [];
   const walk = (n, d = 0) => {
     if (!n || typeof n !== "object" || d > 8) return;

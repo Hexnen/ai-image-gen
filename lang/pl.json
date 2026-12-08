@@ -931,6 +931,7 @@
   "AIIMG.Log.RefTokens": "Tokeny referencji (prawdziwe / szacunek)",
   "AIIMG.Log.OutTokens": "Tokeny wyjścia (prawdziwe / szacunek)",
   "AIIMG.Log.RealVsEst": "{real} / ~{est}",
+  "AIIMG.Log.ThoughtTokens": "Tokeny rozumowania (płatne, poza wyjściem)",
   "AIIMG.Settings.EstInPrice.Name": "Szacunek: cena wejścia obrazu (USD za 1M tokenów)",
   "AIIMG.Settings.EstInPrice.Hint": "Tylko do szacunków kosztu referencji w oknach (OpenAI GPT Image, stawka trybu Teraz; w partii połowa). Domyślnie 8. Prawdziwy koszt i tak pochodzi z usage dostawcy.",
   "AIIMG.Settings.EstOutPrice.Name": "Szacunek: cena wyjścia obrazu (USD za 1M tokenów)",

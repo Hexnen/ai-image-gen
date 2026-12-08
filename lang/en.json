@@ -931,6 +931,7 @@
   "AIIMG.Log.RefTokens": "Reference tokens (real / estimate)",
   "AIIMG.Log.OutTokens": "Output tokens (real / estimate)",
   "AIIMG.Log.RealVsEst": "{real} / ~{est}",
+  "AIIMG.Log.ThoughtTokens": "Thinking tokens (billed, not in output)",
   "AIIMG.Settings.EstInPrice.Name": "Estimate: image input price (USD per 1M tokens)",
   "AIIMG.Settings.EstInPrice.Hint": "Used only for the reference-image cost estimates shown in the windows (OpenAI GPT Image, sync rate; batch is half). Default 8. Real costs still come from the provider's usage.",
   "AIIMG.Settings.EstOutPrice.Name": "Estimate: image output price (USD per 1M tokens)",

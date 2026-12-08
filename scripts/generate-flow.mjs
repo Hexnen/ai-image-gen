@@ -225,7 +225,7 @@ export const templateChars = (cfg) => String(cfg?.promptTemplate ?? "").replace(
  * `promptChars`: the prompt's length when known, else the type's template alone (templateChars).
  */
 function tableEstimate(cfg, refCount, mode, promptChars = templateChars(cfg)) {
-  const item = { refs: new Array(refCount), width: cfg.width, height: cfg.height, quality: cfg.quality, imageSize: cfg.imageSize, promptChars };
+  const item = { refs: new Array(refCount), width: cfg.width, height: cfg.height, quality: cfg.quality, imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, promptChars };
   try {
     return mode === "batch" ? estimateBatchCost(cfg.provider, cfg.model, [item]) : estimateSyncCost(cfg.provider, cfg.model, [item]);
   } catch {
@@ -250,7 +250,7 @@ export function estimateInfo(cfg, refCount, mode = "sync", { promptChars } = {})
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, refsCount: refCount
   }, mode);
   if (!l) return { display: table, limit: table, source: "table", n: 0 };
-  return { ...learnedPrice(l, { provider: cfg.provider, mode, promptChars }), source: "learned", n: l.n };
+  return { ...learnedPrice(l, { provider: cfg.provider, model: cfg.model, mode, promptChars }), source: "learned", n: l.n };
 }
 
 /** Cost of one sync request for the LIMITS (see estimateInfo). */

@@ -60,7 +60,7 @@ await test("1: the learned price = the logged costs without their prompt text + 
   }
   // no known length, or a provider whose table does not price the prompt: the median of whole costs, as before
   assert.deepEqual(CL.learnedPrice(l, { provider: "openai" }), { display: l.median, limit: CL.learnedLimit(l) });
-  assert.deepEqual(CL.learnedPrice(l, { provider: "gemini", promptChars: 12000 }), { display: l.median, limit: CL.learnedLimit(l) });
+  assert.deepEqual(CL.learnedPrice(l, { provider: "openrouter", promptChars: 12000 }), { display: l.median, limit: CL.learnedLimit(l) });
   // batch prices its text at the batch rate
   assert.ok(CL.learnedPrice(l, { provider: "openai", mode: "batch", promptChars: 12000 }).display < CL.learnedPrice(l, { provider: "openai", promptChars: 12000 }).display);
 });
@@ -68,9 +68,9 @@ await test("1: the learned price = the logged costs without their prompt text + 
 await test("1: estimateInfo and the batch limit pass the prompt's length to the learned price; the picker shows the expected price", () => {
   const g = src("scripts/generate-flow.mjs");
   const info = g.slice(g.indexOf("export function estimateInfo"), g.indexOf("export function estimateFast"));
-  assert.match(info, /return \{ \.\.\.learnedPrice\(l, \{ provider: cfg\.provider, mode, promptChars \}\), source: "learned", n: l\.n \};/);
+  assert.match(info, /return \{ \.\.\.learnedPrice\(l, \{ provider: cfg\.provider, model: cfg\.model, mode, promptChars \}\), source: "learned", n: l\.n \};/);
   assert.doesNotMatch(info, /l\.median/);
-  assert.match(src("scripts/cost-learning.mjs"), /const p = learnedPrice\(l, \{ provider, mode: "batch", promptChars \}\);/);
+  assert.match(src("scripts/cost-learning.mjs"), /const p = learnedPrice\(l, \{ provider, model, mode: "batch", promptChars \}\);/);
   assert.match(src("scripts/api.mjs"), /"sync", \{ promptChars: prompt\.length \}\)\.display \* count/);
 });
 
