@@ -91,6 +91,11 @@ const BUTTONS = [
     if (s) await sceneDepthWithProgress(s);
   } },
   { id: "tile", icon: "fa-solid fa-vector-square", label: "AIIMG.Tile.Title", run: () => import("../tile/tile-app.mjs").then((m) => m.startAiTile()) },
+  // 2026-12-08: night / winter / another style… of a scene's map, same framing (variant/variant-app.mjs)
+  { id: "variants", icon: "fa-solid fa-cloud-moon", label: "AIIMG.Variant.Button", run: async () => {
+    const s = await pickScene(L("AIIMG.Variant.Title"));
+    if (s) await import("../variant/variant-app.mjs").then((m) => m.VariantApp.open({ scene: s }));
+  } },
   // 2026-12-08: paint the viewed scene's sketch (walls, doors, lights, labelled shapes) into its map (sketch/sketch-app.mjs)
   { id: "sketch", icon: "fa-solid fa-pen-ruler", label: "AIIMG.Sketch.Button", run: () => import("../sketch/sketch-app.mjs").then((m) => m.openSketch()) }
 ];

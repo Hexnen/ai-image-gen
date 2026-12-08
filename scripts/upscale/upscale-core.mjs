@@ -35,6 +35,9 @@ export const UPSCALE_FLAG = "upscale";
 
 /** Powiększenie do wyboru (domyślnie 2×). */
 export const SCALES = Object.freeze([2, 3, 4]);
+/** 2026-12-08 map variants (scripts/variant/): the same pipeline at 1× (the model redraws each tile changed, nothing enlarged).
+ *  Not offered in the Upscale window; a 1× job skips the MIN_GAIN check. */
+export const VARIANT_SCALE = 1;
 /** Największy dłuższy bok wyniku do wyboru; 16383 = limit formatu WebP. Domyślnie 8192 (bezpieczne dla GPU z MAX_TEXTURE_SIZE 8192). */
 export const OUT_EDGES = Object.freeze([4096, 6144, 8192, 12288, 16383]);
 export const WEBP_MAX_EDGE = 16383;
@@ -85,7 +88,7 @@ export function normalizeUpscaleOptions(saved = {}, d = DEFAULT_UPSCALE_OPTS) {
   const s = saved && typeof saved === "object" ? saved : {};
   const sc = Number(s.scale), me = Number(s.maxEdge);
   return {
-    scale: SCALES.includes(sc) ? sc : d.scale,
+    scale: SCALES.includes(sc) || sc === VARIANT_SCALE ? sc : d.scale,
     maxEdge: OUT_EDGES.includes(me) ? me : d.maxEdge,
     lock: bool(s.lock, d.lock),
     align: bool(s.align, d.align),
@@ -263,7 +266,7 @@ export function axisWeights(spans, outLen, { hard = false } = {}) {
  * @returns {{srcW, srcH, out:{width,height,scale,capped,gain}, R, T, O, kx, ky, cols, rows, colSpans, rowSpans,
  *   tiles:{idx,r,c,x,y,w,h,ox,oy,ow,oh,name}[], gx:number, ok:boolean, reason:string}}
  */
-export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
+export function planUpscale({ srcW, srcH, R, opts, engine = "", whole = false }) {
   const o = normalizeUpscaleOptions(opts);
   const W = Math.max(1, Math.round(num(srcW, 1))), H = Math.max(1, Math.round(num(srcH, 1)));
   const out = outputSize(W, H, o.scale, o.maxEdge);
@@ -277,8 +280,9 @@ export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
   const T = steppe ? Math.max(1, Math.min(Math.max(W, H), steppeTile(out.scale, edge)))
     : runware ? Math.max(1, Math.min(Math.max(W, H), edge))
     : Math.max(1, Math.min(W, H, Math.max(MIN_TILE, Math.floor(edge / out.scale))));
-  const O = T >= W && T >= H ? 0 : Math.max(Math.min(OVERLAP_MIN, Math.floor(T / 4)), Math.round(T * OVERLAP_FRAC));
-  const cols = axisLayout(W, T, O), rows = axisLayout(H, T, O);
+  // `whole` (map variants, 2026-12-08): ONE request for the whole picture at its own proportions (no square tiles, no seams)
+  const O = whole || (T >= W && T >= H) ? 0 : Math.max(Math.min(OVERLAP_MIN, Math.floor(T / 4)), Math.round(T * OVERLAP_FRAC));
+  const cols = whole ? [{ start: 0, size: W }] : axisLayout(W, T, O), rows = whole ? [{ start: 0, size: H }] : axisLayout(H, T, O);
   const kx = out.width / W, ky = out.height / H;
   const colSpans = outSpans(cols, kx), rowSpans = outSpans(rows, ky);
   const tiles = [];
@@ -289,10 +293,10 @@ export function planUpscale({ srcW, srcH, R, opts, engine = "" }) {
       name: tileName(r, c)
     });
   }));
-  const gx = Math.max(4, Math.round(T / LOCK_CELL));
+  const gx = Math.max(4, Math.round((whole ? Math.min(W, H) : T) / LOCK_CELL));
   let ok = true, reason = "";
-  if (out.gain < MIN_GAIN) { ok = false; reason = "gain"; }
-  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason, engine: steppe ? STEPPE : runware ? RUNWARE : "", passes };
+  if (o.scale > VARIANT_SCALE && out.gain < MIN_GAIN) { ok = false; reason = "gain"; }
+  return { srcW: W, srcH: H, out, R: edge, T, O, kx, ky, cols, rows, colSpans, rowSpans, tiles, gx, ok, reason, engine: steppe ? STEPPE : runware ? RUNWARE : "", passes, whole: !!whole };
 }
 
 export const tileName = (r, c) => `t-${String(r).padStart(2, "0")}-${String(c).padStart(2, "0")}`;
@@ -369,6 +373,52 @@ export function lockColours(rgba, w, h, srcMeans, gx, gy = gx, maxDelta = LOCK_M
     }
   }
   return { mean: sum / d.length, max: mx };
+}
+
+/**
+ * Map variants (2026-12-08): a colour change of the whole picture (night, winter, a new style) must not be locked back to the
+ * original, but tiles of one variant must still agree. Per channel, the least-squares line res = a·src + b over the cell means
+ * of ALL tiles (`acc` from accAffine) is the variant's common colour shift; each tile is then locked to that shifted original
+ * (mapMeans) at a coarse grid, so tone seams go and the change stays. a ∈ [0.05, 4].
+ */
+export const newAffineAcc = () => ({ n: new Float64Array(3), sx: new Float64Array(3), sy: new Float64Array(3), sxx: new Float64Array(3), sxy: new Float64Array(3) });
+
+/** Add cell means of one tile (original `src`, variant `res`, both gx·gy·3) to the accumulator. */
+export function accAffine(acc, src, res) {
+  for (let i = 0; i < src.length; i++) {
+    const k = i % 3, x = src[i], y = res[i];
+    acc.n[k]++; acc.sx[k] += x; acc.sy[k] += y; acc.sxx[k] += x * x; acc.sxy[k] += x * y;
+  }
+  return acc;
+}
+
+/** The fitted line per channel: {a:[3], b:[3]} (flat channel = a 1, b the mean difference). */
+export function fitAffine(acc) {
+  const a = [1, 1, 1], b = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    const n = acc.n[k];
+    if (!n) continue;
+    const mx = acc.sx[k] / n, my = acc.sy[k] / n, vx = acc.sxx[k] / n - mx * mx, cxy = acc.sxy[k] / n - mx * my;
+    a[k] = vx > 1 ? clamp(cxy / vx, 0.05, 4) : 1;
+    b[k] = my - a[k] * mx;
+  }
+  return { a, b };
+}
+
+/** Cell means mapped through the fitted line (the original's tone as the variant would have it). */
+export function mapMeans(means, fit) {
+  const out = new Float32Array(means.length);
+  for (let i = 0; i < means.length; i++) { const k = i % 3; out[i] = clamp(fit.a[k] * means[i] + fit.b[k], 0, 255); }
+  return out;
+}
+
+/** Grey values brought to mean 128 and spread 48 (shift search between a picture and its recoloured variant). In place. */
+export function normalizeGray(g) {
+  let s = 0, q = 0;
+  for (let i = 0; i < g.length; i++) { s += g[i]; q += g[i] * g[i]; }
+  const n = g.length || 1, m = s / n, sd = Math.sqrt(Math.max(0, q / n - m * m)) || 1;
+  for (let i = 0; i < g.length; i++) g[i] = 128 + ((g[i] - m) / sd) * 48;
+  return g;
 }
 
 /** Jasność (0..255) z RGBA. */
@@ -490,7 +540,7 @@ export class BandStitcher {
 export const TILE_STATUS = Object.freeze({ pending: "p", done: "d", failed: "f", batch: "b" });
 
 /** Nowy stan zadania (mały JSON bez sekretów: flaga sceny czytelna dla graczy). */
-export function newJobState({ jobId, levelId, src, plan, cfg, opts, dir, field = "", typeKey = "", prompt = "", createdAt = Date.now() }) {
+export function newJobState({ jobId, levelId, src, plan, cfg, opts, dir, field = "", typeKey = "", prompt = "", createdAt = Date.now(), extra = null }) {
   const n = plan.tiles.length;
   return {
     v: 1, jobId, levelId: levelId ?? "", field, typeKey, src, dir, promptHash: textHash(prompt),
@@ -500,7 +550,10 @@ export function newJobState({ jobId, levelId, src, plan, cfg, opts, dir, field =
     ...(cfg.provider === STEPPE ? { hff: normalizeHff(cfg.hff) } : {}),
     opts: normalizeUpscaleOptions(opts),
     status: Array(n).fill(TILE_STATUS.pending), paths: Array(n).fill(""), errors: Array(n).fill(""),
-    spent: 0, batchId: "", result: "", original: "", applied: false, createdAt
+    spent: 0, batchId: "", result: "", original: "", applied: false, createdAt,
+    // map variants: one whole-picture request (planUpscale `whole`) + what the caller keeps with the job (kind, variant)
+    ...(plan.whole ? { whole: true } : {}),
+    ...(extra && typeof extra === "object" ? extra : {})
   };
 }
 
@@ -510,6 +563,7 @@ export function sameJob(st, { src, plan, cfg, opts, field, prompt }) {
   const o = normalizeUpscaleOptions(opts);
   if (field !== undefined && (st.field ?? "") !== field) return false;
   if (prompt !== undefined && st.promptHash !== textHash(prompt)) return false;
+  if (!!st.whole !== !!plan.whole) return false;
   return st.src === src && st.srcW === plan.srcW && st.srcH === plan.srcH && st.outW === plan.out.width && st.outH === plan.out.height &&
     st.T === plan.T && st.O === plan.O && st.R === plan.R && st.status?.length === plan.tiles.length &&
     st.provider === cfg.provider && st.model === cfg.model && (st.quality ?? "") === (cfg.quality ?? "") &&

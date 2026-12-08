@@ -1,0 +1,83 @@
+<section class="aiimg-upscale-body aiimg-variant-body">
+  {{#unless hasKey}}
+  <p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation"></i> {{localize "AIIMG.Gen.NoKey"}} ({{ready.providerLabel}})</p>
+  {{/unless}}
+
+  <p class="aiimg-upscale-map">
+    <i class="fa-solid fa-map"></i> <strong>{{sceneName}}</strong>{{#if levelName}} · {{levelName}}{{/if}} · <span class="notes">{{modeLabel}}</span>
+    {{#if srcName}}<br><span class="notes">{{localize "AIIMG.Variant.From"}} {{srcName}} · {{srcSize}} px{{#if fromOriginal}} ({{localize "AIIMG.Variant.FromOriginal"}}){{/if}}</span>{{/if}}
+    {{#if elsewhere}}<br><span class="notes">{{elsewhere}}</span>{{/if}}
+  </p>
+
+  {{#if hasEntries}}
+  <fieldset class="aiimg-variant-list">
+    <legend>{{localize "AIIMG.Variant.List"}}</legend>
+    {{#each entries}}
+    <div class="aiimg-variant-row{{#if on}} on{{/if}}">
+      <img src="{{path}}" alt="{{file}}" data-action="openPicture" data-src="{{path}}" loading="lazy">
+      <span class="aiimg-variant-name"><strong>{{name}}</strong>{{#if note}} · {{note}}{{/if}}<br><small class="notes">{{file}}{{#if cost}} · {{cost}}{{/if}}</small></span>
+      {{#if on}}<span class="aiimg-variant-on"><i class="fa-solid fa-eye"></i> {{localize "AIIMG.Variant.OnShow"}}</span>
+      {{else}}<button type="button" data-action="show" data-id="{{id}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-eye"></i> {{localize "AIIMG.Variant.Show"}}</button>{{/if}}
+      {{#if removable}}{{#unless on}}<button type="button" class="icon" data-action="remove" data-id="{{id}}" data-tooltip="AIIMG.Variant.Remove" aria-label="{{localize 'AIIMG.Variant.Remove'}}" {{#if ../busy}}disabled{{/if}}><i class="fa-solid fa-xmark"></i></button>{{/unless}}{{/if}}
+    </div>
+    {{/each}}
+  </fieldset>
+  {{/if}}
+
+  {{#if preparing}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Upscale.Preparing"}}</p>{{/if}}
+
+  <fieldset>
+    <legend>{{localize "AIIMG.Variant.New"}}</legend>
+    <div class="aiimg-tile-grid">
+      <label><span>{{localize "AIIMG.Variant.PresetLabel"}}</span>
+        <select name="preset" {{#if busy}}disabled{{/if}}>{{#each presets}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+      <label data-tooltip="AIIMG.Variant.SplitHint"><span>{{localize "AIIMG.Variant.SplitLabel"}}</span>
+        <select name="split" {{#if busy}}disabled{{/if}}>{{#each splits}}<option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}</select></label>
+    </div>
+    <div class="form-group stacked">
+      <label for="{{id}}-hint">{{hintLabel}}</label>
+      <textarea id="{{id}}-hint" name="hint" rows="2" placeholder="{{localize 'AIIMG.Variant.HintPlaceholder'}}" {{#if busy}}disabled{{/if}}>{{hint}}</textarea>
+      {{#if needsHint}}<p class="aiimg-warn"><i class="fa-solid fa-pen"></i> {{localize "AIIMG.Variant.NeedsHint"}}</p>{{/if}}
+    </div>
+    <div class="aiimg-upscale-checks">
+      <label data-tooltip="AIIMG.Variant.ContextHint"><input type="checkbox" name="context" {{#if context}}checked{{/if}} {{#if contextOff}}disabled{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Upscale.Context"}}</label>
+    </div>
+    <fieldset class="aiimg-tile-mode">
+      <legend>{{localize "AIIMG.Variant.When"}}</legend>
+      <label><input type="radio" name="apply" value="show" {{#if (eq apply "show")}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{applyShow}}</label>
+      <label><input type="radio" name="apply" value="keep" {{#if (eq apply "keep")}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Variant.ApplyKeep"}}</label>
+    </fieldset>
+    {{#if facts}}<p class="notes aiimg-tile-facts">{{facts}}</p>{{/if}}
+    <fieldset class="aiimg-tile-mode">
+      <legend>{{localize "AIIMG.Tile.Mode"}}</legend>
+      <label><input type="radio" name="mode" value="fast" {{#if (eq mode "fast")}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Tile.ModeFast"}}</label>
+      <label {{#if noBatch}}data-tooltip-text="{{noBatch}}"{{/if}}><input type="radio" name="mode" value="batch" {{#if (eq mode "batch")}}checked{{/if}} {{#unless canBatch}}disabled{{/unless}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Variant.ModeBatch"}}</label>
+      {{#if noBatch}}<small class="notes">{{noBatch}}</small>{{/if}}
+    </fieldset>
+    <p class="aiimg-tile-model">
+      {{#if ready}}{{ready.providerLabel}} · {{ready.modelLabel}}{{/if}}
+      <button type="button" class="link" data-action="openConfig">{{localize "AIIMG.Variant.PromptSettings"}}</button>
+    </p>
+    {{#if estimate}}<p class="aiimg-tile-estimate"><i class="fa-solid fa-coins"></i> <span data-role="estimate">{{estimate}}</span></p>{{/if}}
+    <div class="aiimg-tile-wallet" data-role="wallet">{{{wallet}}}</div>
+    <p class="aiimg-error aiimg-tile-limit" role="status" {{#unless limitText}}hidden{{/unless}}><i class="fa-solid fa-sack-dollar"></i> <span>{{limitText}}</span> <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>
+  </fieldset>
+
+  {{#if progress}}
+  <div class="aiimg-upscale-progress" role="status">
+    <div class="aiimg-upscale-bar"><span style="width: {{progress.pct}}%"></span></div>
+    <span>{{progress.what}}: {{progress.text}}{{#if progress.extra}} · {{progress.extra}}{{/if}} · {{localize "AIIMG.Upscale.Spent"}} {{progress.spent}}</span>
+    {{#each failedErrors}}<small class="notes aiimg-upscale-err">{{this}}</small>{{/each}}
+  </div>
+  {{/if}}
+  {{#if stitchText}}<p class="notes"><i class="fa-solid fa-spinner fa-spin"></i> {{stitchText}}</p>{{/if}}
+
+  {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{{error}}}</p>{{/if}}
+
+  <footer class="aiimg-footer">
+    {{#if hasJob}}<button type="button" data-action="discard" {{#if busy}}disabled{{/if}} data-tooltip="AIIMG.Variant.DiscardHint"><i class="fa-solid fa-trash"></i> {{localize "AIIMG.Upscale.Discard"}}</button>{{/if}}
+    {{#if running}}<button type="button" data-action="cancelRun"><i class="fa-solid fa-spinner fa-spin"></i> {{localize "AIIMG.Upscale.Cancel"}}</button>{{/if}}
+    {{#if canFinish}}<button type="button" data-action="finish"><i class="fa-solid fa-puzzle-piece"></i> {{localize "AIIMG.Variant.Finish"}}</button>{{/if}}
+    <button type="submit" {{#unless canStart}}disabled{{/unless}}><i class="fa-solid fa-wand-magic-sparkles"></i> {{startLabel}}</button>
+  </footer>
+</section>

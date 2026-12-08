@@ -779,6 +779,14 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-upscale .aiimg-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .aiimg-upscale .aiimg-footer button { width: auto; flex: 0 0 auto; }
 .aiimg-upscale-tab textarea { width: 100%; resize: vertical; font-family: var(--font-mono, monospace); font-size: var(--font-size-12, 12px); }
+/* ---- Map variants (scripts/variant/): the level's list (original + variants) ---- */
+.aiimg-variant-list { display: grid; gap: 6px; }
+.aiimg-variant-row { display: grid; grid-template-columns: 56px 1fr auto auto; gap: 8px; align-items: center; padding: 3px; border-radius: 4px; }
+.aiimg-variant-row.on { background: rgba(127, 127, 127, .15); outline: 1px solid var(--color-warm-2, #c9593f); }
+.aiimg-variant-row img { width: 56px; height: 40px; object-fit: cover; border-radius: 3px; cursor: zoom-in; border: 1px solid var(--color-border-dark-4, #555); }
+.aiimg-variant-row button { width: auto; }
+.aiimg-variant-row .aiimg-variant-name { min-width: 0; overflow-wrap: anywhere; }
+.aiimg-variant-on { font-size: var(--font-size-12, 12px); white-space: nowrap; }
 /* ---- Karta postaci (character reference sheet, scripts/charref/, dev/charref-notes.md) ---- */
 .aiimg-gen .aiimg-current + .aiimg-current-sheet { margin-top: -8px; }
 .aiimg-gen .aiimg-current-sheet .aiimg-current-thumb { object-fit: contain; background: rgba(0, 0, 0, .3); }

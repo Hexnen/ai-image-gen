@@ -29,6 +29,7 @@ import { installTileLayer } from "./tile/tile-layer.mjs";
 import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
+import { registerVariants } from "./variant/variant-entry.mjs";
 import { registerFlatten } from "./flatten/flatten-entry.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
@@ -212,6 +213,7 @@ Hooks.once("ready", async () => {
     };
   }
   registerSketch(api);   // 2026-12-08 "Map from sketch": its image type + api.sketch (GM; sketch/sketch-entry.mjs)
+  registerVariants(api);   // 2026-12-08 map variants: one image type per variant + api.variants (GM; variant/variant-entry.mjs)
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)
   registerPipeline(api);
   game.modules.get(MODULE_ID).api = api;
@@ -281,4 +283,6 @@ Hooks.on("getSceneControlButtons", (controls) => {
   add("upscale", "AIIMG.Controls.Upscale", "fa-solid fa-up-right-and-down-left-from-center", () => import("./upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open()).catch((e) => console.error(`${MODULE_ID} | map upscale`, e)));
   // 2026-12-08: bake the viewed level's floor tiles into its map picture (reversible)
   add("flatten", "AIIMG.Controls.Flatten", "fa-solid fa-layer-group", () => import("./flatten/flatten-app.mjs").then((m) => m.openFlatten()).catch((e) => console.error(`${MODULE_ID} | flatten`, e)));
+  // 2026-12-08: night / winter / another style… of the viewed level's map, same framing (variant/)
+  add("variants", "AIIMG.Controls.Variants", "fa-solid fa-cloud-moon", () => import("./variant/variant-app.mjs").then((m) => m.VariantApp.open()).catch((e) => console.error(`${MODULE_ID} | map variants`, e)));
 });

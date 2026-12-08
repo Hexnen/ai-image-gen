@@ -4,7 +4,7 @@
 // Wiadomość: {id, op, ...}; odpowiedź: {id, ok: true, r} | {id, ok: false, error}; postęp składania: {id, progress}.
 import {
   axisWeights, bandHeight, BandStitcher, cellMeans, lockColours, toGray, estimateShift, ALIGN_FRAC, CONTEXT_EDGE, clamp,
-  FLATTEN_COLOR
+  FLATTEN_COLOR, newAffineAcc, accAffine, fitAffine, mapMeans, normalizeGray
 } from "./upscale-core.mjs";
 import { padSize, padCrop } from "./steppe-core.mjs";
 import { serial } from "../sync/doc-write.mjs";
@@ -69,13 +69,17 @@ async function nativeTile({ rect, pad }) {
   return { send: await c.convertToBlob({ type: "image/png" }), context: null, w: p.w, h: p.h };
 }
 
-/** Kafel do wysłania: wycinek mapy przeskalowany do R×R (PNG); opcjonalnie obraz kontekstu z czerwoną ramką. */
-async function tile({ url, rect, R, context, pad }) {
+/**
+ * Kafel do wysłania: wycinek mapy przeskalowany do R×R (PNG); opcjonalnie obraz kontekstu z czerwoną ramką. RW×RH (map
+ * variants, one whole-picture request): the request's own size instead of the square.
+ */
+async function tile({ url, rect, R, RW, RH, context, pad }) {
   if (url) await load({ url });   // bughunt r5: every window shares this worker; the job names its own image
   if (!src) throw new Error("No map loaded.");
   if (pad) return nativeTile({ rect, pad });
-  const { c, ctx } = canvas2d(R, R);
-  ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, R, R);
+  const w = RW || R, h = RH || R;
+  const { c, ctx } = canvas2d(w, h);
+  ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, w, h);
   const send = await c.convertToBlob({ type: "image/png" });
   let ctxBlob = null;
   if (context) {
@@ -98,7 +102,9 @@ async function tile({ url, rect, R, context, pad }) {
 
 /**
  * Składanie. plan: wynik planUpscale (tiles, colSpans, rowSpans, out, gx); urls[idx] = adres pliku kafla.
- * opts: {lock, align, hard, format, quality}.
+ * opts: {lock, align, hard, format, quality}. Map variants (2026-12-08) also: `stretch` (the result fills the tile as it was
+ * sent, squeezed into the request, never centre-cropped), `lockGlobal` + `lockCell` + `lockMax` (lock to the variant's common
+ * colour shift, not to the original; upscale-core fitAffine), `alignNorm` (shift search on normalised grey), `alignMax` (px).
  */
 async function stitch({ url, plan, urls, opts = {} }, progress) {
   if (url) await load({ url });
@@ -111,6 +117,22 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
   const st = new BandStitcher(W, H, bandHeight(plan), (rgba, y0, n) => outCtx.putImageData(new ImageData(rgba, W, n), 0, y0));
   const shifts = [], locks = [];
   let peakTile = 0, decodeMs = 0, mathMs = 0;
+  // variants: the common colour shift of all tiles first (each result against its original, coarse cell means)
+  let fit = null;
+  const gGlobal = (t) => clamp(Math.round(Math.min(t.w, t.h) / (opts.lockCell || 256)), 2, 64);
+  if (opts.lockGlobal && plan.tiles.length > 1) {
+    const acc = newAffineAcc();
+    for (const t of plan.tiles) {
+      const bmp = await fetchBitmap(urls[t.idx]).catch((e) => { throw Object.assign(new Error(`Tile ${t.idx + 1}: ${e.message}`), { tile: t.idx }); });
+      const g = gGlobal(t), side = g * 8;
+      const a = canvas2d(side, side), b = canvas2d(side, side);
+      a.ctx.drawImage(src, t.x, t.y, t.w, t.h, 0, 0, side, side);
+      b.ctx.drawImage(bmp, 0, 0, bmp.width, bmp.height, 0, 0, side, side);
+      bmp.close?.();
+      accAffine(acc, cellMeans(a.ctx.getImageData(0, 0, side, side).data, side, side, g, g), cellMeans(b.ctx.getImageData(0, 0, side, side).data, side, side, g, g));
+    }
+    fit = fitAffine(acc);
+  }
   let lastRow = -1;
   for (const t of plan.tiles) {
     if (t.r !== lastRow) { st.beginRow(t.oy); lastRow = t.r; }
@@ -127,7 +149,7 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
     const want = t.w / t.h, have = bmp.width / bmp.height;
     let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
     if (opts.pad) ({ sx, sy, sw, sh } = padCrop(t.w, t.h, bmp.width, bmp.height, opts.pad));
-    else if (Math.abs(Math.log(have / want)) > 0.01) {
+    else if (!opts.stretch && Math.abs(Math.log(have / want)) > 0.01) {
       if (have > want) { sw = Math.round(bmp.height * want); sx = Math.round((bmp.width - sw) / 2); }
       else { sh = Math.round(bmp.width / want); sy = Math.round((bmp.height - sh) / 2); }
     }
@@ -140,7 +162,10 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
       const { c: rs, ctx: rctx } = canvas2d(t.w, t.h);
       rctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, t.w, t.h);
       const resPx = rctx.getImageData(0, 0, t.w, t.h).data;
-      const s = estimateShift(toGray(srcPx, t.w, t.h), toGray(resPx, t.w, t.h), t.w, t.h, Math.max(2, Math.round(t.w * ALIGN_FRAC)));
+      const ga = toGray(srcPx, t.w, t.h), gb = toGray(resPx, t.w, t.h);
+      if (opts.alignNorm) { normalizeGray(ga); normalizeGray(gb); }
+      const maxShift = Math.max(2, Math.min(opts.alignMax || Infinity, Math.round(t.w * ALIGN_FRAC)));
+      const s = estimateShift(ga, gb, t.w, t.h, maxShift);
       if (s.used) { dx = s.dx; dy = s.dy; }
       shifts.push({ idx: t.idx, dx: s.dx, dy: s.dy, used: s.used, gain: s.zero > 0 ? Math.round((1 - s.err / s.zero) * 1000) / 1000 : 0 });
       rs.width = rs.height = 0;
@@ -158,6 +183,10 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
       const g = clamp(plan.gx, 4, 256);
       const l = lockColours(px, t.ow, t.oh, cellMeans(srcPx, t.w, t.h, g, g), g, g);
       locks.push({ idx: t.idx, mean: Math.round(l.mean * 10) / 10, max: Math.round(l.max) });
+    } else if (fit) {
+      const g = gGlobal(t);
+      const l = lockColours(px, t.ow, t.oh, mapMeans(cellMeans(srcPx, t.w, t.h, g, g), fit), g, g, opts.lockMax || 48);
+      locks.push({ idx: t.idx, mean: Math.round(l.mean * 10) / 10, max: Math.round(l.max), global: true });
     }
     st.add(px, t.ow, t.oh, t.ox, t.oy, wxs[t.c], wys[t.r]);
     tc.width = tc.height = 0;
@@ -177,7 +206,7 @@ async function stitch({ url, plan, urls, opts = {} }, progress) {
   const encodeMs = performance.now() - e0;
   outC.width = outC.height = 0;
   return {
-    blob, width: W, height: H, shifts, locks, alpha: !!alphaSrc,
+    blob, width: W, height: H, shifts, locks, alpha: !!alphaSrc, fit,
     ms: { stitch: Math.round(stitchMs), decode: Math.round(decodeMs), math: Math.round(mathMs), encode: Math.round(encodeMs), total: Math.round(performance.now() - t0) },
     // największe bufory naraz (szacunek): płótno wyniku RGBA + pas Float32 RGB + jeden kafel RGBA (×3: płótno, ImageData, kopia)
     memory: { canvas: W * H * 4, band: st.bytes, tile: peakTile * 3, total: W * H * 4 + st.bytes + peakTile * 3 }
