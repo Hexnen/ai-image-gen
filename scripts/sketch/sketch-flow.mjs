@@ -9,6 +9,7 @@ import { saveImageBlobEx, slug } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
+import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
 import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, SKETCH_FLAG } from "./sketch-layout.mjs";
 import { planFrame, cropRect, paintedSize, measureDrift } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, SKETCH_TYPE_KEY, RENDER_DEFAULTS } from "./sketch-render.mjs";
@@ -166,6 +167,11 @@ export async function paintFromSketch(scene, o = {}) {
   const count = Math.max(1, Math.min(4, Math.round(Number(o.count) || 1)));
   const est = estimateSketch(scene, { count });
   if (!est.hasKey && !sketchTestHooks.generate) throw err("noKey", `No API key for ${est.providerLabel}.`);
+  // one sketch record per level: an earlier painting lying under another tool's result would be forgotten (map-chain buriedBy)
+  if (sketchState(scene)) {
+    const b = buriedBy("sketch", { current: (await U()).sourceOf(target), ...(await readChain(scene, target.levelId)) });
+    if (b) throw err(b, `The earlier painting lies under another tool's result (${b}): undo that first.`);
+  }
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
   const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false });
   const schematic = await c.convertToBlob({ type: "image/png" });
@@ -202,14 +208,24 @@ export async function paintFromSketch(scene, o = {}) {
   return { path, raw: res.path, cost: res.cost ?? 0, drift: fin.drift, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
 }
 
-/** Undo the painting: the map it replaced is back, the placeholders are back (recreated / shown). Walls never changed. */
+/**
+ * Undo the painting: the map it replaced is back, the placeholders are back (recreated / shown). Walls never changed. The one
+ * Restore rule of every map tool (scene/map-chain.mjs restoreDecision): the map comes back only while the painting (or a map
+ * variant of it) is on show; another tool's result over it (a flattening, an upscale of the painting) is refused with {code}
+ * flattenOnTop | upscaleOnTop and the record stays (that tool's Restore first); a picture set since is left alone (`bgRestored`
+ * false). @returns {Promise<false | {bgRestored: boolean}>}
+ */
 export async function restoreSketch(scene) {
   if (!game.user?.isGM) throw err("gm", "Only a GM can restore a sketch.");
   const st = sketchState(scene);
   if (!st) return false;
   const Uf = await U();
   const target = Uf.targetFor(scene, { levelId: st.levelId });
-  if (Uf.sourceOf(target) === st.painted) await Uf.setSource(target, st.previous || null);
+  const current = Uf.sourceOf(target);
+  const how = restoreDecision("sketch", { current, ...(await readChain(scene, target.levelId)) });
+  if (how.refuse) throw err(how.refuse, `Undo the tool whose result lies over the painting first (${how.refuse}).`);
+  const bgRestored = how.bg === "original";
+  if (bgRestored) await Uf.setSource(target, st.previous || null);
   const byClass = new Map();
   for (const r of st.removed ?? []) byClass.set(r.documentName, [...(byClass.get(r.documentName) ?? []), r.data]);
   for (const [cls, data] of byClass) await scene.createEmbeddedDocuments(cls, data);
@@ -218,7 +234,7 @@ export async function restoreSketch(scene) {
     if (ids.length) await scene.updateEmbeddedDocuments(cls, ids.map((_id) => ({ _id, hidden: false })));
   }
   await scene.unsetFlag(MODULE_ID, SKETCH_FLAG);
-  return true;
+  return { bgRestored };
 }
 
 /**

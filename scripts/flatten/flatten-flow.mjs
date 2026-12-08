@@ -6,7 +6,7 @@
 //    where Map Parallax moves its per-map values), then the new picture, then the tiles hidden with the flag;
 //  - restoreFlatten: the first original picture back (depth carried back the same way), the tiles as they were, the record gone.
 //    The flattened file is kept (Foundry cannot delete files; the old file was never touched). With the other map tools it
-//    follows flatten-core "the chain" (restoreDecision): a variant of the flattened map on show goes back to the original too;
+//    follows the one Restore rule of every map tool (scene/map-chain.mjs restoreDecision): a variant of the flattened map on show goes back to the original too;
 //    a sketch / upscale lying over the flattened map is undone first (refused with a reason).
 //  (the hiding of flattened tiles on every client: flatten-entry.mjs)
 // Not baked (they stay live and draw over the new picture as before): moinen-maps' layers (water, roads, damage, districts, fire),
@@ -17,8 +17,7 @@ import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { renderPrimary, sceneLevel } from "../tile/tile-image.mjs";
 import { saveImageBlobEx, slug } from "../save-image.mjs";
 import * as C from "./flatten-core.mjs";
-import { recordOf as variantsRecordOf, flatMarkOf } from "../variant/variant-core.mjs";
-import { SKETCH_FLAG } from "../sketch/sketch-layout.mjs";
+import { restoreDecision, readChain } from "../scene/map-chain.mjs";
 
 const MAPS_ID = "moinen-maps";
 /** moinen-maps' live map layers that lie UNDER floor tiles (water 240, roads 245): after flattening they lie over the old tiles. */
@@ -160,22 +159,6 @@ export async function runFlatten({ scene = globalThis.canvas?.scene, underLayers
 }
 
 /**
- * What the other tools hold for level `lid` (flatten-core restoreDecision's inputs): the variants list's marks, the sketch record
- * (scene flag SKETCH_FLAG, read only: sketch-flow owns it), the upscale record of the scene map (upscale-flow, read only).
- */
-async function chainOf(scene, lid, rec) {
-  const vrec = variantsRecordOf(scene, lid);
-  const sk = scene?.flags?.[MODULE_ID]?.[SKETCH_FLAG] ?? null;
-  let upscale = null;
-  try {
-    const Uf = await import("../upscale/upscale-flow.mjs");
-    const st = Uf.readState(Uf.targetFor(scene, { levelId: lid }));
-    upscale = st && (!st.levelId || st.levelId === lid) ? st : null;
-  } catch (e) { console.warn(`${MODULE_ID} | flatten: upscale record`, e); }
-  return { markOf: (p) => flatMarkOf(rec, vrec, p), sketch: sk && (!sk.levelId || sk.levelId === lid) ? sk : null, upscale };
-}
-
-/**
  * Undo the flattening of level `levelId` (default: the viewed one): the first original picture back when the level shows the
  * flattened one or a picture made from it (a map variant; another picture set since is left alone: `bgRestored` false), the tiles
  * back, the record gone. Throws {code} sketchOnTop | upscaleOnTop when that tool's result lies over the flattened map (its own
@@ -189,7 +172,7 @@ export async function restoreFlatten({ scene = globalThis.canvas?.scene, levelId
   if (!rec) throw err("notFlat");
   const level = scene.levels?.get?.(lid);
   const current = level?.background?.src ?? "";
-  const how = C.restoreDecision({ rec, current, ...(await chainOf(scene, lid, rec)) });
+  const how = restoreDecision("flatten", { current, ...(await readChain(scene, lid)) });
   if (how.refuse) throw err(how.refuse);
   let bgRestored = false;
   if (level && how.bg === "original") {

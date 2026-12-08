@@ -1,0 +1,87 @@
+// The level's map picture as a stack of tool results (2026-12-08): flatten, sketch and upscale each replace a level's map and keep
+// the picture they replaced in their own record; map variants are other looks of the picture they were made from (the same
+// framing). Each tool's Restore follows ONE rule, decided here (restoreDecision), so no tool's undo writes over another's record:
+//  - its own result is on show (or a map variant made from it): the picture it replaced comes back ("original");
+//  - another tool's result lies over its own (the walk down from the picture on show meets that tool first: a sketch painted over
+//    the flattened map, a flattening of the upscale, ...): refused, the record stays ("<tool>OnTop"). Last done, first undone:
+//    that tool's own Restore brings this tool's result back on show, then this Restore works;
+//  - its result is nowhere under the picture on show (another picture was set by hand, or the list switched to an earlier map):
+//    that picture stays ("keep"), the rest of the undo is done (flatten: the tiles back; sketch: the shapes back; upscale: no
+//    longer marked as used) and the record goes.
+// Each of sketch and upscale keeps ONE record per level, so while its result lies under another tool's it also may not replace
+// that record (a new painting, a new upscale job, a dropped job: buriedBy): the forgotten result could hold flattened tiles that
+// would show twice once uncovered, and its original would be lost. Flatten's record adds up its flattenings, so it never needs this.
+// Pure rules (node tests: dev/test-flatten-chain.mjs); readChain gathers the records of a scene level (Foundry, flows only).
+import { MODULE_ID } from "../constants.mjs";
+import { inLineage, recordOf as flatRecordOf } from "../flatten/flatten-core.mjs";
+import { flatMarkOf, recordOf as variantsRecordOf } from "../variant/variant-core.mjs";
+import { SKETCH_FLAG } from "../sketch/sketch-layout.mjs";
+
+/** The tools whose Restore follows restoreDecision. */
+export const MAP_TOOLS = Object.freeze(["flatten", "sketch", "upscale"]);
+/** Longest walk down the stack (a guard against a record pointing in a circle). */
+const MAX_DEPTH = 64;
+
+/**
+ * Which tool made picture `p` and the picture under it, or null (no tool's: the scene's own map or one set by hand).
+ * `chain` = {flat: flatten record, markOf(path): the flattened file a picture holds (default: the record's own files), vrec: the
+ * variants record, sketch: the sketch record {painted, previous}, upscale: the upscale record {applied, result, original}}.
+ * A flattened file and every variant holding it are flatten's (flatten-core "the chain"); another variant is the picture it was
+ * made from ("variant": looked through, never on top).
+ * @returns {{tool: "flatten" | "sketch" | "upscale" | "variant", below: string} | null}
+ */
+export function layerOf(p, { flat = null, markOf = null, vrec = null, sketch = null, upscale = null } = {}) {
+  if (!p) return null;
+  const mark = markOf ?? ((q) => flatMarkOf(flat, vrec, q));
+  if (flat && inLineage(flat, mark(p))) return { tool: "flatten", below: flat.original ?? "" };
+  if (sketch?.painted && sketch.painted === p) return { tool: "sketch", below: sketch.previous ?? "" };
+  if (upscale?.applied && upscale.result && upscale.result === p) return { tool: "upscale", below: upscale.original ?? "" };
+  const it = vrec?.items?.find((i) => i.path === p && i.preset !== "original" && i.from && i.from !== p);
+  if (it) return { tool: "variant", below: it.from };
+  return null;
+}
+
+/**
+ * What `tool`'s Restore does while the level shows `current` (rules above).
+ * @returns {{bg: "original" | "keep"} | {refuse: "flattenOnTop" | "sketchOnTop" | "upscaleOnTop"}}
+ */
+export function restoreDecision(tool, { current = "", ...chain } = {}) {
+  let p = current, top = "";
+  const seen = new Set();
+  while (p && !seen.has(p) && seen.size < MAX_DEPTH) {
+    seen.add(p);
+    const l = layerOf(p, chain);
+    if (!l) break;
+    if (l.tool === tool) return top ? { refuse: `${top}OnTop` } : { bg: "original" };
+    if (l.tool !== "variant" && !top) top = l.tool;
+    p = l.below;
+  }
+  return { bg: "keep" };
+}
+
+/** "" or the refusal code ("<tool>OnTop") while `tool`'s own result lies under another tool's (restoreDecision's refusal). */
+export const buriedBy = (tool, chain = {}) => restoreDecision(tool, chain).refuse ?? "";
+
+/**
+ * The records of scene level `levelId` that restoreDecision reads: {flat, markOf, vrec, sketch, upscale} (a sketch / upscale
+ * record of another level is left out). `upscale` given = that record (the caller has read it already).
+ */
+export async function readChain(scene, levelId, { upscale } = {}) {
+  const lid = levelId ?? "";
+  const flat = flatRecordOf(scene, lid);
+  const vrec = variantsRecordOf(scene, lid);
+  const sk = scene?.flags?.[MODULE_ID]?.[SKETCH_FLAG] ?? null;
+  let up = upscale;
+  if (up === undefined) {
+    up = null;
+    try {
+      const Uf = await import("../upscale/upscale-flow.mjs");
+      up = Uf.readState(Uf.targetFor(scene, { levelId: lid }));
+    } catch (e) { console.warn(`${MODULE_ID} | map chain: upscale record`, e); }
+  }
+  return {
+    flat, vrec, markOf: (p) => flatMarkOf(flat, vrec, p),
+    sketch: sk && (!sk.levelId || sk.levelId === lid) ? sk : null,
+    upscale: up && (!up.levelId || up.levelId === lid) ? up : null
+  };
+}

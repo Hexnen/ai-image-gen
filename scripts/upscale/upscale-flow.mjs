@@ -21,6 +21,7 @@ import { tokenKeyOf } from "../history-core.mjs";
 import { sceneLevel } from "../tile/tile-image.mjs";
 import { TILE_TYPE_KEY } from "../tile/tile-core.mjs";
 import { sceneTypeKey } from "../scene/scene-mode.mjs";
+import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
 import {
   UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, UPSCALE_FLAG, planUpscale, requestEdge, costEstimate, inputImages, newJobState,
   sameJob, jobProgress, todoTiles, withTile, resultName, isVideoPath, upscaleDescription, normalizeUpscaleOptions,
@@ -306,6 +307,7 @@ export function updateState(t, fn) {
  */
 export async function startJob(prep) {
   const t = prep.target;
+  await keepBuriedRecord(t);
   const jobId = foundry.utils.randomID(12);
   const st = newJobState({
     jobId, levelId: t.levelId ?? "", field: t.field, typeKey: t.typeKey, src: prep.src, plan: prep.plan, cfg: prep.cfg,
@@ -670,7 +672,8 @@ export async function useResult(t) {
   const st = readState(t);
   if (!st?.result) throw new Error(L("AIIMG.Upscale.ErrNotReady"));
   const current = sourceOf(t);
-  const original = st.applied ? st.original : current;
+  // the picture this result replaces: the kept original only while this result is still on show (as sketch's `previous`)
+  const original = st.applied && st.result === current ? st.original : current;
   // 2026-12-04 (scene/scene-map.mjs): the same framing, so the old map's depth (and Map Parallax's per-map values) go to the
   // new picture before it is set; a map without depth gets one afterwards when the type has depth on (never downloads)
   const SM = t.kind === "scene" ? await import("../scene/scene-map.mjs") : null;
@@ -683,13 +686,41 @@ export async function useResult(t) {
   return readState(t) ?? next;
 }
 
-/** Przywróć oryginał. */
+/** Turns the restore rule's refusal code into the thrown Error (its message localised). */
+const onTopError = (code) => Object.assign(new Error(L(`AIIMG.Upscale.Err${code[0].toUpperCase()}${code.slice(1)}`)), { code });
+
+/** The records restoreDecision reads for target `t` (a scene level: every map tool's; anything else: the upscale's own). */
+const chainFor = async (t, st) => (t.kind === "scene" ? readChain(t.doc, t.levelId, { upscale: st }) : { upscale: st });
+
+/**
+ * One upscale record per target: while the used result lies under another tool's (a flattening of it, a sketch painted over
+ * it) a new job or a dropped one would forget it (scene/map-chain.mjs buriedBy): refused, that tool's Restore first.
+ */
+async function keepBuriedRecord(t, st = readState(t)) {
+  if (!st?.applied || !st.result) return;
+  const b = buriedBy("upscale", { current: sourceOf(t), ...(await chainFor(t, st)) });
+  if (b) throw onTopError(b);
+}
+
+/**
+ * Restore the original. The one Restore rule of every map tool (scene/map-chain.mjs restoreDecision): the original comes back
+ * only while the result (or a map variant of it) is on show; another tool's result over it (a flattening of the upscale, a sketch
+ * painted over it) is refused (Error {code} flattenOnTop | sketchOnTop, the record stays: that tool's Restore first); a picture
+ * set since is left alone. @returns {Promise<object>} the state, + `bgRestored` (the original is on show again)
+ */
 export async function restoreOriginal(t) {
   const st = readState(t);
   if (!st?.original) return st;
-  if (t.kind === "scene") await (await import("../scene/scene-map.mjs")).carryMapDepth({ scene: t.doc, levelId: t.levelId, from: sourceOf(t), to: st.original, kind: "restore" });
-  await setSource(t, st.original);
-  return updateState(t, (s) => ({ ...s, applied: false }));
+  const current = sourceOf(t);
+  const how = restoreDecision("upscale", { current, ...(await chainFor(t, st)) });
+  if (how.refuse) throw onTopError(how.refuse);
+  const bgRestored = how.bg === "original";
+  if (bgRestored) {
+    if (t.kind === "scene") await (await import("../scene/scene-map.mjs")).carryMapDepth({ scene: t.doc, levelId: t.levelId, from: current, to: st.original, kind: "restore" });
+    await setSource(t, st.original);
+  }
+  const next = await updateState(t, (s) => ({ ...s, applied: false }));
+  return next && { ...next, bgRestored };
 }
 
 /**
@@ -699,6 +730,7 @@ export async function restoreOriginal(t) {
  */
 export async function discardJob(t) {
   const st = readState(t);
+  await keepBuriedRecord(t, st);
   const next = await updateState(t, () => null);
   await clearAbandonedTiles(st).catch((e) => console.warn(`${MODULE_ID} | upscale: clearing tiles`, e));
   return next;

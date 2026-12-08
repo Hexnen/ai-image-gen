@@ -352,7 +352,11 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async #onRestore() {
     this.busy = "apply"; this.render();
-    try { await restoreOriginal(this.target); ui.notifications.info(L("AIIMG.Upscale.Restored")); this.busy = ""; await this.#prepare(); }
+    try {
+      const r = await restoreOriginal(this.target);
+      ui.notifications.info(L(r && r.bgRestored === false ? "AIIMG.Upscale.RestoredKept" : "AIIMG.Upscale.Restored"));
+      this.busy = ""; await this.#prepare();
+    }
     catch (e) { this.error = safeMessage(e?.message ?? String(e)); }
     finally { this.busy = ""; this.render(); }
   }
@@ -361,7 +365,9 @@ export class UpscaleApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const ok = await DialogV2.confirm({ window: { title: L("AIIMG.Upscale.DiscardTitle") }, content: `<p>${L("AIIMG.Upscale.DiscardBody")}</p>` });
     if (!ok) return;
     if (readState(this.target)?.applied) await restoreOriginal(this.target).catch(() => {});
-    await discardJob(this.target);
+    // refused while the used result lies under another tool's (its record would be forgotten): that tool's Restore first
+    try { await discardJob(this.target); }
+    catch (e) { ui.notifications.error(safeMessage(e?.message ?? String(e))); return; }
     this.lastStitch = null;
     await this.#prepare();
   }

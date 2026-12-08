@@ -78,7 +78,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   if (!choice) return null;
   if (choice.action === "agent") { import("./agent/agent-app.mjs").then((m) => m.openSketchAgent({ scene })); return null; }
   if (choice.action === "restore") {
-    try { await restoreSketch(scene); ui.notifications.info(L("AIIMG.Sketch.Restored")); }
+    try { const r = await restoreSketch(scene); ui.notifications.info(L(r && !r.bgRestored ? "AIIMG.Sketch.RestoredShapesOnly" : "AIIMG.Sketch.Restored")); }
     catch (e) { console.error(`${MODULE_ID} | sketch restore`, e); ui.notifications.error(errText(e)); }
     return null;
   }

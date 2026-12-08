@@ -211,29 +211,17 @@ export function nextRecord(prev, { original, result, tiles = [], w, h, at = Date
 //  - Restore while the level shows the lineage (the flattened file, or a variant made from it) puts back the record's original
 //    (depth carried); the variants made from the flattened map stay in the variants list, marked (variant-core flatMarkOf), and
 //    cannot be shown again until the same flattening is in effect (variant-core switchBlock);
-//  - Restore while another tool's result lies over the lineage (a sketch painted over it, an upscale of it) is refused: that tool's
-//    own Restore would bring the baked picture back over the restored tiles. Undo that tool first (last done, first undone);
+//  - Restore while another tool's result lies over the lineage (a sketch painted over it, an upscale of it, at any depth) is
+//    refused: that tool's own Restore would bring the baked picture back over the restored tiles. Undo that tool first (last done,
+//    first undone);
 //  - any other picture (set by hand): the tiles come back, the picture stays (as before).
+// The same rule holds for sketch's and upscale's Restore: scene/map-chain.mjs restoreDecision (one place for all of them).
 
 /** Every flattened file of a record (re-flattening adds one; records from before `results` have only `result`). */
 export const resultsOf = (rec) => (rec ? [...new Set([...(rec.results ?? []), ...(rec.result ? [rec.result] : [])])] : []);
 
 /** Is `mark` (a flattened file a picture was made from) one of this record's results, i.e. are its tiles hidden now? */
 export const inLineage = (rec, mark) => !!mark && resultsOf(rec).includes(mark);
-
-/**
- * What Restore does. `current`: the level's picture; `markOf(path)`: the flattened file a picture holds ("" = none; default: the
- * record's own results only); `sketch`: the level's sketch record {painted, previous}; `upscale`: its upscale record {applied,
- * result, original}. @returns {{bg: "original" | "keep"} | {refuse: "sketchOnTop" | "upscaleOnTop"}}
- */
-export function restoreDecision({ rec, current = "", markOf = null, sketch = null, upscale = null } = {}) {
-  const mark = markOf ?? ((p) => (resultsOf(rec).includes(p) ? p : ""));
-  const baked = (p) => !!p && inLineage(rec, mark(p));
-  if (baked(current)) return { bg: "original" };
-  if (sketch?.painted && sketch.painted === current && baked(sketch.previous)) return { refuse: "sketchOnTop" };
-  if (upscale?.applied && upscale.result && upscale.result === current && baked(upscale.original)) return { refuse: "upscaleOnTop" };
-  return { bg: "keep" };
-}
 
 /** Base name of the flattened file: the old picture's name (or the scene's) + "-flat", no extension, no folders. */
 export function flatName(src, fallback = "map") {
