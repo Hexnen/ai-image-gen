@@ -94,6 +94,72 @@ saved template equal to an earlier default (two pictures, or the first single-pi
 are kept. Lighting, fog, weather and overhead tiles never go into the picture. Only rectangles for now. The
 single-picture method was checked by the owner with gpt-image-2.6-flare (medium): framing and scale kept, edit only
 inside the frame, frame removed; Gemini / OpenRouter and Batch have not been checked with real calls.
+
+## Map from a sketch (paint a map over walls you drew)
+
+GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down maps only).
+
+1. Lay the map out on the scene with Foundry's own tools: **walls** (plain, doors, secret doors, windows; invisible /
+   terrain walls count as low walls, fences, railings), **lights** (where lamps, torches, fireplaces go) and
+   **placeholders**: any Drawing (rectangle, ellipse, polygon; rotation kept) with a text label: "stół", "łóżko",
+   "kominek", "woda"… Roughly the size and shape the thing should have. Drawings without text are your notes and are
+   ignored. A Tile flagged `flags.moinens-ai-gen.sketchObject.label` is a placeholder too. Only documents of the viewed
+   level count (no levels = every level).
+2. The window shows the ONE picture that is sent (the schematic, at the model's size): white floor, thick black walls
+   (~7% of a square), orange door bars, light-blue window bars, purple dashes over secret doors (painted as plain wall),
+   thin grey low walls, blue outlined shapes with their word, yellow light dots, a thin magenta grid as a ruler, plain
+   grey padding around. Write a description, choose the grid ruler / light dots, the number of versions and what
+   happens to the shapes afterwards; the price line is shown before anything is sent.
+3. **Paint**: the type **Map from sketch** (settings window, group Upscale: provider, model, size, quality, prompt,
+   STYLE references; its prompt explains the legend and asks for a strict 90° top-down painting with every mark and word
+   removed) edits the schematic. The picker opens (versions, again). The chosen picture is cropped back to the scene,
+   checked and set as the level's map:
+   - **one uniform scale**: the scene rectangle is fitted into the model's size (the type's size reshaped to the scene's
+     proportions by the model's rules) at one scale and centred; the result is cropped back with the same numbers, so a
+     wall at a scene point is at the same place in the picture. A result with other proportions than asked is fitted and
+     the GM is warned ("walls may be off");
+   - **drift**: models sometimes shift the whole drawing by a few px; the painting is compared with the walls (the
+     upscale's frame-shift search, normalised grey levels) and moved back when the fit is clearly better;
+   - **transparency**: a result with alpha (multi-image edits can return a transparent background) is flattened onto its
+     own average colour; above 1% transparent the GM is told;
+   - the **walls, doors and lights are never touched** (they are the layout), the grid stays as it was: no separate
+     scale check is needed. The scene is recorded as a top-down map (`sceneMode`), the map's depth is made when the Scene
+     map type has depth on (free, never a download), and below 100 px per square the GM is pointed at **Upscale**
+     (tiles, blending, colour lock: one coherent painting first, sharpness afterwards).
+   - the placeholders are **removed** (their data kept in the scene flag), **hidden** or **kept**; **Restore sketch** in the
+     same window puts the earlier map and the shapes back. Painting again keeps the ORIGINAL earlier map for the restore
+     and reuses the stored shapes.
+   Files: `ai-image-gen/sketch/<scene>/` (`-raw` = the model's picture, `-map` = the cropped map).
+
+Not solved by construction: the model may still leave a faint word or colour mark (the prompt lists the words so it can
+drop them) and may draw a wall slightly beside its line where the drift is not uniform (only a whole-picture shift is
+corrected). Large maps are painted in one call (one style, one layout) and then upscaled; painting in chunks is not done.
+
+### Layout API (for a tool layer, e.g. an agent that builds the sketch)
+
+`api.sketch` (GM only; `version: 1`). The sketch is plain Foundry documents, so a tool layer may also create / edit them
+itself; these helpers make the same data. Coordinates are canvas px (the scene's own), or grid squares from the scene
+rectangle's top-left corner where `units: "squares"` is given.
+
+- `readLayout(scene?, { levelId? })` → `{ v, rect: {x,y,w,h}, grid: {size, distance, units, type}, walls: [{id, kind:
+  "wall"|"door"|"secret"|"window"|"low", a: [x,y], b: [x,y]}], lights: [{id, x, y, bright, dim, color}] (radii in px),
+  objects: [{id, source: "Drawing"|"Tile", label, shape: "rect"|"ellipse"|"polygon", x, y, w, h, rotation, points?, hidden, stored?}] }`.
+- `summary(scene?)` → the same as text, one line per document, in squares (for a model to read back).
+- `apply(scene?, { walls: [{a, b, kind}], lights: [{x, y, bright?, dim?, color?}], objects: [{label, shape?, x, y, w, h,
+  rotation?} | {label, shape: "polygon", points: [[x,y],…]}] }, { units: "px"|"squares", levelId? })` → new ids per
+  document class (`Wall`, `AmbientLight`, `Drawing`). Light radii: squares with `units: "squares"` (default bright 2,
+  dim 4), else the scene's distance units.
+- `renderSchematic(scene?, { width?, height?, grid?, lights? })` → `{ blob (PNG), frame, layout, square }` (no call).
+- `estimate(scene?, { count? })` → `estimateGeneration` of one painting (price, size, key). No call.
+- `paint(scene?, { description, count, grid, lights, placeholders: "remove"|"hide"|"keep" })` → PAID, opens the picker;
+  `{ path, raw, cost, drift, transparent, stretched, state }`. `restore(scene?)`, `state(scene?)`, `open({ scene })`.
+- `lib()` → the pure helpers (`sketch-layout.mjs`: `wallKind`, `readLayout`, `specToData`, `wallData`, `lightData`,
+  `placeholderData`, `squaresToPx`, …; `sketch-frame.mjs`: `planFrame`, `toImage`, `toScene`, `cropRect`, `measureDrift`;
+  `sketch-render.mjs`: `schematicOps`, `paintOps`, `SKETCH_PROMPT`, `COLORS`).
+
+Scene flag `flags.moinens-ai-gen.sketch`: `{ painted, raw, previous, levelId, removed: [{documentName, data}], hidden:
+[{documentName, id}], drift, transparent, stretched, pxPerSquare, at }`. Tests: `dev/test-sketch.mjs`.
+
 ## Privacy & limits
 
 These are properties of Foundry itself, not something the module can work around:

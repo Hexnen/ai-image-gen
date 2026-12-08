@@ -76,7 +76,7 @@ export function sourceOf(t) {
 }
 
 /** Ustaw obraz celu (wymiary dokumentu bez zmian). */
-async function setSource(t, path) {
+export async function setSource(t, path) {
   if (t.kind === "scene") {
     const level = (t.levelId && t.doc.levels?.get?.(t.levelId)) || sceneLevel(t.doc);
     if (!level) throw new Error(L("AIIMG.Upscale.ErrNoBackground"));

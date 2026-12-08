@@ -28,6 +28,8 @@ import { installTileFade, fadeState } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
 import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
+import { registerSketch } from "./sketch/sketch-entry.mjs";
+import { registerFlatten } from "./flatten/flatten-entry.mjs";
 import { buildUiApi } from "./ui-kit/index.mjs";
 import { liveWallet } from "./ui-kit/live.mjs";
 import { registerRecipeSetting, buildReadinessApi } from "./readiness/index.mjs";
@@ -67,6 +69,7 @@ Hooks.once("init", () => {
   installTileFade();   // W8: AI Tile fade-in on every client (create by this GM / reveal to players)
   installTileLayer();  // W10: AI Tile mesh under the scene's map overlays (darkness/zones/wet ground apply to it)
   registerSceneButtons();   // 2026-12-04: Scenes tab footer (GM): generate scene, upscale, depth, AI Tile (scene/scene-buttons.mjs)
+  registerFlatten();        // 2026-12-08: flattened tiles hidden on every client + api.flatten (flatten/flatten-entry.mjs)
 });
 
 Hooks.once("ready", async () => {
@@ -208,6 +211,7 @@ Hooks.once("ready", async () => {
       }
     };
   }
+  registerSketch(api);   // 2026-12-08 "Map from sketch": its image type + api.sketch (GM; sketch/sketch-entry.mjs)
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)
   registerPipeline(api);
   game.modules.get(MODULE_ID).api = api;
@@ -275,4 +279,6 @@ Hooks.on("getSceneControlButtons", (controls) => {
   add("tile", "AIIMG.Controls.Tile", "fa-solid fa-vector-square", () => import("./tile/tile-app.mjs").then((m) => m.startAiTile()).catch((e) => console.error(`${MODULE_ID} | AI Tile`, e)));
   // 2026-11-29: upscale the scene's map (tiles -> model -> stitched bigger file)
   add("upscale", "AIIMG.Controls.Upscale", "fa-solid fa-up-right-and-down-left-from-center", () => import("./upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open()).catch((e) => console.error(`${MODULE_ID} | map upscale`, e)));
+  // 2026-12-08: bake the viewed level's floor tiles into its map picture (reversible)
+  add("flatten", "AIIMG.Controls.Flatten", "fa-solid fa-layer-group", () => import("./flatten/flatten-app.mjs").then((m) => m.openFlatten()).catch((e) => console.error(`${MODULE_ID} | flatten`, e)));
 });

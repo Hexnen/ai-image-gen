@@ -1,0 +1,45 @@
+// 2026-12-08 "Mapa ze szkicu": the image type and `api.sketch` (GM only). Everything heavy is loaded on demand.
+// api.sketch is the layout API a tool layer (the planned Claude agent that builds the sketch) drives; README "Map from
+// a sketch". Pure parts (readLayout, builders, schematic ops, mapping) are re-exported for it as `api.sketch.lib`.
+import { SKETCH_TYPE_KEY, SKETCH_PROMPT } from "./sketch-render.mjs";
+
+export const SKETCH_API_VERSION = 1;
+
+/** ready (GM): register the "Map from sketch" type (its Image tab: provider, model, size, quality, prompt, style refs). */
+export function registerSketch(api) {
+  if (!game.user?.isGM) return;
+  try {
+    api.imageTypes.registerImageType({
+      key: SKETCH_TYPE_KEY, label: "AIIMG.Sketch.TypeLabel", group: "AIIMG.Upscale.Group", owner: "moinens-ai-gen",
+      // the sent schematic is the edit picture (full size); the type's own references are style references (shrunk)
+      defaults: { promptTemplate: SKETCH_PROMPT, width: 2048, height: 2048, quality: "high", refPurpose: "max", refMaxEdge: 768,
+        output: { maxEdge: 4096, format: "webp", quality: 0.92 } }
+    });
+  } catch (e) { console.error("moinens-ai-gen | sketch type", e); }
+  const flow = () => import("./sketch-flow.mjs");
+  const sceneOf = (s) => s ?? globalThis.canvas?.scene ?? null;
+  api.sketch = {
+    version: SKETCH_API_VERSION,
+    typeKey: SKETCH_TYPE_KEY,
+    /** The window (viewed scene by default). */
+    open: (o = {}) => import("./sketch-app.mjs").then((m) => m.openSketch(o)),
+    /** The layout model of a scene's level (walls, lights, labelled shapes; canvas px). */
+    readLayout: (scene, o) => flow().then((m) => m.layoutOf(sceneOf(scene), o)),
+    /** The same, as one text line per document in grid squares (for a model to read back). */
+    summary: async (scene, o) => { const [m, L] = await Promise.all([flow(), import("./sketch-layout.mjs")]); return L.layoutSummary(await m.layoutOf(sceneOf(scene), o)); },
+    /** Add walls / lights / labelled shapes ({walls, lights, objects}; units "px" or "squares"). -> new ids per class */
+    apply: (scene, spec, o) => flow().then((m) => m.applySpec(sceneOf(scene), spec, o)),
+    /** The schematic PNG the model would get ({width, height, grid, lights}) -> {blob, frame, layout, square}. */
+    renderSchematic: (scene, o) => flow().then((m) => m.renderSchematic(sceneOf(scene), o)),
+    /** Price and size of one painting (no call). */
+    estimate: (scene, o) => flow().then((m) => m.estimateSketch(sceneOf(scene), o)),
+    /** Paint (PAID: opens the picker) -> {path, raw, cost, drift, transparent, stretched, state}. */
+    paint: (scene, o) => flow().then((m) => m.paintFromSketch(sceneOf(scene), o)),
+    /** Undo a painting (earlier map and the placeholders back). */
+    restore: (scene) => flow().then((m) => m.restoreSketch(sceneOf(scene))),
+    /** The scene's paint state (flag) or null. */
+    state: (scene) => flow().then((m) => m.sketchState(sceneOf(scene))),
+    /** Pure helpers: sketch-layout.mjs, sketch-frame.mjs, sketch-render.mjs. */
+    lib: () => Promise.all([import("./sketch-layout.mjs"), import("./sketch-frame.mjs"), import("./sketch-render.mjs")]).then(([a, b, c]) => ({ ...a, ...b, ...c }))
+  };
+}

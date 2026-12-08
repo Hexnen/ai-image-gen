@@ -4,6 +4,8 @@ import {
   tileRaster, alphaRect, outlineBands, OUTLINE_COLOR, captureInclude, resultCrop, selIn, expandFromDiff, expandTileRect,
   EXPAND_DEFAULTS, EXPAND_ANALYSIS_EDGE, GUIDE_COLOR
 } from "./tile-core.mjs";
+import { MODULE_ID } from "../constants.mjs";
+import { FLAT_FLAG } from "../flatten/flatten-core.mjs";
 
 export function newCanvas(w, h) {
   return Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
@@ -36,23 +38,37 @@ export function imageStats(c) {
  * (`captureInclude` w tile-core). Bez tokenów, pogody, efektów, ognia/dymu, VFX, znaczników stref, pinezek, rysunków,
  * świateł, siatki, ścian i interfejsu (nie są w tej grupie albo są pomijane). Pominięte dzieci po prostu nie są
  * renderowane; jedyna zmiana stanu (alfa / `hidden` siatek kafelków na czas renderu) wraca w `finally`, także po błędzie.
+ * Kafelki wtopione w mapę przez „Spłaszcz” (flatten/, flaga `flat`) nie są rysowane: ich piksele już są w tle.
  * @returns {HTMLCanvasElement}
  */
 export function renderRegion(region, w, h) {
+  const sx = w / region.width, sy = h / region.height;
+  return renderPrimary(new PIXI.Matrix(sx, 0, 0, sy, -region.x * sx, -region.y * sy), w, h);
+}
+
+/**
+ * renderRegion's drawing with any matrix `m` (scene px -> [0,w]x[0,h]); shared with the map flattening (flatten/flatten-flow.mjs),
+ * which maps the background picture's own pixel grid and renders a big map in chunks. Options:
+ *  - `include(k)`: which children to draw (default: tile-core `captureInclude`, flattened tiles left out); `k` = {kind, sortLayer,
+ *    elevation, overhead, alpha, flat, id} (`id`: the tile document's id);
+ *  - `plain`: the pixels as stored, not as dressed on this page: no filters (Map Parallax's lean and light) and the background
+ *    mesh's level tint white during the render (the level tints the new picture itself). Restored in `finally`.
+ * @returns {HTMLCanvasElement}
+ */
+export function renderPrimary(m, w, h, { include = null, plain = false } = {}) {
   const renderer = canvas.app.renderer;
   const rt = PIXI.RenderTexture.create({ width: w, height: h, resolution: 1 });
-  const restore = [];
+  const restore = [], looks = [];
   try {
     const kinds = captureKinds();
-    const sx = w / region.width, sy = h / region.height;
-    const m = new PIXI.Matrix(sx, 0, 0, sy, -region.x * sx, -region.y * sy);
+    const pick = include ?? ((k) => !k.flat && captureInclude(k));
     // v14: canvas.primary is a cached group that is not displayed itself (the environment group composites its texture),
     // so rendering the group draws nothing: render its children one by one, in its own sorted order (live check, lane 8).
     renderer.renderTexture.bind(rt);
     renderer.renderTexture.clear([0, 0, 0, 0]);
     for (const c of canvas.primary.children) {
       const k = kinds.get(c) ?? { kind: "other" };
-      if (!captureInclude({ sortLayer: c.sortLayer, elevation: c.elevation, ...k })) continue;
+      if (!pick({ sortLayer: c.sortLayer, elevation: c.elevation, ...k })) continue;
       if (k.kind === "tile") {
         // a tile as the players see it: mesh alpha 1 (not the GM's half-transparent hidden look, not a fade in progress);
         // the document alpha is applied by the mesh itself (unoccludedAlpha, Tile#_refreshMesh)
@@ -60,6 +76,11 @@ export function renderRegion(region, w, h) {
         restore.push([c, c.alpha, c.hidden, c.visible, c.renderable]);
         c.alpha = 1; c.hidden = false; c.visible = true; c.renderable = true;
       } else if (!c.visible || !c.renderable || c.worldAlpha === 0) continue;
+      if (plain) {
+        looks.push([c, c.filters, c.tint]);
+        c.filters = null;
+        if (k.kind === "background" && c.tint !== undefined) c.tint = 0xffffff;
+      }
       renderer.render(c, { renderTexture: rt, transform: m, clear: false });
     }
     const out = newCanvas(w, h);
@@ -70,6 +91,11 @@ export function renderRegion(region, w, h) {
     for (const [c, alpha, hidden, visible, renderable] of restore) {
       if (c.destroyed) continue;
       c.alpha = alpha; c.hidden = hidden; c.visible = visible; c.renderable = renderable;
+    }
+    for (const [c, filters, tint] of looks) {
+      if (c.destroyed) continue;
+      c.filters = filters;
+      if (tint !== undefined && c.tint !== tint) c.tint = tint;
     }
     rt.destroy(true);
     // przywróć zwykły render ekranu (render do RT zmienia stan renderera)
@@ -92,7 +118,7 @@ function captureKinds() {
   // bugfix H-19: v14 keeps it on the level (Scene#foregroundElevation is deprecated, removed in v16)
   const fg = sceneLevel(canvas.scene)?.elevation?.top ?? Infinity;
   for (const t of canvas.tiles?.placeables ?? []) {
-    if (t.mesh) map.set(t.mesh, { kind: "tile", overhead: (t.document.elevation ?? 0) >= fg, alpha: t.document.alpha ?? 1 });
+    if (t.mesh) map.set(t.mesh, { kind: "tile", id: t.document.id, overhead: (t.document.elevation ?? 0) >= fg, alpha: t.document.alpha ?? 1, flat: !!t.document.flags?.[MODULE_ID]?.[FLAT_FLAG] });
   }
   for (const t of canvas.tokens?.placeables ?? []) if (t.mesh) map.set(t.mesh, { kind: "token" });
   const WE = foundry.canvas?.layers?.WeatherEffects ?? globalThis.WeatherEffects;
@@ -132,7 +158,7 @@ export async function composeRegion(region, w, h) {
     catch (e) { console.warn("moinens-ai-gen | AI Tile: background", e); }
   }
   const fg = lvl?.elevation?.top ?? Infinity;
-  const tiles = scene.tiles.contents.filter((t) => t.texture?.src && (t.elevation ?? 0) < fg)   // W8: ukryte też (jak w renderRegion)
+  const tiles = scene.tiles.contents.filter((t) => t.texture?.src && (t.elevation ?? 0) < fg && !t.flags?.[MODULE_ID]?.[FLAT_FLAG])   // W8: ukryte też (jak w renderRegion); spłaszczone nie
     .sort((a, b) => (a.elevation - b.elevation) || (a.sort - b.sort));
   for (const t of tiles) {
     try {

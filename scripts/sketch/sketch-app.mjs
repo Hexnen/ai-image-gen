@@ -1,0 +1,96 @@
+// 2026-12-08 "Mapa ze szkicu": the GM's window (Scenes tab footer button "Ze szkicu", api.sketch.open). Works on the VIEWED
+// scene (the sketch is drawn on the canvas, like AI Tile). Shows what is sent (the schematic), the counts, the price; the
+// GM writes a description and paints. A painted scene offers "Restore sketch". The flow: sketch-flow.mjs.
+import { MODULE_ID } from "../constants.mjs";
+import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { fmtUsd } from "../ref-convert.mjs";
+import { layoutCounts, layoutEmpty } from "./sketch-layout.mjs";
+import { SKETCH_TYPE_KEY } from "./sketch-render.mjs";
+import { PLACEHOLDER_MODES, estimateSketch, paintFromSketch, renderSchematic, restoreSketch, sketchState } from "./sketch-flow.mjs";
+
+/** Px per square below which the GM is pointed at Upscale. */
+const SHARP_PX = 100;
+
+const errText = (e) => {
+  const k = e?.code ? `AIIMG.Sketch.Err.${e.code}` : "";
+  return k && game.i18n.has(k) ? L(k) : F("AIIMG.Sketch.Failed", { error: esc(e?.message ?? e) });
+};
+
+/** Open the window for `scene` (default: the viewed one). @returns {Promise<object|null>} the paint result, or null */
+export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
+  if (!game.user?.isGM) return null;
+  if (!scene) { ui.notifications.warn(L("AIIMG.Sketch.Err.noScene")); return null; }
+  const { DialogV2 } = foundry.applications.api;
+  const first = await renderSchematic(scene).catch((e) => { console.error(`${MODULE_ID} | sketch schematic`, e); return null; });
+  if (!first) { ui.notifications.error(F("AIIMG.Sketch.Failed", { error: "schematic" })); return null; }
+  const counts = layoutCounts(first.layout);
+  let est = null;
+  try { est = estimateSketch(scene); } catch (e) { console.warn(`${MODULE_ID} | sketch estimate`, e); }
+  const priceLine = (e, n = 1) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage * n) }) : "");
+  const st = sketchState(scene);
+  const urls = [];
+  const urlOf = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
+  const when = st?.at ? new Date(st.at).toLocaleString(game.i18n.lang) : "";
+  const content = `
+    <p class="hint">${esc(L("AIIMG.Sketch.Intro"))}</p>
+    <p class="aiimg-sketch-counts">${esc(F("AIIMG.Sketch.Counts", counts))}</p>
+    ${st ? `<p class="hint aiimg-sketch-painted"><i class="fa-solid fa-paintbrush" inert></i> ${esc(F("AIIMG.Sketch.Painted", { date: when }))}</p>` : ""}
+    <figure class="aiimg-sketch-preview" style="margin:0 0 .5em;text-align:center">
+      <img alt="${esc(L("AIIMG.Sketch.Preview"))}" style="max-width:100%;max-height:300px;border:1px solid var(--color-border, #888);background:#fff">
+      <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · ${first.frame.outW}×${first.frame.outH} px · ${Math.round(first.square)} px / ${esc(L("AIIMG.Sketch.Square"))}</figcaption>
+    </figure>
+    <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Grid"))}</label><div class="form-fields"><input type="checkbox" name="grid" checked></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Lights"))}</label><div class="form-fields"><input type="checkbox" name="lights" checked></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.AfterLabel"))}</label><div class="form-fields"><select name="placeholders">${PLACEHOLDER_MODES.map((m) => `<option value="${m}">${esc(L(`AIIMG.Sketch.After.${m}`))}</option>`).join("")}</select></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Count"))}</label><div class="form-fields"><input type="number" name="count" min="1" max="4" step="1" value="1"></div></div>
+    <p class="hint aiimg-sketch-price">${priceLine(est)}</p>
+    <p class="hint">${est && !est.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(est.providerLabel) }) : ""}</p>
+    <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> ${esc(F("AIIMG.SceneMap.Settings", { type: L("AIIMG.Sketch.TypeLabel") }))}</a></p>`;
+  const read = (b) => {
+    const f = b.form.elements;
+    return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, placeholders: f.placeholders.value, count: Number(f.count.value) || 1 };
+  };
+  const buttons = [{ action: "paint", label: L("AIIMG.Sketch.Run"), icon: "fa-solid fa-paintbrush", default: true, callback: (ev, b) => ({ action: "paint", ...read(b) }) }];
+  if (st) buttons.push({ action: "restore", label: L("AIIMG.Sketch.Restore"), icon: "fa-solid fa-rotate-left", callback: () => ({ action: "restore" }) });
+  buttons.push({ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", callback: () => null });
+  const choice = await DialogV2.wait({
+    window: { title: F("AIIMG.Sketch.TitleScene", { name: scene.name }), icon: "fa-solid fa-pen-ruler" }, position: { width: 520 }, content, buttons, rejectClose: false,
+    render: (ev, dlg) => {
+      const el = dlg.element;
+      const f = (el.matches?.("form") ? el : el.querySelector("form"))?.elements ?? {};
+      // set here, not in the content: the dialog's HTML is cleaned and drops blob: sources
+      el.querySelector(".aiimg-sketch-preview img").src = urlOf(first.blob);
+      let seq = 0;
+      const redraw = async () => {
+        const n = ++seq;
+        const r = await renderSchematic(scene, { grid: f.grid.checked, lights: f.lights.checked }).catch(() => null);
+        if (r && n === seq) el.querySelector(".aiimg-sketch-preview img").src = urlOf(r.blob);
+      };
+      f.grid?.addEventListener("change", redraw);
+      f.lights?.addEventListener("change", redraw);
+      f.count?.addEventListener("change", () => { el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(est, Math.max(1, Math.min(4, Number(f.count.value) || 1))); });
+      el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: SKETCH_TYPE_KEY })));
+    }
+  }).catch(() => null).finally(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));
+  if (!choice) return null;
+  if (choice.action === "restore") {
+    try { await restoreSketch(scene); ui.notifications.info(L("AIIMG.Sketch.Restored")); }
+    catch (e) { console.error(`${MODULE_ID} | sketch restore`, e); ui.notifications.error(errText(e)); }
+    return null;
+  }
+  if (layoutEmpty(first.layout)) { ui.notifications.warn(L("AIIMG.Sketch.Err.empty")); return null; }
+  ui.notifications.info(F("AIIMG.Sketch.Working", { name: esc(scene.name) }));
+  let r;
+  try { r = await paintFromSketch(scene, choice); }
+  catch (e) {
+    if (!e?.cancelled) { console.error(`${MODULE_ID} | sketch paint`, e); ui.notifications.error(errText(e)); }
+    return null;
+  }
+  ui.notifications.info(F("AIIMG.Sketch.Done", { name: esc(scene.name) }));
+  if (r.drift?.used) ui.notifications.info(F("AIIMG.Sketch.DriftFixed", { dx: r.drift.dx, dy: r.drift.dy }));
+  if (r.alphaWarn) ui.notifications.warn(F("AIIMG.Sketch.AlphaWarn", { pct: Math.round(r.transparent * 1000) / 10 }));
+  if (r.stretched) ui.notifications.warn(L("AIIMG.Sketch.Stretched"));
+  if (r.state?.pxPerSquare < SHARP_PX) ui.notifications.info(F("AIIMG.Sketch.LowRes", { px: r.state.pxPerSquare }));
+  return r;
+}
