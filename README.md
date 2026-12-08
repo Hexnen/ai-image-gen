@@ -123,6 +123,15 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
    furniture. The description sent with the picture ends with the exact list of doors, gates and windows (grid corners,
    "closed, flush in the wall, the same thickness, no swing arcs, nothing else is an opening"). Write a description, choose the grid ruler / light dots, the number of versions and what
    happens to the shapes afterwards; the price line is shown before anything is sent.
+   **Style** (art style, the look only): *Realistic (default)* paints exactly as before (no style text is sent); *Painted*
+   (hand-painted battle-map art), *Ink* (pen, hatching and faded washes on parchment, old-school) and *Comic* (bold ink
+   outlines, flat cel shading). Saved on the scene at once (`flags.moinens-ai-gen.sketchStyle`, "" = none; `api.sketch.paint(scene,
+   {style})` saves a given one there too); a scene without it uses its last painting's. The style text goes into the
+   `{description}` field first, in a fixed frame (the layout, view, walls, doors, windows and lights stay; what a thing is made of
+   still comes from the plan's words, the named walls and the description, which follow it). The palette button opens **Map
+   styles**: rewrite a built-in text (Reset = the default; a text equal to the default is not stored, so a better default
+   reaches every world) or add / remove own styles (name + text, at most 12): world setting `sketchStyles` `{texts, own}`.
+   Code: `sketch-styles.mjs` (pure), `sketch-styles-app.mjs` (the window); tests `dev/test-sketch-styles.mjs`.
 3. **Paint**: the type **Map from sketch** (settings window, group Upscale: provider, model, size, quality, prompt,
    STYLE references; its prompt explains the legend and what each mark BECOMES: real walls of a material fitting the place,
    real doors / windows / gates of the setting, every fence painted, open sides left open; a strict view from directly
@@ -215,7 +224,7 @@ rectangle's top-left corner where `units: "squares"` is given.
 
 Scene flag `flags.moinens-ai-gen.sketch`: `{ painted, raw, previous, levelId, removed: [{documentName, data}], hidden:
 [{documentName, id}], drift: {dx, dy, scale, used, measured, gain, margin}, transparent, stretched, pxPerSquare, objectWalls,
-view, at }`. Tests: `dev/test-sketch.mjs`, `dev/test-sketch-v2.mjs`, `dev/test-sketch-persp.mjs` (perspective, heights,
+view, style: {id, name, text} | null, at }`. Tests: `dev/test-sketch.mjs`, `dev/test-sketch-v2.mjs`, `dev/test-sketch-persp.mjs` (perspective, heights,
 terrain, drift v2, file names).
 
 ### Sketch agent (builds the sketch from a description)

@@ -6,7 +6,9 @@ import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, STRENGTH_RANGE, VIEW_FLAG } from "./sketch-layout.mjs";
 import { SKETCH_TYPE_KEY } from "./sketch-render.mjs";
-import { PLACEHOLDER_MODES, estimateSketch, paintFromSketch, renderSchematic, restoreSketch, sketchState } from "./sketch-flow.mjs";
+import { PLACEHOLDER_MODES, estimateSketch, paintFromSketch, renderSchematic, restoreSketch, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
+import { STYLE_FLAG, sceneStyleId, styleList } from "./sketch-styles.mjs";
+import { openStyleEditor, styleOptionsHtml } from "./sketch-styles-app.mjs";
 
 /** Px per square below which the GM is pointed at Upscale. */
 const SHARP_PX = 100;
@@ -32,6 +34,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   const v0 = first.layout.view;
   const urls = [];
   const urlOf = (blob) => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
+  // the art style (sketch-styles.mjs): the scene's, else its last painting's; "" = none (painted as before)
+  const styleOpts = () => styleOptionsHtml(styleList(savedStyles(), (k, fb) => (game.i18n.has(k) ? L(k) : fb)), styleFor(scene), L("AIIMG.Sketch.StyleNone"));
   const when = st?.at ? new Date(st.at).toLocaleString(game.i18n.lang) : "";
   const content = `
     <p class="hint">${esc(L("AIIMG.Sketch.Intro"))}</p>
@@ -42,6 +46,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       <figcaption class="hint">${esc(L("AIIMG.Sketch.Preview"))} · ${first.frame.outW}×${first.frame.outH} px · ${Math.round(first.square)} px / ${esc(L("AIIMG.Sketch.Square"))}<span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
     </figure>
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.Sketch.StyleHint"))}</p></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Mode"))}</label><div class="form-fields"><select name="mode">${PAINT_MODES.map((m) => `<option value="${m}"${m === v0.mode ? " selected" : ""}>${esc(L(m === "perspective" ? "AIIMG.Sketch.ModePerspective" : "AIIMG.Sketch.ModeFlat"))}</option>`).join("")}</select></div><p class="hint">${esc(L("AIIMG.Sketch.ModeHint"))}</p></div>
     <div class="form-group aiimg-sketch-persp"><label>${esc(L("AIIMG.Sketch.Strength"))}</label><div class="form-fields"><input type="number" name="strength" min="${STRENGTH_RANGE[0] * 100}" max="${STRENGTH_RANGE[1] * 100}" step="1" value="${Math.round(v0.strength * 100)}"></div><p class="hint">${esc(L("AIIMG.Sketch.StrengthHint"))}</p></div>
     <div class="form-group aiimg-sketch-persp"><label>${esc(L("AIIMG.Sketch.Centre"))}</label><div class="form-fields"><input type="number" name="cx" min="0" max="100" step="1" value="${Math.round(v0.cx * 100)}"><input type="number" name="cy" min="0" max="100" step="1" value="${Math.round(v0.cy * 100)}"></div></div>
@@ -56,7 +61,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   const viewIn = (f) => ({ mode: f.mode?.value ?? v0.mode, strength: Number(f.strength?.value) / 100, cx: Number(f.cx?.value) / 100, cy: Number(f.cy?.value) / 100 });
   const read = (b) => {
     const f = b.form.elements;
-    return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1, view: viewIn(f) };
+    return { description: f.description.value.trim(), style: f.style?.value ?? sceneStyleId(scene), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1, view: viewIn(f) };
   };
   const buttons = [{ action: "paint", label: L("AIIMG.Sketch.Run"), icon: "fa-solid fa-paintbrush", default: true, callback: (ev, b) => ({ action: "paint", ...read(b) }) }];
   // 2026-12-08: the sketch agent builds / edits the sketch from a description (sketch/agent/); this window closes
@@ -98,6 +103,17 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       f.grid?.addEventListener("change", redraw);
       f.lights?.addEventListener("change", redraw);
       f.count?.addEventListener("change", () => { el.querySelector(".aiimg-sketch-price").innerHTML = priceLine(est, Math.max(1, Math.min(4, Number(f.count.value) || 1))); });
+      // the style is the scene's like the view: saved at once, so the next painting (and the agent's) uses it
+      f.style?.addEventListener("change", () => {
+        if (f.style.value !== sceneStyleId(scene)) scene.update({ [`flags.${MODULE_ID}.${STYLE_FLAG}`]: f.style.value }).catch((e) => console.warn(`${MODULE_ID} | sketch style`, e));
+      });
+      el.querySelector("[data-aiimg-edit-styles]")?.addEventListener("click", async () => {
+        if (!(await openStyleEditor().catch((e) => { console.error(`${MODULE_ID} | sketch styles`, e); return false; }))) return;
+        // the list may have changed (own style added / removed): the selection stays when it still exists
+        const keep = f.style.value;
+        f.style.innerHTML = styleOpts();
+        if ([...f.style.options].some((o) => o.value === keep)) f.style.value = keep;
+      });
       el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: SKETCH_TYPE_KEY })));
     }
   }).catch(() => null).finally(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));

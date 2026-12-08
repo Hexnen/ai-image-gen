@@ -14,6 +14,7 @@ import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, o
 import { planFrame, cropRect, paintedSize, measureDrift, undoDrift } from "./sketch-frame.mjs";
 import { schematicOps, paintOps, sketchDescription, openingsText, terrainText, wallWordsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, LABEL_FONT } from "./sketch-render.mjs";
 import { WALL_HEIGHT, perspCamera } from "./sketch-persp.mjs";
+import { STYLE_FLAG, STYLES_SETTING, pickStyle, sceneStyleId, styleRecord, withStyle } from "./sketch-styles.mjs";
 
 /** Live checks / tests: `generate` replaces api.generateImage (same arguments, resolves {path, cost}); never a paid call. */
 export const sketchTestHooks = { generate: null };
@@ -29,6 +30,24 @@ const U = () => import("../upscale/upscale-flow.mjs");
 
 /** The scene's paint state (flag), or null. */
 export const sketchState = (scene) => scene?.getFlag?.(MODULE_ID, SKETCH_FLAG) ?? null;
+
+/** The GM's style texts and own styles (world setting; {} when unreadable). */
+export function savedStyles() {
+  try { return game.settings.get(MODULE_ID, STYLES_SETTING) ?? {}; } catch { return {}; }
+}
+const localizeOr = (k, f) => (game.i18n?.has?.(k) ? game.i18n.localize(k) : f);
+
+/** The style a painting of `scene` uses: `id` (given) or the scene's (STYLE_FLAG, else its last painting's); null = none. */
+export function styleFor(scene, id = sceneStyleId(scene)) {
+  return pickStyle(id, savedStyles(), sketchState(scene)?.style ?? null, localizeOr);
+}
+
+/**
+ * The painter's {description} field for a layout (its paint view = layout.view): the GM's words, scale, rooms, labels, view,
+ * terrain, wall words, openings (sketch-render sketchDescription), with the art style first (none: unchanged).
+ */
+export const paintDescription = (layout, gm = "", style = null) =>
+  withStyle(sketchDescription({ gm, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view: layout.view, terrain: terrainText(layout), walls: wallWordsText(layout) }), style);
 
 /** The level the sketch belongs to (the viewed one of the viewed scene, else the first: the same rule as upscale). */
 async function targetOf(scene) { return (await U()).targetFor(scene); }
@@ -178,7 +197,8 @@ export async function placeObjectWalls(scene, layout, levelId) {
  * Paint the scene's sketch. GM only. Opens the picker (versions, regenerate); the chosen picture becomes the level's map.
  * @param {Scene} scene
  * @param {{description?:string, count?:number, grid?:boolean, lights?:boolean, placeholders?:"remove"|"hide"|"keep",
- *   objectWalls?:boolean, view?:{mode?:"flat"|"perspective", strength?:number, cx?:number, cy?:number}, signal?:AbortSignal}} [o]
+ *   objectWalls?:boolean, view?:{mode?:"flat"|"perspective", strength?:number, cx?:number, cy?:number}, style?:string, signal?:AbortSignal}} [o]
+ *   style: the art style id (sketch-styles.mjs; "" = none; default: the scene's own, STYLE_FLAG; given, it is saved there first)
  *   objectWalls (default on): walls around solid / low objects; view: the paint mode (default: the scene's own, VIEW_FLAG;
  *   given, it is saved on the scene first, so the agent's next look and the next painting use the same)
  * @returns {Promise<{path:string, raw:string, cost:number, drift:object, transparent:number, stretched:boolean, state:object}>}
@@ -205,12 +225,15 @@ export async function paintFromSketch(scene, o = {}) {
     layout.view = v;
   }
   const view = layout.view;
+  // the art style (sketch-styles.mjs): one source of truth on the scene too (STYLE_FLAG); "" = none, the prompt as before
+  if (typeof o.style === "string" && o.style !== sceneStyleId(scene)) await scene.update({ [`flags.${MODULE_ID}.${STYLE_FLAG}`]: o.style });
+  const style = styleFor(scene, typeof o.style === "string" ? o.style : sceneStyleId(scene));
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
   const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false, perspective: view });
   const schematic = await c.convertToBlob({ type: "image/png" });
   // the accepted sketch is version 0 of the level's map history (scripts/maphistory/): before the paid call, never blocking it
   game.modules.get(MODULE_ID).api.history?.recordSketch?.(scene, layout, schematic, { levelId: target.levelId })?.catch?.((e) => console.warn(`${MODULE_ID} | sketch version`, e));
-  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout), view, terrain: terrainText(layout), walls: wallWordsText(layout) });
+  const description = paintDescription(layout, o.description, style);
   const dir = `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
@@ -241,7 +264,9 @@ export async function paintFromSketch(scene, o = {}) {
     // how it was painted (Map Parallax may use it: a perspective map already leans from this centre, cx / cy = shares of
     // the scene, strength = a full wall's lean per distance; wallHeight / heights in grid squares, sketch-persp.mjs)
     // cameraHeight (squares above the ground under the centre) = the projection p' = C + (p - C) * Hc / (Hc - z)
-    view: view.mode === "perspective" ? { ...view, wallHeight: WALL_HEIGHT, cameraHeight: Math.round(perspCamera(layout, view).Hc * 1000) / 1000 } : { mode: "flat" }
+    view: view.mode === "perspective" ? { ...view, wallHeight: WALL_HEIGHT, cameraHeight: Math.round(perspCamera(layout, view).Hc * 1000) / 1000 } : { mode: "flat" },
+    // the art style it was painted in ({id, name, text} as sent; null = none): a repaint of a deleted own style reuses the text
+    style: styleRecord(style)
   };
   // the sketch path is for top-down maps: the scene is recorded as one (upscale, depth and AI Tile treat it so)
   await scene.update({ [`flags.${MODULE_ID}.${SCENE_MODE_FLAG}`]: "map", [`flags.${MODULE_ID}.${SKETCH_FLAG}`]: state });

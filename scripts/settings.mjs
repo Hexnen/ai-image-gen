@@ -9,6 +9,7 @@ import { registerPortraitSetting } from "./parallax/portrait.mjs";
 import { registerTokenSettings } from "./parallax/token-parallax.mjs";
 import { registerDepthIndexSetting } from "./depth/depth-index.mjs";
 import { TIER_SETTING } from "./tiers.mjs";
+import { STYLES_SETTING } from "./sketch/sketch-styles.mjs";
 
 const { NumberField, StringField, ObjectField, BooleanField } = foundry.data.fields;
 
@@ -141,6 +142,10 @@ export function registerSettings() {
   });
   // UX phase 2 (decision 4): overrides of the quality tiers of the generate dialog (tiers.mjs), edited in the hub
   game.settings.register(MODULE_ID, TIER_SETTING, {
+    scope: "world", config: false, type: new ObjectField({ initial: {} })
+  });
+  // 2026-12-08: "Map from sketch" styles: the GM's texts of the built-in styles + own styles (sketch/sketch-styles.mjs)
+  game.settings.register(MODULE_ID, STYLES_SETTING, {
     scope: "world", config: false, type: new ObjectField({ initial: {} })
   });
   // W7-A: last options of the AI Tile window (margin, feather, tokens, mask, versions, shape); GM writes, harmless to read
