@@ -135,7 +135,8 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
    styles**: rewrite a built-in text (Reset = the default; a text equal to the default is not stored, so a better default
    reaches every world) or add / remove own styles (name + text, at most 12): world setting `sketchStyles` `{texts, own}`.
    Code: `sketch-styles.mjs` (pure), `sketch-styles-app.mjs` (the window); tests `dev/test-sketch-styles.mjs`.
-3. **Paint**: the type **Map from sketch** (settings window, group Upscale: provider, model, size, quality, prompt,
+3. **Paint**: the type **Map from sketch** (default model Nano Banana 3, Gemini, size tier automatic: 2K for typical maps;
+   settings window, group Upscale: provider, model, size, quality, prompt,
    STYLE references; its prompt explains the legend and what each mark BECOMES: real walls of a material fitting the place,
    real doors / windows / gates of the setting, every fence painted, open sides left open; a strict view from directly
    above for every thing (hearths, wells, stairs, cranes, machines and figures named as the usual offenders); underground

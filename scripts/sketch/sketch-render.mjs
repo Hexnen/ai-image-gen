@@ -962,6 +962,18 @@ export const SKETCH_PROMPT = [
 ].join(" ");
 
 /**
+ * The "Map from sketch" type's starting configuration (sketch-entry.mjs registers it; a world that saved the type keeps its
+ * save). Owner's ruling 2026-12-08: Nano Banana 3 paints sketches by default (was the module default, GPT Image 2.6 Flare
+ * high). imageSize "1K" is only the floor: a painting asks for the tier "auto" (sketch-flow.mjs PAINT_SIZE), 2K for typical
+ * maps. quality only matters when a GM switches the type to an OpenAI model.
+ */
+export const SKETCH_TYPE_DEFAULTS = Object.freeze({
+  provider: "gemini", model: "gemini-nano-banana-3", imageSize: "1K",
+  promptTemplate: SKETCH_PROMPT, width: 2048, height: 2048, quality: "high", refPurpose: "max", refMaxEdge: 768,
+  output: Object.freeze({ maxEdge: 4096, format: "webp", quality: 0.92 })
+});
+
+/**
  * Earlier defaults of the template (problem 15 of the Sonnet retest: a type saved with an old default kept painting with the
  * old legend: no ground areas, things overhead, bars or gates). A saved template equal to one of these (whitespace aside) is
  * replaced by the current default at start (sketch-entry.mjs); a GM's own template is never touched. Add the current default

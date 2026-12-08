@@ -1,7 +1,7 @@
 // 2026-12-08 "Mapa ze szkicu": the image type and `api.sketch` (GM only). Everything heavy is loaded on demand.
 // api.sketch is the layout API a tool layer (the planned Claude agent that builds the sketch) drives; README "Map from
 // a sketch". Pure parts (readLayout, builders, schematic ops, mapping) are re-exported for it as `api.sketch.lib`.
-import { SKETCH_TYPE_KEY, SKETCH_PROMPT, isLegacySketchPrompt } from "./sketch-render.mjs";
+import { SKETCH_TYPE_KEY, SKETCH_PROMPT, SKETCH_TYPE_DEFAULTS, isLegacySketchPrompt } from "./sketch-render.mjs";
 import { installSketchDashes } from "./sketch-canvas.mjs";
 import { registerBatchApply } from "../batch/external.mjs";
 import { SKETCH_APPLY_ID } from "../constants.mjs";
@@ -18,9 +18,9 @@ export function registerSketch(api) {
   try {
     api.imageTypes.registerImageType({
       key: SKETCH_TYPE_KEY, label: "AIIMG.Sketch.TypeLabel", group: "AIIMG.Upscale.Group", owner: "moinens-ai-gen",
-      // the sent schematic is the edit picture (full size); the type's own references are style references (shrunk)
-      defaults: { promptTemplate: SKETCH_PROMPT, width: 2048, height: 2048, quality: "high", refPurpose: "max", refMaxEdge: 768,
-        output: { maxEdge: 4096, format: "webp", quality: 0.92 } }
+      // the sent schematic is the edit picture (full size); the type's own references are style references (shrunk);
+      // model: Nano Banana 3 (owner 2026-12-08; sketch-render.mjs SKETCH_TYPE_DEFAULTS)
+      defaults: SKETCH_TYPE_DEFAULTS
     });
   } catch (e) { console.error("moinens-ai-gen | sketch type", e); }
   // a saved template equal to an earlier default becomes the current default (its legend knew fewer marks); own ones stay

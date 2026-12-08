@@ -113,7 +113,7 @@ const provMod = await import("../scripts/providers/index.mjs");
 const { getKey } = await import("../scripts/settings.mjs");
 R.tuning.verifyMs = 0;
 T.registerImageType({ key: Rn.SKETCH_TYPE_KEY, label: "Map from sketch", group: "Scenes", owner: MODULE_ID,
-  defaults: { promptTemplate: Rn.SKETCH_PROMPT, width: 2048, height: 2048, quality: "high", refPurpose: "max", refMaxEdge: 768, output: { maxEdge: 4096, format: "webp", quality: 0.92 } } });
+  defaults: Rn.SKETCH_TYPE_DEFAULTS });
 const history = [];
 modules.set(MODULE_ID, { id: MODULE_ID, active: true, api: { ...api, history: { recordSketch: async (...a) => { history.push(a); } } } });
 const KEY = "sk-test-not-real";
@@ -352,6 +352,35 @@ await test("NB3 size (fix 2026-12-08, first real NB3 sketch: planned 1536x1152, 
   assert.deepEqual(line.request.generation_config.image_config, { aspect_ratio: "5:4", image_size: "2K" });
   assert.deepEqual([rec.items[0].meta.payload.outW, rec.items[0].meta.payload.outH], [2272, 1817]);
   await R.removeBatch(rec.id);
+});
+
+await test("default model (owner 2026-12-08): an unsaved sketch type paints with Nano Banana 3 at the auto tier; no Gemini key = the window says so, a paint is refused", async () => {
+  const { getConfig, DEFAULT_CONFIG } = await import("../scripts/config-store.mjs");
+  assert.ok(provMod.getModel("gemini", Rn.SKETCH_TYPE_DEFAULTS.model), "the default is a catalogue model");
+  assert.equal(DEFAULT_CONFIG.provider, "openai", "other types keep the module default");
+  const cfg = getConfig(Rn.SKETCH_TYPE_KEY);
+  assert.deepEqual([cfg.provider, cfg.model, cfg.imageSize], ["gemini", "gemini-nano-banana-3", "1K"]);
+  const S7 = mkScene("S7", "Default"); scenes.set(S7.id, S7);
+  const est = Fl.estimateSketch(S7);
+  assert.deepEqual([est.provider, est.model, est.imageSize], ["gemini", "gemini-nano-banana-3", "2K"], "1K is only the floor: a typical map gets 2K");
+  const { DialogV2 } = foundry.applications.api;
+  const wait0 = DialogV2.wait, keyName = `${MODULE_ID}.apiKey.gemini`, key0 = store.get(keyName);
+  const seen = [];
+  DialogV2.wait = async ({ content }) => { seen.push(content); return null; };
+  try {
+    const { openSketch } = await import("../scripts/sketch/sketch-app.mjs");
+    await openSketch({ scene: S7 });
+    assert.match(seen[0], /<option value="gemini\|gemini-nano-banana-3" selected>/, "the window starts on Nano Banana 3");
+    assert.doesNotMatch(seen[0], /AIIMG\.SceneMap\.GenNoKey/);
+    store.delete(keyName);
+    await openSketch({ scene: S7 });
+    assert.match(seen[1], /<option value="gemini\|gemini-nano-banana-3" selected>/, "still opens, on the same model");
+    assert.match(seen[1], /AIIMG\.SceneMap\.GenNoKey/, "and says the key is missing");
+    const n = sent.calls.length;
+    // (noKey in preparePaint; with this file's generate hook installed the same refusal comes from generate-flow's pre-flight)
+    await assert.rejects(Fl.paintFromSketch(S7, { description: "x" }), (e) => /^No API key for Google Gemini/.test(e.message));
+    assert.equal(sent.calls.length, n, "nothing sent");
+  } finally { DialogV2.wait = wait0; store.set(keyName, key0); }
 });
 
 await test("submit refusals: a model without a Batch API (2.6, OpenRouter) and a missing key send nothing", async () => {
