@@ -42,6 +42,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Grid"))}</label><div class="form-fields"><input type="checkbox" name="grid" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Lights"))}</label><div class="form-fields"><input type="checkbox" name="lights" checked></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div><p class="hint">${esc(L("AIIMG.Sketch.ObjectWallsHint"))}</p></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.AfterLabel"))}</label><div class="form-fields"><select name="placeholders">${PLACEHOLDER_MODES.map((m) => `<option value="${m}">${esc(L(`AIIMG.Sketch.After.${m}`))}</option>`).join("")}</select></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Count"))}</label><div class="form-fields"><input type="number" name="count" min="1" max="4" step="1" value="1"></div></div>
     <p class="hint aiimg-sketch-price">${priceLine(est)}</p>
@@ -49,7 +50,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> ${esc(F("AIIMG.SceneMap.Settings", { type: L("AIIMG.Sketch.TypeLabel") }))}</a></p>`;
   const read = (b) => {
     const f = b.form.elements;
-    return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, placeholders: f.placeholders.value, count: Number(f.count.value) || 1 };
+    return { description: f.description.value.trim(), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1 };
   };
   const buttons = [{ action: "paint", label: L("AIIMG.Sketch.Run"), icon: "fa-solid fa-paintbrush", default: true, callback: (ev, b) => ({ action: "paint", ...read(b) }) }];
   // 2026-12-08: the sketch agent builds / edits the sketch from a description (sketch/agent/); this window closes

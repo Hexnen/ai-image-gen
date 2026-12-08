@@ -14,96 +14,131 @@
 // Tool results are short texts (refs, what changed, a quick check); view_sketch adds the picture as an image block.
 // Schemas are static (cached prefix): no world data in them. Not `strict` (the strict grammar caps optional parameters;
 // these tools have many): inputs are checked here and a bad one is an ok:false result with the reason, never a throw.
-import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, LABEL_MAX } from "../sketch-layout.mjs";
-import { planPieces, roomPieces, pointSeg, dist, r2, fmtPt, EPS, OPENING_KINDS, CLOSING_KINDS } from "./geometry.mjs";
-import { toSquares, elementLines, checkSketch, checkText } from "./check.mjs";
+import { specToData, wallData, lightData, placeholderData, roomData, squaresToPx, OBJECT_SHAPES, OBJECT_LAYERS, BLOCKS, LABEL_MAX } from "../sketch-layout.mjs";
+import { planPieces, roomPieces, rectSides, pointSeg, dist, r2, fmtPt, EPS, OPENING_KINDS, CLOSING_KINDS, collinear, arcPoints, ellipsePoints, smoothPoints, pathPolygon, openingPieces } from "./geometry.mjs";
+import { toSquares, elementLines, checkSketch, checkText, NON_ENGLISH_RE } from "./check.mjs";
+import { autoFix, wallDiff } from "./autofix.mjs";
 
-export const TOOLS_VERSION = 1;
-export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low"]);
-const OPEN_IN = Object.freeze(["door", "secret", "window", "gap"]);
+export const TOOLS_VERSION = 2;
+export const WALL_KINDS_IN = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
+const OPEN_IN = Object.freeze(["door", "secret", "window", "gap", "gate", "bars"]);
+const AREA_SHAPES = Object.freeze(["rect", "ellipse", "polygon", "path"]);
 /** Most elements one call may add (a guard against a runaway call; the model can call again). */
 export const MAX_PER_CALL = 120;
+/** Most wall pieces one call may add (a smooth curve or an arc is many short chords). */
+export const MAX_PIECES = 400;
 /** How far (squares) from a wall an opening's point may be. */
 export const SNAP_TO_WALL = 0.6;
 /** Longest edge of the picture view_sketch returns (px): about 1,400 input tokens at most. */
 export const VIEW_EDGE = 1024;
+/** Words in view_sketch: at least this many px (the painter's schematic keeps its own sizes). */
+export const VIEW_MIN_LABEL_PX = 12;
 
 const pt = { type: "array", items: { type: "number" }, description: "[x, y] in squares." };
 const num = (description) => ({ type: "number", description });
 const str = (description, extra = {}) => ({ type: "string", description, ...extra });
+const bool = (description) => ({ type: "boolean", description });
 const obj = (properties, required = [], description) => ({ type: "object", additionalProperties: false, required, properties, ...(description ? { description } : {}) });
 
 /** Tool definitions (sorted by name; static). */
 export function toolDefs() {
   const opening = obj({
-    side: str("Side of the room: n (top), e (right), s (bottom), w (left).", { enum: ["n", "e", "s", "w"] }),
-    at: num("Squares from the side's start (its west end for n/s, its north end for e/w) to where the opening begins. Default: centred."),
-    width: num("Width in squares; default 1."),
-    kind: str("door (default), secret (secret door), window, gap (open passage, no door).", { enum: [...OPEN_IN] })
-  }, ["side"]);
+    side: str("Rectangular rooms: side n (top), e (right), s (bottom), w (left); then `at`.", { enum: ["n", "e", "s", "w"] }),
+    at: num("With side: squares from the side's start (its west end for n/s, its north end for e/w) to where the opening begins. Default: centred."),
+    x: num("Instead of side/at (any room shape): a point on the room's outline (squares, absolute); the opening is centred there."),
+    y: num("See x."),
+    width: num("Width in squares; default 1 (double door 2, gate 2-8)."),
+    kind: str("door (default), secret, window, gap (open passage), gate (wide gate, bulkhead, blast door), bars (a barred stretch).", { enum: [...OPEN_IN] })
+  });
+  const shapeProps = {
+    x: num("Left edge (squares; rect / ellipse)."), y: num("Top edge (squares)."), w: num("Width (squares)."), h: num("Height (squares)."),
+    rotation: num("Degrees clockwise around the centre; default 0."),
+    points: { type: "array", items: pt, description: "Polygon corners / path points (squares, absolute)." },
+    smooth: bool("Polygon / path: a smooth curve through the points instead of straight edges.")
+  };
   return [
     {
+      name: "add_areas",
+      description: "Add GROUND AREAS and floor coverings: road, path, plaza, square, garden, field, pond, river, water, sand, rug, carpet, stage. They lie under everything (furniture may stand on them, no overlap warnings) and block nothing. Shapes: rect / ellipse (x, y, w, h), polygon (points, smooth for organic outlines), path (points + width: a road or river along a line, smooth for curves). Label in English.",
+      input_schema: obj({
+        areas: { type: "array", items: obj({ label: str(`What it is, English, 1-3 words (max ${LABEL_MAX} characters).`), shape: str("rect (default), ellipse, polygon or path.", { enum: [...AREA_SHAPES] }), ...shapeProps, width: num("Path width in squares (path only); default 2.") }, ["label"]) }
+      }, ["areas"])
+    },
+    {
       name: "add_lights",
-      description: "Add light sources (a hearth, lamps, torches, candles, braziers). Put each 0.5+ squares inside a room, never on a wall line. Radii in squares.",
+      description: "Add light sources (a hearth, lamps, torches, candles, braziers, work lights). Put each 0.5+ squares inside a room, never on a wall line. Radii in squares.",
       input_schema: obj({
         lights: { type: "array", items: obj({ x: num("Square coordinate."), y: num("Square coordinate."), bright: num("Bright radius in squares; default 2."), dim: num("Dim radius in squares; default 4."), color: str("Optional colour #rrggbb (warm fire: #ffb347).") }, ["x", "y"]) }
       }, ["lights"])
     },
     {
       name: "add_objects",
-      description: "Add labelled placeholders for furniture and features (table, bed, fireplace, bar counter, well, stairs, rug, water…). The label (1-3 words, the GM's language) tells the painter what to paint, at that size and shape. Rectangles and ellipses: x, y = top-left corner, w, h = size (squares). Polygons: points. Keep each inside one room, clear of doors, not overlapping other objects.",
+      description: "Add labelled placeholders for furniture and features (table, bed, fireplace, bar counter, well, stairs, statue, crane…): the English label (1-3 words) tells the painter what to paint, at that size and shape. Rectangles and ellipses: x, y = top-left corner, w, h = size (squares), rotation. Polygons: points (smooth for organic outlines). layer: object (default); overhead for things above the floor (gantry crane, balcony, mezzanine edge, beams, canopy); floor = use add_areas instead. block (walls made around it when painted): solid (pillar, statue, wagon, tall shelf: blocks movement and sight), low (table, crates, bed, counter: blocks movement only), none; default chosen from the label. Keep each inside one room, clear of doors; a thing standing on another (a bucket on a well, a lamp on a table) lies wholly inside it.",
       input_schema: obj({
         objects: {
           type: "array",
           items: obj({
-            label: str(`What it is, 1-3 words (max ${LABEL_MAX} characters).`),
+            label: str(`What it is, English, 1-3 words (max ${LABEL_MAX} characters).`),
             shape: str("rect (default), ellipse or polygon.", { enum: [...OBJECT_SHAPES] }),
-            x: num("Left edge (squares)."), y: num("Top edge (squares)."), w: num("Width (squares)."), h: num("Height (squares)."),
-            rotation: num("Degrees clockwise around the centre; default 0."),
-            points: { type: "array", items: pt, description: "Polygon corners (polygon only)." }
+            ...shapeProps,
+            layer: str("object (default), overhead, floor.", { enum: [...OBJECT_LAYERS] }),
+            block: str("solid, low or none; default from the label.", { enum: [...BLOCKS] })
           }, ["label"])
         }
       }, ["objects"])
     },
     {
       name: "add_openings",
-      description: "Put doors, secret doors, windows or open passages INTO existing walls: give a point on (or within 0.6 squares of) a wall; the opening is centred there along that wall and the wall is split around it. Use it for doors between rooms that share a wall and for any wall built earlier.",
+      description: "Put doors, secret doors, windows, gates, barred stretches or open passages INTO existing walls (straight or curved): give a point on (or within 0.6 squares of) a wall; the opening is centred there along that wall and the wall is split around it. The result gives each opening's absolute ends, or says it is already there.",
       input_schema: obj({
-        openings: { type: "array", items: obj({ x: num("Point on the wall (squares)."), y: num("Point on the wall (squares)."), width: num("Width in squares; default 1."), kind: str("door (default), secret, window, gap.", { enum: [...OPEN_IN] }) }, ["x", "y"]) }
+        openings: { type: "array", items: obj({ x: num("Point on the wall (squares)."), y: num("Point on the wall (squares)."), width: num("Width in squares; default 1."), kind: str("door (default), secret, window, gap, gate (wide), bars.", { enum: [...OPEN_IN] }) }, ["x", "y"]) }
       }, ["openings"])
     },
     {
       name: "add_room",
-      description: "Build one rectangular room: walls on its four sides (or only `sides`), its openings, and its name written in it. Walls already on a side (a neighbour's shared wall) are reused, never doubled; an opening on a shared wall cuts it. Rooms that touch share their wall line: give the second room the same edge coordinate. Several rooms: call it several times in one step.",
+      description: "Build one room: its walls, its openings and its English name written inside it. shape rect (x, y, w, h; `sides` limits the walls), ellipse (x, y, w, h: a round room or tower) or polygon (points: any outline, L-shapes, chamfered corners). walls: false = the name only, no walls (a named part of an open hall, an outdoor square, a room whose walls you drew with add_walls). Walls already on a line (a neighbour's shared wall) are reused, never doubled; an opening on a shared wall cuts it. Openings: {side, at} on a rect, or {x, y} = an absolute point on the outline for any shape. The result gives every opening's absolute ends.",
       input_schema: obj({
-        name: str("Room name in the GM's language (sala, kuchnia…); empty for a corridor without a name."),
+        name: str("Room name in English (hall, kitchen…); empty for a corridor without a name."),
+        shape: str("rect (default), ellipse or polygon.", { enum: [...OBJECT_SHAPES] }),
         x: num("Left edge (squares)."), y: num("Top edge (squares)."), w: num("Width (squares)."), h: num("Height (squares)."),
-        sides: { type: "array", items: { type: "string", enum: ["n", "e", "s", "w"] }, description: "Sides that get walls; default all four." },
-        openings: { type: "array", items: opening, description: "Doors / windows / passages in this room's sides." }
-      }, ["x", "y", "w", "h"])
+        points: { type: "array", items: pt, description: "Polygon corners in order (polygon only)." },
+        walls: bool("false = the name only, no walls; default true."),
+        sides: { type: "array", items: { type: "string", enum: ["n", "e", "s", "w"] }, description: "Rect only: sides that get walls; default all four." },
+        openings: { type: "array", items: opening, description: "Doors / windows / passages in this room's outline." }
+      }, [])
     },
     {
       name: "add_walls",
-      description: "Free walls as polylines (non-rectangular rooms, diagonal walls, an L-shaped hall, a fence, a bar counter's low wall). Walls already on the same line are reused, never doubled. kind door/secret/window here cuts what lies under it, like add_openings.",
+      description: "Free walls: polylines (straight corners, or smooth: true for a curved wall through the points) and arcs (centre x, y, radius r, from / to in degrees: 0 = east, 90 = south; from = to or a 360 sweep = a whole circle). For irregular rooms, curved walls, round towers, cave outlines, fences, hedges, railings. Walls already on the same line are reused, never doubled. kind door / secret / window / gate / bars cuts what lies under it, like add_openings.",
       input_schema: obj({
         lines: {
           type: "array",
           items: obj({
             points: { type: "array", items: pt, description: "Corners in order, at least 2." },
-            kind: str("wall (default), low (low wall, fence, railing), window, door, secret.", { enum: [...WALL_KINDS_IN] }),
-            closed: { type: "boolean", description: "Join the last point back to the first." }
+            kind: str("wall (default), low (low wall, fence, hedge, railing), bars (cell bars, grate: see-through), window, door, secret, gate.", { enum: [...WALL_KINDS_IN] }),
+            closed: bool("Join the last point back to the first."),
+            smooth: bool("A smooth curve through the points (short straight pieces).")
           }, ["points"])
+        },
+        arcs: {
+          type: "array",
+          items: obj({ x: num("Centre x (squares)."), y: num("Centre y."), r: num("Radius (squares)."), from: num("Start angle, degrees (0 = east, 90 = south)."), to: num("End angle, degrees."), kind: str("Kind, as for lines.", { enum: [...WALL_KINDS_IN] }) }, ["x", "y", "r"])
         }
-      }, ["lines"])
+      }, [])
+    },
+    {
+      name: "auto_fix",
+      description: "Free, deterministic repair of the walls: straightens walls that are off axis by a hair (a deliberate slant or curve stays), merges wall ends that almost meet, moves doors that sit in no wall onto the nearest wall, gives every room with no way in a door on its best wall, and gives the building an entrance from outside. Each step is undone when it makes the check worse. Use it after building, before fixing by hand; set entrance false for a sealed cellar or vault.",
+      input_schema: obj({ entrance: bool("Add an entrance from outside when there is none; default true."), rooms: bool("Add a door to rooms with no way in; default true.") }, [])
     },
     {
       name: "check_sketch",
-      description: "Check the architecture: closed areas (rooms) with their size and doors, rooms with no way in, walls ending free (gaps), doors not set in a wall, objects across walls, in doorways or overlapping, lights on walls, anything outside the scene. Free; run it after building and fix every ERROR.",
+      description: "Check the architecture: closed areas (rooms) with their size and doors, rooms with no way in, walls ending free (gaps), doors not set in a wall, objects across walls, in doorways or overlapping, lights on walls, labels that are not English, identical copies, anything outside the scene. Free; run it after building and fix every ERROR.",
       input_schema: obj({}, [])
     },
     {
       name: "edit_elements",
-      description: "Change elements by ref: move (dx, dy, or a new x, y), resize (w, h), rotate, rename (label), change a wall's kind or ends (a, b), a light's radii. Only the fields given change.",
+      description: "Change elements by ref: move (dx, dy, or a new x, y), resize (w, h), rotate, rename (label), change a wall's kind or ends (a, b), an object's layer or block, a light's radii. Only the fields given change.",
       input_schema: obj({
         edits: {
           type: "array",
@@ -111,8 +146,9 @@ export function toolDefs() {
             ref: str("The element's ref."),
             dx: num("Move right by (squares)."), dy: num("Move down by (squares)."),
             x: num("New left edge / light x."), y: num("New top edge / light y."), w: num("New width."), h: num("New height."),
-            rotation: num("New rotation (objects)."), label: str("New label / room name."),
+            rotation: num("New rotation (objects)."), label: str("New label / room name (English)."),
             kind: str("New wall kind.", { enum: [...WALL_KINDS_IN] }), a: pt, b: pt,
+            layer: str("New object layer.", { enum: [...OBJECT_LAYERS] }), block: str("New blocking class.", { enum: [...BLOCKS] }),
             bright: num("Light bright radius."), dim: num("Light dim radius."), color: str("Light colour #rrggbb.")
           }, ["ref"])
         }
@@ -134,12 +170,12 @@ export function toolDefs() {
     },
     {
       name: "resize_scene",
-      description: "Set the scene's size in squares. Only for a scene with no map picture and an empty sketch (before building); otherwise refused.",
+      description: "Set the scene's size in squares. Call it FIRST on a new, empty scene whose size does not fit the place. Only for a scene with no map picture and an empty sketch; otherwise refused.",
       input_schema: obj({ w: num("Width in squares (5-200)."), h: num("Height in squares (5-200).") }, ["w", "h"])
     },
     {
       name: "view_sketch",
-      description: "Look at the sketch as the painter will see it (a picture: black walls, orange doors, blue windows, purple dashed secret doors, blue labelled objects, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
+      description: "Look at the sketch as the painter will see it (a picture: black walls, orange doors and gates, blue windows, dark ticked bars, purple dashed secret doors, blue labelled objects in deeper shades where they stand on others, pale green ground areas, dashed teal things overhead, grey room names, yellow light dots, magenta grid, square numbers on the edges) with the check's problems circled in red. Costs about 1,000-1,500 input tokens: use it once after building and once after big fixes.",
       input_schema: obj({ marks: { type: "boolean", description: "Circle the check's problems; default true." } }, [])
     }
   ];
@@ -153,12 +189,12 @@ const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 const P2 = (v) => Array.isArray(v) && v.length === 2 && isNum(v[0]) && isNum(v[1]);
 const bad = (message) => ({ ok: false, error: message, modelContent: `Not done: ${message}` });
 const lbl = (s) => String(s ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
-const docLevel = (layout) => layout;
+const notEnglish = (labels) => { const l = labels.filter((x) => NON_ENGLISH_RE.test(x)); return l.length ? [`note: not English: ${l.map((x) => `"${x}"`).join(", ")}; labels and room names must be English (edit them)`] : []; };
 
-/** Squares model + the frame for converting back to canvas px. */
+/** Squares model + the layout (for converting back to canvas px). */
 async function model(adapter) {
   const layout = await adapter.layout();
-  return { layout, m: toSquares(docLevel(layout)) };
+  return { layout, m: toSquares(layout) };
 }
 
 function elementByRef(m, ref) {
@@ -171,15 +207,16 @@ function elementByRef(m, ref) {
   return null;
 }
 
-/** The check after a change, as a short tail for the result: only problems touching the given refs (+ totals). */
-function quickCheck(m2, refs) {
+/** The check after a change, as a short tail: totals (and what they were before) + problems touching the given refs. */
+function quickCheck(m2, refs, before = null) {
   const res = checkSketch(m2);
   const mine = res.issues.filter((x) => x.refs.some((r) => refs.has(r)));
   const lines = mine.slice(0, 6).map((x) => `${x.level === "error" ? "ERROR" : "warn"}: ${x.msg}`);
-  return [`check: ${res.errors} error(s), ${res.warnings} warning(s) in the whole sketch${mine.length ? `; about these ${mine.length}:` : ""}`, ...lines].join("\n");
+  const was = before && (before.errors !== res.errors || before.warnings !== res.warnings) ? ` (was ${before.errors}/${before.warnings})` : "";
+  return [`check: ${res.errors} error(s), ${res.warnings} warning(s) in the whole sketch${was}${mine.length ? `; about these ${mine.length}:` : ""}`, ...lines].join("\n");
 }
 
-/** Create the documents of a squares spec; returns new refs per class and the fresh model. */
+/** Create the documents of a squares spec; returns new refs and the fresh model. */
 async function createSpec(adapter, layout, spec, journal) {
   const data = specToData(layout, spec, { units: "squares" });
   const made = [];
@@ -204,6 +241,61 @@ async function applyPlan(adapter, layout, plan, journal) {
 }
 
 const wallLine = (m, refs, kinds = null) => m.walls.filter((w) => refs.has(w.ref) && (!kinds || kinds.includes(w.kind))).map((w) => `${w.ref} ${w.kind} ${fmtPt(w.a)}->${fmtPt(w.b)}`);
+/** The openings a change made, absolute: "door 4,7->5,7 (ref)"; gaps (nothing created) from the planned pieces. */
+function openingLines(m2, refs, planned) {
+  const made = m2.walls.filter((w) => refs.has(w.ref) && OPENING_KINDS.includes(w.kind)).map((w) => `${w.kind} ${fmtPt(w.a)}->${fmtPt(w.b)} (${w.ref})`);
+  const gaps = planned.filter((p) => p.kind === "gap").map((p) => `gap ${fmtPt(p.a)}->${fmtPt(p.b)} opened (no wall there now)`);
+  return [...made, ...gaps];
+}
+
+/** Is a span already an opening of this kind (an existing wall of the kind covers it)? -> the wall or null */
+function alreadyThere(walls, piece) {
+  const L = dist(piece.a, piece.b);
+  return walls.find((w) => w.kind === piece.kind && collinear(w.a, w.b, piece.a, piece.b) && pointSeg(piece.a, w.a, w.b).d <= EPS * 2 && pointSeg(piece.b, w.a, w.b).d <= EPS * 2 && dist(w.a, w.b) >= L - EPS * 2) ?? null;
+}
+/** A gap over a span with no wall on it is already open. */
+/** The point lies on the line of `wall` (beyond its end) and a span of `width` centred there has no wall: that open span, or null. */
+function openAtPoint(walls, wall, p, width) {
+  const L = dist(wall.a, wall.b);
+  if (L < EPS) return null;
+  const ux = (wall.b[0] - wall.a[0]) / L, uy = (wall.b[1] - wall.a[1]) / L;
+  if (Math.abs((p[0] - wall.a[0]) * uy - (p[1] - wall.a[1]) * ux) > 0.05) return null;
+  const piece = { a: [r2(p[0] - ux * width / 2), r2(p[1] - uy * width / 2)], b: [r2(p[0] + ux * width / 2), r2(p[1] + uy * width / 2)] };
+  return alreadyOpen(walls, piece) ? piece : null;
+}
+const alreadyOpen = (walls, piece) =>!walls.some((w) => CLOSING_KINDS.concat("low").includes(w.kind) && collinear(w.a, w.b, piece.a, piece.b) && pointSeg([(piece.a[0] + piece.b[0]) / 2, (piece.a[1] + piece.b[1]) / 2], w.a, w.b).d <= EPS);
+
+/** A line spec -> its points (smooth: through a curve). */
+const linePoints = (ln) => (ln.smooth && ln.points.length >= 3 ? smoothPoints(ln.points, { closed: !!ln.closed, step: 0.75 }) : ln.points);
+/** Pieces of a polyline / ring. */
+function polyPieces(points, kind, closed) {
+  const seq = closed && points.length > 2 ? [...points, points[0]] : points;
+  const out = [];
+  for (let j = 0; j + 1 < seq.length; j++) out.push({ a: seq[j], b: seq[j + 1], kind });
+  return out;
+}
+
+/** One object / area item -> the squares spec for specToData, or an error text. */
+function shapeSpec(o, k, { layer, block, what }) {
+  const label = lbl(o?.label);
+  if (!label) return `${what}[${k}]: label is required`;
+  const rotation = isNum(o.rotation) ? o.rotation : 0;
+  if (o.shape === "path") {
+    if (!Array.isArray(o.points) || o.points.length < 2 || !o.points.every(P2)) return `${what}[${k}] "${label}": a path needs 2+ points`;
+    const line = o.smooth && o.points.length >= 3 ? smoothPoints(o.points, { step: 0.75 }) : o.points;
+    const poly = pathPolygon(line, isNum(o.width) && o.width > 0 ? o.width : 2);
+    if (poly.length < 3) return `${what}[${k}] "${label}": the path is too short`;
+    return { label, shape: "polygon", points: poly, rotation: 0, layer, block };
+  }
+  const shape = OBJECT_SHAPES.includes(o.shape) ? o.shape : "rect";
+  if (shape === "polygon") {
+    if (!Array.isArray(o.points) || o.points.length < 3 || !o.points.every(P2)) return `${what}[${k}] "${label}": a polygon needs 3+ points`;
+    const points = o.smooth ? smoothPoints(o.points, { closed: true, step: 0.75 }) : o.points;
+    return { label, shape, points, rotation, layer, block };
+  }
+  if (![o.x, o.y, o.w, o.h].every(isNum) || !(o.w > 0 && o.h > 0)) return `${what}[${k}] "${label}": x, y, w, h are required (w, h > 0)`;
+  return { label, shape, x: o.x, y: o.y, w: o.w, h: o.h, rotation, layer, block };
+}
 
 // ---------- the tools ----------
 
@@ -219,6 +311,22 @@ export async function runSketchTool(name, input = {}, ctx = {}) {
   catch (e) { return bad(String(e?.message ?? e).slice(0, 300)); }
 }
 
+async function addShapes(list, adapter, journal, { what, layerOf, blockOf }) {
+  const { layout, m } = await model(adapter);
+  if (!list.length) return bad(`${what} is empty`);
+  if (list.length > MAX_PER_CALL) return bad(`at most ${MAX_PER_CALL} ${what} per call`);
+  const objects = [];
+  for (const [k, o] of list.entries()) {
+    const sp = shapeSpec(o, k, { layer: layerOf(o), block: blockOf(o), what });
+    if (typeof sp === "string") return bad(sp);
+    objects.push(sp);
+  }
+  const before = checkSketch(m);
+  const out = await createSpec(adapter, layout, { objects }, journal);
+  const ls = out.m.objects.filter((o) => out.refs.has(o.ref)).map((o) => `${o.ref} "${o.label}"${o.layer !== "object" ? ` [${o.layer}]` : ""}${o.block !== "none" ? ` blocks ${o.block}` : ""}`);
+  return { ok: true, summary: { objects: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, ...notEnglish(objects.map((o) => o.label)), quickCheck(out.m, out.refs, before)].join("\n") };
+}
+
 const TOOLS = {
   async read_sketch(_, adapter) {
     const { m } = await model(adapter);
@@ -229,101 +337,149 @@ const TOOLS = {
   async check_sketch(_, adapter) {
     const { m } = await model(adapter);
     const res = checkSketch(m);
-    return { ok: true, summary: { errors: res.errors, warnings: res.warnings, rooms: res.rooms.length }, check: res, modelContent: checkText(res) };
+    return { ok: true, summary: { errors: res.errors, warnings: res.warnings, rooms: res.rooms.length }, check: { errors: res.errors, warnings: res.warnings, rooms: res.rooms, issues: res.issues }, modelContent: checkText(res) };
   },
 
   async add_room(i, adapter, journal) {
     const { layout, m } = await model(adapter);
-    const { x, y, w, h } = i;
-    if (![x, y, w, h].every(isNum) || !(w >= 1 && h >= 1)) return bad("x, y, w, h must be numbers, w and h at least 1");
-    const sides = Array.isArray(i.sides) && i.sides.length ? i.sides.filter((s) => ["n", "e", "s", "w"].includes(s)) : ["n", "e", "s", "w"];
-    const rp = roomPieces({ x, y, w, h }, { sides, openings: Array.isArray(i.openings) ? i.openings : [] });
-    if (rp.errors.length) return bad(rp.errors.join("; "));
-    const plan = planPieces(m.walls, rp.pieces);
-    const out = await applyPlan(adapter, layout, plan, journal);
+    const shape = OBJECT_SHAPES.includes(i.shape) ? i.shape : "rect";
+    const walls = i.walls !== false;
     const name = lbl(i.name);
-    let roomRef = "";
-    let m2 = out.m;
+    let outline = [], rect = null, points = null;
+    if (shape === "polygon") {
+      if (!Array.isArray(i.points) || i.points.length < 3 || !i.points.every(P2)) return bad("a polygon room needs 3+ points [x, y]");
+      points = i.points;
+      outline = walls ? polyPieces(points, "wall", true) : [];
+    } else {
+      const { x, y, w, h } = i;
+      if (![x, y, w, h].every(isNum) || !(w >= 1 && h >= 1)) return bad("x, y, w, h must be numbers, w and h at least 1");
+      rect = { x, y, w, h };
+      if (walls) {
+        if (shape === "ellipse") outline = polyPieces(ellipsePoints({ ...rect, step: 1 }), "wall", true);
+        else {
+          const sides = Array.isArray(i.sides) && i.sides.length ? i.sides.filter((s) => ["n", "e", "s", "w"].includes(s)) : ["n", "e", "s", "w"];
+          const rp = roomPieces(rect, { sides, openings: [] });
+          outline = rp.pieces;
+        }
+      }
+    }
+    if (!walls && !name) return bad("a room with walls: false needs a name");
+    // openings: {side, at} on a rect's side, or an absolute point {x, y} on the outline (any shape)
+    const openings = Array.isArray(i.openings) ? i.openings : [];
+    const opPieces = [], notes = [];
+    if (openings.length && !walls) notes.push("openings skipped: a name-only room has no walls (use add_openings on the walls there)");
+    else for (const [k, o] of openings.entries()) {
+      const kind = OPEN_IN.includes(o?.kind) ? o.kind : "door";
+      const width = isNum(o?.width) && o.width > 0 ? o.width : 1;
+      if (o?.side) {
+        if (!rect || shape !== "rect") { notes.push(`openings[${k}]: side/at works on rect rooms only; give x, y`); continue; }
+        const rp = roomPieces(rect, { sides: [], openings: [{ side: o.side, at: o.at, width, kind }] });
+        if (rp.errors.length) return bad(rp.errors.join("; ").replace("openings[0]", `openings[${k}]`));
+        opPieces.push(...rp.pieces);
+      } else if (isNum(o?.x) && isNum(o?.y)) {
+        const hit = openingPieces([...outline, ...m.walls.filter((w) => CLOSING_KINDS.includes(w.kind))], [o.x, o.y], { width, kind, snap: SNAP_TO_WALL });
+        if (!hit) { notes.push(`openings[${k}] at ${fmtPt([o.x, o.y])}: not on the room's outline (within ${SNAP_TO_WALL}), skipped`); continue; }
+        opPieces.push(...hit.pieces);
+      } else return bad(`openings[${k}]: give side (+ at) or x, y`);
+    }
+    if (outline.length + opPieces.length > MAX_PIECES) return bad(`at most ${MAX_PIECES} wall pieces per call`);
+    const before = checkSketch(m);
+    const plan = planPieces(m.walls, [...outline, ...opPieces]);
+    const out = await applyPlan(adapter, layout, plan, journal);
+    let roomRef = "", m2 = out.m;
     if (name) {
-      const r = await createSpec(adapter, layout, { rooms: [{ label: name, x, y, w, h }] }, journal);
+      const spec = shape === "polygon" ? { label: name, shape, points, open: !walls } : { label: name, shape, ...rect, open: !walls };
+      const r = await createSpec(adapter, layout, { rooms: [spec] }, journal);
       m2 = r.m; roomRef = [...r.refs][0] ?? "";
       for (const ref of r.refs) out.refs.add(ref);
     }
-    const lines = wallLine(m2, out.refs);
-    const reused = plan.skipped ? `; ${plan.skipped} side(s) already had walls (reused)` : "";
+    const wallsMade = m2.walls.filter((w) => out.refs.has(w.ref)).length;
+    const ops = openingLines(m2, out.refs, opPieces);
+    const reused = plan.skipped ? `; ${plan.skipped} piece(s) already had walls (reused)` : "";
     const cut = plan.cut.length ? `; cut ${plan.cut.length} existing wall(s) for openings` : "";
+    const where = shape === "polygon" ? `polygon ${points.map(fmtPt).join(" ")}` : `${shape === "ellipse" ? "ellipse " : ""}x ${rect.x} y ${rect.y} w ${rect.w} h ${rect.h}`;
     return {
-      ok: true, summary: { room: name, walls: lines.length },
-      modelContent: [`room ${name ? `"${name}" ${roomRef} ` : ""}x ${x} y ${y} w ${w} h ${h}: ${lines.length} new wall piece(s)${reused}${cut}`, ...lines, quickCheck(m2, out.refs)].join("\n")
+      ok: true, summary: { room: name, walls: wallsMade },
+      modelContent: [`room ${name ? `"${name}" ${roomRef} ` : ""}${where}${walls ? "" : " (name only, no walls)"}: ${wallsMade} new wall piece(s)${reused}${cut}`,
+        ...(ops.length ? [`openings: ${ops.join("; ")}`] : []), ...notes, ...notEnglish(name ? [name] : []), quickCheck(m2, out.refs, before)].join("\n")
     };
   },
 
   async add_walls(i, adapter, journal) {
     const { layout, m } = await model(adapter);
-    const lines = Array.isArray(i.lines) ? i.lines : [];
-    if (!lines.length) return bad("lines is empty");
+    const lines = Array.isArray(i.lines) ? i.lines : [], arcs = Array.isArray(i.arcs) ? i.arcs : [];
+    if (!lines.length && !arcs.length) return bad("give lines or arcs");
     const pieces = [];
     for (const [k, ln] of lines.entries()) {
       const pts = Array.isArray(ln?.points) ? ln.points : [];
       if (pts.length < 2 || !pts.every(P2)) return bad(`lines[${k}].points needs 2+ [x, y] pairs`);
       const kind = WALL_KINDS_IN.includes(ln.kind) ? ln.kind : "wall";
-      const seq = ln.closed && pts.length > 2 ? [...pts, pts[0]] : pts;
-      for (let j = 0; j + 1 < seq.length; j++) pieces.push({ a: seq[j], b: seq[j + 1], kind });
+      pieces.push(...polyPieces(linePoints({ ...ln, points: pts }), kind, !!ln.closed));
     }
-    if (pieces.length > MAX_PER_CALL) return bad(`at most ${MAX_PER_CALL} pieces per call`);
+    for (const [k, a] of arcs.entries()) {
+      if (![a?.x, a?.y, a?.r].every(isNum) || !(a.r > 0)) return bad(`arcs[${k}]: x, y and r > 0 are required`);
+      const kind = WALL_KINDS_IN.includes(a.kind) ? a.kind : "wall";
+      const ap = arcPoints({ x: a.x, y: a.y, r: a.r, from: isNum(a.from) ? a.from : 0, to: isNum(a.to) ? a.to : 360, step: 1 });
+      pieces.push(...polyPieces(ap.points, kind, ap.closed));
+    }
+    if (pieces.length > MAX_PIECES) return bad(`at most ${MAX_PIECES} pieces per call`);
+    const before = checkSketch(m);
     const plan = planPieces(m.walls, pieces);
     const out = await applyPlan(adapter, layout, plan, journal);
-    const ls = wallLine(out.m, out.refs);
-    return { ok: true, summary: { walls: ls.length }, modelContent: [`${ls.length} new piece(s)${plan.skipped ? `, ${plan.skipped} already there` : ""}${plan.cut.length ? `, cut ${plan.cut.length} existing` : ""}`, ...ls, quickCheck(out.m, out.refs)].join("\n") };
+    const n = out.m.walls.filter((w) => out.refs.has(w.ref)).length;
+    const ops = openingLines(out.m, out.refs, pieces);
+    const ls = n <= 24 ? wallLine(out.m, out.refs) : [`(${n} pieces; read_sketch lists them)`];
+    return { ok: true, summary: { walls: n }, modelContent: [`${n} new piece(s)${plan.skipped ? `, ${plan.skipped} already there` : ""}${plan.cut.length ? `, cut ${plan.cut.length} existing` : ""}`, ...ls, ...(ops.length && n > 24 ? [`openings: ${ops.join("; ")}`] : []), quickCheck(out.m, out.refs, before)].join("\n") };
   },
 
   async add_openings(i, adapter, journal) {
     const { layout, m } = await model(adapter);
     const list = Array.isArray(i.openings) ? i.openings : [];
     if (!list.length) return bad("openings is empty");
-    const pieces = [], notes = [];
+    const hosts = m.walls.filter((w) => CLOSING_KINDS.includes(w.kind) || w.kind === "low");
+    const pieces = [], notes = [], seen = new Set();
     for (const [k, o] of list.entries()) {
       if (!isNum(o?.x) || !isNum(o?.y)) return bad(`openings[${k}]: x and y are required numbers`);
-      const p = [o.x, o.y];
-      const near = m.walls.filter((w) => CLOSING_KINDS.includes(w.kind) || w.kind === "low").map((w) => ({ w, ...pointSeg(p, w.a, w.b) })).sort((a, b) => a.d - b.d)[0];
-      if (!near || near.d > SNAP_TO_WALL) { notes.push(`openings[${k}] at ${fmtPt(p)}: no wall within ${SNAP_TO_WALL} squares, skipped`); continue; }
-      const { w } = near, L = dist(w.a, w.b), u = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L];
       const width = isNum(o.width) && o.width > 0 ? o.width : 1;
       const kind = OPEN_IN.includes(o.kind) ? o.kind : "door";
-      const q = near.q;
-      pieces.push({ a: [q[0] - (u[0] * width) / 2, q[1] - (u[1] * width) / 2], b: [q[0] + (u[0] * width) / 2, q[1] + (u[1] * width) / 2], kind });
+      const hit = openingPieces(hosts, [o.x, o.y], { width, kind, snap: SNAP_TO_WALL });
+      if (!hit) { notes.push(`openings[${k}] at ${fmtPt([o.x, o.y])}: no wall within ${SNAP_TO_WALL} squares, skipped`); continue; }
+      const a = hit.pieces[0].a, b = hit.pieces.at(-1).b;
+      // a gap asked for again: the point now sits in the open passage on the wall's line, so the nearest wall end is beside it
+      const open = kind === "gap" && hit.d > 0.05 && openAtPoint(m.walls, hit.wall, [o.x, o.y], width);
+      if (open) { notes.push(`openings[${k}]: gap ${fmtPt(open.a)}->${fmtPt(open.b)} already there, nothing changed`); continue; }
+      if (kind === "gap" ? hit.pieces.every((pc) => alreadyOpen(m.walls, pc)) : hit.pieces.every((pc) => alreadyThere(m.walls, pc))) {
+        const w = kind === "gap" ? null : alreadyThere(m.walls, hit.pieces[0]);
+        notes.push(`openings[${k}]: ${kind} ${fmtPt(a)}->${fmtPt(b)} already there${w ? ` (${w.ref})` : ""}, nothing changed`);
+        continue;
+      }
+      const key = `${kind} ${fmtPt(a)} ${fmtPt(b)}`;
+      if (seen.has(key)) { notes.push(`openings[${k}]: the same as an earlier one in this call, skipped`); continue; }
+      seen.add(key);
+      if (hit.d > 0.05) notes.push(`openings[${k}]: moved ${r2(hit.d)} onto wall ${hit.wall.ref}`);
+      if (Math.abs(hit.width - width) > 0.05) notes.push(`openings[${k}]: ${r2(hit.width)} squares wide (the curve's pieces)`);
+      pieces.push(...hit.pieces);
     }
+    if (!pieces.length) return { ok: notes.some((x) => /already there/.test(x)), summary: { openings: 0 }, modelContent: ["no opening made", ...notes].join("\n") };
+    const before = checkSketch(m);
     const plan = planPieces(m.walls, pieces);
     const out = await applyPlan(adapter, layout, plan, journal);
-    const ls = wallLine(out.m, out.refs, OPENING_KINDS);
-    return { ok: pieces.length > 0, summary: { openings: pieces.length }, modelContent: [`${pieces.length} opening(s); cut ${plan.cut.length} wall(s)`, ...ls, ...notes, quickCheck(out.m, out.refs)].join("\n") };
+    const ops = openingLines(out.m, out.refs, pieces);
+    return { ok: true, summary: { openings: ops.length }, modelContent: [`${ops.length} opening(s); cut ${plan.cut.length} wall(s)`, ...ops, ...notes, quickCheck(out.m, out.refs, before)].join("\n") };
   },
 
   async add_objects(i, adapter, journal) {
-    const { layout } = await model(adapter);
-    const list = Array.isArray(i.objects) ? i.objects : [];
-    if (!list.length) return bad("objects is empty");
-    if (list.length > MAX_PER_CALL) return bad(`at most ${MAX_PER_CALL} objects per call`);
-    const objects = [];
-    for (const [k, o] of list.entries()) {
-      const label = lbl(o?.label);
-      if (!label) return bad(`objects[${k}]: label is required`);
-      const shape = OBJECT_SHAPES.includes(o.shape) ? o.shape : "rect";
-      if (shape === "polygon") {
-        if (!Array.isArray(o.points) || o.points.length < 3 || !o.points.every(P2)) return bad(`objects[${k}]: a polygon needs 3+ points`);
-        objects.push({ label, shape, points: o.points, rotation: isNum(o.rotation) ? o.rotation : 0 });
-      } else {
-        if (![o.x, o.y, o.w, o.h].every(isNum) || !(o.w > 0 && o.h > 0)) return bad(`objects[${k}] "${label}": x, y, w, h are required (w, h > 0)`);
-        objects.push({ label, shape, x: o.x, y: o.y, w: o.w, h: o.h, rotation: isNum(o.rotation) ? o.rotation : 0 });
-      }
-    }
-    const out = await createSpec(adapter, layout, { objects }, journal);
-    const ls = out.m.objects.filter((o) => out.refs.has(o.ref)).map((o) => `${o.ref} "${o.label}"`);
-    return { ok: true, summary: { objects: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, quickCheck(out.m, out.refs)].join("\n") };
+    return addShapes(Array.isArray(i.objects) ? i.objects : [], adapter, journal, {
+      what: "objects", layerOf: (o) => (OBJECT_LAYERS.includes(o?.layer) ? o.layer : "object"), blockOf: (o) => (BLOCKS.includes(o?.block) ? o.block : undefined)
+    });
+  },
+
+  async add_areas(i, adapter, journal) {
+    return addShapes(Array.isArray(i.areas) ? i.areas : [], adapter, journal, { what: "areas", layerOf: () => "floor", blockOf: () => "none" });
   },
 
   async add_lights(i, adapter, journal) {
-    const { layout } = await model(adapter);
+    const { layout, m } = await model(adapter);
     const list = Array.isArray(i.lights) ? i.lights : [];
     if (!list.length) return bad("lights is empty");
     if (list.length > MAX_PER_CALL) return bad(`at most ${MAX_PER_CALL} lights per call`);
@@ -333,9 +489,33 @@ const TOOLS = {
       const color = /^#[0-9a-f]{6}$/i.test(String(l.color ?? "")) ? l.color : "";
       lights.push({ x: l.x, y: l.y, bright: isNum(l.bright) ? Math.max(0, l.bright) : undefined, dim: isNum(l.dim) ? Math.max(0, l.dim) : undefined, color });
     }
+    const before = checkSketch(m);
     const out = await createSpec(adapter, layout, { lights }, journal);
     const ls = out.m.lights.filter((l) => out.refs.has(l.ref)).map((l) => `${l.ref} ${fmtPt([l.x, l.y])}`);
-    return { ok: true, summary: { lights: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, quickCheck(out.m, out.refs)].join("\n") };
+    return { ok: true, summary: { lights: ls.length }, modelContent: [`added ${ls.length}: ${ls.join(", ")}`, quickCheck(out.m, out.refs, before)].join("\n") };
+  },
+
+  async auto_fix(i, adapter, journal) {
+    const { layout, m } = await model(adapter);
+    const fix = autoFix(m, { entrance: i.entrance !== false, rooms: i.rooms !== false });
+    const diff = wallDiff(m.walls, fix.walls);
+    const px = (p) => squaresToPx(layout, ...p);
+    if (diff.remove.length) { journal?.removed("Wall", await adapter.snapshot("Wall", diff.remove)); await adapter.remove("Wall", diff.remove); }
+    if (diff.update.length) {
+      journal?.updated("Wall", await adapter.snapshot("Wall", diff.update.map((u) => u.id)));
+      await adapter.update("Wall", diff.update.map((u) => ({ _id: u.id, ...wallData({ a: px(u.a), b: px(u.b), kind: u.kind }) })));
+    }
+    let refs = new Set();
+    if (diff.create.length) refs = (await createSpec(adapter, layout, { walls: diff.create }, journal)).refs;
+    const { m: m2 } = await model(adapter);
+    const res = checkSketch(m2);
+    const changed = diff.remove.length + diff.update.length + diff.create.length;
+    return {
+      ok: true, summary: { changed },
+      modelContent: [`auto_fix: ${changed ? `${diff.update.length} wall(s) moved, ${diff.remove.length} replaced, ${diff.create.length} new piece(s)` : "nothing changed"}`,
+        ...fix.steps.filter((s) => s.n || s.step === "entrance").map((s) => `${s.step}: ${s.kept ? "" : "(not kept) "}${s.msg}`),
+        `check: ${res.errors} error(s), ${res.warnings} warning(s) (was ${fix.before.errors}/${fix.before.warnings})`, ...(refs.size ? [] : [])].join("\n")
+    };
   },
 
   async edit_elements(i, adapter, journal) {
@@ -361,35 +541,40 @@ const TOOLS = {
         const L = lightData({ x: px(x, y)[0], y: px(x, y)[1], bright: (isNum(ed.bright) ? ed.bright : e.bright) * d, dim: (isNum(ed.dim) ? ed.dim : e.dim) * d, color: /^#[0-9a-f]{6}$/i.test(String(ed.color ?? "")) ? ed.color : e.color });
         push("AmbientLight", { _id: e.id, ...L });
       } else if (type === "room") {
-        const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
-        const w = isNum(ed.w) && ed.w > 0 ? ed.w : e.w, h = isNum(ed.h) && ed.h > 0 ? ed.h : e.h;
-        const [X, Y] = px(x, y);
-        push("Drawing", { _id: e.id, ...roomData({ label: lbl(ed.label) || e.label, x: X, y: Y, w: w * S, h: h * S }) });
+        const label = lbl(ed.label) || e.label;
+        if (e.shape === "polygon") push("Drawing", { _id: e.id, ...roomData({ label, shape: "polygon", points: e.points.map((p) => px(p[0] + dx, p[1] + dy)), open: e.open }) });
+        else {
+          const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
+          const w = isNum(ed.w) && ed.w > 0 ? ed.w : e.w, h = isNum(ed.h) && ed.h > 0 ? ed.h : e.h;
+          const [X, Y] = px(x, y);
+          push("Drawing", { _id: e.id, ...roomData({ label, shape: e.shape, x: X, y: Y, w: w * S, h: h * S, open: e.open }) });
+        }
       } else {
+        const label = lbl(ed.label) || e.label, layer = OBJECT_LAYERS.includes(ed.layer) ? ed.layer : e.layer, block = BLOCKS.includes(ed.block) ? ed.block : e.block;
+        const rotation = isNum(ed.rotation) ? ed.rotation : e.rotation;
         if (e.shape === "polygon") {
           const pts = e.points.map((p) => [p[0] + dx, p[1] + dy]);
-          const d = placeholderData({ label: lbl(ed.label) || e.label, shape: "polygon", points: pts.map((p) => px(...p)), rotation: isNum(ed.rotation) ? ed.rotation : e.rotation });
-          push(e.cls, e.cls === "Tile" ? null : { _id: e.id, ...d });
+          const d = placeholderData({ label, shape: "polygon", points: pts.map((p) => px(...p)), rotation, layer, block });
+          if (e.cls !== "Tile") push("Drawing", { _id: e.id, ...d });
         } else {
           const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
           const w = isNum(ed.w) && ed.w > 0 ? ed.w : e.w, h = isNum(ed.h) && ed.h > 0 ? ed.h : e.h;
-          const rotation = isNum(ed.rotation) ? ed.rotation : e.rotation, label = lbl(ed.label) || e.label;
           const [X, Y] = px(x, y);
-          if (e.cls === "Tile") push("Tile", { _id: e.id, x: Math.round(X), y: Math.round(Y), width: Math.round(w * S), height: Math.round(h * S), rotation, "flags.moinens-ai-gen.sketchObject.label": label });
-          else push("Drawing", { _id: e.id, ...placeholderData({ label, shape: e.shape, x: X, y: Y, w: w * S, h: h * S, rotation }) });
+          if (e.cls === "Tile") push("Tile", { _id: e.id, x: Math.round(X), y: Math.round(Y), width: Math.round(w * S), height: Math.round(h * S), rotation, "flags.moinens-ai-gen.sketchObject.label": label, "flags.moinens-ai-gen.sketchObject.layer": layer, "flags.moinens-ai-gen.sketchObject.block": block });
+          else push("Drawing", { _id: e.id, ...placeholderData({ label, shape: e.shape, x: X, y: Y, w: w * S, h: h * S, rotation, layer, block }) });
         }
       }
       touched.add(e.ref);
       done.push(e.ref);
     }
+    const before = checkSketch(m);
     for (const [cls, changes] of byCls) {
-      const list2 = changes.filter(Boolean);
-      if (!list2.length) continue;
-      journal?.updated(cls, await adapter.snapshot(cls, list2.map((c) => c._id)));
-      await adapter.update(cls, list2);
+      if (!changes.length) continue;
+      journal?.updated(cls, await adapter.snapshot(cls, changes.map((c) => c._id)));
+      await adapter.update(cls, changes);
     }
     const { m: m2 } = await model(adapter);
-    return { ok: done.length > 0, summary: { edited: done.length }, modelContent: [`changed ${done.length}: ${done.join(", ") || "-"}`, ...notes, quickCheck(m2, touched)].join("\n") };
+    return { ok: done.length > 0, summary: { edited: done.length }, modelContent: [`changed ${done.length}: ${done.join(", ") || "-"}`, ...notes, ...notEnglish(list.map((ed) => lbl(ed?.label)).filter(Boolean)), quickCheck(m2, touched, before)].join("\n") };
   },
 
   async remove_elements(i, adapter, journal) {
@@ -405,6 +590,7 @@ const TOOLS = {
       for (const o of [...m.objects, ...m.rooms]) if (inA([o.x, o.y]) && inA([o.x + o.w, o.y + o.h])) ids.add(o.id);
     }
     if (!ids.size) return { ok: false, summary: { removed: 0 }, modelContent: ["nothing removed", ...notes].join("\n") };
+    const before = checkSketch(m);
     const groups = [["Wall", m.walls], ["AmbientLight", m.lights], ["Drawing", [...m.objects.filter((o) => o.cls === "Drawing"), ...m.rooms]], ["Tile", m.objects.filter((o) => o.cls === "Tile")]];
     const gone = [];
     for (const [cls, list] of groups) {
@@ -415,8 +601,7 @@ const TOOLS = {
       gone.push(...sel.map((e) => e.ref));
     }
     const { m: m2 } = await model(adapter);
-    const res = checkSketch(m2);
-    return { ok: true, summary: { removed: gone.length }, modelContent: [`removed ${gone.length}: ${gone.join(", ")}`, ...notes, `check: ${res.errors} error(s), ${res.warnings} warning(s)`].join("\n") };
+    return { ok: true, summary: { removed: gone.length }, modelContent: [`removed ${gone.length}: ${gone.join(", ")}`, ...notes, quickCheck(m2, new Set(), before)].join("\n") };
   },
 
   async resize_scene(i, adapter) {
@@ -443,4 +628,4 @@ const TOOLS = {
   }
 };
 
-export { r2 };
+export { r2, rectSides, dist };

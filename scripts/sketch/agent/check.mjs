@@ -5,7 +5,7 @@
 // neighbouring cells are separated when the segment between their centres crosses a closing wall (wall, door, secret,
 // window; a low wall / fence never closes a room). Regions = rooms; the one with the ring = outside. Doors and secret doors
 // join the regions on their two sides for reachability; windows do not.
-import { EPS, CLOSING_KINDS, r2, fmtPt, dist, samePt, pointSeg, segsCross, shapePoly, polysOverlap, segHitsPoly, inPoly, bbox, collinear } from "./geometry.mjs";
+import { EPS, CLOSING_KINDS, DOOR_KINDS, r2, fmtPt, dist, samePt, pointSeg, segsCross, shapePoly, polysOverlap, segHitsPoly, inPoly, bbox, collinear, poleOf, ellipsePoints, polyInside, stackDepths } from "./geometry.mjs";
 import { pxToSquares } from "../sketch-layout.mjs";
 
 /** Raster cells per square of the room finder. */
@@ -16,6 +16,19 @@ export const INSET = 0.1;
 export const MIN_ROOM = 0.9;
 /** Clear space kept in front of a door on both sides (squares). */
 export const DOOR_CLEAR = 0.5;
+/** A plain door wider than this (squares) is flagged; a gate never is. */
+export const DOOR_WIDE = 3;
+/** Polish letters in a label: the painter's words are English (owner's ruling 1, 2026-12-08). */
+export const NON_ENGLISH_RE = /[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/;
+
+/** A room's outline in squares (rect, ellipse ring, polygon). */
+export function roomPoly(r) {
+  if (r.shape === "polygon" && r.points?.length >= 3) return r.points;
+  if (r.shape === "ellipse") return ellipsePoints({ x: r.x, y: r.y, w: r.w, h: r.h, step: 0.5 });
+  return [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]];
+}
+/** The point a room's name stands for: its visual centre (inside even for an L-shaped room). */
+export const roomCentre = (r) => (r.shape === "polygon" || r.shape === "ellipse" ? poleOf(roomPoly(r)).p.map(r2) : [r.x + r.w / 2, r.y + r.h / 2]);
 
 // ---------- short ids ----------
 
@@ -52,11 +65,16 @@ export function toSquares(layout) {
   const lights = layout.lights.map((l) => ({ id: l.id, cls: "AmbientLight", x: P(l.x, l.y)[0], y: P(l.x, l.y)[1], bright: sq(l.bright), dim: sq(l.dim), color: l.color }));
   const objects = layout.objects.filter((o) => !o.stored).map((o) => {
     const [x, y] = P(o.x, o.y);
-    const out = { id: o.id, cls: o.source === "Tile" ? "Tile" : "Drawing", label: o.label, shape: o.shape, x, y, w: sq(o.w), h: sq(o.h), rotation: o.rotation || 0 };
+    const out = { id: o.id, cls: o.source === "Tile" ? "Tile" : "Drawing", label: o.label, shape: o.shape, x, y, w: sq(o.w), h: sq(o.h), rotation: o.rotation || 0, layer: o.layer ?? "object", block: o.block ?? "none" };
     if (o.points) out.points = o.points.map((p) => P(p[0], p[1]));
     return out;
   });
-  const rooms = (layout.rooms ?? []).filter((r) => !r.stored).map((r) => { const [x, y] = P(r.x, r.y); return { id: r.id, cls: "Drawing", label: r.label, x, y, w: sq(r.w), h: sq(r.h) }; });
+  const rooms = (layout.rooms ?? []).filter((r) => !r.stored).map((r) => {
+    const [x, y] = P(r.x, r.y);
+    const out = { id: r.id, cls: "Drawing", label: r.label, shape: r.shape ?? "rect", x, y, w: sq(r.w), h: sq(r.h), open: !!r.open };
+    if (r.points) out.points = r.points.map((p) => P(p[0], p[1]));
+    return out;
+  });
   const ids = shortIds([...walls, ...lights, ...objects, ...rooms].map((e) => e.id));
   for (const e of [...walls, ...lights, ...objects, ...rooms]) e.ref = ids.short(e.id);
   return { w: sq(layout.rect.w), h: sq(layout.rect.h), distance: layout.grid.distance, units: layout.grid.units, walls, lights, objects, rooms, ids };
@@ -66,10 +84,14 @@ export function toSquares(layout) {
 export function elementLines(m) {
   const lines = [];
   for (const w of m.walls) lines.push([w.id, `${w.ref} ${w.kind} ${fmtPt(w.a)} -> ${fmtPt(w.b)}`]);
-  for (const r of m.rooms) lines.push([r.id, `${r.ref} room "${r.label}" x ${r.x} y ${r.y} w ${r.w} h ${r.h}`]);
+  for (const r of m.rooms) {
+    const geo = r.shape === "polygon" ? `polygon points ${r.points.map(fmtPt).join(" ")}` : `${r.shape === "ellipse" ? "ellipse " : ""}x ${r.x} y ${r.y} w ${r.w} h ${r.h}`;
+    lines.push([r.id, `${r.ref} room "${r.label}" ${geo}${r.open ? " (name only)" : ""}`]);
+  }
   for (const o of m.objects) {
-    const geo = o.shape === "polygon" ? `points ${o.points.map(fmtPt).join(" ")}` : `x ${o.x} y ${o.y} w ${o.w} h ${o.h}${o.rotation ? ` rot ${o.rotation}` : ""}`;
-    lines.push([o.id, `${o.ref} object "${o.label}" ${o.shape} ${geo}${o.cls === "Tile" ? " (tile)" : ""}`]);
+    const geo = o.shape === "polygon" ? `points ${o.points.map(fmtPt).join(" ")}${o.rotation ? ` rot ${o.rotation}` : ""}` : `x ${o.x} y ${o.y} w ${o.w} h ${o.h}${o.rotation ? ` rot ${o.rotation}` : ""}`;
+    const tags = [o.layer && o.layer !== "object" ? o.layer : "", o.block && o.block !== "none" ? `blocks ${o.block}` : ""].filter(Boolean);
+    lines.push([o.id, `${o.ref} object "${o.label}" ${o.shape} ${geo}${tags.length ? ` [${tags.join(", ")}]` : ""}${o.cls === "Tile" ? " (tile)" : ""}`]);
   }
   for (const l of m.lights) lines.push([l.id, `${l.ref} light ${fmtPt([l.x, l.y])} bright ${l.bright} dim ${l.dim}${l.color ? ` ${l.color}` : ""}`]);
   return lines;
@@ -140,8 +162,8 @@ export function checkSketch(m) {
   const inScene = (p, tol = EPS) => p[0] >= -tol && p[1] >= -tol && p[0] <= m.w + tol && p[1] <= m.h + tol;
   const onBorder = (p) => Math.abs(p[0]) <= EPS || Math.abs(p[1]) <= EPS || Math.abs(p[0] - m.w) <= EPS || Math.abs(p[1] - m.h) <= EPS;
   const closing = m.walls.filter((w) => CLOSING_KINDS.includes(w.kind));
-  const solid = m.walls.filter((w) => w.kind === "wall" || w.kind === "window");
-  const doors = m.walls.filter((w) => w.kind === "door" || w.kind === "secret");
+  const solid = m.walls.filter((w) => w.kind === "wall" || w.kind === "window" || w.kind === "bars");
+  const doors = m.walls.filter((w) => DOOR_KINDS.includes(w.kind));
 
   // walls: outside the scene, free ends, overlapping pieces
   for (const w of m.walls) {
@@ -149,8 +171,8 @@ export function checkSketch(m) {
   }
   const touches = (p, self) => m.walls.some((o) => o !== self && CLOSING_KINDS.includes(o.kind) && pointSeg(p, o.a, o.b).d <= EPS);
   for (const w of closing) {
-    if (w.kind === "door" || w.kind === "secret") {
-      const free = [w.a, w.b].filter((p) => !m.walls.some((o) => o !== w && (o.kind === "wall" || o.kind === "window" || o.kind === "secret" || o.kind === "door") && pointSeg(p, o.a, o.b).d <= EPS));
+    if (DOOR_KINDS.includes(w.kind)) {
+      const free = [w.a, w.b].filter((p) => !m.walls.some((o) => o !== w && CLOSING_KINDS.includes(o.kind) && pointSeg(p, o.a, o.b).d <= EPS));
       if (free.length) issues.push(issue("error", "door.free", `${w.kind} ${w.ref} is not set in a wall (end ${fmtPt(free[0])} touches no wall)`, [w.ref], free[0]));
       continue;
     }
@@ -168,9 +190,14 @@ export function checkSketch(m) {
   const regionRooms = [...R.regions.values()].filter((g) => g.id !== R.outside);
   const names = new Map();
   for (const r of m.rooms) {
-    const c = [r.x + r.w / 2, r.y + r.h / 2];
+    const c = roomCentre(r);
     const g = R.regionAt(c);
-    if (g === R.outside) { issues.push(issue("error", "room.open", `room "${r.label}" (${r.ref}) is not closed: its middle ${fmtPt(c)} is connected to the outside (a wall gap)`, [r.ref], c)); continue; }
+    if (g === R.outside) {
+      // a name only (an outdoor square, a part of an open hall) is not expected to be closed
+      if (!r.open) issues.push(issue("error", "room.open", `room "${r.label}" (${r.ref}) is not closed: its middle ${fmtPt(c)} is connected to the outside (a wall gap; or add it as a name only)`, [r.ref], c));
+      continue;
+    }
+    if (r.open) continue;
     if (names.has(g)) issues.push(issue("warn", "room.twoNames", `rooms "${names.get(g).label}" and "${r.label}" are one closed area (a wall between them is missing)`, [names.get(g).ref, r.ref], c));
     else names.set(g, r);
   }
@@ -190,11 +217,17 @@ export function checkSketch(m) {
     link(g1, g2);
     doorCount.set(g1, (doorCount.get(g1) ?? 0) + 1);
     doorCount.set(g2, (doorCount.get(g2) ?? 0) + 1);
-    if (dist(d.a, d.b) > 3 + EPS) issues.push(issue("warn", "door.wide", `${d.kind} ${d.ref} is ${r2(dist(d.a, d.b))} squares wide`, [d.ref], d.a));
+    if (d.kind !== "gate" && dist(d.a, d.b) > DOOR_WIDE + EPS) issues.push(issue("warn", "door.wide", `${d.kind} ${d.ref} is ${r2(dist(d.a, d.b))} squares wide (a gate, bulkhead or blast door: make it kind gate)`, [d.ref], d.a));
   }
   const reach = (start) => { const seen = new Set([start]), st = [start]; while (st.length) for (const n of adj.get(st.pop()) ?? []) if (!seen.has(n)) { seen.add(n); st.push(n); } return seen; };
   const realRooms = regionRooms.filter((g) => g.area >= MIN_ROOM);
-  for (const g of regionRooms) if (g.area < MIN_ROOM) issues.push(issue("warn", "room.pocket", `a closed pocket of ${g.area} square² near ${fmtPt([g.box.x, g.box.y])} (walls too close together?)`, [], [g.box.x + g.box.w / 2, g.box.y + g.box.h / 2]));
+  // a tiny closed pocket (where a chamfered corner meets a wall) is solid wall mass: a problem only when something was put in it
+  const things = [...m.objects.filter((o) => o.layer !== "overhead").map((o) => ({ p: centroidOf(o), what: `object "${o.label}"`, ref: o.ref })), ...m.lights.map((l) => ({ p: [l.x, l.y], what: `light ${l.ref}`, ref: l.ref })), ...m.rooms.map((r) => ({ p: roomCentre(r), what: `room "${r.label}"`, ref: r.ref }))];
+  for (const g of regionRooms) {
+    if (g.area >= MIN_ROOM) continue;
+    const inside = things.filter((t) => R.regionAt(t.p) === g.id);
+    if (inside.length) issues.push(issue("warn", "room.pocket", `${inside.map((t) => t.what).join(", ")} stands in a closed pocket of ${g.area} square² near ${fmtPt([g.box.x, g.box.y])} (walls too close together?)`, inside.map((t) => t.ref), [g.box.x + g.box.w / 2, g.box.y + g.box.h / 2]));
+  }
   let main = reach(R.outside);
   const fromOutside = (adj.get(R.outside)?.size ?? 0) > 0;
   if (!fromOutside && realRooms.length) {
@@ -211,10 +244,15 @@ export function checkSketch(m) {
   });
   const roomOf = (p) => { const g = R.regionAt(p); return g === R.outside ? "outside" : (rooms.find((r) => r.region === g)?.name || rooms.find((r) => r.region === g)?.ref || "pocket"); };
 
-  // objects: inside the scene, not across walls, not overlapping, not in a doorway
+  // objects: inside the scene, not across walls, not overlapping, not in a doorway. Ground areas (road, plaza, rug) lie
+  // under others and may pass a gate; things overhead span anything; a shape wholly on another one stands on it (stacked)
   const polys = m.objects.map((o) => ({ o, poly: shapePoly(o), small: shapePoly(o, INSET) }));
-  for (const { o, poly, small } of polys) {
-    if (poly.some((p) => !inScene(p))) { issues.push(issue("error", "object.outside", `object "${o.label}" (${o.ref}) is partly outside the scene`, [o.ref], [o.x, o.y])); continue; }
+  const depth = stackDepths(polys.map((x) => ({ poly: x.poly, layer: x.o.layer })));
+  for (const [i, { o, poly, small }] of polys.entries()) {
+    // a ground area may run off the edge (a road or river leaving the map); anything else must stay inside
+    const out = poly.filter((p) => !inScene(p)).length;
+    if (out && (o.layer !== "floor" || out === poly.length)) { issues.push(issue("error", "object.outside", `object "${o.label}" (${o.ref}) is ${out === poly.length ? "" : "partly "}outside the scene`, [o.ref], [o.x, o.y])); continue; }
+    if (o.layer === "floor" || o.layer === "overhead") continue;
     const hit = solid.concat(doors).find((w) => segHitsPoly(w.a, w.b, small));
     if (hit) issues.push(issue("error", "object.wall", `object "${o.label}" (${o.ref}) crosses ${hit.kind} ${hit.ref}`, [o.ref, hit.ref], [o.x + o.w / 2, o.y + o.h / 2]));
     for (const d of doors) {
@@ -222,13 +260,23 @@ export function checkSketch(m) {
       const zone = [[d.a[0] + n[0] * k, d.a[1] + n[1] * k], [d.b[0] + n[0] * k, d.b[1] + n[1] * k], [d.b[0] - n[0] * k, d.b[1] - n[1] * k], [d.a[0] - n[0] * k, d.a[1] - n[1] * k]];
       if (hit !== d && polysOverlap(small, zone)) issues.push(issue("warn", "object.door", `object "${o.label}" (${o.ref}) stands in front of ${d.kind} ${d.ref}`, [o.ref, d.ref], [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2]));
     }
+    void i;
   }
   for (let i = 0; i < polys.length; i++) for (let j = i + 1; j < polys.length; j++) {
-    if (polysOverlap(polys[i].small, polys[j].small)) {
-      const A = polys[i].o, B = polys[j].o;
-      issues.push(issue("warn", "object.overlap", `objects "${A.label}" (${A.ref}) and "${B.label}" (${B.ref}) overlap (fine only if meant, e.g. a rug under a table)`, [A.ref, B.ref], [B.x, B.y]));
-    }
+    const A = polys[i].o, B = polys[j].o;
+    if ([A.layer, B.layer].some((l) => l === "floor" || l === "overhead")) continue;
+    if (!polysOverlap(polys[i].small, polys[j].small)) continue;
+    // one wholly on the other (a bucket on a well, a lamp on a table) stands on it
+    if (depth[i] !== depth[j] && (polyInside(polys[i].poly, polys[j].poly, 0.05) || polyInside(polys[j].poly, polys[i].poly, 0.05))) continue;
+    issues.push(issue("warn", "object.overlap", `objects "${A.label}" (${A.ref}) and "${B.label}" (${B.ref}) overlap (a rug, road or plaza under things: add it as a floor area; a thing on another one: keep it wholly inside it)`, [A.ref, B.ref], [B.x, B.y]));
   }
+  // the painter reads English words (labels written by players / the GM by hand may be anything)
+  for (const e of [...m.objects, ...m.rooms]) if (NON_ENGLISH_RE.test(e.label)) issues.push(issue("warn", "label.lang", `label "${e.label}" (${e.ref}) is not English: write labels and room names in English`, [e.ref]));
+  // no identical copies (owner's ruling 2: a village of four identical huts is wrong): 3+ closed areas of the same size
+  const sizeKey = (g) => `${g.area}|${[g.box.w, g.box.h].sort((a, b) => a - b).join("x")}`;
+  const bySize = new Map();
+  for (const g of realRooms) bySize.set(sizeKey(g), [...(bySize.get(sizeKey(g)) ?? []), g]);
+  for (const gs of bySize.values()) if (gs.length >= 3) issues.push(issue("warn", "shape.copies", `${gs.length} closed areas are identical copies (${gs[0].box.w}x${gs[0].box.h}, at ${gs.map((g) => fmtPt([g.box.x, g.box.y])).join("; ")}): vary their size, outline and rotation unless it is a row of cells or stalls`, [], [gs[0].box.x + gs[0].box.w / 2, gs[0].box.y + gs[0].box.h / 2]));
   for (const l of m.lights) {
     const p = [l.x, l.y];
     if (!inScene(p)) { issues.push(issue("error", "light.outside", `light ${l.ref} is outside the scene`, [l.ref], p)); continue; }
@@ -240,7 +288,10 @@ export function checkSketch(m) {
   const order = { error: 0, warn: 1 };
   issues.sort((a, b) => order[a.level] - order[b.level]);
   const errors = issues.filter((x) => x.level === "error").length;
-  return { ok: errors === 0, errors, warnings: issues.length - errors, rooms: rooms.map(({ region, ...r }) => r), issues, roomOf };
+  const res = { ok: errors === 0, errors, warnings: issues.length - errors, rooms: rooms.map(({ region, ...r }) => r), issues, roomOf };
+  // for the auto-fix (autofix.mjs): the raster and each room's region, kept out of JSON / structured clones
+  Object.defineProperty(res, "raster", { value: { R, regionOfRoom: new Map(rooms.map((r) => [r.ref, r.region])) }, enumerable: false });
+  return res;
 }
 
 /** The check as text for the model (and the window). At most `max` issues listed. */
@@ -251,6 +302,12 @@ export function checkText(res, { max = 40 } = {}) {
   for (const x of res.issues.slice(0, max)) out.push(`${x.level === "error" ? "ERROR" : "warn"} ${x.code}: ${x.msg}`);
   if (res.issues.length > max) out.push(`(+${res.issues.length - max} more)`);
   return out.join("\n");
+}
+
+/** Centre of an object's shape (squares). */
+function centroidOf(o) {
+  const p = shapePoly(o);
+  return [p.reduce((s, q) => s + q[0], 0) / p.length, p.reduce((s, q) => s + q[1], 0) / p.length];
 }
 
 export { inPoly, bbox, samePt };

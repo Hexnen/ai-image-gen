@@ -29,39 +29,8 @@ const test = async (name, fn) => {
   catch (e) { console.error(`FAIL ${name}\n`, e); process.exitCode = 1; }
 };
 
-// ---------- a fake scene + adapter (the tools.mjs adapter contract) ----------
-
-let idSeq = 0;
-const newId = () => `id${String(++idSeq).padStart(4, "0")}abcdefghij`.slice(0, 16);
-const COLL = { Wall: "walls", AmbientLight: "lights", Drawing: "drawings", Tile: "tiles" };
-const setPath = (o, path, v) => { const ks = path.split("."); let x = o; for (const k of ks.slice(0, -1)) x = (x[k] ??= {}); x[ks.at(-1)] = v; };
-
-function fakeScene({ w = 20, h = 14, size = 100, pad = 100 } = {}) {
-  const scene = {
-    uuid: `Scene.fake${++idSeq}`, name: "Karczma",
-    dimensions: { sceneX: pad, sceneY: pad, sceneWidth: w * size, sceneHeight: h * size, size, distance: 5 },
-    grid: { size, distance: 5, units: "ft", type: 1 },
-    walls: [], lights: [], drawings: [], tiles: []
-  };
-  const adapter = {
-    layout: async () => Ly.readLayout(scene),
-    create: async (cls, data, { keepId = false } = {}) => data.map((d) => { const doc = { ...structuredClone(d), _id: keepId && d._id ? d._id : newId() }; scene[COLL[cls]].push(doc); return doc._id; }),
-    update: async (cls, changes) => {
-      for (const ch of changes) {
-        const doc = scene[COLL[cls]].find((x) => x._id === ch._id);
-        if (!doc) continue;
-        for (const [k, v] of Object.entries(ch)) if (k !== "_id") { if (k.includes(".")) setPath(doc, k, v); else doc[k] = structuredClone(v); }
-      }
-    },
-    remove: async (cls, ids) => { scene[COLL[cls]] = scene[COLL[cls]].filter((x) => !ids.includes(x._id)); },
-    snapshot: async (cls, ids) => scene[COLL[cls]].filter((x) => ids.includes(x._id)).map((x) => structuredClone(x)),
-    render: async () => ({ data: TINY_PNG, mediaType: "image/png", width: 640, height: 448 }),
-    resize: async (W, Hh) => { scene.dimensions.sceneWidth = W * size; scene.dimensions.sceneHeight = Hh * size; return { ok: true }; }
-  };
-  return { scene, adapter };
-}
-// a PNG header claiming 640 x 448 (enough for pngSize; the fake model never decodes it)
-const TINY_PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]), Buffer.from([0, 0, 2, 128, 0, 0, 1, 192, 8, 6, 0, 0, 0])]).toString("base64");
+// ---------- a fake scene + adapter (the tools.mjs adapter contract): dev/fixtures/fake-scene.mjs ----------
+const { fakeScene, TINY_PNG } = await import("./fixtures/fake-scene.mjs");
 
 const run = (adapter, name, input, journal) => T.runSketchTool(name, input, { adapter, journal });
 const sq = async (adapter) => C.toSquares(await adapter.layout());
@@ -74,7 +43,7 @@ await test("tool schemas: sorted unique names, objects closed (additionalPropert
   const names = defs.map((d) => d.name);
   assert.deepEqual(names, [...names].sort());
   assert.equal(new Set(names).size, names.length);
-  assert.equal(names.length, 11);
+  assert.equal(names.length, 13);
   const walk = (s, path) => {
     if (s.type === "object") {
       assert.equal(s.additionalProperties, false, `${path} must be closed`);
@@ -172,6 +141,7 @@ await test("check: two names in one area, a tiny pocket, and no entrance from ou
   await run(adapter, "add_room", { name: "spiżarnia", x: 7, y: 1, w: 3, h: 4, openings: [{ side: "w", at: 1, kind: "door" }] });
   await run(adapter, "add_objects", { objects: [{ label: "x", x: 20, y: 1, w: 1, h: 1 }] });
   await run(adapter, "add_walls", { lines: [{ points: [[2, 6], [2.5, 6], [2.5, 6.5], [2, 6.5]], closed: true }] });
+  await run(adapter, "add_lights", { lights: [{ x: 2.25, y: 6.25 }] });   // a pocket is only a problem with something in it
   const lay = await adapter.layout();
   // a second name inside piwnica
   await adapter.create("Drawing", [Ly.roomData({ label: "loch", x: 300, y: 300, w: 100, h: 100 })]);

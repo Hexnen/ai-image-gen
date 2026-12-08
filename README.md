@@ -99,16 +99,26 @@ inside the frame, frame removed; Gemini / OpenRouter and Batch have not been che
 
 GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down maps only).
 
-1. Lay the map out on the scene with Foundry's own tools: **walls** (plain, doors, secret doors, windows; invisible /
-   terrain walls count as low walls, fences, railings), **lights** (where lamps, torches, fireplaces go) and
-   **placeholders**: any Drawing (rectangle, ellipse, polygon; rotation kept) with a text label: "stół", "łóżko",
-   "kominek", "woda"… Roughly the size and shape the thing should have. Drawings without text are your notes and are
+1. Lay the map out on the scene with Foundry's own tools (or let the **sketch agent** below do it): **walls** (plain,
+   doors, secret doors, windows; invisible / terrain walls count as low walls, fences, railings; the agent also makes
+   **bars** = see-through walls that block movement, and wide **gates** = Foundry doors), **lights** (where lamps,
+   torches, fireplaces go) and **placeholders**: any Drawing (rectangle, ellipse, polygon; rotation kept) with a text
+   label in ENGLISH (the painter model reads it): "table", "bed", "fireplace", "pond"… Roughly the size and shape the
+   thing should have. Drawings without text are your notes and are
    ignored. A Tile flagged `flags.moinens-ai-gen.sketchObject.label` is a placeholder too. Only documents of the viewed
    level count (no levels = every level).
 2. The window shows the ONE picture that is sent (the schematic, at the model's size): white floor, thick black walls
-   (~7% of a square), orange door bars, light-blue window bars, purple dashes over secret doors (painted as plain wall),
-   thin grey low walls, blue outlined shapes with their word, yellow light dots, a thin magenta grid as a ruler, plain
-   grey padding around. Write a description, choose the grid ruler / light dots, the number of versions and what
+   (~7% of a square), orange door bars drawn inside the wall's thickness (a seam splits a double door, a gate shows its
+   leaves), light-blue window bars, purple dashes over secret doors (painted as plain wall), thin grey low walls, grey
+   bars with cross ticks, pale green dashed **ground areas** (roads, plazas, gardens, water, rugs), blue outlined objects,
+   dashed teal outlines of things **overhead** (cranes, balconies, catwalks: drawn over the walls, no fill), yellow light
+   dots, a thin magenta grid as a ruler, plain grey padding around. Things standing on each other get a deeper shade per
+   level (plaza -> well -> bucket; rug -> table -> cups; deterministic, from containment), so stacked shapes read
+   apart; the painter is told the shades are only a reading aid. Every word is laid out so it fits its shape: wrapped
+   onto up to four lines first, smaller only when wrapping is not enough, never over another word, a wall or a light
+   dot; a room's name stands at the most inside point of its outline (also L-shaped or round rooms), clear of the
+   furniture. The description sent with the picture ends with the exact list of doors, gates and windows (grid corners,
+   "closed, flush in the wall, the same thickness, no swing arcs, nothing else is an opening"). Write a description, choose the grid ruler / light dots, the number of versions and what
    happens to the shapes afterwards; the price line is shown before anything is sent.
 3. **Paint**: the type **Map from sketch** (settings window, group Upscale: provider, model, size, quality, prompt,
    STYLE references; its prompt explains the legend and asks for a strict 90° top-down painting with every mark and word
@@ -126,6 +136,14 @@ GM only. Scenes tab → **From sketch** (works on the viewed scene, top-down map
      scale check is needed. The scene is recorded as a top-down map (`sceneMode`), the map's depth is made when the Scene
      map type has depth on (free, never a download), and below 100 px per square the GM is pointed at **Upscale**
      (tiles, blending, colour lock: one coherent painting first, sharpness afterwards).
+   - **object walls** (on by default, a checkbox in the window): placeholders that block get walls along their outline
+     (ellipses and polygons as segments): `solid` (pillar, statue, wagon, large shelf…) = normal walls, blocking
+     movement and sight; `low` (table, crates, bed, counter…) = movement-only walls (see over them); `none` (rugs,
+     ground areas, things overhead, small items) = nothing. The class is the placeholder's `block` (the agent sets it;
+     default from the English label). These walls are flagged `flags.moinens-ai-gen.sketchObjectWall = {of, block}`:
+     painting again replaces them (never doubled), restore removes them, the layout reader and the check ignore them.
+   - the lights stay as they are; the painter prompt asks for interiors lit only by the yellow dots (warm pools there,
+     darker between) and open ground by soft daylight, so the painting agrees with the AmbientLights.
    - the placeholders are **removed** (their data kept in the scene flag), **hidden** or **kept**; **Restore sketch** in the
      same window puts the earlier map and the shapes back. Painting again keeps the ORIGINAL earlier map for the restore
      and reuses the stored shapes.
@@ -137,13 +155,15 @@ corrected). Large maps are painted in one call (one style, one layout) and then 
 
 ### Layout API (for a tool layer, e.g. an agent that builds the sketch)
 
-`api.sketch` (GM only; `version: 1`). The sketch is plain Foundry documents, so a tool layer may also create / edit them
+`api.sketch` (GM only; `version: 1`; the agent: `api.sketch.agent.open({scene})` / `get()`). The sketch is plain Foundry documents, so a tool layer may also create / edit them
 itself; these helpers make the same data. Coordinates are canvas px (the scene's own), or grid squares from the scene
 rectangle's top-left corner where `units: "squares"` is given.
 
 - `readLayout(scene?, { levelId? })` → `{ v, rect: {x,y,w,h}, grid: {size, distance, units, type}, walls: [{id, kind:
-  "wall"|"door"|"secret"|"window"|"low", a: [x,y], b: [x,y]}], lights: [{id, x, y, bright, dim, color}] (radii in px),
-  objects: [{id, source: "Drawing"|"Tile", label, shape: "rect"|"ellipse"|"polygon", x, y, w, h, rotation, points?, hidden, stored?}] }`.
+  "wall"|"door"|"secret"|"window"|"low"|"bars"|"gate", a: [x,y], b: [x,y]}], lights: [{id, x, y, bright, dim, color}]
+  (radii in px), objects: [{id, source: "Drawing"|"Tile", label, shape: "rect"|"ellipse"|"polygon", x, y, w, h,
+  rotation, points?, layer: "object"|"floor"|"overhead", block: "solid"|"low"|"none", hidden, stored?}], rooms: [{id,
+  label, shape, x, y, w, h, points?, open}] }`. Bars and gates are told apart by `flags.moinens-ai-gen.sketchWall`.
 - `summary(scene?)` → the same as text, one line per document, in squares (for a model to read back).
 - `apply(scene?, { walls: [{a, b, kind}], lights: [{x, y, bright?, dim?, color?}], objects: [{label, shape?, x, y, w, h,
   rotation?} | {label, shape: "polygon", points: [[x,y],…]}] }, { units: "px"|"squares", levelId? })` → new ids per
@@ -158,7 +178,37 @@ rectangle's top-left corner where `units: "squares"` is given.
   `sketch-render.mjs`: `schematicOps`, `paintOps`, `SKETCH_PROMPT`, `COLORS`).
 
 Scene flag `flags.moinens-ai-gen.sketch`: `{ painted, raw, previous, levelId, removed: [{documentName, data}], hidden:
-[{documentName, id}], drift, transparent, stretched, pxPerSquare, at }`. Tests: `dev/test-sketch.mjs`.
+[{documentName, id}], drift, transparent, stretched, pxPerSquare, objectWalls, at }`. Tests: `dev/test-sketch.mjs`,
+`dev/test-sketch-v2.mjs`.
+
+### Sketch agent (builds the sketch from a description)
+
+GM only. **From sketch** → **Agent** opens a chat per scene: the GM describes the place (in Polish or any language), the
+agent answers in the GM's language and builds the sketch with tools (one tool call at a time, every change undoable):
+
+- `resize_scene` (first, on a new scene), `add_room` (rect / ellipse / polygon rooms with openings by side or by absolute
+  point; `walls: false` = a name only), `add_walls` (polylines, smooth curves, arcs), `add_openings` (doors, secret
+  doors, windows, gaps, gates, bars into existing walls, also curved ones), `add_objects` (layer object / overhead,
+  blocking class), `add_areas` (ground areas: roads as paths with a width, plazas, gardens, water), `add_lights`,
+  `edit_elements`, `remove_elements`, `read_sketch`, `view_sketch` (the schematic as the agent sees it, words at least
+  12 px), `check_sketch`, `auto_fix`.
+- Rules it follows: every label and room name in ENGLISH (the painter reads them; the check warns otherwise); organic
+  layouts (round towers, polygons, curved walls and roads, rotation, varied sizes, no identical copies: the check flags
+  three or more identical closed shapes); furniture density per 100 squares by room kind; lighting: interiors only by
+  their own light sources, open ground by daylight; an ambiguous wish gets one interpretation, named in the answer.
+- `check_sketch` (free, deterministic): rooms (closed areas, size, doors, reachability, entrance), free wall ends, doors
+  not in a wall or too wide (a gate is never "too wide"), objects across walls / in doorways / overlapping (ground areas
+  and things overhead never count; a thing standing on another is stacking, not overlap), lights on walls, pockets
+  (only those holding something), non-English labels, identical copies.
+- `auto_fix` (free, deterministic): straightens near-axis walls, welds ends closer than 0.25 squares, seats loose doors
+  into the nearest wall, gives a doorless room a door and the building an entrance (`entrance: false` keeps a vault
+  sealed). Every step is checked and reverted when it makes the check worse (errors, then unreachable rooms, then
+  warnings).
+- Cost: each message shows its price and, after more than one, the average; the estimate before sending uses ~900
+  output tokens per request and ~5 requests per message (measured on real conversations), replaced by the scene's own
+  averages once it has some. The model and effort are its own settings; the caps and spending limits are the
+  character builder's. Tests: `dev/test-sketch-agent.mjs`, `dev/test-sketch-v2.mjs` (a scripted fake model, never a
+  paid call).
 
 ## Privacy & limits
 

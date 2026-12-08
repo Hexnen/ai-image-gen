@@ -10,9 +10,9 @@ import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain } from "../scene/map-chain.mjs";
-import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, SKETCH_FLAG } from "./sketch-layout.mjs";
+import { readLayout, layoutEmpty, labelList, roomList, sceneFrame, specToData, objectWallsData, onLevel, SKETCH_FLAG, OBJECT_WALL_FLAG } from "./sketch-layout.mjs";
 import { planFrame, cropRect, paintedSize, measureDrift } from "./sketch-frame.mjs";
-import { schematicOps, paintOps, sketchDescription, SKETCH_TYPE_KEY, RENDER_DEFAULTS } from "./sketch-render.mjs";
+import { schematicOps, paintOps, sketchDescription, openingsText, SKETCH_TYPE_KEY, RENDER_DEFAULTS, LABEL_FONT } from "./sketch-render.mjs";
 
 /** Live checks / tests: `generate` replaces api.generateImage (same arguments, resolves {path, cost}); never a paid call. */
 export const sketchTestHooks = { generate: null };
@@ -45,11 +45,12 @@ export function estimateSketch(scene, { count = 1 } = {}) {
   return api.estimateGeneration({ typeKey: SKETCH_TYPE_KEY, aspectRatio: rect.w / rect.h, refsCount: 1, count });
 }
 
-/** Draw operations onto a new OffscreenCanvas. */
+/** Draw operations onto a new OffscreenCanvas (labels laid out with the real font's widths). */
 function drawn(layout, frame, opts) {
   const c = new OffscreenCanvas(frame.outW, frame.outH);
   const ctx = c.getContext("2d");
-  paintOps(ctx, schematicOps(layout, frame, opts).ops);
+  const measure = (text, px) => { ctx.font = `bold ${Math.round(px)}px ${LABEL_FONT}`; return ctx.measureText(text).width; };
+  paintOps(ctx, schematicOps(layout, frame, { measure, ...opts }).ops);
   return { c, ctx };
 }
 
@@ -150,11 +151,28 @@ async function storePlaceholders(scene, layout, mode, ourHidden = new Set()) {
   return { removed, hidden };
 }
 
+/** Ids of the object walls (OBJECT_WALL_FLAG) on a level. */
+const objectWallIds = (scene, levelId) => (scene.walls?.contents ?? [...(scene.walls ?? [])]).filter((w) => w.flags?.[MODULE_ID]?.[OBJECT_WALL_FLAG] && onLevel(w, levelId)).map((w) => w.id);
+
+/**
+ * The walls around blocking objects (sketch-layout.mjs objectWallsData): the old ones of this level go, the current ones
+ * come (a repaint never doubles them). -> new ids
+ */
+export async function placeObjectWalls(scene, layout, levelId) {
+  const old = objectWallIds(scene, levelId);
+  if (old.length) await scene.deleteEmbeddedDocuments("Wall", old);
+  const data = objectWallsData(layout);
+  if (!data.length) return [];
+  const multi = (scene.levels?.size ?? 0) > 1 && levelId;
+  const docs = await scene.createEmbeddedDocuments("Wall", multi ? data.map((d) => ({ ...d, levels: [levelId] })) : data);
+  return docs.map((d) => d.id);
+}
+
 /**
  * Paint the scene's sketch. GM only. Opens the picker (versions, regenerate); the chosen picture becomes the level's map.
  * @param {Scene} scene
  * @param {{description?:string, count?:number, grid?:boolean, lights?:boolean, placeholders?:"remove"|"hide"|"keep",
- *   signal?:AbortSignal}} [o]
+ *   objectWalls?:boolean, signal?:AbortSignal}} [o]  objectWalls (default on): walls around solid / low objects
  * @returns {Promise<{path:string, raw:string, cost:number, drift:object, transparent:number, stretched:boolean, state:object}>}
  */
 export async function paintFromSketch(scene, o = {}) {
@@ -175,7 +193,7 @@ export async function paintFromSketch(scene, o = {}) {
   const frame = planFrame({ rect: layout.rect, outW: est.width, outH: est.height });
   const { c } = drawn(layout, frame, { ...RENDER_DEFAULTS, grid: o.grid !== false, lights: o.lights !== false });
   const schematic = await c.convertToBlob({ type: "image/png" });
-  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout) });
+  const description = sketchDescription({ gm: o.description, labels: labelList(layout), grid: layout.grid, rooms: roomList(layout), openings: openingsText(layout) });
   const dir = `${DATA_ROOT}/sketch/${slug(scene.name, "scene")}`;
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
@@ -192,12 +210,15 @@ export async function paintFromSketch(scene, o = {}) {
   const current = Uf.sourceOf(target);
   const previous = before?.painted && before.painted === current ? before.previous ?? "" : current;
   await Uf.setSource(target, path);
+  // walls around the objects that block (solid: movement + sight; low: movement), replacing an earlier painting's
+  const objectWalls = o.objectWalls === false ? [] : await placeObjectWalls(scene, layout, target.levelId);
   const mode = PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove";
   const put = await storePlaceholders(scene, layout, mode, new Set((before?.hidden ?? []).map((h) => h.id)));
   const state = {
     v: 1, painted: path, raw: res.path, previous, levelId: target.levelId, at: Date.now(),
     removed: [...(before?.removed ?? []), ...put.removed],
     hidden: [...(before?.hidden ?? []).filter((h) => scene.getEmbeddedDocument(h.documentName, h.id)), ...put.hidden],
+    objectWalls: objectWalls.length,
     drift: fin.drift, transparent: Math.round(fin.transparent * 1000) / 1000, stretched: fin.stretched,
     pxPerSquare: Math.round(fin.q * layout.grid.size)
   };
@@ -233,8 +254,11 @@ export async function restoreSketch(scene) {
     const ids = (st.hidden ?? []).filter((h) => h.documentName === cls && scene.getEmbeddedDocument(cls, h.id)).map((h) => h.id);
     if (ids.length) await scene.updateEmbeddedDocuments(cls, ids.map((_id) => ({ _id, hidden: false })));
   }
+  // the object walls painting made go with it (the sketch never had them)
+  const ow = objectWallIds(scene, st.levelId);
+  if (ow.length) await scene.deleteEmbeddedDocuments("Wall", ow);
   await scene.unsetFlag(MODULE_ID, SKETCH_FLAG);
-  return { bgRestored };
+  return { bgRestored, objectWalls: ow.length };
 }
 
 /**

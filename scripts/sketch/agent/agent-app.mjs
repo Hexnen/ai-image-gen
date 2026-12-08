@@ -9,7 +9,7 @@ import { sceneModeOf } from "../../scene/scene-mode.mjs";
 import { t } from "./agent-lang.mjs";
 import { getSketchAgent, keyOf, agentView } from "./agent-api.mjs";
 import { checkText } from "./check.mjs";
-import { typicalMessageCost, prefixTokensOf } from "./cost.mjs";
+import { typicalMessageCost, prefixTokensOf, observedOf, perMessage } from "./cost.mjs";
 import { SKETCH_RULES, SKETCH_GUIDE } from "./prompt.mjs";
 
 const { ApplicationV2 } = foundry.applications.api;
@@ -74,7 +74,8 @@ export class SketchAgentApp extends ApplicationV2 {
     try { sketchTokens = (await this.agent.pack.snapshot(this.scene)).tokensEst; } catch { /* none */ }
     const prefixTokens = prefixTokensOf({ tools: this.agent.pack.tools(), rules: SKETCH_RULES, digest: SKETCH_GUIDE });
     const historyTokens = this.session?.record?.lastPromptTokens ? Math.max(0, this.session.record.lastPromptTokens - prefixTokens) : 0;
-    const c = typicalMessageCost({ model, prefixTokens, sketchTokens, historyTokens, cacheTtl: s.cacheTtl, warmHistory: false });
+    // calibrated: this conversation's own averages once it has finished messages (cost.mjs observedOf), else the table
+    const c = typicalMessageCost({ model, prefixTokens, sketchTokens, historyTokens, cacheTtl: s.cacheTtl, warmHistory: false, observed: observedOf(this.session?.record) });
     return { typical: `${fmtUsd(c.low)}–${fmtUsd(c.high)}`, cap: s.maxCostPerMessage > 0 ? fmtUsd(s.maxCostPerMessage) : "∞", model, effort: this.session?.record?.messages?.length ? this.session.record.effort : s.effort };
   }
 
@@ -97,7 +98,8 @@ export class SketchAgentApp extends ApplicationV2 {
     const costs = [
       esc(L("MAIG.SketchAgent.CostBefore", b)),
       last ? esc(L("MAIG.SketchAgent.CostLast", { usd: fmtUsd(last.usd), requests: last.requests ?? 0 })) : "",
-      u.session?.usd ? esc(L("MAIG.SketchAgent.CostTotal", { usd: fmtUsd(u.session.usd) })) : ""
+      u.session?.usd ? esc(L("MAIG.SketchAgent.CostTotal", { usd: fmtUsd(u.session.usd) })) : "",
+      (() => { const pm = perMessage(s?.record); return pm && pm.n > 1 ? esc(L("MAIG.SketchAgent.CostAvg", { n: pm.n, avg: fmtUsd(pm.avg) })) : ""; })()
     ].filter(Boolean).join(" · ");
     const liveLine = busy && this.live ? `<p class="live"><i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("MAIG.SketchAgent.Working"))} ${esc(L("MAIG.SketchAgent.CostLive", { usd: fmtUsd(this.live.usd), n: this.live.requests }))}</p>` : "";
     const canUndo = !busy && this.agent.canUndo(this.scene);

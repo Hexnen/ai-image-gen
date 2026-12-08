@@ -7,6 +7,8 @@ import { createSessionStore, HistoryEditError, assertAppendOnly } from "../scrip
 import { decideSheetBlock, pairsOf, diffPairs, foldPairs, encodeHeld, decodeHeld, SUPERSEDES, UNCHANGED_BLOCK } from "../scripts/build/sheet-sync.mjs";
 import { prefixBytes, buildMessagesRequest } from "../scripts/anthropic/index.mjs";
 import { makeStubPack } from "./fixtures/stub-pack.mjs";
+import * as FM from "./fixtures/fake-model.mjs";
+import { fakeModel, bStart, bDelta, bStop, mDelta, mStop, seq as msgSeq } from "./fixtures/fake-model.mjs";
 import { HARNESS_RULES } from "../scripts/build/harness-prompt.mjs";
 import { t, STRINGS } from "../scripts/build/harness-lang.mjs";
 
@@ -63,58 +65,10 @@ function fakeIndexedDB({ failOpen = false } = {}) {
 
 // ------------------------------------------------------------------------------------------- SSE fake model
 
-const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-let msgSeq = 0;
-const USAGE = { input_tokens: 300, cache_creation_input_tokens: 1000, cache_read_input_tokens: 20000, cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }, output_tokens: 1 };
-const start = (usage = USAGE) => sse("message_start", { type: "message_start", message: { id: `msg_${++msgSeq}`, type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [], stop_reason: null, stop_sequence: null, usage } });
-const bStart = (i, b) => sse("content_block_start", { type: "content_block_start", index: i, content_block: b });
-const bDelta = (i, d) => sse("content_block_delta", { type: "content_block_delta", index: i, delta: d });
-const bStop = (i) => sse("content_block_stop", { type: "content_block_stop", index: i });
-const mDelta = (stop, out = 200) => sse("message_delta", { type: "message_delta", delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: out } });
-const mStop = () => sse("message_stop", { type: "message_stop" });
-
-/** A reply: optional thinking + text, then tool calls [{ id, name, input, rawJson? }], stop reason. */
-function reply({ text = "", tools = [], stop, thinking = "plan", usage } = {}) {
-  const ch = [start(usage)];
-  let i = 0;
-  if (thinking) { ch.push(bStart(i, { type: "thinking", thinking: "", signature: "" }), bDelta(i, { type: "thinking_delta", thinking }), bDelta(i, { type: "signature_delta", signature: `sig-${msgSeq}` }), bStop(i)); i++; }
-  if (text) { ch.push(bStart(i, { type: "text", text: "" }), bDelta(i, { type: "text_delta", text }), bStop(i)); i++; }
-  for (const tl of tools) {
-    const json = tl.rawJson ?? JSON.stringify(tl.input ?? {});
-    ch.push(bStart(i, { type: "tool_use", id: tl.id, name: tl.name, input: {} }), bDelta(i, { type: "input_json_delta", partial_json: json.slice(0, 5) }), bDelta(i, { type: "input_json_delta", partial_json: json.slice(5) }), bStop(i));
-    i++;
-  }
-  ch.push(mDelta(stop ?? (tools.length ? "tool_use" : "end_turn")), mStop());
-  return { chunks: ch };
-}
-
-/** Stub fetch: `script(i, body)` -> reply | { status, body } | { hang: true }. Honours the abort signal. */
-function fakeModel(script) {
-  const calls = [];
-  const f = async (url, init) => {
-    const i = calls.length;
-    const body = JSON.parse(init.body);
-    calls.push({ url, body, headers: init.headers, raw: init.body });
-    const r = typeof script === "function" ? script(i, body) : script[Math.min(i, script.length - 1)];
-    if (r.hang) {
-      return new Promise((_, rej) => init.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
-    }
-    if (!r.chunks) return new Response(JSON.stringify(r.body ?? {}), { status: r.status ?? 200, headers: { "content-type": "application/json" } });
-    const enc = new TextEncoder();
-    let k = 0;
-    const stream = new ReadableStream({
-      start(ctrl) { init.signal?.addEventListener("abort", () => { try { ctrl.error(new DOMException("aborted", "AbortError")); } catch { /* */ } }); },
-      async pull(ctrl) {
-        if (r.delayMs) await new Promise((res) => setTimeout(res, r.delayMs));
-        if (k >= r.chunks.length) { if (r.hangAtEnd) return new Promise(() => {}); try { ctrl.close(); } catch { /* */ } return; }
-        try { ctrl.enqueue(enc.encode(r.chunks[k++])); } catch { /* errored */ }
-      }
-    });
-    return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
-  };
-  f.calls = calls;
-  return f;
-}
+// the shared fixture (dev/fixtures/fake-model.mjs); these tests answer with a bigger cached prefix and 200 output tokens
+const USAGE = { ...FM.USAGE, cache_read_input_tokens: 20000 };
+const start = (usage = USAGE) => FM.start(usage);
+const reply = (o = {}) => FM.reply({ usage: USAGE, out: 200, split: 5, ...o });
 
 // ------------------------------------------------------------------------------------------- fake pack / deps
 

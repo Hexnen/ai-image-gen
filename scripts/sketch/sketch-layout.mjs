@@ -10,14 +10,23 @@
 //    (rectangle, ellipse, polygon; rotation kept) says where and roughly what shape, its text (or the flag label) says
 //    what. Drawings without a label are the GM's own notes and are ignored;
 //  - TileDocument flagged `flags.moinens-ai-gen.sketchObject.label` -> a placeholder too (its rectangle);
-//  - DrawingDocument flagged `flags.moinens-ai-gen.sketchRoom.label` -> a ROOM name (2026-12-08, sketch agent): its rectangle
-//    is the room's extent, its word names the room ("kuchnia", "sala"); the schematic writes the word in grey with no outline,
-//    the painter paints the room fittingly. Never an object.
+//  - DrawingDocument flagged `flags.moinens-ai-gen.sketchRoom.label` -> a ROOM name (2026-12-08, sketch agent): its shape
+//    (rectangle, ellipse or polygon) is the room's extent, its word names the room ("kitchen", "hall"); the schematic writes
+//    the word in grey with no outline inside the room, the painter paints the room fittingly. Never an object. `open: true`
+//    = a name only (an outdoor square, a part of a hall): no walls are expected around it.
+// v2 (2026-12-08, owner after the first agent test): placeholders carry a LAYER (sketchObject.layer): "object" (default,
+// furniture), "floor" (ground areas and floor coverings: road, plaza, garden, water, rug; others may stand on them) or
+// "overhead" (gantry crane, balcony, beams: above the floor); and a BLOCKING class (sketchObject.block): "solid" (pillar,
+// statue, wagon: walls around its outline after painting block movement and sight), "low" (table, crates, bed: walls that
+// block movement only), "none" (rug, light items). Walls kinds "bars" (cell bars, grate: see-through, block movement) and
+// "gate" (a wide door: gate, bulkhead, blast door) are told apart by the wall flag sketchWall.kind (their Foundry data is a
+// low wall / a door). Walls flagged sketchObjectWall are an object's walls made by painting: not part of the sketch.
 // readLayout() reads those into one small JSON model (canvas px, the scene's own coordinates); the builders below make
 // create-data for the same documents, so a tool layer (the planned Claude agent that builds the sketch) creates them
 // with scene.createEmbeddedDocuments and reads them back with readLayout. Only documents of the chosen level count
 // (a document with no levels belongs to every level).
 import { MODULE_ID } from "../constants.mjs";
+import { shapePoly } from "./agent/geometry.mjs";
 
 export const LAYOUT_VERSION = 1;
 /** Scene flag with the paint state (sketch-flow.mjs): what was painted, what it replaced, the placeholders put away. */
@@ -26,8 +35,16 @@ export const SKETCH_FLAG = "sketch";
 export const OBJECT_FLAG = "sketchObject";
 /** Drawing flag marking a room name: {label} (rect = the room's extent). */
 export const ROOM_FLAG = "sketchRoom";
-export const WALL_KINDS = Object.freeze(["wall", "door", "secret", "window", "low"]);
+export const WALL_KINDS = Object.freeze(["wall", "door", "secret", "window", "low", "bars", "gate"]);
 export const OBJECT_SHAPES = Object.freeze(["rect", "ellipse", "polygon"]);
+/** Wall flag telling kinds apart whose Foundry data is the same as another's: {kind: "bars" | "gate"}. */
+export const WALL_FLAG = "sketchWall";
+/** Wall flag of the walls painting puts around solid / low objects: {of: placeholder id, block}. */
+export const OBJECT_WALL_FLAG = "sketchObjectWall";
+/** Placeholder layers: furniture, ground areas / floor coverings, things overhead. */
+export const OBJECT_LAYERS = Object.freeze(["object", "floor", "overhead"]);
+/** Blocking classes of a placeholder (walls around it after painting). */
+export const BLOCKS = Object.freeze(["solid", "low", "none"]);
 /** CONST.EDGE_SENSE_TYPES / WALL_DOOR_TYPES / GRID_TYPES as literals (the tests run without Foundry). */
 const SENSE = Object.freeze({ NONE: 0, LIMITED: 10, NORMAL: 20, PROXIMITY: 30, DISTANCE: 40 });
 const DOOR = Object.freeze({ NONE: 0, DOOR: 1, SECRET: 2 });
@@ -48,6 +65,9 @@ const r1 = (v) => Math.round(v * 10) / 10;
 /** Kind of a wall (plain data or a WallDocument), or null for one that stops nothing a picture shows (sound only). */
 export function wallKind(w) {
   const door = num(w?.door, DOOR.NONE);
+  const fk = w?.flags?.[MODULE_ID]?.[WALL_FLAG]?.kind;
+  if (fk === "gate" && door === DOOR.DOOR) return "gate";
+  if (fk === "bars" && door === DOOR.NONE && num(w?.move, SENSE.NORMAL) !== SENSE.NONE) return "bars";
   if (door === DOOR.SECRET) return "secret";
   if (door === DOOR.DOOR) return "door";
   const move = num(w?.move, SENSE.NORMAL), sight = num(w?.sight, SENSE.NORMAL);
@@ -97,7 +117,10 @@ export function objectOf(doc, documentName = doc?.documentName) {
   if (documentName !== "Tile" && roomFlag(doc)) return null;
   const label = placeholderLabel(doc, documentName);
   if (!label) return null;
-  const base = { id: doc._id ?? doc.id ?? "", source: documentName === "Tile" ? "Tile" : "Drawing", label, rotation: num(doc.rotation, 0), hidden: !!doc.hidden };
+  const f = doc?.flags?.[MODULE_ID]?.[OBJECT_FLAG];
+  const layer = OBJECT_LAYERS.includes(f?.layer) ? f.layer : "object";
+  const block = BLOCKS.includes(f?.block) ? f.block : defaultBlock(label, layer);
+  const base = { id: doc._id ?? doc.id ?? "", source: documentName === "Tile" ? "Tile" : "Drawing", label, layer, block, rotation: num(doc.rotation, 0), hidden: !!doc.hidden };
   if (documentName === "Tile") {
     const w = num(doc.width), h = num(doc.height);
     if (!(w > 0 && h > 0)) return null;
@@ -130,9 +153,38 @@ export function roomOf(doc) {
   const f = roomFlag(doc);
   if (!f) return null;
   const label = (String(f.label ?? "").trim() || String(doc.text ?? "").trim()).replace(/\s+/g, " ").slice(0, LABEL_MAX);
-  const w = num(doc.shape?.width), h = num(doc.shape?.height);
-  if (!label || !(w > 0 && h > 0)) return null;
-  return { id: doc._id ?? doc.id ?? "", label, x: num(doc.x), y: num(doc.y), w, h, hidden: !!doc.hidden };
+  const s = doc.shape ?? {};
+  const shape = SHAPE_OF[s.type] ?? "rect";
+  const x = num(doc.x), y = num(doc.y);
+  let w = num(s.width), h = num(s.height);
+  if (s.type === "c" && num(s.radius) > 0) { w = h = num(s.radius) * 2; }
+  if (!label) return null;
+  const out = { id: doc._id ?? doc.id ?? "", label, shape, x, y, w, h, open: !!f.open, hidden: !!doc.hidden };
+  if (shape === "polygon") {
+    const p = list(s.points).map(Number);
+    if (p.length < 6) return null;
+    out.points = [];
+    for (let i = 0; i + 1 < p.length; i += 2) out.points.push([r1(x + p[i]), r1(y + p[i + 1])]);
+    if (out.points.length > 3 && out.points[0][0] === out.points.at(-1)[0] && out.points[0][1] === out.points.at(-1)[1]) out.points.pop();
+    if (!(w > 0 && h > 0)) { const xs = out.points.map((q) => q[0]), ys = out.points.map((q) => q[1]); out.w = Math.max(...xs) - Math.min(...xs); out.h = Math.max(...ys) - Math.min(...ys); }
+  }
+  if (!(out.w > 0 && out.h > 0)) return null;
+  return out;
+}
+
+/**
+ * Default blocking class from the layer and the (English) label: floor areas and things overhead block nothing; tall
+ * solid things (pillar, statue, wagon, shelves…) are "solid"; furniture one could climb or hide behind (table, crates,
+ * bed, counter…) is "low"; anything else "none". The agent may set its own.
+ */
+export const SOLID_RE = /\b(pillars?|columns?|statues?|obelisks?|monoliths?|wagons?|carts?|carriages?|shelf|shelves|shelving|bookcases?|bookshelf|bookshelves|wardrobes?|cabinets?|lockers?|racks?|boulders?|rocks?|trees?|trunk|stalagmites?|furnace|forge|kiln|oven|machines?|generators?|reactors?|engines?|mechs?|tanks?|silos?|totems?|stacks?|piles?|tower|chimney|wall\s?segment)\b/i;
+export const LOW_RE = /\b(tables?|desks?|counters?|bars?|crates?|boxes|box|barrels?|kegs?|chests?|beds?|bunks?|cots?|benches?|pews?|altars?|wells?|anvils?|workbench(es)?|consoles?|terminals?|troughs?|stalls?|sofas?|couches?|thrones?|fountains?|planters?|hedges?|bushes?|sacks?|carts? of|tool carts?|drums?)\b/i;
+export function defaultBlock(label = "", layer = "object") {
+  if (layer !== "object") return "none";
+  const t = String(label);
+  if (SOLID_RE.test(t)) return "solid";
+  if (LOW_RE.test(t)) return "low";
+  return "none";
 }
 
 /**
@@ -152,6 +204,7 @@ export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
   const walls = [];
   for (const w of list(scene?.walls)) {
     if (!onLevel(w, levelId)) continue;
+    if (w?.flags?.[MODULE_ID]?.[OBJECT_WALL_FLAG]) continue;   // an object's walls made by painting: not the sketch
     const kind = wallKind(w);
     const c = list(w.c).map(Number);
     if (!kind || c.length !== 4 || (c[0] === c[2] && c[1] === c[3])) continue;
@@ -183,8 +236,8 @@ export function readLayout(scene, { levelId = "", extraObjects = [] } = {}) {
 export function layoutCounts(layout) {
   const c = { walls: 0, doors: 0, secret: 0, windows: 0, low: 0, lights: layout?.lights?.length ?? 0, objects: layout?.objects?.length ?? 0, rooms: layout?.rooms?.length ?? 0 };
   for (const w of layout?.walls ?? []) {
-    if (w.kind === "door") c.doors++; else if (w.kind === "secret") c.secret++; else if (w.kind === "window") c.windows++;
-    else if (w.kind === "low") c.low++; else c.walls++;
+    if (w.kind === "door" || w.kind === "gate") c.doors++; else if (w.kind === "secret") c.secret++; else if (w.kind === "window") c.windows++;
+    else if (w.kind === "low" || w.kind === "bars") c.low++; else c.walls++;
   }
   return c;
 }
@@ -224,6 +277,9 @@ export function wallData({ a, b, kind = "wall" }) {
   if (k === "secret") return { ...base, door: DOOR.SECRET };
   if (k === "window") return { ...base, sight: SENSE.PROXIMITY, light: SENSE.PROXIMITY, threshold: { sight: 10, light: 10, sound: null, attenuation: false } };
   if (k === "low") return { ...base, sight: SENSE.NONE, light: SENSE.NONE, sound: SENSE.NONE };
+  // bars / grate: see-through, light and sound pass, movement blocked; a gate is a door (told apart by the flag)
+  if (k === "bars") return { ...base, sight: SENSE.NONE, light: SENSE.NONE, sound: SENSE.NONE, flags: { [MODULE_ID]: { [WALL_FLAG]: { kind: "bars" } } } };
+  if (k === "gate") return { ...base, door: DOOR.DOOR, flags: { [MODULE_ID]: { [WALL_FLAG]: { kind: "gate" } } } };
   return base;
 }
 
@@ -236,7 +292,7 @@ export function lightData({ x, y, bright = 2, dim = 4, color = "" }) {
  * DrawingDocument data of a placeholder: `shape` rect / ellipse (x, y, w, h: top-left and size, canvas px) or polygon
  * (`points` [[x, y], …] in canvas px), optional rotation (degrees, around the centre), the label as its text (and flag).
  */
-export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h = 0, rotation = 0, points = null, fontSize }) {
+export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h = 0, rotation = 0, points = null, fontSize, layer = "object", block }) {
   const text = String(label ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
   if (!text) throw new Error("A placeholder needs a label.");
   const kind = OBJECT_SHAPES.includes(shape) ? shape : "rect";
@@ -251,28 +307,44 @@ export function placeholderData({ label, shape = "rect", x = 0, y = 0, w = 0, h 
   }
   if (!(W > 0 && H > 0)) throw new Error("A placeholder needs a size.");
   const S = PLACEHOLDER_STYLE;
+  const ly = OBJECT_LAYERS.includes(layer) ? layer : "object";
+  const flag = { label: text, ...(ly !== "object" ? { layer: ly } : {}), ...(BLOCKS.includes(block) ? { block } : {}) };
+  // the GM's canvas: floor areas pale green, things overhead outline only
+  const fill = ly === "floor" ? { fillType: 1, fillColor: "#9bd17a", fillAlpha: 0.25 } : ly === "overhead" ? { fillType: 0 } : { fillType: 1, fillColor: S.fill, fillAlpha: S.fillAlpha };
   return {
     x: Math.round(X), y: Math.round(Y), rotation: num(rotation, 0),
     shape: { type: TYPE_OF[kind], width: Math.round(W), height: Math.round(H), ...(kind === "polygon" ? { points: rel } : {}) },
-    fillType: 1, fillColor: S.fill, fillAlpha: S.fillAlpha, strokeColor: S.stroke, strokeWidth: S.strokeWidth, strokeAlpha: 1,
+    ...fill, strokeColor: ly === "floor" ? "#4d7c2f" : ly === "overhead" ? "#0f766e" : S.stroke, strokeWidth: S.strokeWidth, strokeAlpha: 1,
     text, textColor: S.text, fontSize: Math.max(8, Math.min(256, Math.round(num(fontSize, Math.min(W, H) * 0.25) || 24))),
-    flags: { [MODULE_ID]: { [OBJECT_FLAG]: { label: text } } }
+    flags: { [MODULE_ID]: { [OBJECT_FLAG]: flag } }
   };
 }
 
-/** DrawingDocument data of a room name: its rectangle (canvas px) framed faintly, the word inside (and the flag). */
-export function roomData({ label, x = 0, y = 0, w = 0, h = 0, fontSize }) {
+/**
+ * DrawingDocument data of a room name: its shape (canvas px; rect / ellipse x, y, w, h, or polygon `points`) framed
+ * faintly, the word inside (and the flag). open: a name only (no walls expected around it).
+ */
+export function roomData({ label, shape = "rect", x = 0, y = 0, w = 0, h = 0, points = null, open = false, fontSize }) {
   const text = String(label ?? "").trim().replace(/\s+/g, " ").slice(0, LABEL_MAX);
   if (!text) throw new Error("A room needs a name.");
-  const W = num(w), H = num(h);
+  const kind = OBJECT_SHAPES.includes(shape) ? shape : "rect";
+  let X = num(x), Y = num(y), W = num(w), H = num(h), rel = [];
+  if (kind === "polygon") {
+    const pts = (points ?? []).map((p) => [num(p[0]), num(p[1])]);
+    if (pts.length < 3) throw new Error("A polygon room needs at least 3 points.");
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    X = Math.min(...xs); Y = Math.min(...ys); W = Math.max(...xs) - X; H = Math.max(...ys) - Y;
+    rel = pts.flatMap(([px, py]) => [Math.round(px - X), Math.round(py - Y)]);
+    rel.push(rel[0], rel[1]);
+  }
   if (!(W > 0 && H > 0)) throw new Error("A room needs a size.");
   const S = ROOM_STYLE;
   return {
-    x: Math.round(num(x)), y: Math.round(num(y)), rotation: 0,
-    shape: { type: "r", width: Math.round(W), height: Math.round(H) },
+    x: Math.round(X), y: Math.round(Y), rotation: 0,
+    shape: { type: TYPE_OF[kind], width: Math.round(W), height: Math.round(H), ...(kind === "polygon" ? { points: rel } : {}) },
     fillType: 0, strokeColor: S.stroke, strokeWidth: S.strokeWidth, strokeAlpha: S.strokeAlpha, bezierFactor: 0,
     text, textColor: S.text, textAlpha: 0.8, fontSize: Math.max(8, Math.min(128, Math.round(num(fontSize, Math.min(W, H) * 0.12) || 24))),
-    flags: { [MODULE_ID]: { [ROOM_FLAG]: { label: text } } }
+    flags: { [MODULE_ID]: { [ROOM_FLAG]: { label: text, ...(open ? { open: true } : {}) } } }
   };
 }
 
@@ -304,7 +376,10 @@ export function specToData(frame, spec = {}, { units = "px" } = {}) {
         const [x, y] = P(o.x, o.y);
         return placeholderData({ ...o, x, y, w: L(o.w), h: L(o.h) });
       }),
-      ...(spec.rooms ?? []).map((r) => { const [x, y] = P(r.x, r.y); return roomData({ ...r, x, y, w: L(r.w), h: L(r.h) }); })
+      ...(spec.rooms ?? []).map((r) => {
+        if (r.shape === "polygon") return roomData({ ...r, points: (r.points ?? []).map((p) => P(p[0], p[1])) });
+        const [x, y] = P(r.x, r.y); return roomData({ ...r, x, y, w: L(r.w), h: L(r.h) });
+      })
     ]
   };
 }
@@ -315,7 +390,30 @@ export function layoutSummary(layout) {
   const lines = [`scene ${Math.round(layout.rect.w / layout.grid.size * 10) / 10} x ${Math.round(layout.rect.h / layout.grid.size * 10) / 10} squares (1 square = ${layout.grid.distance} ${layout.grid.units})`];
   for (const w of layout.walls) lines.push(`${w.kind} ${f(...w.a)} -> ${f(...w.b)}`);
   for (const l of layout.lights) lines.push(`light ${f(l.x, l.y)} dim ${Math.round(l.dim / layout.grid.size * 10) / 10}`);
-  for (const r of layout.rooms ?? []) lines.push(`room "${r.label}" at ${f(r.x, r.y)} size ${Math.round(r.w / layout.grid.size * 10) / 10}x${Math.round(r.h / layout.grid.size * 10) / 10}`);
-  for (const o of layout.objects) lines.push(`object "${o.label}" ${o.shape} at ${f(o.x, o.y)} size ${Math.round(o.w / layout.grid.size * 10) / 10}x${Math.round(o.h / layout.grid.size * 10) / 10}${o.rotation ? ` rot ${o.rotation}` : ""}`);
+  for (const r of layout.rooms ?? []) lines.push(`room "${r.label}" ${r.shape ?? "rect"} at ${f(r.x, r.y)} size ${Math.round(r.w / layout.grid.size * 10) / 10}x${Math.round(r.h / layout.grid.size * 10) / 10}${r.open ? " (name only)" : ""}`);
+  for (const o of layout.objects) lines.push(`object "${o.label}" ${o.shape} at ${f(o.x, o.y)} size ${Math.round(o.w / layout.grid.size * 10) / 10}x${Math.round(o.h / layout.grid.size * 10) / 10}${o.rotation ? ` rot ${o.rotation}` : ""}${o.layer && o.layer !== "object" ? ` [${o.layer}]` : ""}${o.block && o.block !== "none" ? ` blocks ${o.block}` : ""}`);
   return lines.join("\n");
+}
+
+/**
+ * Walls around the placeholders that block (painting puts them on the scene; sketch-flow.mjs): "solid" -> ordinary walls
+ * (movement, sight, light), "low" -> low walls (movement only: a table or crates stop a walker, not a look). Floor areas,
+ * things overhead and "none" get none. Ellipses become 16-sided outlines. Each wall is flagged OBJECT_WALL_FLAG {of, block}
+ * (never read as part of the sketch; a repaint replaces them, a restore removes them).
+ * @param {object} layout  readLayout() (canvas px)
+ * @returns {object[]} WallDocument create-data
+ */
+export function objectWallsData(layout) {
+  const out = [];
+  for (const o of layout?.objects ?? []) {
+    if ((o.layer ?? "object") !== "object" || !["solid", "low"].includes(o.block)) continue;
+    const poly = shapePoly(o);
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 1) continue;
+      const d = wallData({ a, b, kind: o.block === "solid" ? "wall" : "low" });
+      out.push({ ...d, flags: { [MODULE_ID]: { [OBJECT_WALL_FLAG]: { of: o.id, block: o.block } } } });
+    }
+  }
+  return out;
 }

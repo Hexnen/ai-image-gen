@@ -9,9 +9,11 @@
 
 /** Tolerance in squares: points closer than this are one point; a piece shorter than this is dropped. */
 export const EPS = 0.04;
-export const OPENING_KINDS = Object.freeze(["door", "secret", "window", "gap"]);
-/** Kinds that close a room (a low wall / fence does not). */
-export const CLOSING_KINDS = Object.freeze(["wall", "door", "secret", "window"]);
+export const OPENING_KINDS = Object.freeze(["door", "secret", "window", "gap", "gate", "bars"]);
+/** Kinds that close a room (a low wall / fence does not; bars do: a cell behind bars is closed, see-through). */
+export const CLOSING_KINDS = Object.freeze(["wall", "door", "secret", "window", "gate", "bars"]);
+/** Kinds one walks through (they join the areas on their two sides). */
+export const DOOR_KINDS = Object.freeze(["door", "secret", "gate"]);
 
 export const r2 = (v) => Math.round(Number(v) * 100) / 100;
 export const fmtPt = (p) => `${r2(p[0])},${r2(p[1])}`;
@@ -48,9 +50,16 @@ export function rectCorners({ x, y, w, h, rotation = 0 }) {
 /** Polygon of a placeholder (squares): rect / ellipse (16-gon) with rotation, or its points. `inset` shrinks it (squares). */
 export function shapePoly(o, inset = 0) {
   if (o.shape === "polygon" && Array.isArray(o.points) && o.points.length >= 3) {
-    if (!inset) return o.points.map((p) => [p[0], p[1]]);
-    const c = centroid(o.points);
-    return o.points.map((p) => { const d = dist(p, c) || 1; const k = Math.max(0, (d - inset) / d); return [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k]; });
+    let pts = o.points.map((p) => [p[0], p[1]]);
+    const rot = (Number(o.rotation) || 0) * Math.PI / 180;
+    if (rot) {
+      // a rotated polygon turns around its box centre (as the schematic and Foundry draw it)
+      const b = bbox(pts), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, c = Math.cos(rot), s = Math.sin(rot);
+      pts = pts.map(([x, y]) => [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c]);
+    }
+    if (!inset) return pts;
+    const c = centroid(pts);
+    return pts.map((p) => { const d = dist(p, c) || 1; const k = Math.max(0, (d - inset) / d); return [c[0] + (p[0] - c[0]) * k, c[1] + (p[1] - c[1]) * k]; });
   }
   const w = Math.max(0.01, o.w - 2 * inset), h = Math.max(0.01, o.h - 2 * inset);
   const x = o.x + (o.w - w) / 2, y = o.y + (o.h - h) / 2;
@@ -194,4 +203,190 @@ export function roomPieces(rect, { sides = ["n", "e", "s", "w"], openings = [], 
     pieces.push({ a: at(side[0], side[1], from), b: at(side[0], side[1], from + width), kind });
   }
   return { pieces, errors };
+}
+
+// ---------- organic shapes (2026-12-08 v2, owner: "nie wszystko prostokąty") ----------
+
+/** Area of a polygon (absolute). */
+export function polyArea(pts) {
+  let s = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += (pts[j][0] + pts[i][0]) * (pts[j][1] - pts[i][1]);
+  return Math.abs(s) / 2;
+}
+
+/**
+ * Points along a circular arc (squares; y down, so angles turn clockwise on screen: 0 = east, 90 = south).
+ * Chords about `step` long (doors fit one chord); from == to (or |to - from| >= 360) = a whole circle (closed, first point
+ * not repeated: the caller closes it). -> {points, closed}
+ */
+export function arcPoints({ x, y, r, from = 0, to = 360, step = 1 }) {
+  const R = Math.max(0.1, Number(r) || 0);
+  let a0 = Number(from) || 0, a1 = Number(to);
+  if (!Number.isFinite(a1)) a1 = a0 + 360;
+  const full = Math.abs(a1 - a0) >= 360 - 1e-9 || a1 === a0;
+  if (full) a1 = a0 + 360;
+  const sweep = ((a1 - a0) * Math.PI) / 180;
+  const n = Math.max(full ? 8 : 2, Math.ceil(Math.abs(sweep) * R / Math.max(0.25, step)));
+  const pts = [];
+  for (let i = 0; i <= (full ? n - 1 : n); i++) {
+    const t = (a0 * Math.PI) / 180 + (sweep * i) / n;
+    pts.push([r2(x + R * Math.cos(t)), r2(y + R * Math.sin(t))]);
+  }
+  return { points: pts, closed: full };
+}
+
+/** An ellipse as a closed ring of points (chords about `step` long). */
+export function ellipsePoints({ x, y, w, h, step = 1 }) {
+  const rx = w / 2, ry = h / 2, cx = x + rx, cy = y + ry;
+  const per = Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)));
+  const n = Math.max(8, Math.ceil(per / Math.max(0.25, step)));
+  return Array.from({ length: n }, (_, i) => { const t = (i / n) * Math.PI * 2; return [r2(cx + rx * Math.cos(t)), r2(cy + ry * Math.sin(t))]; });
+}
+
+/**
+ * A smooth curve through the given points (centripetal-free uniform Catmull-Rom), sampled about every `step` squares.
+ * The given points stay on the curve. closed: the curve returns to the first point (ring, first point not repeated).
+ */
+export function smoothPoints(points, { closed = false, step = 0.75 } = {}) {
+  const P = points.map((p) => [Number(p[0]), Number(p[1])]);
+  if (P.length < 3) return P.map((p) => p.map(r2));
+  const n = P.length, out = [];
+  const get = (i) => (closed ? P[(i + n) % n] : P[Math.max(0, Math.min(n - 1, i))]);
+  const segs = closed ? n : n - 1;
+  for (let i = 0; i < segs; i++) {
+    const p0 = get(i - 1), p1 = get(i), p2 = get(i + 1), p3 = get(i + 2);
+    const k = Math.max(1, Math.ceil(dist(p1, p2) / Math.max(0.2, step)));
+    for (let j = 0; j < k; j++) {
+      const t = j / k, t2 = t * t, t3 = t2 * t;
+      const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      out.push([r2(f(p0[0], p1[0], p2[0], p3[0])), r2(f(p0[1], p1[1], p2[1], p3[1]))]);
+    }
+  }
+  if (!closed) out.push(P[n - 1].map(r2));
+  return out;
+}
+
+/** A path of `width` along a polyline (a road, a river, a trail) as one polygon outline (mitred joins, flat ends). */
+export function pathPolygon(points, width) {
+  const P = points.map((p) => [Number(p[0]), Number(p[1])]).filter((p, i, a) => i === 0 || dist(p, a[i - 1]) > 1e-6);
+  const h = Math.max(0.05, Number(width) || 1) / 2;
+  if (P.length < 2) return [];
+  const normal = (a, b) => { const L = dist(a, b) || 1; return [-(b[1] - a[1]) / L, (b[0] - a[0]) / L]; };
+  const left = [], right = [];
+  for (let i = 0; i < P.length; i++) {
+    const n0 = i > 0 ? normal(P[i - 1], P[i]) : null, n1 = i < P.length - 1 ? normal(P[i], P[i + 1]) : null;
+    let n = n0 && n1 ? [n0[0] + n1[0], n0[1] + n1[1]] : (n0 ?? n1);
+    const L = Math.hypot(n[0], n[1]) || 1;
+    n = [n[0] / L, n[1] / L];
+    // mitre length, capped (a hairpin would shoot far out)
+    const cos = n0 && n1 ? Math.max(0.35, n[0] * n1[0] + n[1] * n1[1]) : 1;
+    const m = h / cos;
+    left.push([r2(P[i][0] + n[0] * m), r2(P[i][1] + n[1] * m)]);
+    right.push([r2(P[i][0] - n[0] * m), r2(P[i][1] - n[1] * m)]);
+  }
+  return [...left, ...right.reverse()];
+}
+
+/** Shortest distance from p to the edges of a polygon. */
+export function edgeDist(p, poly) {
+  let d = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) d = Math.min(d, pointSeg(p, poly[j], poly[i]).d);
+  return d;
+}
+
+/**
+ * The visual centre of a polygon: the inside point farthest from its edges (pole of inaccessibility, grid search refined
+ * twice). Works for concave shapes (an L-shaped hall's name sits in its widest part, not in the notch).
+ * -> {p:[x,y], d} (d = distance to the nearest edge)
+ */
+export function poleOf(poly, { cells = 24 } = {}) {
+  const b = bbox(poly);
+  let best = { p: centroid(poly), d: inPoly(centroid(poly), poly) ? edgeDist(centroid(poly), poly) : -1 };
+  let x0 = b.x0, y0 = b.y0, w = b.x1 - b.x0, h = b.y1 - b.y0;
+  for (let round = 0; round < 3; round++) {
+    const sx = w / cells, sy = h / cells;
+    for (let i = 0; i <= cells; i++) for (let j = 0; j <= cells; j++) {
+      const p = [x0 + i * sx, y0 + j * sy];
+      if (!inPoly(p, poly)) continue;
+      const d = edgeDist(p, poly);
+      if (d > best.d) best = { p, d };
+    }
+    x0 = best.p[0] - sx * 2; y0 = best.p[1] - sy * 2; w = sx * 4; h = sy * 4;
+  }
+  return best;
+}
+
+/** Is polygon A wholly inside polygon B (every corner inside or on the edge, no edge crossing)? */
+export function polyInside(A, B, tol = 1e-6) {
+  if (!A.every((p) => inPoly(p, B) || edgeDist(p, B) <= tol)) return false;
+  for (let i = 0, j = A.length - 1; i < A.length; j = i++) for (let k = 0, l = B.length - 1; k < B.length; l = k++) if (segsCross(A[j], A[i], B[l], B[k], { touch: false })) return false;
+  return true;
+}
+
+/**
+ * The wall pieces of an opening of `width` centred near point p, on the nearest wall of `walls` ({a, b, kind}).
+ * A long straight wall: one piece on its line, centred on the nearest point (kept inside the wall). A curved wall made of
+ * short chords (arcs, smooth lines, round rooms): the chords around the point, walked along the curve until they cover
+ * about the width, each becoming a piece of the opening (a door in a round tower spans one or two chords).
+ * -> {pieces:[{a,b,kind}], at:[x,y], d, wall, width} | null (no wall within `snap`)
+ */
+export function openingPieces(walls, p, { width = 1, kind = "door", snap = 0.6 } = {}) {
+  const near = walls.map((w) => ({ w, ...pointSeg(p, w.a, w.b) })).sort((x, y) => x.d - y.d)[0];
+  if (!near || near.d > snap) return null;
+  const { w } = near, L = dist(w.a, w.b);
+  if (L >= width - EPS) {
+    const u = [(w.b[0] - w.a[0]) / L, (w.b[1] - w.a[1]) / L];
+    const t = Math.max(width / 2, Math.min(L - width / 2, near.t * L));
+    const a = [w.a[0] + u[0] * (t - width / 2), w.a[1] + u[1] * (t - width / 2)], b = [w.a[0] + u[0] * (t + width / 2), w.a[1] + u[1] * (t + width / 2)];
+    return { pieces: [{ a: a.map(r2), b: b.map(r2), kind }], at: near.q.map(r2), d: near.d, wall: w, width: r2(width) };
+  }
+  // a curve of chords: walk to both sides through shared ends while the direction turns less than 40 degrees
+  const dir = (s) => { const l = dist(s.a, s.b) || 1; return [(s.b[0] - s.a[0]) / l, (s.b[1] - s.a[1]) / l]; };
+  const run = [w];
+  let total = L;
+  const ends = [[w.a, w], [w.b, w]];
+  let guard = 0;
+  while (total < width * 0.9 && guard++ < 40) {
+    let grew = false;
+    for (let k = 0; k < 2 && total < width * 0.9; k++) {
+      const [pt, from] = ends[k];
+      const nx = walls.find((o) => !run.includes(o) && o.kind === w.kind && (samePt(o.a, pt) || samePt(o.b, pt)) && Math.abs(dot(dir(o), dir(from))) > Math.cos((40 * Math.PI) / 180));
+      if (!nx) continue;
+      run.push(nx); total += dist(nx.a, nx.b);
+      ends[k] = [samePt(nx.a, pt) ? nx.b : nx.a, nx];
+      grew = true;
+    }
+    if (!grew) break;
+  }
+  return { pieces: run.map((s) => ({ a: s.a.map(r2), b: s.b.map(r2), kind })), at: near.q.map(r2), d: near.d, wall: w, width: r2(total) };
+}
+
+/** Does segment ab touch the axis-aligned box {x0, y0, x1, y1}? */
+export function segHitsBox(a, b, box) {
+  const poly = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]];
+  return segHitsPoly(a, b, poly);
+}
+
+/**
+ * Stacking (2026-12-08, owner: a plaza -> a well on it -> a bucket; a rug -> a table -> items on it): each shape's level =
+ * 1 + the highest level among the larger shapes its centre lies in (shapes overhead neither stand on anything nor carry
+ * anything). Deterministic (ties by input order). -> number[] (0 = on the ground)
+ * @param {{poly:number[][], layer?:string}[]} shapes
+ */
+export function stackDepths(shapes) {
+  const info = shapes.map((s, i) => ({ i, poly: s.poly, layer: s.layer ?? "object", area: polyArea(s.poly), c: centroid(s.poly) }));
+  const order = [...info].sort((a, b) => b.area - a.area || a.i - b.i);
+  const depth = new Array(shapes.length).fill(0);
+  for (const s of order) {
+    if (s.layer === "overhead") continue;
+    let d = 0;
+    for (const t of order) {
+      if (t === s || t.layer === "overhead" || !(t.area > s.area || (t.area === s.area && t.i < s.i))) continue;
+      // furniture never carries a ground area (a rug is not "on" a table)
+      if (s.layer === "floor" && t.layer !== "floor") continue;
+      if (inPoly(s.c, t.poly)) d = Math.max(d, depth[t.i] + 1);
+    }
+    depth[s.i] = d;
+  }
+  return depth;
 }
