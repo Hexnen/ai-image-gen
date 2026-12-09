@@ -75,12 +75,34 @@ export function dropSources(dt) {
   return p ? { paths: [p] } : null;
 }
 
+/** Save times a module suffix may carry (2020 .. 2100): `Date.now()` in base 36 is 8 letters now, 9 from 2059. */
+const SAVE_TIME = [Date.UTC(2020, 0, 1), Date.UTC(2100, 0, 1)];
+const UUID_TAIL = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `n` without the module's own save suffix: save-image.mjs names a file `${slug}-${Date.now().toString(36)}${up to 3 random}`
+ * (saveImageBlobEx, the reference copies too). Only a tail whose first 8 or 9 letters read as such a save time is cut, so a
+ * UUID's last group ("7bdeb7af-...-a112aed2221f": hex reads as a time before 2008) and other words stay (live check 2026-12-09).
+ */
+export function stripSaveSuffix(n) {
+  const s = String(n ?? "");
+  const m = /-([a-z0-9]{8,12})$/.exec(s);
+  if (!m || UUID_TAIL.test(s)) return s;
+  for (const t of [8, 9]) {
+    const rnd = m[1].length - t;
+    if (rnd < 0 || rnd > 3) continue;
+    const ms = parseInt(m[1].slice(0, t), 36);
+    if (ms >= SAVE_TIME[0] && ms < SAVE_TIME[1]) return s.slice(0, m.index);
+  }
+  return s;
+}
+
 /** A scene name from a file name or path: no folder, no extension, the module's own "-<time><rnd>" save suffix dropped, words. */
 export function nameFromFile(file) {
   let n = String(file ?? "").split(/[?#]/)[0].split(/[\\/]/).pop() ?? "";
   try { n = decodeURIComponent(n); } catch { /* keep as is */ }
   n = n.replace(/\.[a-z0-9]{2,5}$/i, "");
-  n = n.replace(/-(?=[a-z]*\d)[a-z0-9]{9,12}$/, "");   // saveImageBlobEx's `${slug}-${Date.now() base36}${3 random}`
+  n = stripSaveSuffix(n);
   n = n.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   return n ? n[0].toUpperCase() + n.slice(1) : "";
 }
@@ -277,15 +299,24 @@ export function onSceneDirectoryDrop(event) {
   return true;
 }
 
+/**
+ * The world setting, registered by settings.mjs registerSettings like the other world settings, so it moves into the hub
+ * (moveSettingsToHub: Zaawansowane, "files" group) instead of showing in Foundry's own list (live check 2026-12-09: registered
+ * later from registerSceneDrop, it stayed there).
+ */
+export function registerSceneDropSetting() {
+  game.settings.register(MODULE_ID, SKIP_SETTING, {
+    name: "AIIMG.SceneDrop.SkipName", hint: "AIIMG.SceneDrop.SkipHint",
+    // a DataField (not the Boolean constructor): the hub renders only DataField settings (hub-app.mjs #field)
+    scope: "world", config: true, restricted: true, type: new foundry.data.fields.BooleanField({ initial: false })
+  });
+}
+
 let registered = false;
-/** init: the world setting and the Scenes tab listener (bound once per tab element). */
+/** init: the Scenes tab listener (bound once per tab element); the setting: registerSceneDropSetting. */
 export function registerSceneDrop() {
   if (registered) return;
   registered = true;
-  game.settings.register(MODULE_ID, SKIP_SETTING, {
-    name: "AIIMG.SceneDrop.SkipName", hint: "AIIMG.SceneDrop.SkipHint",
-    scope: "world", config: true, restricted: true, type: Boolean, default: false
-  });
   Hooks.on("renderSceneDirectory", (app, html) => {
     const el = html instanceof HTMLElement ? html : app?.element;
     if (!el || el.dataset.aiimgSceneDrop) return;

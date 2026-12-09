@@ -89,3 +89,10 @@ export const clock = (t) => new Date(t).toLocaleTimeString(game.i18n?.lang || []
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** JSON deep copy (plain data only). */
 export const clone = (o) => JSON.parse(JSON.stringify(o));
+/**
+ * 2026-12-09 (live UI check: the depth run window's Cancel ran the depth): Foundry's DialogV2 resolves a button to its callback's
+ * value OR, when that is null / undefined, to the button's `action` (dialog.mjs _onSubmit: `callback() ?? button.action`). So a
+ * Cancel button whose callback returns null still answers "cancel", a truthy string. A window whose "go" button returns the
+ * form's values as an object reads its answer through this: the object, else null (Cancel, the X, any plain action string).
+ */
+export const dialogObject = (r) => (r && typeof r === "object" ? r : null);

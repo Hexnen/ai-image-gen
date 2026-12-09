@@ -13,7 +13,7 @@ import { estimateInfo } from "../generate-flow.mjs";
 import { supportsBatchFor, noBatchReason, getModel } from "../providers/index.mjs";
 import { parseModelChoice } from "../model-choice.mjs";
 import { sceneModeOf, sceneTypeKey } from "./scene-mode.mjs";
-import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { dialogObject, esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 /** The size a style example is costed at before it is read (as the Depth tab does: a square 1024). */
 const STYLE_SAMPLE = Object.freeze({ width: 1024, height: 1024 });
@@ -117,11 +117,12 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
   // the shared rows' price contract: {cost, canBatch, noBatchReason, modelLabel, providerLabel}
   const priced = (e) => (e ? { ...e, cost: e.usd ?? 0, providerLabel: e.providerLabel ?? e.provider } : null);
   const { DialogV2 } = foundry.applications.api;
-  const picked = await DialogV2.wait({
+  // Cancel / X = nothing runs: the Cancel button answers its action "cancel" (DialogV2 fallback), so only the Run object counts
+  const picked = dialogObject(await DialogV2.wait({
     window: { title: F("AIIMG.SceneMap.DepthTitle", { name: scene.name }), icon: "fa-solid fa-mountain" }, position: { width: 500 }, content, rejectClose: false,
     buttons: [
       { action: "run", label: L("AIIMG.SceneDepthRun.Run"), icon: "fa-solid fa-mountain", default: true, callback: (ev, b) => runChoiceOf(values(b.form.elements)) },
-      { action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", callback: () => null }
+      { action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark" }
     ],
     render: (ev, dlg) => {
       const el = dlg.element;
@@ -174,7 +175,7 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", safe));
       el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(scene), tab: "depth" })));
     }
-  }).catch(() => null);
+  }).catch(() => null));
   if (!picked) return null;
   if (picked.mode === "batch") {
     try {

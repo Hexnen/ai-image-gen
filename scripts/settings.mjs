@@ -10,6 +10,7 @@ import { registerTokenSettings } from "./parallax/token-parallax.mjs";
 import { registerDepthIndexSetting } from "./depth/depth-index.mjs";
 import { TIER_SETTING } from "./tiers.mjs";
 import { STYLES_SETTING } from "./sketch/sketch-styles.mjs";
+import { registerSceneDropSetting } from "./scene/scene-drop.mjs";
 
 const { NumberField, StringField, ObjectField, BooleanField } = foundry.data.fields;
 
@@ -113,6 +114,7 @@ export function registerSettings() {
   registerPortraitSetting();
   registerTokenSettings();    // W6-O: depth parallax on canvas tokens
   registerDepthIndexSetting();
+  registerSceneDropSetting();   // 2026-12-09: "Scenes tab picture drop: no window" (scene/scene-drop.mjs), before the hub move
   // 2026-12-06: a token picture made by Fast / Batch gets its depth map by itself (free engine only: depth/auto-token.mjs)
   game.settings.register(MODULE_ID, "autoTokenDepth", {
     name: "AIIMG.Settings.AutoTokenDepth.Name",

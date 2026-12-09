@@ -2344,7 +2344,7 @@
   "AIIMG.SceneMap.GenDone": "Scena „{name}” utworzona.",
   "AIIMG.SceneMap.GenStyleHint": "Tylko wygląd obrazu: czym jest miejsce i co w nim jest, mówi opis. Zapisywany na nowej scenie.",
   "AIIMG.SceneMap.GenSaved": "Zapisany obraz",
-  "AIIMG.SceneMap.TierAuto": "Auto (z rozmiaru typu)",
+  "AIIMG.SceneMap.TierAuto": "Auto (rozmiar typu)",
   "AIIMG.SceneMap.TierHint": "Gemini rysuje w progu rozmiaru; obraz zapisuje się najwyżej w limicie rozmiaru typu (większych progów nie ma).",
   "AIIMG.SceneMap.GenBatchSent": "{name}: wysłano jako partię. Scena powstanie, gdy wynik przyjdzie (do 24 h).",
   "AIIMG.SceneMap.GenOpen": "Otwórz scenę",

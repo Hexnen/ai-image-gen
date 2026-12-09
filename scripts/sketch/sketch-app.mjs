@@ -2,7 +2,7 @@
 // scene (the sketch is drawn on the canvas, like AI Tile). Shows what is sent (the schematic), the counts, the price; the
 // GM writes a description and paints. A painted scene offers "Restore sketch". The flow: sketch-flow.mjs.
 import { MODULE_ID } from "../constants.mjs";
-import { esc, hintTip, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { dialogObject, esc, hintTip, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, VIEW_FLAG } from "./sketch-layout.mjs";
 import { perspRowsHtml, perspIn } from "./sketch-view-ui.mjs";
@@ -95,7 +95,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   // 2026-12-08: the sketch agent builds / edits the sketch from a description (sketch/agent/); this window closes
   buttons.push({ action: "agent", label: L("MAIG.SketchAgent.Open"), icon: "fa-solid fa-robot", callback: () => ({ action: "agent" }) });
   if (st) buttons.push({ action: "restore", label: L("AIIMG.Sketch.Restore"), icon: "fa-solid fa-rotate-left", callback: () => ({ action: "restore" }) });
-  buttons.push({ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", callback: () => null });
+  buttons.push({ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark" });
   const choice = await DialogV2.wait({
     window: { title: F("AIIMG.Sketch.TitleScene", { name: scene.name }), icon: "fa-solid fa-pen-ruler" }, classes: ["aiimg-compact"], position: { width: 520 }, content, buttons, rejectClose: false,
     render: (ev, dlg) => {
@@ -169,7 +169,8 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: SKETCH_TYPE_KEY })));
     }
   }).catch(() => null).finally(() => setTimeout(() => urls.forEach((u) => URL.revokeObjectURL(u)), 1000));
-  if (!choice) return null;
+  // Cancel answers the string "cancel" (DialogV2: `callback() ?? action`): only a button's object is a choice, else nothing runs
+  if (!dialogObject(choice)) return null;
   if (choice.action === "agent") { import("./agent/agent-app.mjs").then((m) => m.openSketchAgent({ scene })); return null; }
   if (choice.action === "restore") {
     try { const r = await restoreSketch(scene); ui.notifications.info(L(r && !r.bgRestored ? "AIIMG.Sketch.RestoredShapesOnly" : "AIIMG.Sketch.Restored")); }

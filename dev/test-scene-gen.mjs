@@ -746,4 +746,47 @@ await test("lang: the view row and the run row are named apart (View / When, Wid
   for (const k of ["square", "landscape", "portrait"]) assert.ok(en[`AIIMG.SceneMap.Shape.${k}`] && pl[`AIIMG.SceneMap.Shape.${k}`]);
 });
 
+await test("theatre of the mind Size row: the Auto label fits its half-row select (live check 2026-12-09: 'Auto (from the type's size)' was cut)", () => {
+  const en = JSON.parse(src("lang/en.json")), pl = JSON.parse(src("lang/pl.json"));
+  assert.equal(en["AIIMG.SceneMap.TierAuto"], "Auto (type size)");
+  assert.equal(pl["AIIMG.SceneMap.TierAuto"], "Auto (rozmiar typu)");
+  // the paired row's select shows about 20 characters (the Thinking row's "Medium (default)" beside it fits)
+  for (const l of [en, pl]) assert.ok(l["AIIMG.SceneMap.TierAuto"].length <= 19, l["AIIMG.SceneMap.TierAuto"]);
+});
+
+// 2026-12-09 live UI check: the depth run window's Cancel returned null from its callback, DialogV2 answered the button's
+// action ("cancel": `callback() ?? button.action`, foundry dialog.mjs _onSubmit), and the run started with the type's settings.
+await test("depth run window: Cancel and X run nothing (DialogV2's `callback() ?? action` fallback simulated); Run still runs", async () => {
+  const api0 = foundry.applications.api, wait0 = api0.DialogV2.wait;
+  let started = 0, asked = 0, press = "cancel";
+  // the real DialogV2 answer: the pressed button's callback value, or its action when that is null / undefined; X = null
+  class FakeDialog { constructor() { started++; } async render() { throw new Error("stop: the run started"); } addEventListener() {} }
+  FakeDialog.wait = async ({ buttons, content }) => {
+    asked++;
+    assert.match(content, /name="engine"/);
+    if (press === "x") return null;
+    const b = buttons.find((x) => x.action === press);
+    const elements = { engine: { value: "browser" }, model: { value: "" }, quality: { value: "" }, size: { value: "" }, thinking: { value: "" }, run: { value: "fast" } };
+    return (await b.callback?.({}, { form: { elements } }, null)) ?? b.action;
+  };
+  foundry.applications.api = { ...api0, DialogV2: FakeDialog };
+  const level = { id: "L1", background: { src: "maps/city.webp" } };
+  const scene = { documentName: "Scene", id: "scDepth", name: "City", flags: {}, firstLevel: level, levels: { get: (id) => (id === "L1" ? level : null) }, getFlag() { return undefined; }, dimensions: { sceneWidth: 2048, sceneHeight: 1024 } };
+  const n0 = sent.calls.length;
+  try {
+    const { chooseAndRunSceneDepth } = await import("../scripts/scene/scene-depth-run.mjs");
+    for (const p of ["cancel", "x"]) {
+      press = p;
+      assert.equal(await chooseAndRunSceneDepth(scene), null, `${p}: nothing`);
+      assert.equal(started, 0, `${p}: no run started`);
+    }
+    assert.equal(asked, 2, "the window was shown both times");
+    assert.equal(sent.calls.length, n0, "nothing sent");
+    // the Run button's object still runs (the progress window is created: the run began)
+    press = "run";
+    await chooseAndRunSceneDepth(scene).catch(() => null);
+    assert.equal(started, 1, "Run starts the run");
+  } finally { foundry.applications.api = api0; api0.DialogV2.wait = wait0; }
+});
+
 console.log(`test-scene-gen: ${passed} passed`);

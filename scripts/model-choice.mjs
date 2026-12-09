@@ -7,12 +7,17 @@ import { PROVIDERS, listModels, modelCaps, getModel, GEMINI_SIZES, GEMINI_EDGE }
  * @param {{provider:string, model:string}} cfg  the run's config (its model is the selected option)
  * @param {{hasKey?:(provider:string)=>boolean, noKey?:string}} [o]  noKey: the localized "no key" word
  * @returns {{label:string, models:{value:string, label:string, selected:boolean}[]}[]}
+ * A model name a provider earlier in the list already has gets " · <provider>" (live check 2026-12-09: the closed select shows
+ * only the option, not its group, so two "Nano Banana 3" could not be told apart): the direct one stays plain, the
+ * OpenRouter one reads "Nano Banana 3 · OpenRouter".
  */
 export function modelGroups(cfg, { hasKey = () => true, noKey = "no key" } = {}) {
-  return Object.entries(PROVIDERS).map(([id, p]) => ({
-    label: hasKey(id) ? p.label : `${p.label} (${noKey})`,
-    models: listModels(id).map((m) => ({ value: `${id}|${m.id}`, label: m.label, selected: id === cfg?.provider && m.id === cfg?.model }))
-  }));
+  const seen = new Set();
+  return Object.entries(PROVIDERS).map(([id, p]) => {
+    const models = listModels(id).map((m) => ({ value: `${id}|${m.id}`, label: seen.has(m.label) ? `${m.label} · ${p.label}` : m.label, selected: id === cfg?.provider && m.id === cfg?.model }));
+    for (const m of listModels(id)) seen.add(m.label);
+    return { label: hasKey(id) ? p.label : `${p.label} (${noKey})`, models };
+  });
 }
 
 /** "openai|gpt-image-2.5-flare" -> {provider, model}; anything else -> {}. */

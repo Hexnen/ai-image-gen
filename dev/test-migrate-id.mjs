@@ -150,6 +150,26 @@ await test("W5-F: API keys and pre-warm are client settings with config:false (n
   assert.equal(shown, 2, "the device opt-outs");
 });
 
+await test("F21 hub move: no ai-gen world setting stays in Foundry's list; the scene-drop 'no window' setting is in the hub (2026-12-09)", async () => {
+  const { HUB_SETTINGS } = await import("../scripts/settings.mjs");
+  const { hubGroupOf } = await import("../scripts/hub-model.mjs");
+  for (const [id, cfg] of game.settings.settings) {
+    if (cfg.namespace !== NEW || cfg.scope === "client") continue;
+    assert.notEqual(cfg.config, true, `${id} shows in Foundry's own settings list`);
+  }
+  const cfg = game.settings.settings.get(`${NEW}.sceneDropSkipDialog`);
+  assert.ok(cfg, "registered by registerSettings");
+  assert.deepEqual([cfg.scope, cfg.config, cfg.restricted], ["world", false, true]);
+  assert.ok(cfg.type instanceof foundry.data.fields.BooleanField, "a DataField: the hub renders only those (hub-app.mjs #field)");
+  assert.equal(cfg.type.initial ?? cfg.type.o?.initial ?? cfg.type.options?.initial, false, "off by default");
+  assert.ok(HUB_SETTINGS.includes("sceneDropSkipDialog"), "listed in the hub");
+  assert.equal(hubGroupOf("sceneDropSkipDialog"), "files", "Zaawansowane, the files / general group");
+  // the Scenes tab listener (module.mjs init, after registerSettings) registers no setting of its own any more
+  const src = fs.readFileSync(new URL("../scripts/scene/scene-drop.mjs", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("export function registerSceneDrop()"));
+  assert.doesNotMatch(body.slice(0, body.indexOf("\n}\n")), /game\.settings\.register/);
+});
+
 await test("every copied key is registered in the new namespace", () => {
   for (const k of [...M.CLIENT_KEYS, ...M.WORLD_KEYS, C.MIGRATED_CLIENT, C.MIGRATED_WORLD]) assert.ok(game.settings.settings.has(`${NEW}.${k}`), k);
   assert.ok(M.WORLD_KEYS.includes("batch.31") && M.WORLD_KEYS.includes("batch.0"));

@@ -194,6 +194,15 @@ await test("window options: every provider's every model listed, the run's one s
   for (const [i, id] of Object.keys(prov.PROVIDERS).entries()) assert.deepEqual(groups[i].models.map((m) => m.value), prov.listModels(id).map((m) => `${id}|${m.id}`));
   assert.deepEqual(groups.flatMap((g) => g.models).filter((m) => m.selected).map((m) => m.value), ["openai|gpt-image-2.5-sunburst"]);
   assert.deepEqual(MC.parseModelChoice("openrouter|openai/gpt-image-2.5-flare"), { provider: "openrouter", model: "openai/gpt-image-2.5-flare" });
+  // live check 2026-12-09: two "Nano Banana 3" in the depth run window; the closed select shows no group, so every label is unique
+  const labels = groups.flatMap((g) => g.models.map((m) => m.label));
+  assert.equal(new Set(labels).size, labels.length, `no two models read the same: ${labels.join(", ")}`);
+  const lab = (v) => groups.flatMap((g) => g.models).find((m) => m.value === v)?.label;
+  assert.equal(lab("gemini|gemini-nano-banana-3"), "Nano Banana 3", "the direct one stays plain");
+  const orNb3 = prov.listModels("openrouter").find((m) => m.label === "Nano Banana 3");
+  assert.equal(lab(`openrouter|${orNb3.id}`), "Nano Banana 3 · OpenRouter");
+  assert.equal(lab("openai|gpt-image-2.5-sunburst"), prov.getModel("openai", "gpt-image-2.5-sunburst").label);
+  assert.match(src("scripts/run-choice-ui.mjs"), /export const modelOptionsHtml = \(choice\) => modelGroups\(/, "the shared picker (sketch, scene, depth run) reads modelGroups");
   assert.deepEqual(MC.parseModelChoice(""), {});
   assert.equal(MC.batchOffKey("model"), "AIIMG.GenUi.BatchOff.model");
   assert.equal(MC.batchOffKey("provider"), "AIIMG.GenUi.BatchOff.provider");
@@ -962,6 +971,29 @@ await test("\"Keep the raw model file\": on keeps the batch raw (recorded); off 
     globalThis.fetch = head0; store.delete(`${MODULE_ID}.keepRawFiles`);
     bitmapSize = { width: 1024, height: 1024 };
   }
+});
+
+// 2026-12-09 live UI check (the depth run window's twin): a Cancel whose callback returns null is answered with its action
+// "cancel" by DialogV2 (`callback() ?? button.action`, foundry dialog.mjs _onSubmit); the paint window must not paint then.
+await test("paint window: Cancel and X paint nothing (DialogV2's `callback() ?? action` fallback simulated)", async () => {
+  const { DialogV2 } = foundry.applications.api;
+  const wait0 = DialogV2.wait;
+  let press = "cancel", asked = 0;
+  DialogV2.wait = async ({ buttons }) => {
+    asked++;
+    if (press === "x") return null;
+    const b = buttons.find((x) => x.action === press);
+    assert.ok(b, `a ${press} button`);
+    return (await b.callback?.({}, { form: { elements: {} } }, null)) ?? b.action;
+  };
+  const n = sent.calls.length, k = notes.length;
+  try {
+    const { openSketch } = await import("../scripts/sketch/sketch-app.mjs");
+    for (const p of ["cancel", "x"]) { press = p; assert.equal(await openSketch({ scene: S1 }), null, p); }
+  } finally { DialogV2.wait = wait0; }
+  assert.equal(asked, 2);
+  assert.equal(sent.calls.length, n, "nothing sent");
+  assert.deepEqual(notes.slice(k).filter(([, m]) => /Sketch\.(Working|Failed)/.test(m)), [], "no paint started");
 });
 
 console.log(`${passed} sketch batch tests passed`);

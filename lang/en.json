@@ -2344,7 +2344,7 @@
   "AIIMG.SceneMap.GenDone": "Scene \"{name}\" created.",
   "AIIMG.SceneMap.GenStyleHint": "Only the look of the picture: what the place is and holds comes from the description. Saved on the new scene.",
   "AIIMG.SceneMap.GenSaved": "Saved picture",
-  "AIIMG.SceneMap.TierAuto": "Auto (from the type's size)",
+  "AIIMG.SceneMap.TierAuto": "Auto (type size)",
   "AIIMG.SceneMap.TierHint": "Gemini draws at a size tier; the picture is saved at most at the type's size limit (larger tiers are not offered).",
   "AIIMG.SceneMap.GenBatchSent": "{name}: sent as a batch. The scene is created when the result arrives (within 24 h).",
   "AIIMG.SceneMap.GenOpen": "Open the scene",

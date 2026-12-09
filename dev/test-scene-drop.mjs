@@ -4,6 +4,7 @@
 // depth checkbox. NO network, NO paid call.
 // Run from the module folder: node dev/test-scene-drop.mjs
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const notes = [];
 globalThis.ui = { notifications: { info: (m) => notes.push(["info", m]), warn: (m) => notes.push(["warn", m]), error: (m) => notes.push(["error", m]) } };
@@ -66,6 +67,20 @@ await test("name and squares from the file name; grid math", () => {
   assert.equal(D.nameFromFile("ai-image-gen/moinens-ai-gen/upscale/ruined-chapel-map-mbx1k2q3abc.webp"), "Ruined chapel map");
   assert.equal(D.nameFromFile("dungeon-entrance.png"), "Dungeon entrance", "a plain word is never cut as a suffix");
   assert.equal(D.nameFromFile("maps/Zamek%20%C5%9Bnie%C5%BCny.jpg"), "Zamek śnieżny");
+  // live check 2026-12-09: a UUID-named picture lost its last group ("7bdeb7af 19aa 438b 9ada"); only the real save suffix is cut
+  assert.equal(D.nameFromFile("worlds/w/7bdeb7af-19aa-438b-9ada-a112aed2221f.webp"), "7bdeb7af 19aa 438b 9ada a112aed2221f");
+  assert.equal(D.nameFromFile("a/map-a112aed2221f.webp"), "Map a112aed2221f", "a hex group alone is no save time either");
+  assert.equal(D.nameFromFile("a/castle-level2b.webp"), "Castle level2b", "a word with a digit is no save time");
+  for (const rnd of ["", "7", "k2", "x9q"]) {
+    const name = `cave-map-${Date.now().toString(36)}${rnd}`;
+    assert.equal(D.stripSaveSuffix(name), "cave-map", `the module's own suffix (${rnd.length} random) is cut`);
+  }
+  // the real name builder (save-image.mjs saveImageBlobEx) and a 9-letter time (from 2059); past 2100 is no save time
+  const saver = readFileSync(new URL("../scripts/save-image.mjs", import.meta.url), "utf8");
+  assert.ok(saver.includes("`${slug(name)}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}."), "the save name format this reads");
+  assert.equal(D.stripSaveSuffix(`tower-${Date.UTC(2070, 0, 1).toString(36)}ab1`), "tower");
+  const late = `tower-${Date.UTC(2101, 0, 1).toString(36)}`;
+  assert.equal(D.stripSaveSuffix(late), late);
   assert.equal(D.squaresFromName("tavern 30x20.png"), 30);
   assert.equal(D.squaresFromName("map_32×24_day.webp"), 32);
   assert.equal(D.squaresFromName("cave_4000x3000.png"), 0, "pixel sizes are no squares");

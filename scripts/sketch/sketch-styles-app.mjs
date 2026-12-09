@@ -2,7 +2,7 @@
 // (Reset brings the default back) or adds / removes own styles, no code. Saved in the world setting STYLES_SETTING; the
 // rules are in sketch-styles.mjs (a text equal to the default is not stored; the fixed frame around the text stays).
 import { MODULE_ID } from "../constants.mjs";
-import { esc, loc as L } from "../ui-kit/util.mjs";
+import { dialogObject, esc, loc as L } from "../ui-kit/util.mjs";
 import { STYLES_SETTING, OWN_MAX, TEXT_MAX, NAME_MAX, normalizeSaved, styleList, newOwnId } from "./sketch-styles.mjs";
 
 const localizeOr = (k, f) => (game.i18n?.has?.(k) ? game.i18n.localize(k) : f);
@@ -65,7 +65,7 @@ export async function openStyleEditor() {
         const ids = [...form.querySelectorAll("fieldset[data-aiimg-style]")].map((fs) => ({ id: fs.dataset.aiimgStyle, builtin: fs.hasAttribute("data-builtin") }));
         return readStyleForm(ids, (n) => form.elements[n]?.value ?? "");
       } },
-      { action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", callback: () => null }
+      { action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark" }
     ],
     render: (ev, dlg) => {
       const el = dlg.element, box = el.querySelector(".aiimg-sketch-styles");
@@ -82,7 +82,8 @@ export async function openStyleEditor() {
       });
     }
   }).catch(() => null);
-  if (!result) return false;
+  // Cancel answers "cancel" (DialogV2: `callback() ?? action`), which must never be saved as the styles: only Save's object counts
+  if (!dialogObject(result)) return false;
   await game.settings.set(MODULE_ID, STYLES_SETTING, result);
   return true;
 }
