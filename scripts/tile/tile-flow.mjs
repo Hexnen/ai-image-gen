@@ -1,6 +1,8 @@
 // W7-A/W7-B AI Tile: przygotowanie zadania (otoczenie z obrysem, prompt), Fast / Batch, zapis pliku i wklejenie Tile.
 // UI w tile-app.mjs, rysowanie w tile-draw.mjs, czysta geometria w tile-core.mjs.
-// W7-B: do modelu idzie JEDEN obraz (otoczenie zaznaczenia z czerwonym obrysem), bez maski i bez drugiego obrazu.
+// W7-B: do modelu idzie JEDEN obraz (otoczenie zaznaczenia z czerwonym obrysem), bez drugiego obrazu.
+// Maska odręczna (2026-12, tile-mask.mjs): czerwona linia obiega namalowany kształt, prompt dostaje MASK_PROMPT, OpenAI
+// dodatkowo `mask` (PNG z alfą w rozmiarze obrazu); kafelek zawsze zostawia tylko piksele w masce (processResult).
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
 import { getKey } from "../settings.mjs";
@@ -15,9 +17,10 @@ import { updateCall } from "../call-log.mjs";
 import {
   TILE_TYPE_KEY, INPUT_IMAGES, planRegion, positionText, inputEstimate, tileData, renderTilePrompt, tilePromptTemplate,
   gridInEdit, packGeometry, unpackGeometry, validShape, normalizeTileOptions, normalizeStrokes, strokesIn, strokesToImage,
-  guideUsed, tileRectFor, GUIDE_PROMPT
+  guideUsed, tileRectFor, GUIDE_PROMPT, MASK_PROMPT, outlineBands
 } from "./tile-core.mjs";
-import { captureRegion, outlinedImage, processResult, canvasToBlob, measureExpansion, sceneLevel } from "./tile-image.mjs";
+import { maskIn, rasterMask, outlineOf, maskPng, packMask, unpackMask, coverage, layerRGBA, MASK_COLOR, MASK_OVERLAY_ALPHA } from "./tile-mask.mjs";
+import { captureRegion, outlinedImage, processResult, canvasToBlob, canvasFromRGBA, measureExpansion, sceneLevel } from "./tile-image.mjs";
 
 import { TILE_FLAG } from "./tile-fade.mjs";
 import { sceneModeOf } from "../scene/scene-mode.mjs";
@@ -62,8 +65,9 @@ export function requestConfig(plan, base = getConfig(TILE_TYPE_KEY)) {
  * @param {string} [p.description]
  * @param {"fast"|"batch"} [p.mode]
  * @param {{w:number, pts:number[][]}[]} [p.strokes]  niebieski szkic w px sceny (tile-draw); idzie na obraz przy `opts.guide`
+ * @param {{ops:object[], inv:boolean}|null} [p.mask]  maska odręczna w px sceny (tile-mask.mjs); null = cały prostokąt
  */
-export async function prepareJob({ scene = canvas.scene, points, opts = tileOptions(), description = "", mode = "fast", method = "auto", strokes = [] }) {
+export async function prepareJob({ scene = canvas.scene, points, opts = tileOptions(), description = "", mode = "fast", method = "auto", strokes = [], mask = null }) {
   const v = validShape(points);
   if (!v.ok) throw new Error(game.i18n.localize(v.reason === "small" ? "AIIMG.Tile.ErrSmall" : "AIIMG.Tile.ErrShape"));
   if (!canvas.ready || canvas.scene?.id !== scene.id) throw new Error(game.i18n.localize("AIIMG.Tile.ErrScene"));
@@ -73,6 +77,7 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
   const plan = planRegion({ points, bounds, cfg: base, factor: o.context });
   const cfg = requestConfig(plan, base);
   const tileRect = plan.bbox;
+  const painted = maskIn(mask, tileRect);
   const cap = await captureRegion(plan.region, plan.edit.width, plan.edit.height, { method });
   // bugfix H-19: the background colour lives on the level in v14 (Scene#backgroundColor is deprecated, removed in v16)
   const bg = sceneLevel(scene)?.background?.color;
@@ -82,7 +87,8 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
     points: points.map((p) => ({ x: p.x, y: p.y })),
     opts: o, mode, plan, cfg, tileRect,
     bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
-    geom: { points, region: plan.region, tileRect, ratio: plan.ratio, feather: o.feather },
+    geom: { points, region: plan.region, tileRect, ratio: plan.ratio, feather: o.feather, mask: painted },
+    mask: painted,
     capture: cap.canvas, background: bg ?? "#000000", captureMethod: cap.method,
     strokes: normalizeStrokes(strokes),
     input: inputEstimate(cfg, plan.edit),
@@ -96,20 +102,35 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
 /**
  * Wysyłany obraz zadania z jego wycinka (bez ponownego renderu): obrys + szkic, gdy `job.opts.guide` i są kreski w
  * prostokącie. Ustawia `job.guide`, `job.send`, `job.sendBlob`.
+ * Maska odręczna (`job.mask`): czerwona linia tuż POZA maską zamiast pasów prostokąta (tej samej grubości), podgląd maski
+ * do okna (`job.maskView`) i, tylko dla OpenAI, `job.maskBlob` = PNG w rozmiarze wysyłanego obrazu, alfa 0 = wolno malować.
  */
 export async function composeSend(job) {
   const used = guideUsed(job.opts, job.strokes, job.tileRect);
-  const guide = used ? strokesToImage(strokesIn(job.strokes, job.tileRect), job.plan.region, job.capture.width, job.capture.height) : null;
+  const { width: w, height: h } = job.capture;
+  const guide = used ? strokesToImage(strokesIn(job.strokes, job.tileRect), job.plan.region, w, h) : null;
   job.guide = used;
-  job.send = outlinedImage(job.capture, job.plan.sel, job.background, guide);
+  job.maskBlob = null;
+  job.maskView = null;
+  let outline = null;
+  if (job.mask) {
+    const M = rasterMask(job.mask, job.plan.region, w, h, job.tileRect);
+    if (!coverage(M)) throw new Error(game.i18n.localize("AIIMG.Tile.ErrMaskEmpty"));
+    outline = outlineOf(M, w, h, outlineBands(job.plan.sel, w, h).lw);
+    if (job.cfg.provider === "openai") job.maskBlob = new Blob([await maskPng(M, w, h)], { type: "image/png" });
+    job.maskView = await canvasToBlob(canvasFromRGBA(layerRGBA(M, MASK_COLOR, MASK_OVERLAY_ALPHA), w, h), "image/png");
+  }
+  job.send = outlinedImage(job.capture, job.plan.sel, job.background, guide, outline);
   job.sendBlob = await canvasToBlob(job.send, "image/png");
   return job;
 }
 
-/** Przełącznik szkicu albo nowe kreski: nowy wysyłany obraz i prompt (wycinek zostaje). */
-export async function setJobGuide(job, { guide = job.opts.guide, strokes = job.strokes } = {}) {
+/** Przełącznik szkicu, nowe kreski albo maska (null = bez maski): nowy wysyłany obraz i prompt (wycinek zostaje). */
+export async function setJobGuide(job, { guide = job.opts.guide, strokes = job.strokes, mask = job.mask } = {}) {
   job.opts = { ...job.opts, guide: !!guide };
   job.strokes = normalizeStrokes(strokes);
+  job.mask = maskIn(mask, job.tileRect);
+  job.geom = { ...job.geom, mask: job.mask };
   await composeSend(job);
   job.prompt = buildJobPrompt(job, job.description);
   return job;
@@ -125,6 +146,7 @@ export function buildJobPrompt(job, description) {
     scene: job.sceneName,
     pos: positionText(job.plan.sel),
     guide: job.guide ? GUIDE_PROMPT : "",
+    mask: job.mask ? MASK_PROMPT : "",
     // 2026-12-08: a theatre-of-the-mind scene is no battle map and has no grid scale ({view}, {scale}: tile-core.mjs)
     mode: sceneModeOf(scene)
   });
@@ -162,7 +184,7 @@ export async function generateTileVariants(job, { count = 1, signal } = {}) {
   const res = await (tileTestHooks.execute ?? executeGeneration)({
     doc, description: job.description ?? "", key: TILE_TYPE_KEY, cfg: job.cfg, prompt: job.prompt, meta: metaFor(job),
     count, extraRefs: [], signal, runKind: "fast", caller: "ai-tile",
-    editImage: job.sendBlob
+    editImage: job.sendBlob, mask: job.maskBlob ?? undefined
   });
   const out = [];
   const failed = [...res.failed];
@@ -187,13 +209,14 @@ export async function processCandidate(job, blob, { crop = job.opts?.crop !== fa
   const bmp = await createImageBitmap(blob);
   try {
     let expansion = known ?? null;
-    if (known === undefined && job.send) {
+    // with a freehand mask the tile is always the rectangle (only mask pixels change): no change analysis
+    if (known === undefined && job.send && !job.mask) {
       try {
         const e = measureExpansion(job.send, bmp, job.geom, { bounds: job.bounds });
         expansion = { expanded: e.expanded, rect: e.rect, grow: e.grow, threshold: e.diff.threshold, noise: e.diff.noise };
       } catch (e) { console.warn(`${MODULE_ID} | AI Tile: change analysis failed, tile = selection`, e); }
     }
-    const rect = tileRectFor({ tileRect: job.tileRect, expansion, crop });
+    const rect = tileRectFor({ tileRect: job.tileRect, expansion, crop, masked: !!job.mask });
     const { canvas: tile } = await processResult(bmp, { ...job.geom, tileRect: rect }, { maxEdge: outEdge(job.cfg) });
     return { tile, rect, expansion, crop: !!crop };
   } finally {
@@ -263,16 +286,20 @@ export async function acceptVariant(job, cand) {
 
 // ---------- Batch ----------
 
-/** Wyślij zadanie jako batch (jak Batch w oknie generacji): ten sam jeden obraz z obrysem, bez maski, bez zmniejszania. */
+/**
+ * Wyślij zadanie jako batch (jak Batch w oknie generacji): ten sam jeden obraz z obrysem, bez zmniejszania. Maska odręczna
+ * jedzie w geometrii rekordu (`meta.tile.mask`, packMask), więc wynik batcha jest przycinany tą samą maską; OpenAI
+ * dostaje też PNG maski (batch/openai.mjs `mask`).
+ */
 export async function submitTileBatch(job, { count = 1 } = {}) {
   if (!providers.supportsBatchFor(job.cfg.provider, job.cfg.model)) throw new Error(game.i18n.localize("AIIMG.Tile.ErrNoBatch"));
   const prompt = buildJobPrompt(job, job.description);
-  const geometry = packGeometry({ sceneId: job.sceneId, bbox: job.tileRect, region: job.plan.region, ratio: job.plan.ratio, points: job.points, feather: job.geom.feather });
+  const geometry = packGeometry({ sceneId: job.sceneId, bbox: job.tileRect, region: job.plan.region, ratio: job.plan.ratio, points: job.points, feather: job.geom.feather, mask: packMask(job.mask, job.tileRect) });
   const refs = [job.sendBlob];
   const meta = metaFor(job);
   const items = Array.from({ length: count }, (_, i) => ({
     id: foundry.utils.randomID(),
-    prompt, refs, width: job.cfg.width, height: job.cfg.height, quality: job.cfg.quality, transparent: false,
+    prompt, refs, ...(job.maskBlob ? { mask: job.maskBlob } : {}), width: job.cfg.width, height: job.cfg.height, quality: job.cfg.quality, transparent: false,
     imageSize: job.cfg.imageSize, thinkingLevel: job.cfg.thinkingLevel,
     target: { uuid: job.sceneUuid, field: "tile" },
     meta: { ...meta, tile: geometry, ...(count > 1 ? { variant: i + 1, variants: count } : {}) }
@@ -283,7 +310,7 @@ export async function submitTileBatch(job, { count = 1 } = {}) {
 /** Geometria z rekordu batcha -> to, czego potrzebuje processResult / createTile. */
 export function geomFromMeta(tile) {
   const g = unpackGeometry(tile);
-  return { points: g.points, region: g.region, tileRect: g.bbox, ratio: g.ratio, feather: g.feather, sceneId: g.sceneId };
+  return { points: g.points, region: g.region, tileRect: g.bbox, ratio: g.ratio, feather: g.feather, sceneId: g.sceneId, mask: unpackMask(g.mask, g.bbox) };
 }
 
 /**

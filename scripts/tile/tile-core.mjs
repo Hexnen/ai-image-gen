@@ -42,6 +42,14 @@ export const GUIDE_PROMPT = [
   "The blue lines are not part of the picture: treat them as a guide to the shape, position, size and direction of what to create there, together with the description, and draw it as a real part of the picture in its own art style.",
   "Do not copy the lines literally and do not leave any blue sketch lines in the result."
 ].join(" ");
+/**
+ * Freehand mask (owner 2026-12, tile-mask.mjs): when a mask is painted, the red line on the picture follows its shape
+ * instead of the rectangle; this sentence (field {mask}; appended when a template has no {mask}) tells every provider so.
+ */
+export const MASK_PROMPT = [
+  "Here the red line is not a rectangle: it is a freehand outline drawn around the exact area to edit.",
+  "Wherever this prompt says red rectangle, it means the area inside that red outline; change nothing outside it."
+].join(" ");
 /** Dozwolone aspekty (jak providers): Gemini wg katalogu, OpenRouter bazowe. */
 export const ASPECTS_BASE = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 const GEMINI_PX = GEMINI_EDGE;
@@ -62,7 +70,8 @@ export const DEFAULT_TILE_OPTS = Object.freeze({
   // Owner 2026-11-27: blue sketch drawn on the map inside the rectangle = a guide for the model (sent on the picture,
   // plus an English sentence in the prompt). The toggle keeps the strokes but stops sending them.
   guide: true,
-  brush: "m"        // GUIDE_BRUSHES key: line width of the sketch brush
+  brush: "m",       // GUIDE_BRUSHES key: line width of the sketch brush
+  maskSize: 48      // freehand mask brush diameter, screen px (tile-mask.mjs MASK_SIZE)
 });
 
 const bool = (v, d) => (v == null ? d : !(v === false || v === "false" || v === 0 || v === "0"));
@@ -78,7 +87,8 @@ export function normalizeTileOptions(saved = {}) {
     count: Math.min(8, Math.max(1, Math.floor(Number(s.count)) || d.count)),
     crop: bool(s.crop, d.crop),
     guide: bool(s.guide, d.guide),
-    brush: Object.hasOwn(GUIDE_BRUSHES, s.brush) ? s.brush : d.brush
+    brush: Object.hasOwn(GUIDE_BRUSHES, s.brush) ? s.brush : d.brush,
+    maskSize: s.maskSize != null && s.maskSize !== "" && Number.isFinite(Number(s.maskSize)) ? Math.min(240, Math.max(4, Math.round(Number(s.maskSize)))) : d.maskSize
   };
 }
 
@@ -101,6 +111,7 @@ export const TILE_VIEWS = Object.freeze({
 export const DEFAULT_TILE_PROMPT = [
   "This is {view}.",
   "Edit ONLY the area inside the red rectangle: {description}.",
+  "{mask}",
   "{guide}",
   "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
   "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
@@ -114,7 +125,7 @@ export const DEFAULT_TILE_PROMPT = [
 /**
  * Wcześniejsze domyślne szablony: zapis równy któremuś z nich = nie zmieniany -> nowy domyślny.
  * [0] W7-A (dwa obrazy), [1] W7-B (jeden obraz z obrysem, przed zaostrzeniem granicy obrysu, W9), [2] W9 (bez {guide}),
- * [3] W9 + {guide} (2026-11-27, przed {view}/{scale} 2026-12-08).
+ * [3] W9 + {guide} (2026-11-27, przed {view}/{scale} 2026-12-08), [4] {view}/{scale} bez {mask} (przed maską odręczną).
  */
 export const LEGACY_TILE_PROMPTS = Object.freeze([
   [
@@ -154,6 +165,18 @@ export const LEGACY_TILE_PROMPTS = Object.freeze([
     "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
     "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
     "Keep the same camera, zoom and scale (one grid square is about {grid} px, which is {distance} {units}), lighting and art style.",
+    "Do not zoom out, do not crop, do not add or remove objects unless asked.",
+    "Make the edit meet the untouched surroundings seamlessly at the red line.",
+    "Return the whole image with the same framing and remove the red rectangle outline.",
+    "No grid lines, text or labels."
+  ].join(" "),
+  [
+    "This is {view}.",
+    "Edit ONLY the area inside the red rectangle: {description}.",
+    "{guide}",
+    "The red rectangle is a hard border: if an object crosses the red line, change only the part of it inside the rectangle and leave the part outside exactly as it is, even if that cuts the object.",
+    "Everything outside the red rectangle must stay exactly the same, pixel for pixel: do not redraw, repaint, clean up, sharpen, recolour or move anything there, including rubble, debris, cracks, shadows and the pixel-art style.",
+    "Keep the same camera, zoom and scale ({scale}), lighting and art style.",
     "Do not zoom out, do not crop, do not add or remove objects unless asked.",
     "Make the edit meet the untouched surroundings seamlessly at the red line.",
     "Return the whole image with the same framing and remove the red rectangle outline.",
@@ -653,7 +676,7 @@ export function tileData({ bbox, src, existing = [], elevation = 0, hidden = tru
 
 // ---------- prompt ----------
 
-/** Szablon promptu z polami {description} {grid} {distance} {units} {scene} {guide} {pos} {view} {scale}; `vars.mode` = tryb sceny ("map" domyślnie, "totm"). */
+/** Szablon promptu z polami {description} {grid} {distance} {units} {scene} {guide} {mask} {pos} {view} {scale}; `vars.mode` = tryb sceny ("map" domyślnie, "totm"). */
 export function renderTilePrompt(template, vars = {}) {
   const mode = vars.mode === "totm" ? "totm" : "map";
   const grid = String(Math.round(num(vars.grid, 0)) || "?");
@@ -666,6 +689,7 @@ export function renderTilePrompt(template, vars = {}) {
     scale: mode === "map" ? `one grid square is about ${grid} px, which is ${vars.distance ?? ""} ${vars.units ?? ""}` : "",
     scene: String(vars.scene ?? ""),
     guide: String(vars.guide ?? ""),
+    mask: String(vars.mask ?? ""),
     pos: String(vars.pos ?? ""),
     name: String(vars.scene ?? ""),
     type: "map tile"
@@ -673,7 +697,9 @@ export function renderTilePrompt(template, vars = {}) {
   let t = String(template || DEFAULT_TILE_PROMPT);
   // a GM's own template without {guide}: the sketch sentence still reaches the model, at the end
   if (v.guide && !t.includes("{guide}")) t += " {guide}";
-  return t.replace(/\{(description|grid|distance|units|scene|guide|pos|name|type|view|scale)\}/g, (_, k) => v[k])
+  // the same for the freehand mask sentence (tile-mask.mjs)
+  if (v.mask && !t.includes("{mask}")) t += " {mask}";
+  return t.replace(/\{(description|grid|distance|units|scene|guide|mask|pos|name|type|view|scale)\}/g, (_, k) => v[k])
     .replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/\s+([.,])/g, "$1").trim();
 }
 
@@ -681,10 +707,12 @@ export function renderTilePrompt(template, vars = {}) {
 export const gridInEdit = (gridSize, edit, region) => num(gridSize, 100) * (edit.width / region.width);
 
 /** Dane geometrii zapisywane w batchu (małe: punkty względem bbox, zaokrąglone do 0,1 px). */
-export function packGeometry({ sceneId, bbox, region, ratio, points, feather }) {
+/** `mask` = already packed freehand mask (tile-mask.mjs packMask; relative to bbox) or null: the batch applies the same mask. */
+export function packGeometry({ sceneId, bbox, region, ratio, points, feather, mask = null }) {
   return {
     sceneId, bbox, region, ratio: Math.round(ratio * 1e6) / 1e6, feather: num(feather, 0),
-    points: points.map((p) => [Math.round((p.x - bbox.x) * 10) / 10, Math.round((p.y - bbox.y) * 10) / 10])
+    points: points.map((p) => [Math.round((p.x - bbox.x) * 10) / 10, Math.round((p.y - bbox.y) * 10) / 10]),
+    ...(mask ? { mask } : {})
   };
 }
 
@@ -762,7 +790,8 @@ export function strokesToImage(strokes, region, w, h) {
 
 /**
  * Prostokąt kafelka po decyzji „przytnij do czerwonej ramki”: przycięty = zaznaczenie; bez przycięcia = prostokąt W9
- * (zaznaczenie ∪ zmiany modelu poza obrysem), jeśli analiza go dała. Czyste.
- * @param {{tileRect:object, expansion?:{expanded:boolean, rect:object}|null, crop:boolean}} p
+ * (zaznaczenie ∪ zmiany modelu poza obrysem), jeśli analiza go dała. Czyste. Z maską odręczną (`masked`) zawsze
+ * zaznaczenie: zmieniają się tylko piksele w masce.
+ * @param {{tileRect:object, expansion?:{expanded:boolean, rect:object}|null, crop:boolean, masked?:boolean}} p
  */
-export const tileRectFor = ({ tileRect, expansion, crop }) => (!crop && expansion?.expanded && expansion.rect ? expansion.rect : tileRect);
+export const tileRectFor = ({ tileRect, expansion, crop, masked = false }) => (!masked && !crop && expansion?.expanded && expansion.rect ? expansion.rect : tileRect);

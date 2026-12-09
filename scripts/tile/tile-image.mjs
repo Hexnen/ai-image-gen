@@ -4,11 +4,19 @@ import {
   tileRaster, alphaRect, outlineBands, OUTLINE_COLOR, captureInclude, resultCrop, selIn, expandFromDiff, expandTileRect,
   EXPAND_DEFAULTS, EXPAND_ANALYSIS_EDGE, GUIDE_COLOR
 } from "./tile-core.mjs";
+import { rasterMask, featherAlpha, applyAlpha, layerRGBA } from "./tile-mask.mjs";
 import { MODULE_ID } from "../constants.mjs";
 import { FLAT_FLAG } from "../flatten/flatten-core.mjs";
 
 export function newCanvas(w, h) {
   return Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) });
+}
+
+/** A canvas with RGBA pixels `px` (w×h): mask overlays and the red outline (tile-mask.mjs layerRGBA). */
+export function canvasFromRGBA(px, w, h, into = null) {
+  const c = into ?? newCanvas(w, h);
+  c.getContext("2d").putImageData(new ImageData(px instanceof Uint8ClampedArray ? px : new Uint8ClampedArray(px.buffer, px.byteOffset, px.length), w, h), 0, 0);
+  return c;
 }
 
 export function canvasToBlob(c, type = "image/png", quality) {
@@ -204,8 +212,9 @@ export async function captureRegion(region, w, h, { method = "auto" } = {}) {
  * tile-core `outlineBands`: żaden czerwony piksel w zaznaczeniu). 2026-11-27: `guide` = kreski szkicu w px TEGO obrazu
  * (tile-core `strokesToImage`), rysowane GUIDE_COLOR i przycięte do zaznaczenia (pod czerwonym obrysem nic nie
  * zasłaniają). Zwraca NOWĄ kanwę.
+ * Maska odręczna (tile-mask.mjs): `outline` = warstwa 0/1 w×h (outlineOf) rysowana na czerwono ZAMIAST pasów prostokąta.
  */
-export function outlinedImage(src, sel, background = "#000000", guide = null) {
+export function outlinedImage(src, sel, background = "#000000", guide = null, outline = null) {
   const w = src.width, h = src.height;
   const c = newCanvas(w, h);
   const ctx = c.getContext("2d");
@@ -220,6 +229,7 @@ export function outlinedImage(src, sel, background = "#000000", guide = null) {
     drawStrokes(ctx, guide, GUIDE_COLOR);
     ctx.restore();
   }
+  if (outline) { ctx.drawImage(canvasFromRGBA(layerRGBA(outline, OUTLINE_COLOR), w, h), 0, 0); return c; }
   ctx.fillStyle = OUTLINE_COLOR;
   for (const b of outlineBands(sel, w, h).bands) ctx.fillRect(b.x, b.y, b.width, b.height);
   return c;
@@ -286,8 +296,10 @@ export function measureExpansion(send, result, geom, { bounds } = {}) {
 
 /**
  * Wynik modelu (Blob) -> kanwa kafelka (zaznaczenie × skala) z miękką krawędzią `feather` px sceny do środka.
+ * Z maską odręczną (`geom.mask`, tile-mask.mjs) alfa = maska rozmyta do środka (featherAlpha): poza maską 0, więc kafelek
+ * zmienia na mapie tylko piksele w masce.
  * @param {Blob|HTMLCanvasElement|ImageBitmap} result
- * @param {{points, region, tileRect, ratio, feather}} geom
+ * @param {{points, region, tileRect, ratio, feather, mask?}} geom
  * @returns {Promise<{canvas:HTMLCanvasElement, scale:number}>}
  */
 export async function processResult(result, geom, { maxEdge = 4096 } = {}) {
@@ -299,6 +311,14 @@ export async function processResult(result, geom, { maxEdge = 4096 } = {}) {
     ctx.imageSmoothingQuality = "high";
     const dr = r.draw;
     ctx.drawImage(bmp, dr.sx, dr.sy, dr.sw, dr.sh, dr.dx, dr.dy, dr.dw, dr.dh);
+    if (geom.mask) {
+      const { width: w, height: h } = r.out;
+      const M = rasterMask(geom.mask, geom.tileRect, w, h, geom.tileRect);
+      const img = ctx.getImageData(0, 0, w, h);
+      applyAlpha(img.data, featherAlpha(M, w, h, Math.max(0, Number(geom.feather) || 0) * r.scale));
+      ctx.putImageData(img, 0, 0);
+      return { canvas: c, scale: r.scale };
+    }
     // alfa: prostokąt pliku z miękką krawędzią do środka (tile-core alphaRect)
     const a = alphaRect(r.out, Math.max(0, Number(geom.feather) || 0) * r.scale);
     const m = newCanvas(r.out.width, r.out.height);

@@ -56,7 +56,9 @@ export async function submitOpenAI({ apiKey, model, items }) {
     const refInput = new Map();
     let dataUrlFallback = false;
     let n = 0;
-    for (const blob of uniqueRefs(items)) {
+    // AI Tile freehand mask (tile-flow.mjs): uploaded like a reference, sent as `mask` of the edit
+    const masks = [...new Set(items.map((i) => i.mask).filter(Boolean))];
+    for (const blob of [...uniqueRefs(items), ...masks]) {
       const mime = await mimeOf(blob);
       try {
         const id = await uploadFile(apiKey, "vision", `ref-${n++}.${EXT[mime] ?? "png"}`, blob);
@@ -77,6 +79,7 @@ export async function submitOpenAI({ apiKey, model, items }) {
         model,
         prompt: it.prompt,
         ...(withRefs ? { images: it.refs.map((b) => refInput.get(b)) } : {}),
+        ...(withRefs && it.mask ? { mask: refInput.get(it.mask) } : {}),
         size: openaiSize(it.width, it.height, model),
         quality: fitOpenAIQuality(model, it.quality ?? "medium"),
         n: 1,

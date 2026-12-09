@@ -21,7 +21,7 @@ const test = (name, fn) => {
 };
 const near = (a, b, eps = 1e-6, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg ?? ""} ${a} != ${b} (eps ${eps})`);
 const SCENE = { x: 0, y: 0, width: 6000, height: 4000 };
-const D_OPTS = { feather: 8, context: 2, count: 1, crop: true, guide: true, brush: "m" };
+const D_OPTS = { feather: 8, context: 2, count: 1, crop: true, guide: true, brush: "m", maskSize: 48 };
 const OAI = { provider: "openai", model: "gpt-image-2.6-flare", width: 2048, height: 2048, refPurpose: "max", refMaxEdge: 512 };
 const contains = (outer, inner) => outer.x <= inner.x && outer.y <= inner.y &&
   outer.x + outer.width >= inner.x + inner.width && outer.y + outer.height >= inner.y + inner.height;

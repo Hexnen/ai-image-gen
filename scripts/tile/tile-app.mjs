@@ -12,6 +12,7 @@ import {
 import { keepPicked, candidateDir } from "../batch/apply.mjs";
 import { itemDescription } from "../batch/secrets.mjs";
 import { TILE_TYPE_KEY, CONTEXT_FACTORS, normalizeTileOptions, normalizeStrokes, strokesIn } from "./tile-core.mjs";
+import { maskUsed, normalizeMask } from "./tile-mask.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
 import { liveWallet } from "../ui-kit/live.mjs";
@@ -25,16 +26,17 @@ const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applicat
  * Start z przycisku: rysowanie prostokąta (i szkicu) -> okno. Powrót z okna („Zmień prostokąt” / „Szkic”) podaje
  * prostokąt, szkic, tryb i opis, więc nic z tego nie przepada.
  */
-export async function startAiTile({ points, strokes = [], mode = "rect", description = "" } = {}) {
+export async function startAiTile({ points, strokes = [], mask = null, mode = "rect", description = "" } = {}) {
   if (!game.user.isGM) return null;
   if (!canvas?.ready || !canvas.scene) { ui.notifications.warn(L("AIIMG.Tile.ErrScene")); return null; }
-  const brush = tileOptions().brush;
+  const { brush, maskSize } = tileOptions();
   const drawn = await drawShape({
-    points, strokes, mode, brush,
-    onBrush: (b) => saveTileOptions({ ...tileOptions(), brush: b })
+    points, strokes, mask, mode, brush, maskSize,
+    onBrush: (b) => saveTileOptions({ ...tileOptions(), brush: b }),
+    onMaskSize: (s) => saveTileOptions({ ...tileOptions(), maskSize: s })
   });
   if (!drawn) return null;
-  return TileDialog.open({ scene: canvas.scene, points: drawn.points, strokes: drawn.strokes ?? [], description });
+  return TileDialog.open({ scene: canvas.scene, points: drawn.points, strokes: drawn.strokes ?? [], mask: drawn.mask ?? null, description });
 }
 
 // =====================================================================================================================
@@ -51,6 +53,8 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       redraw: TileDialog.#onRedraw,
       sketch: TileDialog.#onSketch,
       clearSketch: TileDialog.#onClearSketch,
+      mask: TileDialog.#onMask,
+      clearMask: TileDialog.#onClearMask,
       openConfig: TileDialog.#onOpenConfig,
       cancelRun: TileDialog.#onCancelRun,
       openLimits: TileDialog.#onOpenLimits
@@ -67,11 +71,12 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return app;
   }
 
-  constructor({ scene, points, strokes = [], description = "", ...options } = {}) {
+  constructor({ scene, points, strokes = [], mask = null, description = "", ...options } = {}) {
     super(options);
     this.scene = scene;
     this.points = points;
     this.strokes = normalizeStrokes(strokes);
+    this.mask = mask;
     this.description = description;
     this.opts = tileOptions();
     this.mode = "fast";
@@ -88,7 +93,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const seq = ++this.#prepSeq;
     let job = null, error = "";
     try {
-      job = await prepareJob({ scene: this.scene, points: this.points, strokes: this.strokes, opts: this.opts, description: this.description, mode: this.mode });
+      job = await prepareJob({ scene: this.scene, points: this.points, strokes: this.strokes, mask: this.mask, opts: this.opts, description: this.description, mode: this.mode });
     } catch (e) {
       console.error(`${MODULE_ID} | AI Tile prepare`, e);
       error = e?.message ?? String(e);
@@ -152,6 +157,7 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       description: this.description, count, maxVersions: 8, mode: this.mode,
       feather: this.opts.feather,
       ...this.#sketchContext(),
+      ...this.#maskContext(),
       contextOptions: CONTEXT_FACTORS.map((f) => ({ value: f, label: `${String(f).replace(".", game.i18n.lang === "pl" ? "," : ".")}×`, selected: f === this.opts.context })),
       ready,
       hasKey: ready?.hasKey ?? true,
@@ -184,6 +190,17 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       guide: this.opts.guide,
       guideSent: !!this.job?.guide,
       sketchInfo: n ? F(this.opts.guide ? "AIIMG.Tile.SketchOn" : "AIIMG.Tile.SketchOff", { n }) : L("AIIMG.Tile.SketchNone")
+    };
+  }
+
+  /** Freehand mask in the window: painted or not, inverted, sent how (OpenAI also gets a mask file); its overlay on the preview. */
+  #maskContext() {
+    const m = this.job ? this.job.mask : (maskUsed(this.mask) ? normalizeMask(this.mask) : null);
+    const n = m?.ops.filter((o) => !o.e).length ?? 0;
+    return {
+      hasMask: !!m,
+      maskView: this.job?.maskView ? this.#url(this.job.maskView) : "",
+      maskInfo: m ? F(this.job?.maskBlob ? "AIIMG.Tile.MaskOnFile" : "AIIMG.Tile.MaskOn", { n }) + (m.inv ? ` ${L("AIIMG.Tile.MaskInverted")}` : "") : L("AIIMG.Tile.MaskNone")
     };
   }
 
@@ -267,16 +284,16 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   async #regenGuide() {
     const job = this.job;
     if (!job) return;
-    try { await setJobGuide(job, { guide: this.opts.guide, strokes: this.strokes }); }
+    try { await setJobGuide(job, { guide: this.opts.guide, strokes: this.strokes, mask: this.mask }); }
     catch (e) { console.error(`${MODULE_ID} | AI Tile sketch`, e); this.error = safeMessage(e?.message ?? String(e)); }
     if (this.job === job) this.render();
   }
 
   #back(mode) {
     this.#readForm();
-    const { points, strokes, description } = this;
+    const { points, strokes, mask, description } = this;
     this.close({ force: true });
-    return startAiTile({ points, strokes, description, mode });
+    return startAiTile({ points, strokes, mask, description, mode });
   }
 
   static #onRedraw() { return this.#back("rect"); }
@@ -286,6 +303,14 @@ export class TileDialog extends HandlebarsApplicationMixin(ApplicationV2) {
   static #onClearSketch() {
     if (this.busy) return;
     this.strokes = [];
+    return this.#regenGuide();
+  }
+
+  static #onMask() { return this.#back("mask"); }
+
+  static #onClearMask() {
+    if (this.busy) return;
+    this.mask = null;
     return this.#regenGuide();
   }
 
@@ -493,7 +518,9 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
         expanded: !c.crop && c.expansion?.expanded ? F("AIIMG.Tile.Expanded", { w: c.rect.width, h: c.rect.height }) : "",
         outside: c.crop && c.expansion?.expanded
       })),
-      canCrop: !!this.job && !this.pasted,
+      // a freehand mask: the tile is always the rectangle and only the mask's pixels change (nothing to grow over)
+      canCrop: !!this.job && !this.job.mask && !this.pasted,
+      masked: !!(this.job?.mask ?? this.batch?.geom?.mask),
       crop: this.crop,
       busy: this.busy, error: this.error, original: this.original,
       canRetry: !!this.job, onScene: !!this.preview,

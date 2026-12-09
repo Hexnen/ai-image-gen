@@ -1,7 +1,8 @@
 // W7-A/W7-B AI Tile: what the providers really send for a tile edit (mocked fetch, fake keys, no network).
 // W7-B: ONE picture (the surroundings with the red outline), no mask, no second image: OpenAI images/edits = image[]
 // with one file and no mask field; Gemini / OpenRouter = one image, then the prompt. Also source contracts: the tile
-// flow passes the picture as `editImage` (first and unshrunk), no extra refs, no mask; batch sends the same one picture.
+// flow passes the picture as `editImage` (first and unshrunk), no extra refs; batch sends the same one picture.
+// 2026-12 freehand mask: a mask goes only with a painted mask (job.maskBlob, OpenAI only); dev/test-ai-tile-mask.mjs.
 // Run from the module folder: node dev/test-ai-tile-requests.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -88,20 +89,25 @@ await test("executeGeneration: editImage goes first and unshrunk (source contrac
   assert.ok(src.indexOf("sendableRefs(cfg, await loadRefs") < src.indexOf("if (editImage) refs = [editImage"));
 });
 
-await test("tile flow: Now sends the one picture as editImage, no extra refs, no mask; batch sends the same one picture", () => {
+await test("tile flow: Now sends the one picture as editImage, no extra refs; a mask file only from a painted mask (OpenAI); batch sends the same one picture", () => {
   const src = fs.readFileSync(new URL("../scripts/tile/tile-flow.mjs", import.meta.url), "utf8");
-  assert.match(src, /extraRefs: \[\], signal, runKind: "fast", caller: "ai-tile",\s*editImage: job\.sendBlob\s*\}/);
+  assert.match(src, /extraRefs: \[\], signal, runKind: "fast", caller: "ai-tile",\s*editImage: job\.sendBlob, mask: job\.maskBlob \?\? undefined\s*\}/);
   assert.match(src, /const refs = \[job\.sendBlob\];/);
-  assert.ok(!/mask/i.test(src.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "")), "no mask anywhere in the tile flow code");
+  // the only mask source: a painted freehand mask, as a PNG for OpenAI (others get none); reset on every compose
+  const code = src.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.equal((code.match(/job\.maskBlob = /g) ?? []).length, 2, "maskBlob set in one place (+ the reset)");
+  assert.match(code, /job\.maskBlob = null;/);
+  assert.match(code, /if \(job\.cfg\.provider === "openai"\) job\.maskBlob = new Blob\(\[await maskPng\(M, w, h\)\]/);
   assert.ok(!/contextBlob|cropBlob|prepareRefs/.test(src), "no second image, no reference shrinking");
   assert.match(src, /capture: cap\.canvas/);
-  assert.match(src, /outlinedImage\(job\.capture, job\.plan\.sel, job\.background, guide\)/, "the sent picture = capture + red outline (+ sketch)");
+  assert.match(src, /outlinedImage\(job\.capture, job\.plan\.sel, job\.background, guide, outline\)/, "the sent picture = capture + red outline (+ sketch); outline = the mask's when painted");
   assert.match(src, /target: \{ uuid: job\.sceneUuid, field: "tile" \}/);
   const img = fs.readFileSync(new URL("../scripts/tile/tile-image.mjs", import.meta.url), "utf8");
   assert.ok(!/openaiMask|contextImage/.test(img));
   assert.match(img, /outlineBands\(sel, w, h\)\.bands/);
   const tpl = fs.readFileSync(new URL("../templates/tile-dialog.hbs", import.meta.url), "utf8");
-  assert.ok(!/mask/i.test(tpl), "no mask option in the window");
+  assert.ok(!/name="mask/i.test(tpl), "no old W7-A mask checkbox in the window (the freehand mask is painted on the map)");
+  assert.match(tpl, /data-action="mask"/);
   assert.match(tpl, /name="context"/);
 });
 
@@ -112,7 +118,7 @@ await test("W9 + crop (2026-11-27): every result goes through the change analysi
   assert.match(src, /\.\.\.\(await processCandidate\(job, c\.blob\)\)/);
   assert.match(src, /crop = job\.opts\?\.crop !== false/, "crop from the job options, on unless switched off");
   assert.match(src, /measureExpansion\(job\.send, bmp, job\.geom, \{ bounds: job\.bounds \}\)/);
-  assert.match(src, /const rect = tileRectFor\(\{ tileRect: job\.tileRect, expansion, crop \}\);/);
+  assert.match(src, /const rect = tileRectFor\(\{ tileRect: job\.tileRect, expansion, crop, masked: !!job\.mask \}\);/);
   assert.match(src, /processResult\(bmp, \{ \.\.\.job\.geom, tileRect: rect \}/, "the saved file is cut to the chosen rectangle");
   assert.match(src, /createTile\(scene, cand\.rect \?\? job\.tileRect, path/, "the Tile document follows the same rectangle");
   // fix 2026-12-09: no cached PNG of the tile any more: the saver encodes the candidate's current canvas (cut as chosen) once

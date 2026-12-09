@@ -5,7 +5,7 @@
 
   <div class="aiimg-tile-previews">
     <figure>
-      {{#if send}}<img src="{{send}}" alt="{{localize 'AIIMG.Tile.SendLabel'}}">{{else}}<div class="aiimg-tile-wait"><i class="fa-solid {{#if preparing}}fa-spinner fa-spin{{else}}fa-image{{/if}}"></i></div>{{/if}}
+      {{#if send}}<div class="aiimg-tile-stack"><img src="{{send}}" alt="{{localize 'AIIMG.Tile.SendLabel'}}">{{#if maskView}}<img class="aiimg-tile-maskview" src="{{maskView}}" alt="" aria-hidden="true">{{/if}}</div>{{else}}<div class="aiimg-tile-wait"><i class="fa-solid {{#if preparing}}fa-spinner fa-spin{{else}}fa-image{{/if}}"></i></div>{{/if}}
       <figcaption>{{localize "AIIMG.Tile.SendLabel"}}</figcaption>
     </figure>
   </div>
@@ -16,6 +16,14 @@
     <span class="aiimg-tile-sketch-actions">
       <button type="button" data-action="sketch" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-pen"></i> {{#if hasSketch}}{{localize "AIIMG.Tile.SketchEdit"}}{{else}}{{localize "AIIMG.Tile.SketchDraw"}}{{/if}}</button>
       {{#if hasSketch}}<button type="button" data-action="clearSketch" data-tooltip="AIIMG.Tile.ClearSketch" aria-label="{{localize 'AIIMG.Tile.ClearSketch'}}" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-eraser"></i></button>{{/if}}
+    </span>
+  </div>
+  <div class="aiimg-tile-sketch aiimg-tile-mask" role="group" aria-label="{{localize 'AIIMG.Tile.MaskTitle'}}" data-tooltip="AIIMG.Tile.MaskHint">
+    <span class="aiimg-tile-swatch aiimg-tile-swatch-mask" aria-hidden="true"></span>
+    <span class="aiimg-tile-sketch-info" data-role="maskInfo">{{maskInfo}}</span>
+    <span class="aiimg-tile-sketch-actions">
+      <button type="button" data-action="mask" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-paintbrush"></i> {{#if hasMask}}{{localize "AIIMG.Tile.MaskEdit"}}{{else}}{{localize "AIIMG.Tile.MaskDraw"}}{{/if}}</button>
+      {{#if hasMask}}<button type="button" data-action="clearMask" data-tooltip="AIIMG.Tile.MaskClear" aria-label="{{localize 'AIIMG.Tile.MaskClear'}}" {{#if busy}}disabled{{/if}}><i class="fa-solid fa-trash-can"></i></button>{{/if}}
     </span>
   </div>
   {{#if facts}}<p class="notes aiimg-tile-facts">{{facts}}{{#if clipped}} {{localize "AIIMG.Tile.Clipped"}}{{/if}}</p>{{/if}}
