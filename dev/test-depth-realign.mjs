@@ -140,7 +140,12 @@ await test("from the kept paid picture: aligned to the browser map, NEW version 
   warned.length = 0;
   const cand = figure(W, H, { dx: 0.05, s: 1.06 });
   const w = await world({ saved: cand, cand });
-  const r = await realignDepth({ path: KEY, depth, deps: w.deps });
+  // 2026-12-09: the new version is announced like any saved map, with the version it replaces (Map Parallax follows it)
+  const hooks = [], prevHooks = globalThis.Hooks;
+  globalThis.Hooks = { callAll: (name, data) => hooks.push([name, data]) };
+  let r;
+  try { r = await realignDepth({ path: KEY, depth, deps: w.deps }); } finally { globalThis.Hooks = prevHooks; }
+  assert.deepEqual(hooks.filter((h) => h[0] === "moinensAiGen.depthSaved").map((h) => h[1]), [{ key: KEY, depth: r.depthPath, format: r.format, of: GEN.depth }]);
   assert.equal(r.realign.from, "candidate");
   assert.equal(r.realign.saved, true);
   assert.equal(r.realign.of, GEN.depth);
