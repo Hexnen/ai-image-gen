@@ -14,6 +14,8 @@ import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8,
 import { planBrowserRun } from "./plan.mjs";
 import { postAndEncode } from "./infer.mjs";
 import { blobPixels } from "../img/decode.mjs";
+import { rgbaShape } from "../img/alpha-shape.mjs";
+import { alphaOf } from "../cutout/cutout-core.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
 import { freeStatusOf, freeRunEntry } from "../call-log-free.mjs";
 import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf } from "./candidates.mjs";
@@ -218,6 +220,21 @@ export async function alignGenerative({ D, img, key, mask, plan, E, io, load, de
  * `subject` ({uuid?, name?, target?, caller?}): what the map is for, named in the call log's row of a free run.
  * @returns {Promise<object>} result for the window (paths, timings, model, preview data)
  */
+/**
+ * 2026-12-09: is `path` a token's picture? With `document`: that document's (an actor's prototype token, a token); without:
+ * any world actor's prototype token or any token of the viewed scene. Decides subject.target "token" for runs that do not say.
+ */
+export function isTokenPicture(path, document = null) {
+  const key = normalizeImagePath(path);
+  if (!key) return false;
+  const same = (src) => !!src && normalizeImagePath(src) === key;
+  const of = (d) => same(d?.prototypeToken?.texture?.src) || (d?.documentName === "Token" && same(d.texture?.src));
+  if (document) return of(document) || of(document.document);
+  try {
+    return (globalThis.game?.actors?.some?.(of) ?? false) || !!globalThis.canvas?.tokens?.placeables?.some?.((t) => of(t.document));
+  } catch { return false; }
+}
+
 export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, subject = null, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
@@ -273,8 +290,16 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   res.notes.push(...plan.notes.filter((n) => n !== "maskUnsupported" || tellOnce("maskUnsupported")));
   // 2026-11-30 pipeline: the caller's own figure mask (the portrait's cutout, same frame) replaces the BiRefNet mask
   // ("one ToonOut mask for the cutout and the depth"); a mask of another size is ignored
-  const ownMask = maskA && maskA.length === img.w * img.h ? maskA : null;
+  let ownMask = maskA && maskA.length === img.w * img.h ? maskA : null;
   if (ownMask) { plan.mask = null; res.notes.push("ownMask"); }
+  // 2026-12-09 (owner: cut-out tokens barely moved): a TOKEN picture (subject.target "token": the automatic token depth, the
+  // readiness board, api.depth.run / the depth window on a token's picture, isTokenPicture) that is an object on a transparent
+  // background (img/alpha-shape.mjs "cutout": a vehicle from above, a cut-out figure) has its own alpha as the figure mask
+  // (exact: no BiRefNet run) and its map spans the object's own relief (post objectRange), not "object vs. the invisible
+  // background" (the token parallax moves a cut-out's object over the ground: token-core CUTOUT). Round tokens, full pictures
+  // and every other picture (portraits, Talking Heads busts, tiles, scene maps) as before.
+  const cutout = !ownMask && subject?.target === "token" && rgbaShape(img.rgba, img.w, img.h).shape === "cutout";
+  if (cutout) { ownMask = alphaOf(img.rgba, img.w * img.h); plan.mask = null; res.cutout = true; res.notes.push("cutout"); }
 
   // downloads the GM has to agree to (first use only)
   const steps = engine === "browser" ? [plan.primary, plan.mask].filter(Boolean) : [plan.mask].filter(Boolean);
@@ -420,7 +445,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const fmt = depth.output.format === "png-rg16" ? "png-rg16" : "png16";
     // 2026-12-06: `level` (a scene map: its sloping floor taken away) and the relief check: a map with no relief (one value,
     // or only a smooth slope) is never saved, so it never becomes the image's map (a paid one keeps `recover`)
-    const post = { ...depth.post, check: true, ...(level ? { level: true } : {}) };
+    const post = { ...depth.post, check: true, ...(level ? { level: true } : {}), ...(cutout ? { objectRange: true } : {}) };
     const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post, modelSize, fmt, maskChannel: !!depth.output.maskChannel }, { onWait: waitModel, onGo: () => status("post") });
     t.postMs = p.postMs;
     res.postSteps = p.steps;
@@ -446,7 +471,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: A && depth.output.maskChannel ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: res.maskPath ?? null },
       engine: fileEngine, ...(engine === "runware" ? { provider: "runware" } : {}), model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
       ...(paidRun ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),
-      maskModel: res.mask?.ok ? res.mask.repo : ownMask ? "cutout" : null, post: depth.post, ...(res.leveled ? { leveled: res.leveled } : {}),
+      maskModel: res.mask?.ok ? res.mask.repo : ownMask ? "cutout" : null, ...(cutout ? { cutout: true } : {}), post: depth.post, ...(res.leveled ? { leveled: res.leveled } : {}),
       ...(res.align ? { align: res.align } : {}), timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
     };
     // the sidecar has a fresh name, so it is written next to its own map; if it still fails the map is fine and the
@@ -638,7 +663,8 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
   if (al.note === "alignWarn") warn();
   D = al.D;
 
-  const post = meta.post && typeof meta.post === "object" ? meta.post : (depth.post ?? {});
+  // a cut-out's map (2026-12-09) is post-processed again over the object only, like its first run
+  const post = { ...(meta.post && typeof meta.post === "object" ? meta.post : (depth.post ?? {})), ...(meta.cutout ? { objectRange: true } : {}) };
   if (from === "candidate") {
     status("post");
     t0 = now();

@@ -4,7 +4,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { normalizeDepth, fmtMB, ENGINES } from "../depth-settings.mjs";
 import { runwareDepthConfig } from "./generative.mjs";
-import { runDepth, previewUrl, realignDepth, activeGenerativeMap, sweepDepthCandidatesOnce } from "./run.mjs";
+import { runDepth, isTokenPicture, previewUrl, realignDepth, activeGenerativeMap, sweepDepthCandidatesOnce } from "./run.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
 
@@ -298,6 +298,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       const r = await runDepth({
         path: this.path, depth, typeKey: this.typeKey, signal: ac.signal, recover,
+        // 2026-12-09: a token's picture (any actor's prototype token, a token of the scene) is a token run (run.mjs cut-out rule)
+        ...(isTokenPicture(this.path) ? { subject: { target: "token" } } : {}),
         ui: {
           status: (code, d) => this.#setStatus(F(`AIIMG.DepthRun.S.${code}`, { model: d?.label ?? "", device: d?.device ?? "", dtype: d?.dtype ?? "" })),
           progress: (p) => this.#progress(p),

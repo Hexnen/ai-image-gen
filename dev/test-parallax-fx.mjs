@@ -270,15 +270,16 @@ await test("GLSL: one shared copy, common subset of GLSL ES 1.0 and 3.0", () => 
 await test("GLSL token: extras only recolour inside the token, alpha out = alpha in, 0 amounts = pre-W6-P output", () => {
   const outs = TOKEN_FS.match(/gl_FragColor = [^;]+;/g);
   assert.deepEqual(outs, ["gl_FragColor = orig;", "gl_FragColor = vec4(rgb * a, a);"], "only the two pre-W6-P outputs");
-  const i0 = TOKEN_FS.indexOf("float a = orig.a;"), i1 = TOKEN_FS.indexOf("if (uLight > 0.001 || uRim > 0.001 || uDust > 0.001) {"), i2 = TOKEN_FS.indexOf("gl_FragColor = vec4(rgb * a, a);");
+  const i0 = TOKEN_FS.indexOf("float a = uWhole > 0.5 ? (c.a > 0.004 ? c.a : 0.0) : orig.a;"), i1 = TOKEN_FS.indexOf("if (uLight > 0.001 || uRim > 0.001 || uDust > 0.001) {"), i2 = TOKEN_FS.indexOf("gl_FragColor = vec4(rgb * a, a);");
   assert.ok(i0 > 0 && i1 > i0 && i2 > i1, "extras sit between the alpha and the output, gated by their amounts");
   const block = TOKEN_FS.slice(i1, i2);
   assert.match(block, /rgb = clamp\(rgb, 0\.0, 1\.0\);/, "straight colour clamped: rgb * a never exceeds a");
   assert.doesNotMatch(block, /\ba\s*=|orig\s*=/, "alpha untouched");
   assert.match(block, /fxDust\(uv, uOff, uFocus, d2, uTime, uDustScale\)/, "dust in token uv (inside the token texture)");
   for (const u of ["uLook", "uLight", "uRim", "uRelief", "uDust", "uDustScale", "uTime"]) assert.match(TOKEN_FS, new RegExp(`uniform \\w+ ${u};`), u);
-  // transparent pixels return before anything (dust never shows over empty token corners)
-  assert.ok(TOKEN_FS.indexOf("if (orig.a <= 0.0") < i1);
+  // transparent pixels return before anything (dust never shows over empty token corners; a cut-out's clear pixel only
+  // when no shifted point of its object reaches it, 2026-12-09)
+  assert.ok(TOKEN_FS.indexOf("if ((orig.a <= 0.0") < i1);
 });
 
 await test("wiring: W6-Q world settings (GM) + one device opt-out next to the parallax ones, reduced motion, cap, idle frame rate", () => {

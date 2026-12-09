@@ -49,8 +49,9 @@ import {
   tokenWanted, unsupportedReason, pointerLook, cameraLook, motionUniforms, cameraOnlyLook, cleanStrength, lookIsRest, gmOnListAfter,
   stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame,
   DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
-  pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown
+  pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown, FOCUS, shapeUniforms
 } from "./token-core.mjs";
+import { rgbaShape, SHAPE_SIDE } from "../img/alpha-shape.mjs";
 import { frameFor, frameSig, depthImage, FRAME_FLAG } from "./token-frame-core.mjs";
 import { registerFrameSetting } from "./token-frame.mjs";
 import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
@@ -64,7 +65,6 @@ export const DRIVE_SETTING = "tokenParallaxDrive";
 export const STRENGTH_SETTING = "tokenParallaxStrength";
 // C7 (2026-11-30): FLAG / FLAG_GM_ON, the token mode, the GM list and its mirror live in token-flags.mjs (re-exported here)
 export { FLAG, FLAG_GM_ON };
-const FOCUS = 0.45;
 /** W6-P: base light / rim of the token filter (times the viewer's light strength; they fade in with the tilt).
  *  W6-V: base 1 (the strength setting is the light's own amount, default 0.8), rim gain LIGHT.rimGain, relief per short side. */
 const TOKEN_LIGHT = 1, TOKEN_RIM = LIGHT.rimGain, TOKEN_RELIEF = LIGHT.relief;
@@ -164,6 +164,28 @@ function tokenFrame(doc) {
 
 const loadTex = (path) => (foundry.canvas?.loadTexture ?? globalThis.loadTexture)(path);
 
+/** 2026-12-09 cut-out tokens: the shape of a token picture (img/alpha-shape.mjs) from a SHAPE_SIDE copy of its alpha, once per
+ *  file. A picture that cannot be read (not drawable, a tainted cross-origin file) is "full": the filter as before. */
+const shapes = new Map();
+export async function pictureShape(src) {
+  if (shapes.has(src)) return shapes.get(src);
+  let shape = "full";
+  try {
+    const el = (await loadTex(src))?.baseTexture?.resource?.source;
+    const w = el?.naturalWidth || el?.width || 0, h = el?.naturalHeight || el?.height || 0;
+    if (w > 0 && h > 0) {
+      const k = SHAPE_SIDE / Math.max(w, h), cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+      const c = globalThis.OffscreenCanvas ? new OffscreenCanvas(cw, ch) : Object.assign(document.createElement("canvas"), { width: cw, height: ch });
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(el, 0, 0, cw, ch);
+      shape = rgbaShape(g.getImageData(0, 0, cw, ch).data, cw, ch).shape;
+    }
+  } catch (e) { console.warn(`${MODULE_ID} | token parallax: picture shape of ${src}`, e); }
+  if (shapes.size >= 512) shapes.clear();
+  shapes.set(src, shape);
+  return shape;
+}
+
 /**
  * Tokenizer frame: compile the framed program and upload its two extra textures at load, not inside the first filter
  * pass (that pass is timed by the frame guard and would also be the first tilt's frame). Through PIXI's own systems,
@@ -215,7 +237,7 @@ function filterClass() {
       super(TOKEN_VS, framed ? TOKEN_FS_FRAMED : TOKEN_FS, {
         uDepth: depthTex, otherMatrix: new PIXI.Matrix(), uTokToIn: new PIXI.Matrix(),
         uOff: new Float32Array(2), uDTexel: new Float32Array([1 / dw, 1 / dh]),
-        uFocus: FOCUS, uGamma: 1, uContrast: 1, uHoleFill: 1, uSteps: 8,
+        uFocus: FOCUS, uWhole: 0, uGamma: 1, uContrast: 1, uHoleFill: 1, uSteps: 8,
         uLook: new Float32Array(2), uLight: 0, uRim: 0, uRelief: TOKEN_RELIEF, uDust: 0, uDustScale: 1, uTime: 0,
         uCam: new Float32Array([0, 0, 1]),   // hover split (token-core motionUniforms): the camera's own shift, its light share
         // Tokenizer frame: only the framed program has these (tokens without a frame keep the plain program)
@@ -348,7 +370,11 @@ class TokenView {
       const [inner, frameTex] = fr ? await Promise.all([loadTex(fr.image), fr.frame ? loadTex(fr.frame).catch(() => null) : null]) : [];
       if (this.destroyed) return;
       if (fr && !inner?.baseTexture) throw new Error(`frame picture not loaded: ${fr.image}`);
+      // cut-out picture (an object on a transparent background): no rim band, focus on the ground (token-core shapeUniforms)
+      this.shape = fr ? "framed" : await pictureShape(this.src);
+      if (this.destroyed) return;
       this.filter = new (filterClass())(d.tex, d.w, d.h, !!fr);
+      Object.assign(this.filter.uniforms, shapeUniforms(this.shape, !!fr));
       // 2026-12-03 (parallax perf): the march shader (GLSL 1, its loop unrolled by ANGLE) took 300+ ms of the page inside
       // the first filter pass of a scene; linked in the background first (one link per program, shared by every token)
       await warmProgram(canvas.app.renderer, this.filter.program, () => !this.destroyed, { label: `${MODULE_ID} | token parallax`, noExt: "skip" });
@@ -394,6 +420,7 @@ class TokenView {
   /**
    * W6-U (perf b): Foundry renders the token mesh a second time for the void (ERASE) pass, with its filters. That pass
    * only needs alpha and our filter keeps alpha unchanged: render it with our filter switched off for the call.
+   * 2026-12-09: not for a cut-out token (its alpha moves with the object): the pass keeps the filter.
    */
   wrapVoid(mesh) {
     if (this._voidWrap && mesh._renderVoid === this._voidWrap) return;
@@ -403,7 +430,8 @@ class TokenView {
     this._voidBase = base;
     this._voidWrap = function (renderer) {
       const f = view.filter;
-      if (!f || !f.enabled) return base.call(this, renderer);
+      // a cut-out's silhouette moves with the object (token-core CUTOUT): the void pass keeps our filter for the same outline
+      if (!f || !f.enabled || f.uniforms.uWhole) return base.call(this, renderer);
       f.enabled = false;
       counters.voidSkips++;
       try { return base.call(this, renderer); } finally { f.enabled = true; }
@@ -557,7 +585,7 @@ class TokenView {
 
   report() {
     return {
-      token: this.token?.document?.uuid, image: this.src, depth: this.info.depth, framed: !!this.frame, frame: this.frame?.frame ?? "", rev: this.info.rev ?? null, status: this.status, error: this.error,
+      token: this.token?.document?.uuid, image: this.src, depth: this.info.depth, framed: !!this.frame, frame: this.frame?.frame ?? "", shape: this.shape ?? "", rev: this.info.rev ?? null, status: this.status, error: this.error,
       enabled: !!this.filter?.enabled, onMesh: !!this.mesh?.filters?.includes?.(this.filter), look: { ...this.effLook() }, camLook: { ...this.camLook() }, animated: this.animated,
       amp: { breath: this.ampB, dust: this.ampD, light: this.ampL, camera: this.ampC }, camSel: this.camSel, settled: this.settled, onScreen: this.onScreen,
       depthOk: !!this.filter?.uniforms?.uDepth?.baseTexture && !this.entry?.dead,

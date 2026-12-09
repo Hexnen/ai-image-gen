@@ -42,13 +42,15 @@ export const maskUsable = (A) => { if (!A) return false; const s = maskShare(A);
 /**
  * Step 1, robust normalisation: clip at percentiles and rescale to 0..1. With a usable mask the low bound comes from the
  * background (A < 0.5) and the high bound from the figure (A ≥ 0.5); otherwise from all pixels. `robust: false` = min-max.
+ * 2026-12-09 `objectRange` (a cut-out picture: an object on a transparent background, img/alpha-shape.mjs): both bounds from
+ * the figure, so the object's own relief spans 0..1 (the background, invisible, falls to 0 and below).
  * @returns {{out:Float32Array, lo:number, hi:number, flat:boolean}}
  */
-export function normalizeRobust(D, { lowPct = 1, highPct = 99, mask = null, robust = true } = {}) {
+export function normalizeRobust(D, { lowPct = 1, highPct = 99, mask = null, robust = true, objectRange = false } = {}) {
   let lo, hi;
   if (!robust) { lo = percentile(D, 0); hi = percentile(D, 100); }
   else if (maskUsable(mask)) {
-    lo = percentile(D, lowPct, (i) => mask[i] < 0.5);
+    lo = percentile(D, lowPct, objectRange ? (i) => mask[i] >= 0.5 : (i) => mask[i] < 0.5);
     hi = percentile(D, highPct, (i) => mask[i] >= 0.5);
     if (!(hi > lo)) { lo = percentile(D, lowPct); hi = percentile(D, highPct); }
   } else { lo = percentile(D, lowPct); hi = percentile(D, highPct); }
@@ -291,6 +293,7 @@ export const POST_DEFAULTS = Object.freeze({ normalize: true, lowPct: 1, highPct
  *   2026-12-06 run options in `post` (not settings, never stored): `level` = take a sloping floor away right after the
  *   normalisation (relief.mjs levelMap; a scene map drawn from an oblique camera), `check` = at the end, a map without relief
  *   (relief.mjs reliefOf: one value, or only a smooth slope) is `flat` (step "relief" says why): the caller never saves it.
+ *   2026-12-09 `objectRange` = a cut-out picture (its alpha is the mask): the normalisation spans the object only (normalizeRobust).
  * @returns {{depth:Float32Array, steps:{name:string, ms:number, info?:object}[], flat:boolean, why?:string}}
  */
 export function postProcess(D, { w, h, mask = null, guide = null, post = {}, modelSize = 518, now = () => Date.now() } = {}) {
@@ -302,7 +305,7 @@ export function postProcess(D, { w, h, mask = null, guide = null, post = {}, mod
   const useMask = maskUsable(mask);
   let flat = false;
   let d = step("normalize", () => {
-    const r = normalizeRobust(D, { lowPct: p.lowPct, highPct: p.highPct, mask: useMask ? mask : null, robust: !!p.normalize });
+    const r = normalizeRobust(D, { lowPct: p.lowPct, highPct: p.highPct, mask: useMask ? mask : null, robust: !!p.normalize, objectRange: !!p.objectRange });
     flat = r.flat;
     return { out: r.out, info: { lo: r.lo, hi: r.hi, flat: r.flat } };
   });

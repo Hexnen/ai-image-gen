@@ -158,7 +158,10 @@ await test("GLSL: one new uniform; the march, the hole fill and the light use th
     assert.match(fs, /float stretch = 1\.0 \+ dot\(gOff, grad\);/);
     assert.match(fs, /float travel = length\(gOff \/ uDTexel\)/);
     assert.match(fs, /float lk = mix\(uCam\.z, 1\.0, rw\);\s*rgb = fxLightRim\([^;]*uLook, uLight \* lk, uRim \* lk,/);
-    assert.doesNotMatch(fs, /dot\(uOff|length\(uOff|- uOff \*/, "no ray, stretch or hole fill on the whole shift alone");
+    // 2026-12-09: clearAround (a cut-out token's clear pixels) uses the whole shift on purpose: a cut-out has no rim band (gOff = uOff)
+    const noClear = fs.replace(/bool clearAround\(vec2 uv\)\{[\s\S]*?\n\}\n/, "");
+    assert.ok(noClear.length < fs.length, "clearAround found");
+    assert.doesNotMatch(noClear, /dot\(uOff|length\(uOff|- uOff \*/, "no ray, stretch or hole fill on the whole shift alone");
   }
   const tokFs = TOKEN_FS.split("\n").filter((l) => /^uniform /.test(l)).map((l) => l.split(/\s+/)[2].replace(";", ""));
   assert.equal(tokFs.filter((n) => n === "uCam").length, 1);

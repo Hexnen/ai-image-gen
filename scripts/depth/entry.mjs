@@ -16,7 +16,7 @@ const openApp = (o) => import("./depth-app.mjs").then((m) => m.DepthApp.open(o))
  * the paid question is the depth window's (model, size, tier, thinking, price: depth-app.mjs confirmPaid).
  */
 export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", gen = null, signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false, subject = null } = {}) {
-  const [{ runDepth }, { normalizeDepth, withRunChoice }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
+  const [{ runDepth, isTokenPicture }, { normalizeDepth, withRunChoice }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
   if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
   // v3: `mask: false` = no figure mask for this run (a map has no figure), whatever the type says
   const raw = withRunChoice(depth ?? (typeKey ? getConfig(typeKey).depth : {}), { engine, gen, mask });
@@ -27,7 +27,8 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
     path, depth: d, typeKey, signal, recover, noDownload: !!noDownload,
     // the call log's row of a free run names the document the map is for (2026-12-06)
     // (`subject` given: its own row, e.g. the automatic token depth: target "token", caller "autoTokenDepth")
-    subject: subject ?? (document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : undefined } : null),
+    // 2026-12-09: a document's token picture is target "token" (a cut-out token's map spans its object's own relief, run.mjs)
+    subject: subject ?? (document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : isTokenPicture(path, document) ? "token" : undefined } : null),
     maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level,
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),

@@ -222,6 +222,27 @@ export const cameraOnlyLook = (drive, camLook, ampC) => (drive === "camera" ? ca
  */
 export const RIM_BAND = Object.freeze({ inner: 0.09, outer: 0.13, taps: 16 });
 
+// ------------------------------------------------------------------ cut-out tokens (owner, 2026-12-09)
+// A token picture that is an object on a transparent background (img/alpha-shape.mjs "cutout": a vehicle from above, a cut-out
+// figure) has no rim: its outline IS the object, and the rim band (RIM_BAND, ~13 % of the side) froze most of it (measured on
+// the vehicle test scene: helicopter 0.1 %, car 14 %, tank 28 % of the pixels moved under the pointer, a ringed token 30 %).
+// Such a token takes the whole look everywhere (uWhole: no rim band, no taps), its focus is the ground the object stands on
+// (focus 0: depth 0 does not move, the top lifts towards the pointer), and its silhouette moves with the object (the output
+// alpha is the alpha of the colour found, not the input's: a thin part such as a rotor blade moved inside a fixed outline showed
+// its own unmoved colour on one side). Its map spans the object's own relief (depth/run.mjs, post objectRange). The token's
+// hit area, border and the void pass's silhouette (token-parallax wrapVoid: our filter stays on in that pass) are Foundry's.
+// Round tokens (rings, round art) and full-bleed pictures keep FOCUS and the rim band.
+
+/** The focus (depth that does not move) of the token filter: the middle of a picture's relief. */
+export const FOCUS = 0.45;
+/** holeFill 0: the far side a lifted part uncovers is the clear ground, which the ray search already finds (the window's hole
+ *  fill blended the stretched side walls towards it: half-transparent walls). */
+export const CUTOUT = Object.freeze({ focus: 0, holeFill: 0 });
+
+/** The filter's shape uniforms of a picture shape (img/alpha-shape.mjs): {uFocus, uWhole, uHoleFill}. A framed (Tokenizer) token is never
+ *  a cut-out (its frame is the rim): pass `framed`. */
+export const shapeUniforms = (shape, framed = false) => (shape === "cutout" && !framed ? { uFocus: CUTOUT.focus, uWhole: 1, uHoleFill: CUTOUT.holeFill } : { uFocus: FOCUS, uWhole: 0, uHoleFill: 1 });
+
 /** A rim tap past the edge of an unframed token reads the token this far (share of its uv) inside the edge: clear of the
  *  linear blend with the filter's transparent padding at the exact border (TOKEN_FS rimW). */
 export const RIM_EDGE_INSET = 0.01;
@@ -478,8 +499,9 @@ void main(void){
 /**
  * Fragment: ray search from the near plane down (linear steps + 6 bisections: parallax-march.mjs, the same function as
  * parallax-gl.mjs FS), then the colour is read from the filter's INPUT (the token as Foundry drew it: tint, alpha, other effects)
- * at the found position, plus the far-side hole fill. The output alpha is ALWAYS the input's own alpha at this pixel:
- * the silhouette, transparent areas, borders and hit areas stay exactly as they were; only colours inside move.
+ * at the found position, plus the far-side hole fill. The output alpha is the input's own alpha at this pixel: the
+ * silhouette, transparent areas, borders and hit areas stay exactly as they were; only colours inside move. 2026-12-09: except
+ * a cut-out token (uWhole, CUTOUT above): its object moves with its own alpha (hit area and border stay Foundry's).
  */
 /** The ray search of the token filter: the window's (parallax-march.mjs), 64 steps at most, 6 bisections. */
 const TOKEN_MARCH = marchGlsl({ params: "vec2 uv", at: (h) => `at(uv, ${h})`, maxSteps: 64, bisect: 6 });
@@ -507,6 +529,7 @@ uniform float uDust;
 uniform float uDustScale;
 uniform float uTime;
 uniform vec3 uCam;            // hover split: xy = the uv shift of the camera's own look (no mouse, no breathing), z = its share of the light
+uniform float uWhole;          // cut-out token (shapeUniforms): 1 = no rim band, the whole look everywhere
 #ifdef FRAMED
 uniform float uHasFrame;      // Tokenizer frame (token-frame-core.mjs): 1 = the frame is drawn back over the moved picture
 uniform sampler2D uInner;     // the unframed picture (what lies under the frame)
@@ -542,6 +565,7 @@ vec4 inpOr(vec2 t, vec4 fb){
 // INTO the art inside the frame (shift 0.94 -> 0.02 between r 0.37 and 0.40 of the side, the ring starts at 0.404), so such a
 // token takes the whole look everywhere. A framed token without a drawable frame (frame outside Data) keeps the band rule.
 float rimW(vec2 uv){
+  if (uWhole > 0.5) return 1.0;
   if (uOff == uCam.xy) return 1.0;
 #ifdef FRAMED
   if (uHasFrame > 0.5) return 1.0;
@@ -577,11 +601,17 @@ vec4 pick(vec2 t, vec4 fb){ return inpOr(t, fb); }
 #endif
 ${GLSL_FX}
 ${TOKEN_MARCH}
+// cut-out token (uWhole): a clear pixel can only show a point of the object shifted onto it, i.e. one on the segment at(uv, 0..1);
+// all four taps clear (spacing |uOff| / 3, a few screen px) = nothing reaches it: it stays clear without the ray search
+bool clearAround(vec2 uv){
+  for (int k = 0; k < 4; k++) if (inpOr(clamp(uv - uOff * (float(k) / 3.0 - uFocus), 0.0, 1.0), vec4(0.0)).a > 0.0) return false;
+  return true;
+}
 
 void main(void){
   vec4 orig = texture2D(uSampler, vTextureCoord);
   vec2 uv = vTokUv;
-  if (orig.a <= 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { gl_FragColor = orig; return; }
+  if ((orig.a <= 0.0 && (uWhole < 0.5 || clearAround(uv))) || uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { gl_FragColor = orig; return; }
 
   float rw = rimW(uv);
   gOff = mix(uCam.xy, uOff, rw);
@@ -592,6 +622,13 @@ void main(void){
 #ifdef FRAMED
   c = underFrame(s, c);
 #endif
+  // cut-out: a hit on the object's anti-aliased fringe (or just past it: the map is a few px wider than the alpha) takes the
+  // colour just inside the object, down the ray (lower h = towards the object): the side wall of a lifted part shows the
+  // object's edge, not the fringe's junk colour divided by a tiny alpha (a light seam along a rotor blade, live 2026-12-09)
+  if (uWhole > 0.5 && c.a < 0.5 && h > 0.0) {
+    float dh = 1.5 * length(uDTexel) / max(length(gOff), 1e-6);
+    for (int k = 1; k <= 4; k++) { vec4 q = inpOr(clamp(at(uv, max(h - dh * float(k), 0.0)), 0.0, 1.0), c); if (q.a >= 0.5) { c = q; break; } }
+  }
 
   if (uHoleFill > 0.0) {
     vec4 dep = texture2D(uDepth, dUv(s));
@@ -616,8 +653,10 @@ void main(void){
     }
   }
 
-  float a = orig.a;
-  vec3 rgb = c.a > 0.004 ? c.rgb / c.a : orig.rgb / a;
+  // the output alpha is the input's own (silhouette, borders unchanged), except on a cut-out token (uWhole): its silhouette is the
+  // object's and moves with it (the alpha of the colour found)
+  float a = uWhole > 0.5 ? (c.a > 0.004 ? c.a : 0.0) : orig.a;
+  vec3 rgb = c.a > 0.004 ? c.rgb / c.a : orig.a > 0.004 ? orig.rgb / orig.a : vec3(0.0);
   // W6-P: light / rim / dust only recolour this pixel (straight colour, clamped, then times the INPUT alpha below)
   if (uLight > 0.001 || uRim > 0.001 || uDust > 0.001) {
     vec4 dep2 = texture2D(uDepth, dUv(s));

@@ -226,18 +226,20 @@ await test("GLSL: legacy PIXI filter (SpriteMaskFilter vertex), GLSL ES 1.0, sam
   assert.match(TOKEN_FS, /for \(int i = 0; i <= 64; i\+\+\)/, "same max steps as the window (64)");
 });
 
-await test("GLSL: the output alpha is the input alpha (silhouette, borders, hit areas untouched)", () => {
+await test("GLSL: the output alpha is the input alpha (silhouette, borders, hit areas untouched); a cut-out (uWhole) only: its object's own", () => {
   assert.match(TOKEN_FS, /vec4 orig = texture2D\(uSampler, vTextureCoord\);/);
-  assert.match(TOKEN_FS, /if \(orig\.a <= 0\.0 \|\| uv\.x < 0\.0 \|\| uv\.y < 0\.0 \|\| uv\.x > 1\.0 \|\| uv\.y > 1\.0\) \{ gl_FragColor = orig; return; \}/);
+  // 2026-12-09: a clear pixel returns at once unless the token is a cut-out and a shifted point of its object can reach it
+  assert.match(TOKEN_FS, /if \(\(orig\.a <= 0\.0 && \(uWhole < 0\.5 \|\| clearAround\(uv\)\)\) \|\| uv\.x < 0\.0 \|\| uv\.y < 0\.0 \|\| uv\.x > 1\.0 \|\| uv\.y > 1\.0\) \{ gl_FragColor = orig; return; \}/);
   const outs = TOKEN_FS.match(/gl_FragColor = [^;]+;/g);
   assert.deepEqual(outs, ["gl_FragColor = orig;", "gl_FragColor = vec4(rgb * a, a);"]);
-  assert.match(TOKEN_FS, /float a = orig\.a;/);
+  assert.match(TOKEN_FS, /float a = uWhole > 0\.5 \? \(c\.a > 0\.004 \? c\.a : 0\.0\) : orig\.a;/);
+  assert.match(TOKEN_FS, /vec3 rgb = c\.a > 0\.004 \? c\.rgb \/ c\.a : orig\.a > 0\.004 \? orig\.rgb \/ orig\.a : vec3\(0\.0\);/, "never a division by a zero alpha");
   // displaced reads go through the clamped input sampler only; W6-U: outside the (screen-cut) input = the fallback
   assert.match(TOKEN_FS, /texture2D\(uSampler, clamp\(q, inputClamp\.xy, inputClamp\.zw\)\)/);
   assert.match(TOKEN_FS, /q\.x < inputClamp\.x - hp\.x \|\| q\.y < inputClamp\.y - hp\.y \|\| q\.x > inputClamp\.z \+ hp\.x \|\| q\.y > inputClamp\.w \+ hp\.y\) return fb;/);
   assert.match(TOKEN_FS, /vec4 c = inpOr\(s, orig\);/, "shifted colour falls back to the unshifted pixel");
   assert.doesNotMatch(TOKEN_FS, /\binp\(/, "no unguarded displaced read left");
-  assert.equal((TOKEN_FS.match(/texture2D\(uSampler,/g) ?? []).length, 2, "orig + the guarded read");
+  assert.equal((TOKEN_FS.match(/texture2D\(uSampler,/g) ?? []).length, 2, "orig + the guarded read (clearAround reads through inpOr too)");
 });
 
 await test("ray search on a token-sized profile: zero offset returns the pixel itself (filter at rest = identity)", () => {
