@@ -419,6 +419,42 @@ export function alignDepth(D, w, h, { ref = null, L = null, limits = ALIGN_LIMIT
   return done({ D: out, status: passes(after, limits.goodIoU, limits.goodEdge) ? "aligned" : "warn", warped: true, before, after, global, field: { ...field, used: useField }, warp });
 }
 
+// 2026-12-09: a warp kept on disk, so another layer arriving LATER (NB3 normals from a batch, run.mjs attachNormals) gets the
+// very same geometry. Exact: the affine numbers as JSON numbers, the field as its Float32 bytes (base64, little-endian hosts).
+const toB64 = (F) => {
+  const u = new Uint8Array(F.buffer, F.byteOffset, F.byteLength);
+  let s = "";
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const fromB64 = (s, n) => {
+  const bin = atob(String(s ?? ""));
+  if (bin.length !== n * 4) throw new Error(`warp field: ${bin.length} bytes, not ${n * 4}`);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return new Float32Array(u.buffer);
+};
+
+/** `warp.args` (alignDepth) of a w x h map -> a JSON record (warpArgsOf reads it back bit for bit). */
+export function warpRecord(args, w, h) {
+  const [A, ux = null, uy = null, fw = 0, fh = 0] = args ?? [];
+  if (!A) throw new Error("warp: no affine part");
+  return { v: 1, kind: "align-warp", size: [w, h], A: { kx: A.kx, ky: A.ky, dx: A.dx, dy: A.dy },
+    ...(ux && uy ? { field: { w: fw, h: fh, ux: toB64(ux), uy: toB64(uy) } } : {}) };
+}
+
+/** A warpRecord -> the warpFull args for a map of w x h; throws when it is not one or was made for another size. */
+export function warpArgsOf(rec, w, h) {
+  if (!rec || rec.kind !== "align-warp" || rec.v !== 1 || !rec.A) throw new Error("not a warp record");
+  if (!Array.isArray(rec.size) || rec.size[0] !== w || rec.size[1] !== h) throw new Error(`warp made for ${rec.size?.join?.(" x ")}, not ${w} x ${h}`);
+  const A = { kx: +rec.A.kx, ky: +rec.A.ky, dx: +rec.A.dx, dy: +rec.A.dy };
+  if (![A.kx, A.ky, A.dx, A.dy].every(Number.isFinite)) throw new Error("warp: bad affine part");
+  if (!rec.field) return [A];
+  const { w: fw, h: fh } = rec.field;
+  if (!(fw > 0 && fh > 0)) throw new Error("warp: bad field size");
+  return [A, fromB64(rec.field.ux, fw * fh), fromB64(rec.field.uy, fw * fh), fw, fh];
+}
+
 /** One number for "better aligned": IoU minus 10 × the mean edge distance (share of the long side). */
 const score = (r) => (r.iou ?? 0) - 10 * (r.edge ?? 1);
 

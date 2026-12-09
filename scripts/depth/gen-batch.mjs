@@ -17,6 +17,8 @@ import { DEPTH_CANDIDATE_DIR, NORMALS_CANDIDATE_DIR } from "./candidates.mjs";
 // (`normals: true`: the scene map) gets a SECOND line per item for the surface normals: id `<id>-n`, the same source, its own
 // prompt, saved under the depth line's `<stem>.<run>` in NORMALS_CANDIDATE_DIR (payload `normals: true`). Whichever line is
 // applied second joins them (run.mjs: runDepth recover finds the normals picture by name; attachNormals adds late normals).
+// Late normals get the map's own geometry (2026-12-09): a warped map keeps its align warp (`_warp.json`, sidecar align.warpFile),
+// and attachNormals replays it for every version of that run (an "Align to picture" version: its source's normals + its own warp).
 // A batch line has no lossless-PNG field (generateContent; none verified with a real key): the decoder takes what comes.
 /** Suffix of a normals line's id. */
 export const NORMALS_ID_SUFFIX = "-n";
