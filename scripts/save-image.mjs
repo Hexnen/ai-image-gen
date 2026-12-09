@@ -18,6 +18,12 @@ export const slug = (s, fallback = "image", max = SLUG_MAX) => {
   return RESERVED.test(v) ? `_${v}` : v;
 };
 
+/**
+ * The folder an image type's pictures go to: `<DATA_ROOT>/<owner>/<the type key without its first part>` (generateImage's default
+ * for a caller, "Generuj scenę", a picture dropped on the Scenes tab). One copy (was in api.mjs, scene-gen.mjs and scene-drop.mjs).
+ */
+export const typeDirFor = (typeKey, owner) => `${DATA_ROOT}/${slug(owner, "module")}/${slug(String(typeKey ?? "").split(".").slice(1).join("-"), "image")}`;
+
 /** A slug with a fixed suffix ("-map", "-raw") that survives the SLUG_MAX cut: the base is cut first, never the suffix. */
 export const slugWith = (s, suffix, fallback = "image") => `${slug(s, fallback, SLUG_MAX - String(suffix).length)}${suffix}`;
 

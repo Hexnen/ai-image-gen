@@ -90,6 +90,8 @@ await test("name and squares from the file name; grid math", () => {
   assert.equal(t.width, 1920);
   assert.equal(t.folder, null);
   assert.equal(t.flags[MODULE_ID].sceneMode, "totm");
+  assert.equal(t.padding, 0, "theatre of the mind: no padding, like a generated one (sceneData)");
+  assert.ok(!("padding" in d), "a map: Foundry's default padding");
 });
 
 /** A fake list row: closest() walks a parent chain of {cls, dataset}. */
@@ -122,6 +124,17 @@ await test("the folder a drop lands in", () => {
 await test("upload folder of an OS file = the scene type's own (generated scenes' folder)", () => {
   assert.equal(D.uploadDir("map"), "ai-image-gen/moinens-ai-gen/upscale");
   assert.equal(D.uploadDir("totm"), "ai-image-gen/moinens-ai-gen/scene-totm");
+});
+
+await test("the type folder formula has one copy (save-image.mjs typeDirFor): the drop, \"Generuj scenę\" and generateImage use it", async () => {
+  const { typeDirFor } = await import("../scripts/save-image.mjs");
+  const fs = await import("node:fs");
+  assert.equal(typeDirFor("moinens-ai-gen.upscale", "moinens-ai-gen"), D.uploadDir("map"));
+  assert.equal(typeDirFor("x.Some Type.v2", "Other Module"), "ai-image-gen/other-module/some-type-v2");
+  for (const f of ["api.mjs", "scene/scene-gen.mjs", "scene/scene-drop.mjs"]) {
+    const src = fs.readFileSync(new URL(`../scripts/${f}`, import.meta.url), "utf8");
+    assert.ok(src.includes("typeDirFor(") && !src.includes('.split(".").slice(1).join("-"), "image")'), `${f}: no own copy of the formula`);
+  }
 });
 
 // ---- the flow through the drop listener, with the seams mocked ----

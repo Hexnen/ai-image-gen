@@ -1,7 +1,7 @@
 // A run's model choice, shared by the windows that offer one (the generate dialog's "Więcej opcji", the sketch paint
 // window): every provider's models grouped, the run's one selected, a provider without a key marked; the select's
 // "provider|model" value read back; the reason a model has no Batch API as a lang key. Pure (the key check is passed in).
-import { PROVIDERS, listModels, modelCaps } from "./providers/index.mjs";
+import { PROVIDERS, listModels, modelCaps, getModel, GEMINI_SIZES, GEMINI_EDGE } from "./providers/index.mjs";
 
 /**
  * @param {{provider:string, model:string}} cfg  the run's config (its model is the selected option)
@@ -32,6 +32,26 @@ export const batchOffKey = (reason, where = "more") =>
 
 /** Run modes of a window's run: "fast" (Now: the picker at once) or "batch" (the provider's Batch API: half price, within 24 h). */
 export const RUN_MODES = Object.freeze(["fast", "batch"]);
+
+/** The size choice "pick the tier from the wanted picture" (api.mjs configFor imageSize "auto"). */
+export const SIZE_AUTO = "auto";
+/**
+ * The Gemini size-tier choices of a run window (2026-12-09; the depth run window / Depth tab and the theatre-of-the-mind row of
+ * "Generuj scenę"): "auto" first (`autoLabel`), then the model's tiers, up to the first one that reaches `maxEdge` (the type's
+ * saved-file limit, px; 0 = all: a bigger tier would be paid for and shrunk on saving). null for a model without tiers.
+ * @returns {{id:string, label:string, selected:boolean}[]|null}
+ */
+export function sizeTierChoices(provider, model, current, { autoLabel = SIZE_AUTO, maxEdge = 0 } = {}) {
+  if (provider !== "gemini") return null;
+  const all = getModel(provider, model)?.sizes ?? GEMINI_SIZES;
+  const lim = Number(maxEdge) > 0 ? Number(maxEdge) : 0;
+  const reach = lim ? all.findIndex((s) => (GEMINI_EDGE[s] ?? 0) >= lim) : -1;
+  const sizes = reach >= 0 ? all.slice(0, reach + 1) : all;
+  return [
+    { id: SIZE_AUTO, selected: current === SIZE_AUTO, label: autoLabel },
+    ...sizes.map((s) => ({ id: s, selected: s === current, label: s }))
+  ];
+}
 
 /** Every thinking level a model of the catalog may have (providers/models.mjs `thinking`), in order. */
 export const THINKING_LEVELS = Object.freeze(["minimal", "medium", "high"]);

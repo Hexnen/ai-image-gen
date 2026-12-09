@@ -13,7 +13,7 @@ import * as providers from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
 import { estimateInfo } from "./generate-flow.mjs";
 import { genDepthConfig, genEstimate, genModelsFor, genPrompt, runwareDepthEstimate } from "./depth/generative.mjs";
-import { thinkingOptions } from "./model-choice.mjs";
+import { thinkingOptions, sizeTierChoices } from "./model-choice.mjs";
 import { RUNWARE, RUNWARE_LABEL, runwareModels } from "./runware/runware-core.mjs";
 import { estimateSettings, fmtUsd } from "./ref-convert.mjs";
 import { fmt as F, loc as L } from "./ui-kit/util.mjs";
@@ -111,12 +111,7 @@ export function runwareContext(dp) {
  * gives for the sample source), then the model's own tiers. Shared by the Depth tab and the scene map's run window.
  */
 export function depthSizeChoices(provider, model, current, tier = "") {
-  if (provider !== "gemini") return null;
-  const m = providers.getModel(provider, model);
-  return [
-    { id: GEN_IMAGE_SIZE_AUTO, selected: current === GEN_IMAGE_SIZE_AUTO, label: tier ? F("AIIMG.Depth.GenSizeAutoTier", { tier }) : L("AIIMG.Depth.GenSizeAuto") },
-    ...(m?.sizes ?? ALL_IMAGE_SIZES).map((s) => ({ id: s, selected: s === current, label: s }))
-  ];
+  return sizeTierChoices(provider, model, current, { autoLabel: tier ? F("AIIMG.Depth.GenSizeAutoTier", { tier }) : L("AIIMG.Depth.GenSizeAuto") });
 }
 
 /** W6-I: generative depth engine (experimental): provider, model, quality / size, prompt and a cost estimate for a 2:3 portrait. */

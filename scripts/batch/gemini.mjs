@@ -115,7 +115,7 @@ function resultRow(row, model, stats) {
       : resp?.candidates?.[0]?.finishReason ? `no image (${resp.candidates[0].finishReason})` : "no image in the batch response";
     return { id, error: why, cost, tokens: tokensFrom(resp) };
   }
-  return { id, b64: imageOf(img).data, mime: imageOf(img).mimeType || imageOf(img).mime_type || "image/png", cost, tokens: tokensFrom(resp) };
+  return { id, b64: imageOf(img).data, mime: imageOf(img).mimeType || imageOf(img).mime_type || "image/png", cost, tokens: tokensFrom(resp, { image: true }) };
 }
 
 async function* geminiRows(apiKey, respFile, model, stats) {

@@ -198,6 +198,10 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
           ["AIIMG.Log.OutTokens", e.estTokens?.out != null ? game.i18n.format("AIIMG.Log.RealVsEst", { real: e.tokens?.out ?? "?", est: e.estTokens.out }) : ""],
           // Gemini thinking: billed, outside "out" (call-log tokensFrom)
           ["AIIMG.Log.ThoughtTokens", e.tokens?.thoughts ?? ""],
+          // 2026-12-09: the image part of the output (call-log tokensFrom imgOut)
+          ["AIIMG.Log.ImageOutTokens", e.tokens?.imgOut ?? ""],
+          // a batch result: the wait between its arrival and its save (retried saves), apart from the provider's time
+          ["AIIMG.Log.IngestWait", e.ingestMs != null ? `${dur(e.ingestMs)}${e.saveTries ? ` · ${game.i18n.format("AIIMG.Log.SaveTries", { n: e.saveTries })}` : ""}` : ""],
           ["AIIMG.Log.Optimized", e.bytesBefore != null ? `${fmtBytes(e.bytesBefore)} → ${fmtBytes(e.bytesAfter)} (${e.optimizedVia ?? "?"})` : ""],
           ["AIIMG.Log.Transparent", e.transparent ? "✓" : ""],
           ["AIIMG.Log.Description", e.description && e.description !== e.prompt ? e.description : ""], ["AIIMG.Log.Type", e.typeKey], ["AIIMG.Log.Batch", e.batchId],

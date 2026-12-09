@@ -16,7 +16,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { normalizeSceneMode, sceneModeFlags } from "./scene-mode.mjs";
 import { STYLE_FLAG, STYLE_HEAD } from "../sketch/sketch-styles.mjs";
 import { normalizeView, VIEW_FLAG } from "../sketch/sketch-layout.mjs";
-import { perspCameraText, PERSP_FLAT_PARTS } from "../sketch/view-words.mjs";
+import { perspCameraText, perspLeanText, PERSP_FLAT_PARTS, MAP_SHADOWS } from "../sketch/view-words.mjs";
 import { MAP_VIEW_FLAT, MAP_LOOK, SCENE_LOOK } from "../upscale/upscale-core.mjs";
 import { offeredAspects, nearestAspect } from "../providers/models.mjs";
 
@@ -27,6 +27,8 @@ export const SQUARES_RANGE = Object.freeze([6, 80]);
 export const SQUARES_DEFAULT = 24;
 /** Foundry's smallest grid size (px). */
 export const GRID_MIN = 50;
+/** Scene padding of a theatre-of-the-mind scene (sceneData). */
+export const TOTM_PADDING = 0;
 /** CONST.GRID_TYPES.GRIDLESS (a literal, so the tests run without Foundry). */
 const GRIDLESS = 0;
 /** The shape a mode starts with (a scene picture is wide, like a film frame). */
@@ -97,12 +99,16 @@ export function wantedSize({ mode = "map", shape, squares, maxEdge = 0 } = {}) {
  * The size arguments of generateImage / estimateGeneration / submitImageBatch for a run on `provider`: Gemini picks its tier
  * ("auto": api.mjs configFor -> models.mjs geminiTierFor, never below the type's tier) from the wanted size (a map) or the
  * type's budget reshaped to the shape (theatre of the mind); OpenAI and OpenRouter get the type's budget reshaped, as before.
+ * 2026-12-09: theatre of the mind may name its Gemini `tier` ("1K".."8K"; the window's Size row, model-choice.mjs
+ * sizeTierChoices; "auto" / none = as before): the type's 2048 budget alone could never reach 4K. A map's tier always comes
+ * from its squares (no row).
  */
-export function sceneSizeArgs(provider, { mode = "map", shape, squares, maxEdge = 0 } = {}) {
+export function sceneSizeArgs(provider, { mode = "map", shape, squares, maxEdge = 0, tier = "" } = {}) {
   const aspectRatio = aspectOf(shape);
   if (provider !== "gemini") return { aspectRatio };
   const want = wantedSize({ mode, shape, squares, maxEdge });
-  return want ? { width: want.width, height: want.height, imageSize: "auto" } : { aspectRatio, imageSize: "auto" };
+  if (want) return { width: want.width, height: want.height, imageSize: "auto" };
+  return { aspectRatio, imageSize: tier && /^\d+(\.\d+)?K$/.test(String(tier)) ? String(tier) : "auto" };
 }
 
 /** The picture as saved: the returned `width` x `height` under the type's limit (`maxEdge`, 0 = none; `optimize` false = saved as is). */
@@ -120,6 +126,10 @@ export function gridSizeFor(w, squares) {
  * the picture; the mode recorded (flag sceneMode); `style` = the art style id it was made in (STYLE_FLAG, the sketch
  * window's flag: a later sketch painting starts from it), none = not set; a map's `view` ({mode, strength, cx, cy}) as the
  * sketch's VIEW_FLAG (flat when none).
+ * 2026-12-09: theatre of the mind gets no padding (TOTM_PADDING): an illustration is framed by the canvas itself, Foundry's
+ * default 0.25 only added an empty dark band around it (a map keeps the default: room around the grid). The token-parallax flag
+ * is not set here: every new scene takes the world's default (pipeline/entry.mjs registerSceneDefault), a theatre scene too, as
+ * that flag only moves the depth of TOKENS placed on it (Map Parallax never reads it).
  */
 export function sceneData({ name, src, w, h, squares, mode = "map", style = "", view = null }) {
   const m = normalizeSceneMode(mode);
@@ -135,7 +145,7 @@ export function sceneData({ name, src, w, h, squares, mode = "map", style = "", 
   if (style) flags[MODULE_ID][STYLE_FLAG] = String(style);
   // a map: its view where the sketch keeps it (Map Parallax, a later sketch painting); none given = flat
   if (m === "map") flags[MODULE_ID][VIEW_FLAG] = normalizeView(view ?? {});
-  return { name, width, height, grid, levels: [{ name, background: { src } }], flags };
+  return { name, width, height, grid, ...(m === "totm" ? { padding: TOTM_PADDING } : {}), levels: [{ name, background: { src } }], flags };
 }
 
 /**
@@ -164,15 +174,15 @@ export function sceneDescription(description, style = null, mode = "map") {
   return d ? `${d.replace(/[.\s]+$/, "")}. ${block}` : block;
 }
 
-const pc = (v) => Math.round((Number(v) || 0) * 100);
 /**
  * The central-perspective camera of a generated map (no plan behind it, unlike the sketch's perspectiveText): the sketch's
- * camera words over the view's centre, the lean in the sketch window's own terms (the top of a full wall leans outward by
- * `strength` of its distance from the centre).
+ * camera words over the view's centre, then the lean as the model follows it (view-words.mjs perspLeanText: the sliver of wall
+ * at the picture's edge as a share of the building's width; fix 2026-12-09, "the top of a full wall sits 10% of its distance
+ * farther out" came back as a low drone photo, about ten times too strong), what stays flat, and the shadows.
  */
 export function sceneViewText(view) {
   const v = normalizeView(view);
-  return `VIEW: CENTRAL PERSPECTIVE: ${perspCameraText(v)} Walls, buildings, furniture and other upright things show their tops and the sides that face that point, leaning outward from it, more the farther from it and the taller the thing (the top of a full-height wall sits about ${pc(v.strength)}% of its distance from that point farther out); ${PERSP_FLAT_PARTS}`;
+  return `VIEW: CENTRAL PERSPECTIVE: ${perspCameraText(v)} ${perspLeanText(v.strength)}; ${PERSP_FLAT_PARTS.replace(/\.$/, "")}; ${MAP_SHADOWS}.`;
 }
 
 /**

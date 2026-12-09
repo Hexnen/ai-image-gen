@@ -219,10 +219,10 @@ await test("every Gemini image model's per-size tokens / prices match AI Studio'
     }
   }
 });
-await test("estimates: batch = tokens x $15/M + thinking (medium, per size tier: 1,580 / 899 / 1,026 / 5,580) x $3.75/M + (1,120/ref + 150 text) x $0.75/M; Now = 2x batch", () => {
+await test("estimates: batch = tokens x $15/M + thinking (medium, per size tier: 1,580 / 899 / 2,210 / 5,580) x $3.75/M + (1,120/ref + 150 text) x $0.75/M; Now = 2x batch", () => {
   const exp = { "1K": 1120, "2K": 1680, "4K": 3780, "8K": 11340 };
   // thinking measured per tier at medium (real batch sketch paints 2026-12-08; catalogue thoughtsBySize, fix 2026-12-09)
-  const think = { "1K": 1580, "2K": 899, "4K": 1026, "8K": 5580 };
+  const think = { "1K": 1580, "2K": 899, "4K": 2210, "8K": 5580 };
   for (const [s, tok] of Object.entries(exp)) {
     const it = [{ imageSize: s, refs: [1, 2] }];
     const batch = C.estimateBatchCost("gemini", NB3, it);

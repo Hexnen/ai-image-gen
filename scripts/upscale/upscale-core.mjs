@@ -18,7 +18,7 @@ import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF }
 // the stitcher scales each result into its span (a factor above the wanted scale is shrunk, one below it is enlarged).
 import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
 import { GEMINI_SIZES, GEMINI_EDGE } from "../providers/models.mjs";
-import { TOP_DOWN_VIEW } from "../sketch/view-words.mjs";
+import { TOP_DOWN_VIEW, MAP_SHADOWS } from "../sketch/view-words.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
@@ -120,8 +120,11 @@ export const MAP_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger pictu
  * brick fronts and fire escapes showing; owner: maps strictly top-down): the sketch paint's own flat-view words
  * (sketch/view-words.mjs) and what that means for buildings. "Generuj scenę" swaps exactly this sentence for its central-
  * perspective camera when that view is chosen (scene-gen-plan.mjs scenePrompt).
+ * Fix 2026-12-09 (paid 3-view test, NB3 4K Comic): flat buildings still showed a half to one square strip of brick wall with
+ * windows on two sides and long cast shadows, and an elevated rail came as a side-on X-braced truss: roofs fill the footprint
+ * to its edge, raised structures show their top surface, shadows short (view-words.mjs MAP_SHADOWS; a style may set the light).
  */
-export const MAP_VIEW_FLAT = `VIEW: ${TOP_DOWN_VIEW}. Buildings and other tall structures are seen as their roofs from straight above (roofing, chimneys, vents, water tanks, hatches), never their facades: no wall faces, window rows, fire escapes or doors seen down their sides, and nothing leans outward toward the edges of the picture.`;
+export const MAP_VIEW_FLAT = `VIEW: ${TOP_DOWN_VIEW}. Buildings and other tall structures are seen as their roofs from straight above (roofing, chimneys, vents, water tanks, hatches), never their facades: each roof fills its building's whole footprint right up to the footprint's edge, with no strip of wall, brick or windows along any side, no wall faces, window rows, fire escapes or doors seen down their sides, and nothing leans outward toward the edges of the picture. Raised structures (bridges, elevated tracks, viaducts, overpasses, walkways, gantries) show only their top surface from above (deck, rails, walkway), never their side trusses, bracing or girders. ${MAP_SHADOWS.charAt(0).toUpperCase()}${MAP_SHADOWS.slice(1)}.`;
 /**
  * The look words of the scene templates (owner: an art style decides the look alone): left out of the template when the run has
  * a style (scene-gen-plan.mjs scenePrompt); without one they stay, as before.
@@ -143,7 +146,9 @@ export const MAP_GENERATE_PROMPT = [
 ].join(" ");
 /** Earlier defaults of the Scene map type's template (replaced by MAP_GENERATE_PROMPT where a saved type still has one). */
 export const LEGACY_MAP_GENERATE_PROMPTS = Object.freeze([
-  "A top-down battle map for a tabletop role-playing game, seen straight from above (orthographic, no perspective, no horizon): {description}. Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows. Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters."
+  "A top-down battle map for a tabletop role-playing game, seen straight from above (orthographic, no perspective, no horizon): {description}. Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows. Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters.",
+  // 2026-12-09 first strict-camera default (before roofs to the footprint edge, raised structures from above, short shadows)
+  "A top-down battle map for a tabletop role-playing game, seen straight from above: {description}. VIEW: strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces. Buildings and other tall structures are seen as their roofs from straight above (roofing, chimneys, vents, water tanks, hatches), never their facades: no wall faces, window rows, fire escapes or doors seen down their sides, and nothing leans outward toward the edges of the picture. Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows. Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters."
 ]);
 
 /** Theatre of the mind (2026-12-08): the upscale text for an eye-level scene picture (the same text, no "map"). */

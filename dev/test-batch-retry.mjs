@@ -2,6 +2,7 @@
 // documents), fake OpenAI fetch (GET batch, GET file content, DELETE file). No network, no API key, no generation.
 // Run: node dev/test-batch-retry.mjs (from the module folder)
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 // ---------- fake Foundry ----------
 const store = new Map();          // world settings "ns.key" -> value
@@ -224,6 +225,54 @@ await test("transient upload failure: attempts are spaced (backoff), then give u
   assert.deepEqual(r.saved, [b.itemId]);
   assert.equal(B.updates, 1);
   assert.equal(getBatch(b.id).applied, 1);
+});
+
+await test("2026-12-09 a save that fails, then works: every failed attempt leaves its reason + time on the record (kept after success), the log's time is the provider's", async () => {
+  const { saveErrorList, recoveredSaveTries } = await import("../scripts/batch/save-errors.mjs");
+  const S = mkActor("S");
+  const b = await makeBatch("S");
+  const created = getBatch(b.id).createdAt;
+  server.mode = "network";
+  ingestTuning.retryDelaysMs = [0, 0];
+  await checkOpenAI(KEY, getBatch(b.id));
+  let rec = getBatch(b.id);
+  assert.equal(rec.status, "pending");
+  let e = rec.ingest.saveErrors[b.itemId];
+  assert.equal(e.n, 1);
+  assert.match(e.error, /no path in the server response/);
+  assert.ok(e.at >= created && e.at <= Date.now());
+  const seenAt = rec.ingest.seen[b.itemId];
+  assert.ok(seenAt >= created, "when the result was first read here");
+  assert.deepEqual(saveErrorList(rec).map((x) => [x.id, x.n, x.state]), [[b.itemId, 1, "retrying"]], "shown while it retries");
+  await checkOpenAI(KEY, getBatch(b.id));
+  assert.equal(getBatch(b.id).ingest.saveErrors[b.itemId].n, 2);
+  assert.equal(getBatch(b.id).ingest.seen[b.itemId], seenAt, "the first read time stays");
+  await new Promise((r) => setTimeout(r, 30));
+  server.mode = "ok";
+  await checkOpenAI(KEY, getBatch(b.id));
+  rec = getBatch(b.id);
+  assert.equal(rec.status, "done");
+  assert.equal(rec.applied, 1);
+  assert.equal(S.updates, 1);
+  e = rec.saveErrors[b.itemId];
+  assert.deepEqual([e.n, e.saved], [2, true], "the trace stays on the finished record, marked saved");
+  assert.match(e.error, /no path in the server response/);
+  assert.deepEqual(saveErrorList(rec).map((x) => [x.n, x.state]), [[2, "saved"]]);
+  assert.equal(recoveredSaveTries(rec), 2, "the notification says: saved after 2 failed attempts");
+  await flushLog();
+  const res = (await readLog()).find((x) => x.batchId === b.id && x.kind === "batch-result");
+  assert.equal(res.status, "ok");
+  assert.equal(res.saveTries, 2);
+  assert.ok(res.durationMs <= seenAt - created + 1, `the provider's time ends at the first read (${res.durationMs})`);
+  assert.ok(res.ingestMs >= 25, `the retry wait is apart (${res.ingestMs})`);
+  assert.equal(res.tokens.imgOut, 439, "an image result: its output tokens are image tokens");
+  assert.equal(res.tokens.img, 576, "img stays the input's image part (references)");
+  // the UI shows it: the batches window's note and the toast line read these helpers
+  const app = readFileSync(new URL("../scripts/batch-app.mjs", import.meta.url), "utf8"), toast = readFileSync(new URL("../scripts/batch-notify.mjs", import.meta.url), "utf8");
+  assert.ok(app.includes("saveErrorList(rec)") && app.includes("...saveTries].filter(Boolean)"));
+  assert.ok(toast.includes("recoveredSaveTries(rec)") && toast.includes("AIIMG.Notify.SaveTriesTail"));
+  const en = JSON.parse(readFileSync(new URL("../lang/en.json", import.meta.url), "utf8")), pl = JSON.parse(readFileSync(new URL("../lang/pl.json", import.meta.url), "utf8"));
+  for (const k of ["AIIMG.Batches.SaveTries.saved", "AIIMG.Batches.SaveTries.retrying", "AIIMG.Batches.SaveTries.failed", "AIIMG.Notify.SaveTriesTail", "AIIMG.Log.IngestWait", "AIIMG.Log.SaveTries", "AIIMG.Log.ImageOutTokens"]) assert.ok(en[k] && pl[k] && en[k] !== pl[k], k);
 });
 
 await test("legacy record (before W6-K: no retry flag, no stored output id) is recoverable via the batch GET", async () => {

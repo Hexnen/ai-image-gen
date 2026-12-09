@@ -10,6 +10,7 @@ import { subject, itemHelpers, recordReason, clickableToast, tloc, tfmt } from "
 import { canUndoBatch, undoBatch, bindActions } from "./history.mjs";
 import { clipText, fitSubject, toastSlice } from "./batch/toast-text.mjs";
 import { statusWithReason } from "./reason-text.mjs";
+import { recoveredSaveTries } from "./batch/save-errors.mjs";
 import { escapeHTML as esc } from "./ui-kit/util.mjs";
 
 const AWAY_MS = 5 * 60_000;           // a tab hidden at least this long gets a digest on return
@@ -85,6 +86,9 @@ function lineFor(rec, state, h) {
   if (state === "retry") tail = tfmt("AIIMG.Notify.RetryTail", { n: o.retryable }, "");
   // UX phase 1: a 1-version result that was NOT applied because the image changed since it was sent
   if (state === "pick" && rec.parked) tail = tloc("AIIMG.Notify.ParkedTail", "the image changed since it was sent; not replaced");
+  // 2026-12-09: a result saved only after failed attempts says so (the reason is in the batches window)
+  const tries = (state === "done" || state === "partial") && !tail ? recoveredSaveTries(rec) : 0;
+  if (tries) tail = tfmt("AIIMG.Notify.SaveTriesTail", { n: tries }, `saved after ${tries} failed save attempt(s)`);
   if (state === "expiring" && o.deadline) {
     tail = tfmt(o.deadline.kind === "gemini" ? "AIIMG.Notify.ExpiresGemini" : "AIIMG.Notify.ExpiresLocal",
       { time: new Date(o.deadline.at).toLocaleString(game.i18n?.lang || undefined) }, "");

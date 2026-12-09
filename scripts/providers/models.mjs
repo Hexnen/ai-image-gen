@@ -204,12 +204,14 @@ export const MODELS = {
       // Unmeasured figures hold until the log has real runs of that kind (the learned price then takes over).
       thoughts: { minimal: 400, medium: 1580, high: 9300 },
       // thinking per level x size tier (fix 2026-12-09, real NB3 calls; the level does not scale with the tier the same way):
-      // - medium MEASURED at every tier (batch sketch paints 2026-12-08: 1K 1,522 / 1,579, 2K 899, 4K 1,026, 8K 5,580);
+      // - medium MEASURED at every tier (batch sketch paints 2026-12-08: 1K 1,522 / 1,579, 2K 899, 8K 5,580); 4K MEASURED n=4, the
+      //   median 2,210 (sketch paint 1,026 + the three "Generuj scenę" 9:16 Batch runs of 2026-12-09: 3,377 / 2,443 / 1,976; the
+      //   1,026 alone priced those runs 6-14% low);
       // - high MEASURED at 4K (9,539, batch alleys sketch paint) and 8K (9,039, batch "Generuj scenę" city block, 2:3); 1K and 2K
       //   NOT measured: ASSUMED ~9k like the measured tiers (`thoughts.high`).
       // A level missing here scales its `thoughts` figure by the default level's tier share (minimal: geminiThoughtTokens).
       thoughtsBySize: {
-        medium: { "1K": 1580, "2K": 899, "4K": 1026, "8K": 5580 },
+        medium: { "1K": 1580, "2K": 899, "4K": 2210, "8K": 5580 },
         high: { "1K": 9300, "2K": 9300, "4K": 9539, "8K": 9039 }
       },
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],

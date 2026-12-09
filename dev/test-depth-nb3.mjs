@@ -117,7 +117,7 @@ await test("price Now: picture 3,780 tok + thinking at 4K minimal + prompt text 
   const promptChars = G.genPrompt(d, { cfg }).length;
   const t = C.geminiEstimateTokens(NB3, { imageSize: "4K", thinkingLevel: "minimal", refs: 1, promptChars });
   assert.equal(t.image, 3780);
-  assert.equal(t.thoughts, Math.round(400 * 1026 / 1580), "minimal scaled by the 4K share (thoughtsBySize)");
+  assert.equal(t.thoughts, Math.round(400 * 2210 / 1580), "minimal scaled by the 4K share (thoughtsBySize)");
   const want = (t.image * 30 + t.thoughts * 7.5 + t.in * 1.5) / 1e6;   // NB3 sync: $30 image / $7.50 text out / $1.50 in per 1M
   const e = R.sceneDepthEstimate(d, CITY, "now");
   near(e.usd, want, 1e-12);

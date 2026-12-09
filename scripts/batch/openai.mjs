@@ -136,7 +136,7 @@ function outputRow(row, stats) {
     mime: "image/png",
     error: error || undefined,
     cost: openaiBatchCost(body?.usage),
-    tokens: tokensFrom(body),
+    tokens: tokensFrom(body, { image: !error && !!body?.data?.[0]?.b64_json }),
   };
 }
 

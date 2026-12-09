@@ -11,6 +11,7 @@ import { fitHeight } from "./fit-window.mjs";
 import { clock, escapeHTML as esc, tx, rerender } from "./ui-kit/util.mjs";
 import { scope } from "./sync/scope.mjs";
 import { fmtUsd } from "./image-cost.mjs";
+import { saveErrorList } from "./batch/save-errors.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const when = (t) => {
@@ -122,6 +123,14 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
         const d = item ? groups({ items: [item] }, h)[0] : null;
         return { who: d ? [d.name, d.kind].filter(Boolean).join(" · ") : f.id, text: reasonFor(f.error).text, raw: String(f.error) };
       });
+      // 2026-12-09: failed save attempts, also of results saved later (before: only a console.warn on the ingesting page)
+      const saveTries = saveErrorList(rec).slice(0, 3).map((e) => {
+        const item = rec.items?.find((i) => i.id === e.id);
+        const d = item ? groups({ items: [item] }, h)[0] : null;
+        return tx(`AIIMG.Batches.SaveTries.${e.state}`, "{name}: saving failed {n}× (last at {time}: {error})", {
+          name: d ? d.name : e.id, n: e.n, time: e.at ? when(e.at) : "?", error: reasonFor(e.error).text || e.error
+        });
+      });
       return {
         id: rec.id,
         items,
@@ -148,7 +157,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
         itemReasons: rec.error ? [] : itemReasons,
         // W6-K: paid results whose save failed: truthful state + the real reason + a Retry save button
         retryable,
-        retryNote: retryable ? tx("AIIMG.Batches.RetryAvailable", "{n} paid image(s) not saved: retry available", { n: retryable }) : "",
+        retryNote: [retryable ? tx("AIIMG.Batches.RetryAvailable", "{n} paid image(s) not saved: retry available", { n: retryable }) : "", ...saveTries].filter(Boolean).join(" · "),
         retrying: !!(rec.retrying && rec.retrying.until > now),
         active: isActive(rec),
         abandonable: isActive(rec) || rec.status === "submitting",

@@ -30,6 +30,7 @@ export const LOG_FIELDS = [
   "cacheRead", "cacheWrite",  // AI builder (kind "build"): prompt-cache tokens read / written per request
   "estTokens",                // W6-D: estimate {refs, out} (third-party token tables) shown next to the real `tokens`
   "target", "tokenUuid",      // bugfix H-01: the slot a Teraz run was for (portrait / token / both) and its placed token
+  "ingestMs", "saveTries",    // 2026-12-09 batch result: time from the result's arrival to its save (retries), failed save attempts before it
   LOCAL_FLAG                  // decision 27: prompt/description kept only in the calling GM's browser (never in the file)
 ];
 
@@ -51,8 +52,14 @@ const monthOf = (ts) => String(ts).slice(0, 7);
 
 // ---------- sanitising ----------
 
-/** Tokeny z obiektu usage/usageMetadata (albo z całej odpowiedzi). */
-export function tokensFrom(obj) {
+/**
+ * Tokeny z obiektu usage/usageMetadata (albo z całej odpowiedzi). `img` = the IMAGE part of the INPUT (references; cost-learning
+ * reads in - img as the prompt text), `imgOut` (2026-12-09) = the image part of the OUTPUT: Gemini candidatesTokensDetails /
+ * output_tokens_by_modality, OpenAI output_tokens_details.image_tokens; with `image: true` (the response carries a picture) and
+ * no breakdown, all of `out` (as geminiBatchCost prices it). Before, an NB3 batch row showed only `img: 0` (no references), which
+ * read as "no image tokens".
+ */
+export function tokensFrom(obj, { image = false } = {}) {
   const u = obj?.usage ?? obj?.usageMetadata ?? obj?.usage_metadata ?? obj;
   if (!u || typeof u !== "object") return null;
   // Gemini Interactions API (Nano Banana 2.1 / 3): total_input_tokens / total_output_tokens
@@ -68,7 +75,11 @@ export function tokensFrom(obj) {
   // Gemini thinking: billed (text-output rate) but OUTSIDE candidatesTokenCount / total_output_tokens (real NB3 call 2026-12-08:
   // totalTokenCount 2689 = 47 in + 1120 out + 1522 thoughts), so the log keeps it apart: in + out + thoughts = what was billed
   const thoughts = Number(u.thoughtsTokenCount ?? u.thoughts_token_count ?? u.total_thought_tokens);
-  return { in: Number(inT) || 0, out: Number(outT) || 0, ...(Number.isFinite(img) ? { img } : {}), ...(thoughts > 0 ? { thoughts } : {}) };
+  const outDet = u.candidatesTokensDetails ?? u.candidates_tokens_details ?? u.output_tokens_by_modality;
+  const imgOut = Array.isArray(outDet) ? outDet.filter((d) => String(d?.modality ?? "").toUpperCase() === "IMAGE").reduce((a, d) => a + (Number(d?.tokenCount ?? d?.token_count ?? d?.tokens) || 0), 0)
+    : Number.isFinite(Number(u.output_tokens_details?.image_tokens)) ? Number(u.output_tokens_details.image_tokens)
+      : image ? Number(outT) || 0 : NaN;
+  return { in: Number(inT) || 0, out: Number(outT) || 0, ...(Number.isFinite(img) ? { img } : {}), ...(Number.isFinite(imgOut) ? { imgOut } : {}), ...(thoughts > 0 ? { thoughts } : {}) };
 }
 
 /** Limity długości pól tekstowych (plik miesiąca jest przepisywany w całości przy każdym wpisie). */
@@ -384,7 +395,7 @@ export function findSubmitEntry(batchId, itemId) {
 }
 
 /** Wpis „batch-result" dla jednego itemu (sukces albo błąd; `status` nadpisuje, np. "cancelled"). */
-export function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia } = {}) {
+export function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, seenAt, saveTries } = {}) {
   // wznowiony ingest / ponowne czytanie pliku błędów nie dubluje wpisów
   for (const arr of months.values()) {
     if (arr.some((x) => x.kind === "batch-result" && x.batchId === rec.id && x.itemId === itemId)) return Promise.resolve(null);
@@ -404,8 +415,12 @@ export function logBatchResult(rec, itemId, { ok, status, error, cost = 0, token
     cost, costKind: "actual",
     tokens: tokens ?? undefined,
     bytesBefore, bytesAfter, optimizedVia,
-    // czas oczekiwania na wynik (od wysyłki), nie czas jednego żądania
-    durationMs: rec.createdAt ? Date.now() - rec.createdAt : undefined,
+    // czas oczekiwania na wynik (od wysyłki), nie czas jednego żądania. 2026-12-09: until the result was first READ here
+    // (`seenAt`, ingest.mjs), not until it was saved: a save retried after 60 s + 180 s no longer counts as provider time;
+    // that wait is `ingestMs` (with `saveTries` failed attempts before it)
+    durationMs: rec.createdAt ? (Number(seenAt) > 0 ? Number(seenAt) : Date.now()) - rec.createdAt : undefined,
+    ingestMs: Number(seenAt) > 0 ? Math.max(0, Date.now() - Number(seenAt)) : undefined,
+    saveTries: Number(saveTries) > 0 ? Number(saveTries) : undefined,
     docUuid: item?.target?.uuid ?? item?.meta?.payload?.actorUuid,
     docName: item?.meta?.name ?? sub?.docName,
     typeKey: item?.meta?.typeKey ?? sub?.typeKey,

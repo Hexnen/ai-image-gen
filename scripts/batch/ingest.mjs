@@ -50,6 +50,11 @@ export function stateOf(rec) {
     nextTry: { ...(ing.nextTry ?? {}) },
     costs: { ...(ing.costs ?? {}) },         // D161: item id -> cost of every settled item (the end of the batch books the missing ones)
     applying: ing.applying ?? null,         // D160: {id, page, path}: the apply intent written right before the side effect
+    // 2026-12-09 (a paid scene whose save failed twice, then worked, left no trace: the reason was only a console.warn on the
+    // lease page): item id -> {n, error, at, saved?} of its failed save attempts, kept after the item settles (history) and moved
+    // to the finished record (`saveErrors`, finishBatch); the batches window and the notification show it (save-errors.mjs)
+    saveErrors: { ...(rec.saveErrors ?? {}), ...(ing.saveErrors ?? {}) },
+    seen: { ...(ing.seen ?? {}) },          // item id -> when its result was first read here (the log's provider time ends there)
     incomplete: false,   // są pozycje z błędem przejściowym: zostaw rekord pending, ponów w następnym ticku
     lost: false,         // straciliśmy dzierżawę albo rekord przestał być aktywny
   };
@@ -67,7 +72,8 @@ export function resultOf(st) {
 
 const persist = (rec, st) =>
   markIngested(rec.id, st.done, st.cost, st.failed, st.candidates, {
-    attempts: st.attempts, saved: st.saved, nextTry: st.nextTry, costs: st.costs, ...(st.applying ? { applying: st.applying } : {})
+    attempts: st.attempts, saved: st.saved, nextTry: st.nextTry, costs: st.costs, ...(st.applying ? { applying: st.applying } : {}),
+    ...(Object.keys(st.saveErrors).length ? { saveErrors: st.saveErrors } : {}), ...(Object.keys(st.seen).length ? { seen: st.seen } : {})
   });
 
 /*
@@ -122,6 +128,9 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   }
   else if (candidate) st.candidates.push({ id, path, cost, ...(parked ? { parked: true } : {}) });
   st.cost += cost;
+  const seenAt = st.seen[id], saveTries = st.saveErrors[id]?.n;
+  if (st.saveErrors[id]) st.saveErrors[id] = { ...st.saveErrors[id], saved: !!ok };
+  delete st.seen[id];
   delete st.attempts[id];
   delete st.saved[id];
   delete st.nextTry[id];
@@ -132,7 +141,7 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   // key (finishBatch); a page that books it again writes the same key. Before D161 the cost was added to this page's share here
   // and was lost in that gap (P20: 0.04 of 0.05 in 4 of 4 runs).
   await bookItemCosts(rec.id, { [id]: cost }).catch((e) => console.warn(`moinens-ai-gen | batch ${rec.id}: cost of ${id} not booked yet (booked at the end)`, e));
-  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats) });
+  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats), seenAt, saveTries });
   return marked;
 }
 
@@ -147,17 +156,25 @@ async function handleRow(rec, st, item, row) {
   if (row.error || !row.b64) {
     return settle(rec, st, id, { ok: false, error: row.error || "No image in the batch response", cost: row.cost ?? 0, tokens: row.tokens });
   }
+  st.seen[id] ??= Date.now();   // the result is here: the provider's part of the log's time ends now (not at a retried save)
   // W6-K: odstęp między próbami (nie trzy próby w 30 s); obraz czeka u dostawcy
   if ((st.nextTry[id] ?? 0) > Date.now()) { st.incomplete = true; return true; }
-  if (!(await ingestFence(rec.id))) return false;   // stage 5: lost the lease or the jobs page while waiting (frozen tab)
+  if (!(await ingestFence(rec.id))) {   // stage 5: lost the lease or the jobs page while waiting (frozen tab)
+    console.warn(`moinens-ai-gen | batch ${rec.id}: item ${id} not saved here: this page no longer holds the batch (lease or jobs page); another page or the next check takes it`);
+    return false;
+  }
   const r = await applyBatchItem(item, b64ToBlob(row.b64, row.mime || "image/png"), rec, st.saved[id], { cost: row.cost ?? 0, gate: intentGate(rec, st, id) });
-  if (r.lost) return false;   // D160: the intent was not written (lost the lease meanwhile): nothing applied here
+  if (r.lost) {   // D160: the intent was not written (lost the lease meanwhile): nothing applied here
+    console.warn(`moinens-ai-gen | batch ${rec.id}: item ${id} saved at ${r.path ?? "?"} but not applied here: the apply intent could not be written (lease lost or the record could not be re-read); the next check applies it`);
+    return false;
+  }
   if (st.applying?.id === id) st.applying = null;   // the side effect failed: no intent stays behind (the item is retried)
   if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) st.saved[id] = r.path;
   appliedHere.delete(applyKey(rec, id));   // D160: the side effect failed: this page's intent no longer says "applied"
   const n =(st.attempts[id] ?? 0) + 1;
   st.attempts[id] = n;
+  st.saveErrors[id] = { n: (st.saveErrors[id]?.n ?? 0) + 1, error: redact(String(r.error ?? "error")).slice(0, 400), at: Date.now() };
   console.warn(`moinens-ai-gen | batch ${rec.id}: saving item ${id} failed (attempt ${n}/${MAX_ATTEMPTS})`, r.error);
   // Session lost / no upload permission: retrying on this client cannot help -> stop at once, keep it recoverable.
   const clientBlocked = r.reason === "session" || r.reason === "permission";
@@ -216,6 +233,8 @@ export async function finishBatch(cur, st, { terminalStatus = "done", error, ext
   // W6-K: ile opłaconych obrazów czeka na ponowienie zapisu (+ gdzie je pobrać ponownie: `extra.remote`)
   const retryable = retryableOf(r.failed).length;
   patch.retryable = retryable || undefined;
+  // 2026-12-09: the failed save attempts stay on the finished record (the batches window, the notification)
+  patch.saveErrors = Object.keys(st.saveErrors).length ? st.saveErrors : undefined;
   if (retryable && extra) Object.assign(patch, extra);
   return patchBatch(cur.id, patch, { onlyActive: true, lease: true });
 }

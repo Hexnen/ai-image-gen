@@ -18,10 +18,10 @@
 // same create data as a generated scene (scene-gen-plan.mjs sceneData: the grid exactly `squares` across, the mode flag, a
 // map's flat view), then its thumbnail. Everything else (scenes, folders, compendium entries, actors...) goes to core
 // untouched: the listener only steps in for a picture.
-import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
+import { MODULE_ID } from "../constants.mjs";
 import { normalizeSceneMode, sceneTypeKey } from "./scene-mode.mjs";
 import { SQUARES_RANGE, SQUARES_DEFAULT, MAP_PX_PER_SQUARE, gridSizeFor, sceneData } from "./scene-gen-plan.mjs";
-import { slug, slugWith, sniffMime } from "../save-image.mjs";
+import { slugWith, sniffMime, typeDirFor } from "../save-image.mjs";
 import { imageSize } from "../img/png.mjs";
 
 /** World setting: create at once with the defaults, no window. */
@@ -118,7 +118,7 @@ export function dropFolderId(target, scenes = globalThis.game?.scenes) {
 }
 
 /** The folder an OS file is uploaded to: the scene type's own (where "Generuj scenę" saves; scene-gen.mjs typeDir). */
-export const uploadDir = (mode) => `${DATA_ROOT}/${slug(MODULE_ID, "module")}/${slug(sceneTypeKey(normalizeSceneMode(mode)).split(".").slice(1).join("-"), "image")}`;
+export const uploadDir = (mode) => typeDirFor(sceneTypeKey(normalizeSceneMode(mode)), MODULE_ID);
 
 /** May this user make scenes from a drop? GM and Scene creation allowed. */
 export function canDrop(user = globalThis.game?.user) {

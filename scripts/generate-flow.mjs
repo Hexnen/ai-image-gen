@@ -478,7 +478,7 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
       const entry = await logCall({
         ...vbase, status: "ok", durationMs: r.durationMs, route: r.route, cost: r.cost, costKind: r.costKind,
         // tokeny OpenAI dotyczą całego żądania (n obrazów): tylko przy pojedynczej wersji
-        tokens: cfg.provider === "openai" && count > 1 ? undefined : tokensFrom(r.raw) ?? undefined,
+        tokens: cfg.provider === "openai" && count > 1 ? undefined : tokensFrom(r.raw, { image: true }) ?? undefined,
         // W6-D: szacunek (refs + wyjście jednego obrazu) obok prawdziwych tokenów; przy OpenAI n>1 refs są w całym żądaniu
         estTokens
       });

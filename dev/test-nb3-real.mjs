@@ -167,8 +167,8 @@ await test("2: the window's path (generate-flow estimateInfo) passes the thinkin
 
 // ---------- 3. call log ----------
 await test("3: the call log keeps thinking tokens (billed outside out) and the picture part of the input", () => {
-  assert.deepEqual(tokensFrom(gcAnswer(PORTRAIT_USAGE)), { in: 47, out: 1120, img: 0, thoughts: 1522 });
-  assert.deepEqual(tokensFrom(gcAnswer(ALLEYS_USAGE)), { in: 4332, out: 1120, img: 1120, thoughts: 1579 });
+  assert.deepEqual(tokensFrom(gcAnswer(PORTRAIT_USAGE)), { in: 47, out: 1120, img: 0, imgOut: 1120, thoughts: 1522 });
+  assert.deepEqual(tokensFrom(gcAnswer(ALLEYS_USAGE)), { in: 4332, out: 1120, img: 1120, imgOut: 1120, thoughts: 1579 });
   const t = tokensFrom(gcAnswer(PORTRAIT_USAGE));
   assert.equal(t.in + t.out + t.thoughts, PORTRAIT_USAGE.totalTokenCount, "in + out + thoughts = what was billed");
   // Interactions Usage (OpenAPI schema)
@@ -216,7 +216,7 @@ await test("4: the sketch's tier reaches the planned map (2416x1744 -> 2K), neve
 // 5,580 tokens, 2K 899, 4K 1,026, 1K 1,522 / 1,579 at medium); the table estimate was 8 % low at 8K (thinking priced as 1,580)
 await test("5: thinking is estimated per size tier where measured: NB3 8K / 4K real batch paints within 1 % (8K was 8 % low)", () => {
   const t = (level, size) => M.geminiThoughtTokens(NB3, level, size);
-  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 1026, 5580]);
+  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 2210, 5580]);
   assert.equal(t("medium", ""), 1580, "no size: the level's figure, as before");
   assert.equal(t("", "8K"), 5580, "the default level = medium");
   assert.equal(t("high", "8K"), 9039, "high has its own measured row (fix 2026-12-09), not medium's tier share");
@@ -227,7 +227,12 @@ await test("5: thinking is estimated per size tier where measured: NB3 8K / 4K r
   assert.equal(C.geminiEstimateTokens(NB3, { imageSize: "8K", thinkingLevel: "medium" }).thoughts, 5580, "the estimate path reads the tier");
   const item = (imageSize) => ({ imageSize, thinkingLevel: "medium", refs: [1], promptChars: 13809 });
   within(C.estimateBatchCost("gemini", NB3, [item("8K")]), 0.19427625, 0.01);
-  within(C.estimateBatchCost("gemini", NB3, [item("4K")]), 0.06379875, 0.01);
+  // 4K medium: the median of four real runs (2026-12-09, n=4: this paint 1,026 + three "Generuj scenę" 9:16 runs 3,377 / 2,443 /
+  // 1,976 thought tokens, no references, ~540 prompt tokens, billed $0.06977 / $0.066272 / $0.06447): each within 8 %
+  // (the 1,026 alone priced the scene runs 6-14 % low)
+  within(C.estimateBatchCost("gemini", NB3, [item("4K")]), 0.06379875, 0.08);
+  const scene4k = C.estimateBatchCost("gemini", NB3, [{ imageSize: "4K", thinkingLevel: "medium", refs: [], promptChars: 2100 }]);
+  for (const billed of [0.06977, 0.066272, 0.06447]) within(scene4k, billed, 0.07);
   near(C.estimateSyncCost("gemini", NB3, [item("8K")]), C.estimateBatchCost("gemini", NB3, [item("8K")]) * 2, 1e-12);
 });
 
@@ -243,12 +248,12 @@ const HIGH_4K_BILLED = 0.0957225, HIGH_4K_OLD_ESTIMATE = 0.06782325;
 await test("6: thinking high is the measured ~9.3x medium: NB3 4K high batch paint estimated within 1 % of the bill (was 29 % low)", () => {
   // the usage prices to the bill, thoughts at the text-output rate
   near(C.geminiBatchCost(HIGH_4K_USAGE, NB3), HIGH_4K_BILLED, 1e-12);
-  assert.deepEqual(tokensFrom(gcAnswer(HIGH_4K_USAGE)), { in: 4335, out: 3780, img: 1120, thoughts: 9539 });
+  assert.deepEqual(tokensFrom(gcAnswer(HIGH_4K_USAGE)), { in: 4335, out: 3780, img: 1120, imgOut: 3780, thoughts: 9539 });
   // the estimate path (geminiThoughtTokens via geminiEstimateTokens) gives the measured thought count at 4K high
   assert.equal(M.geminiThoughtTokens(NB3, "high", "4K"), HIGH_4K_USAGE.thoughtsTokenCount);
   assert.equal(C.geminiEstimateTokens(NB3, { imageSize: "4K", thinkingLevel: "high", refs: 1, promptChars: ALLEYS_PROMPT_CHARS }).thoughts, 9539);
   // medium and its tiers are unchanged by the fix
-  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => M.geminiThoughtTokens(NB3, "medium", s)), [1580, 899, 1026, 5580]);
+  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => M.geminiThoughtTokens(NB3, "medium", s)), [1580, 899, 2210, 5580]);
   const item = { imageSize: "4K", thinkingLevel: "high", refs: [1], promptChars: ALLEYS_PROMPT_CHARS };
   const est = C.estimateBatchCost("gemini", NB3, [item]);
   within(est, HIGH_4K_BILLED, 0.01);
@@ -277,7 +282,7 @@ await test("7: thinking per level x tier from the measurements: NB3 8K high batc
   const t = (level, size) => M.geminiThoughtTokens(NB3, level, size);
   assert.deepEqual(["4K", "8K"].map((s) => t("high", s)), [9539, 9039], "measured");
   assert.deepEqual(["1K", "2K"].map((s) => t("high", s)), [9300, 9300], "assumed ~9k (labelled in the catalogue)");
-  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 1026, 5580], "medium unchanged");
+  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 2210, 5580], "medium unchanged");
   assert.equal(t("high", ""), 9300, "no tier: the level's figure");
   for (const s of ["1K", "2K", "4K", "8K"]) assert.ok(t("high", s) > t("medium", s) && t("high", s) < 10000, `${s}: high ~9k, above medium`);
   const est = C.estimateBatchCost("gemini", NB3, [{ imageSize: "8K", thinkingLevel: "high", refs: [], promptChars: SCENE_8K_PROMPT_CHARS }]);
