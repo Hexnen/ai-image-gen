@@ -15,7 +15,7 @@ import { GenerateDialog } from "./generate-dialog.mjs";
 import { registerSheetButtons } from "./sheet-button.mjs";
 import { registerContextMenus } from "./context-menu.mjs";
 import { openPickForBatch } from "./pick-app.mjs";
-import { runMigrations } from "./migrate.mjs";
+import { runMigrations, migrateTokenHints } from "./migrate.mjs";
 import { migrateFromAiImageGen } from "./migrate-id.mjs";
 import { initVault, listenVault } from "./key-vault.mjs";
 import { syncOptimizerProfile } from "./optimize.mjs";
@@ -157,6 +157,12 @@ Hooks.once("ready", async () => {
         output: { maxEdge: 4096, format: "webp", quality: 0.9 } }
     });
   } catch (e) { console.error(`${MODULE_ID} | AI Tile type`, e); }
+  // 2026-12-09: a saved vehicle / challenge token type still holding the old "head and shoulders" hint gets its type's hint
+  if (game.user.isGM) {
+    migrateTokenHints(configStore.patchSavedConfig)
+      .then((keys) => keys.length && console.info(`${MODULE_ID} | token prompt hint fitted to the actor type:`, keys))
+      .catch((e) => console.warn(`${MODULE_ID} | token prompt hint migration`, e));
+  }
   // W7-B: a saved AI Tile prompt equal to an earlier default (two images) becomes the current default; own templates stay
   if (game.user.isGM) {
     configStore.patchSavedConfig(TILE_TYPE_KEY, (s) => (isLegacyTilePrompt(s.promptTemplate) ? { promptTemplate: DEFAULT_TILE_PROMPT } : null))

@@ -938,3 +938,19 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/*
+ * 2026-12-09 compact form windows ("Generuj scenę" did not fit a 1080p window; the sketch paint window shares its rows):
+ * two rows side by side (.aiimg-pair: a hidden one leaves the line to the other), hints as a (?) after the label
+ * (ui-kit/util.mjs hintTip), empty note paragraphs take no room.
+ */
+.aiimg-pair { display: flex; gap: 0.75rem; align-items: center; }
+.aiimg-pair > .form-group { flex: 1 1 0; min-width: 0; margin: 0; }
+.aiimg-pair > .form-group.aiimg-wide { flex-grow: 1.5; }
+.aiimg-pair > .form-group > label { flex: 0 1 auto; white-space: nowrap; }
+.aiimg-pair > .form-group > .form-fields { flex: 1 1 0; min-width: 0; }
+.aiimg-pair > .form-group > .form-fields > :is(input, select) { min-width: 0; }
+.aiimg-hint-tip { margin-left: 0.3em; font-size: 0.85em; opacity: 0.55; cursor: help; }
+.aiimg-hint-tip:is(:hover, :focus-visible) { opacity: 1; }
+.aiimg-compact p.hint:empty { display: none; }
+.aiimg-compact .form-group.stacked > textarea { min-height: 0; }

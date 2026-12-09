@@ -249,7 +249,7 @@ function fakeWindow({ model = "gemini|gemini-nano-banana-3", style = "" } = {}) 
   };
   const sel = {
     form: { elements: f }, ".aiimg-scene-think": node(), ".aiimg-scene-runhint": node(), ".aiimg-scene-size": node({ innerHTML: "" }), ".aiimg-scene-price": node({ innerHTML: "" }),
-    ".aiimg-scene-nokey": node({ innerHTML: "" }), ".aiimg-scene-squares": node(), ".aiimg-scene-tier": node(), ".aiimg-scene-mode-hint": node(), ".aiimg-scene-settings": node(),
+    ".aiimg-scene-nokey": node({ innerHTML: "" }), ".aiimg-scene-squares": node(), ".aiimg-scene-tier": node(), ".aiimg-scene-mode-hint": node({ dataset: {} }), ".aiimg-scene-settings": node(),
     'button[data-action="ok"]': node(), '[data-run-price="fast"]': node(), '[data-run-price="batch"]': node()
   };
   const el = { matches: () => false, querySelector: (s) => sel[s] ?? null, querySelectorAll: (s) => (s === 'input[name="run"]' ? radios : s === ".aiimg-scene-persp" ? persp : []) };
@@ -284,7 +284,7 @@ await test("window: starts on Nano Banana 3 and the last style; caption, price a
     // the perspective view: its rows shown, its camera in the priced template, the answers carry the view
     f.view.value = "perspective"; f.view.fire("change");
     f.strength.value = "14"; f.cx.value = "40"; f.strength.fire("change");
-    seen.persp = { shown: persp.every((g) => !g.hidden), tpl: estCalls.at(-1).promptTemplate ?? "", hint: sel[".aiimg-scene-mode-hint"].textContent, answers: ok.callback(null, { form: w.form }) };
+    seen.persp = { shown: persp.every((g) => !g.hidden), tpl: estCalls.at(-1).promptTemplate ?? "", hint: sel[".aiimg-scene-mode-hint"].dataset.tooltip, answers: ok.callback(null, { form: w.form }) };
     // the shape: 9:16 (NB3 has it), the caption follows
     f.shape.value = "9:16"; f.shape.fire("change");
     seen.tall = sel[".aiimg-scene-size"].innerHTML;
@@ -450,6 +450,40 @@ await test("Batch (OpenAI 2.5) ingested on a fresh page: the registered handler 
   assert.ok(notes.some(([k, m]) => k === "info" && m.startsWith("AIIMG.SceneMap.GenDone")));
 });
 
+await test("\"Keep the raw model file\" (2026-12-09): on (default) the batch raw stays; off it is emptied once the scene's map is saved, and an emptied raw never makes a scene", async () => {
+  const BIG = Buffer.concat([Buffer.from(PNG), Buffer.alloc(4096, 7)]).toString("base64");   // a "real" picture (> 1 KB)
+  const run = async (name) => {
+    G.sceneGenTestHooks.submit = (o) => api.submitImageBatch(o);
+    let rec;
+    try { rec = R.getBatch((await G.runSceneGen({ mode: "map", name, description: "x", shape: "square", squares: 24, provider: "openai", model: "gpt-image-2.5-sunburst", run: "batch" })).batch.id); }
+    finally { G.sceneGenTestHooks.submit = null; }
+    const out = `file-out-${rec.id}`;
+    remote.set(rec.remoteId, { status: "completed", output_file_id: out });
+    outFiles.set(out, rec.items.map((i) => JSON.stringify({ custom_id: i.id, response: { status_code: 200, body: { data: [{ b64_json: BIG }], usage: { input_tokens: 600, output_tokens: 400, input_tokens_details: { image_tokens: 500, text_tokens: 100 } } } } })).join("\n") + "\n");
+    await checkOpenAI(KEY, R.getBatch(rec.id));
+    assert.equal(R.getBatch(rec.id).status, "done");
+    const to = rec.items[0].meta.saveTo;
+    const raw = [...disk.keys()].find((k) => k.startsWith(`${to.dir}/${to.name}.`));
+    assert.ok(raw, "the batch saved the raw first");
+    return { rec, raw, sc: scenes.find((x) => x.flags?.[MODULE_ID]?.[G.JOB_FLAG] === rec.items[0].meta.payload.jobId) };
+  };
+  const on = await run("Keep On");
+  assert.ok(on.sc, "scene made");
+  assert.ok(disk.get(on.raw).size > 4096, "setting on: the raw stays as it was");
+  store.set(`${MODULE_ID}.keepRawFiles`, false);
+  try {
+    const off = await run("Keep Off");
+    assert.ok(off.sc, "scene made");
+    assert.ok(disk.has(off.sc.levels[0].background.src), "the map is saved");
+    assert.ok(disk.get(off.raw).size <= 1024, `setting off: the raw is emptied (${disk.get(off.raw).size} B)`);
+    // the scene deleted, the item handled again: the emptied raw is refused (permanent), no scene from a 1x1 picture
+    scenes.splice(scenes.indexOf(off.sc), 1);
+    const n = scenes.length;
+    await assert.rejects(G.applySceneGenBatchItem({ path: off.raw, payload: off.rec.items[0].meta.payload }), (e) => e.permanent === true && e.code === "rawEmptied");
+    assert.equal(scenes.length, n);
+  } finally { store.delete(`${MODULE_ID}.keepRawFiles`); }
+});
+
 await test("Batch refusals: a model without a Batch API and a missing key send nothing", async () => {
   const n = sent.calls.length;
   notes.length = 0;
@@ -564,8 +598,8 @@ await test("views: flat map, central-perspective map (the sketch's camera words,
   assert.equal(P.viewChoice("?").view.mode, "flat", "default: flat");
   const pv = P.sceneViewText({ mode: "perspective", strength: 0.1, cx: 0.5, cy: 0.5 });
   assert.ok(pv.includes(W.perspCameraText({ cx: 0.5, cy: 0.5 })) && pv.includes(W.PERSP_FLAT_PARTS.replace(/\.$/, "")), "the sketch's camera words, one copy");
-  assert.ok(pv.includes(W.perspLeanText(0.1)) && pv.endsWith(`${W.MAP_SHADOWS}.`), "the lean and the shadows, one copy (view-words.mjs)");
-  assert.match(pv, /about 10% as wide as the building itself/);
+  assert.ok(pv.includes(W.perspLeanText(0.1)) && pv.endsWith(W.MAP_SHADOWS_SENTENCE), "the lean and the shadows, one copy (view-words.mjs)");
+  assert.match(pv, /at most about 10% as wide as the building itself/);
   const persp = { mode: "perspective", strength: 0.1, cx: 0.5, cy: 0.5 };
   const a = P.scenePrompt({ template: U.MAP_GENERATE_PROMPT, description: "a city block", mode: "map", view: persp });
   assert.equal(a.promptTemplate, U.MAP_GENERATE_PROMPT.replace(U.MAP_VIEW_FLAT, pv));
@@ -596,13 +630,28 @@ await test("prompt fix 2026-12-09 (paid 3-view test): a mild lean that scales wi
   const Rn = await import("../scripts/sketch/sketch-render.mjs");
   const { createHash } = await import("node:crypto");
   // the lean is the sliver of wall at the picture's edge as a share of the building's width: it follows the strength
-  const pct = (s) => Number(P.sceneViewText({ mode: "perspective", strength: s }).match(/about (\d+)% as wide as the building itself/)[1]);
+  const pct = (s) => Number(P.sceneViewText({ mode: "perspective", strength: s }).match(/at most about (\d+)% as wide as the building itself/)[1]);
   assert.deepEqual([0.02, 0.1, 0.2, 0.3].map(pct), [2, 10, 20, 30]);
   const pv = P.sceneViewText({ mode: "perspective", strength: 0.1, cx: 0.5, cy: 0.5 });
   assert.match(pv, /very high[^]*long telephoto lens[^]*never a low drone, wide-angle or oblique shot/);
-  assert.match(pv, /nothing at that point leans/);
+  assert.match(pv, /near that point only roofs show, no wall at all/);
   assert.match(pv, /halfway to the edge about half of that/);
   assert.ok(!/of its distance from that point farther out/.test(pv), "the old distance-share wording (read as a drone photo) is gone");
+  // second paid test (lopsided: tall fronts above the centre, little below, a water tower lying down): all four ways named with
+  // the wall they show, the same amount each way, one window row at most, everything upright
+  assert.match(pv, /above that point shows a thin sliver of its bottom wall, one below it a thin sliver of its top wall, one left of it a thin sliver of its right wall, one right of it a thin sliver of its left wall/);
+  assert.match(pv, /the same thin amount in every direction[^]*never more on one side of the picture than on the other \(no tilted camera\)/);
+  assert.match(pv, /at most one row of windows/);
+  assert.ok(pv.includes(W.PERSP_UPRIGHT) && /water tanks[^]*stand vertical, never lying on their side/.test(W.PERSP_UPRIGHT));
+  // the flat view's non-camera rules stay in the perspective view (one copy each): roofs fill the footprint (+ only the sliver),
+  // raised structures show their deck, short soft shadows
+  for (const k of ["MAP_ROOFS_FLAT", "MAP_RAISED", "MAP_SHADOWS_SENTENCE"]) assert.ok(U.MAP_VIEW_FLAT.includes(W[k]), `flat: ${k}`);
+  assert.equal(U.MAP_VIEW_FLAT, `VIEW: ${W.TOP_DOWN_VIEW}. ${W.MAP_ROOFS_FLAT} ${W.MAP_RAISED} ${W.MAP_SHADOWS_SENTENCE}`, "flat: the camera sentence + the shared rules");
+  for (const k of ["MAP_ROOFS_PERSP", "MAP_RAISED", "MAP_SHADOWS_SENTENCE"]) assert.ok(pv.includes(W[k]), `perspective: ${k}`);
+  assert.match(W.MAP_ROOFS_PERSP, /each roof fills its building's whole footprint right up to the footprint's edge, and the only extra is that thin sliver/);
+  assert.ok(!pv.includes(W.MAP_ROOFS_FLAT) && !pv.includes(W.TOP_DOWN_VIEW), "no flat camera words in the perspective view");
+  // the flat template is byte for byte the one saved worlds hold (scenePrompt finds and swaps exactly it)
+  assert.equal(createHash("sha256").update(U.MAP_VIEW_FLAT).digest("hex"), "559b9173a7eb76b239b7c75427865f16f950296d474aafab726c79d68bbe6b3f");
   // flat: roofs fill the footprint, no wall strips, raised structures show their top, shadows short (a style may set the light)
   assert.match(U.MAP_VIEW_FLAT, /each roof fills its building's whole footprint right up to the footprint's edge, with no strip of wall, brick or windows along any side/);
   assert.match(U.MAP_VIEW_FLAT, /Raised structures \([^)]*\) show only their top surface from above \(deck, rails, walkway\), never their side trusses, bracing or girders/);

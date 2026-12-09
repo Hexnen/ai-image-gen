@@ -1,13 +1,13 @@
 import { MODULE_ID, DATA_ROOT } from "./constants.mjs";
 import { commitCandidate, defaultTargets } from "./generate-flow.mjs";
-import { applyTargets, notifyApplied, itemTargets, fieldValue, candidateUsers } from "./history.mjs";
+import { applyTargets, notifyApplied, itemTargets, fieldValue, candidateUsers, frameOf } from "./history.mjs";
 import { getBatch, patchBatch, claimPick, releasePick } from "./batch/record.mjs";
 import { keepPicked, candidateDir, applyPickedExternal } from "./batch/apply.mjs";
 import { batchUi } from "./batch/external.mjs";
 import { inFolder } from "./history-core.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
-import { optimizeForSave, optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
+import { optimizeForSave, optimizeEnabled, outputOptsFor, fmtBytes } from "./optimize.mjs";
 import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, discardNoteKey, closePromptOf } from "./pick-logic.mjs";
 import { moneyDecimals } from "./gen-rules.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
@@ -193,7 +193,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** Zmierz optymalizację kandydatów w tle (wynik jest użyty przy zapisie, bez ponownego kodowania). */
   async #measure() {
     if (this.source !== "memory" || !optimizeEnabled()) return;
-    const opts = this.outOpts ?? outputOptsFromConfig(this.meta?.typeKey ? getConfig(this.meta.typeKey) : {});
+    const opts = this.outOpts ?? outputOptsFor(this.meta, getConfig);
     for (const c of this.cands) {
       if (this.#closed) return;
       if (c.opt || c.measuring || !c.blob) continue;
@@ -335,7 +335,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
           ui.notifications.warn(t("AIIMG.Pick.KeepFailed", { folder: this.#folder() }));
         }
         // UX phase 1: the old image goes to history; the notification offers "Cofnij"
-        applied = await applyTargets(this.targets, path, { source: "pick", ref: this.batchId });
+        applied = await applyTargets(this.targets, path, { source: "pick", ref: this.batchId, ...frameOf(this.meta) });
         await this.#finishBatch({ status: "done", picked: path, parked: undefined });
       }
       this.#decided = true;
@@ -491,7 +491,8 @@ export async function openPickForBatch(batchId) {
   return PickApp.open({
     document: doc, source: "disk", batchId, targets: itemTargets(first.target), parked: rec.parked,
     // bugfix H-04: where the picked version is copied (the image type's folder, as a 1-version partia saves)
-    meta: { system: first.meta?.system, docType: first.meta?.docType, name: first.meta?.name, typeKey: first.meta?.typeKey },
+    meta: { system: first.meta?.system, docType: first.meta?.docType, name: first.meta?.name, typeKey: first.meta?.typeKey,
+      ...frameOf(first.meta) },
     candidates: rec.candidates.map((c) => ({ path: c.path, cost: c.cost }))
   });
 }

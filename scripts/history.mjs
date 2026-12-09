@@ -7,7 +7,7 @@ import {
   historyChanges
 } from "./history-core.mjs";
 import { deletion } from "./sync/doc-write.mjs";
-import { framedTokenImage } from "./parallax/token-frame.mjs";
+import { framedTokenImage, frameWanted } from "./parallax/token-frame.mjs";
 import { frameFlagKey } from "./parallax/token-frame-core.mjs";
 import { escapeHTML as esc } from "./ui-kit/util.mjs";
 
@@ -70,11 +70,14 @@ export async function applyWithHistory({ uuid, field = "img", slot = "portrait" 
 
 /**
  * Apply one image to every target (portrait and/or token). Token targets get the Tokenizer-framed file when framing is
- * on and Tokenizer is active (parallax/token-frame.mjs; else, or on any failure, the same image). @returns {object[]}
+ * on and Tokenizer is active (parallax/token-frame.mjs; else, or on any failure, the same image). 2026-12-09:
+ * `opts.tokenFrame` = the run's own frame choice (boolean, recorded at submit); missing = the actor type's choice
+ * (token-frame.mjs typeFrameOn: characters framed, vehicles / challenges not). No frame = the plain picture, alpha kept.
+ * @returns {object[]}
  */
-export async function applyTargets(targets, path, opts = {}) {
+export async function applyTargets(targets, path, { tokenFrame, ...opts } = {}) {
   const out = [];
-  const framed = await framedFor(targets, path);
+  const framed = await framedFor(targets, path, tokenFrame);
   for (const t of targets ?? []) {
     const f = framed && t?.slot === "token" ? framed : null;
     out.push(await applyWithHistory(t, f ? f.path : path, f ? { ...opts, frame: f.flag } : opts));
@@ -86,13 +89,19 @@ export async function applyTargets(targets, path, opts = {}) {
   return out;
 }
 
-/** The framed token picture for these targets (one Tokenizer run for the actor's prototype and placed tokens), or null. */
-async function framedFor(targets, path) {
+/** The run's Tokenizer-frame choice for applyTargets, from a run's / batch item's meta (none = the actor type's). */
+export const frameOf = (meta) => (typeof meta?.tokenFrame === "boolean" ? { tokenFrame: meta.tokenFrame } : {});
+
+/**
+ * The framed token picture for these targets (one Tokenizer run for the actor's prototype and placed tokens), or null
+ * (no token target, or no frame wanted for this run / actor type).
+ */
+async function framedFor(targets, path, choice) {
   const tok = (targets ?? []).find((t) => t?.slot === "token");
   if (!tok) return null;
   const doc = await fromUuid(tok.uuid).catch(() => null);
   const actor = doc?.documentName === "Actor" ? doc : doc?.actor ?? null;
-  return actor ? framedTokenImage(actor, path) : null;
+  return actor && frameWanted(actor, choice) ? framedTokenImage(actor, path) : null;
 }
 
 /**

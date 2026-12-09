@@ -22,6 +22,7 @@ import {
 } from "./config-ui-model.mjs";
 import { kindOfTypeKey } from "./tiers.mjs";
 import { isTokenKey } from "./history-core.mjs";
+import { typeFrameOn, setTypeFrame, canFrame } from "./parallax/token-frame.mjs";
 import { openKeys } from "./keys-app.mjs";
 import { fitHeight } from "./fit-window.mjs";
 import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
@@ -559,6 +560,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const visible = types.filter((t) => this.groupFilter === "all" || t.group === this.groupFilter);
     const selected = types.find((t) => t.key === this.selectedKey);
     const cfg = (this.draft ??= getConfig(this.selectedKey));
+    // 2026-12-09: a token type's Tokenizer frame (its own world setting, not the saved type: token-frame.mjs typeFrameOn)
+    if (isTokenKey(this.selectedKey) && typeof cfg.tokenFrame !== "boolean") cfg.tokenFrame = typeFrameOn(this.selectedKey);
 
     const providerList = Object.entries(providers.PROVIDERS).map(([id, p]) => ({
       id, label: p.label, selected: id === cfg.provider, noBatch: !p.supportsBatch && id !== cfg.provider
@@ -612,6 +615,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       canTransparent: providers.supportsTransparent(cfg.provider, cfg.model),
       transparent: !!cfg.transparent,
       transparentNote: this.transparentNote?.draft === this.draft ? this.transparentNote.text : "",
+      tokenFrame: isTokenKey(this.selectedKey) ? { on: !!cfg.tokenFrame, off: !canFrame() } : null,
       defaultCount: cfg.defaultCount,
       isFast: cfg.defaultMode === "fast",
       isBatch: cfg.defaultMode === "batch",
@@ -700,6 +704,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     d.quality = fd.quality ?? d.quality;
     const tEl = form.querySelector("input[name=transparent]");
     if (tEl) d.transparent = tEl.checked;
+    const fEl = form.querySelector("input[name=tokenFrame]");
+    if (fEl) d.tokenFrame = fEl.checked;
     d.imageSize = fd.imageSize ?? d.imageSize;
     d.thinkingLevel = fd.thinkingLevel ?? d.thinkingLevel;
     if (fd.outMaxEdge !== undefined) d.outMaxEdge = Number(fd.outMaxEdge);
@@ -1492,6 +1498,9 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       // dialog or another GM's save since this draft was opened are kept)
       const origin = this.#baselineDraft === this.draft ? this.#origin : null;
       await setConfig(this.selectedKey, rebaseDraft(origin, this.draft, getConfig(this.selectedKey)));
+      // a token type's frame choice lives in its own world setting: written only when changed here (another GM's stays)
+      const frame = this.draft.tokenFrame;
+      if (isTokenKey(this.selectedKey) && typeof frame === "boolean" && frame !== origin?.tokenFrame) await setTypeFrame(this.selectedKey, frame);
       ui.notifications.info(game.i18n.localize("AIIMG.Config.Saved"));
       this.draft = null; // only after success: a failed save keeps the unsaved edits
       return true;

@@ -179,6 +179,7 @@ async function readJsonFile(name) {
 
 async function doLoad() {
   lastLoadTry = Date.now();
+  lastRefresh = Date.now();
   needsReload = false;
   const keys = new Set([monthOf(new Date().toISOString())]);
   const listed = await listedMonths();
@@ -249,6 +250,41 @@ async function ensureLoaded() {
     loading = doLoad();
     await loading;
   }
+}
+
+// ---------- 2026-12-09: rows another GM page wrote ----------
+// The cache was read once per page: a batch ingested (result rows, settled submit rows) by ANOTHER GM page reached this page
+// only when this page wrote the same month itself (writeMonth rebases on the file). A page that only read kept showing the
+// submit rows "pending" and no results, though the file had them (real 6-token NB3 batch, api.callLog.readLog()). Now the
+// readers re-read the recent month files first and merge by id (rebaseOnFile: the file is the base, this page's own unwritten
+// or changed rows stay), at most every REFRESH_MS, in the write queue (never in the middle of a write).
+
+/** Re-read interval of the month files for readers (ms). Tests set 0. */
+export const logRefresh = { everyMs: 2000 };
+let lastRefresh = 0;
+
+/** The months a refresh re-reads: this one and the previous (another page writes now; a settle may touch last month's submit rows). */
+const recentMonths = (now = new Date()) => {
+  const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  return [monthOf(now.toISOString()), monthOf(prev.toISOString())];
+};
+
+/** Merge what the recent month files hold now into the cache (GM; throttled unless `force`). Never throws. */
+async function refreshFromFiles({ force = false } = {}) {
+  if (!isGM() || (!force && Date.now() - lastRefresh < logRefresh.everyMs)) return;
+  lastRefresh = Date.now();
+  try {
+    await serial(async () => {
+      const listed = await listedMonths();
+      for (const key of recentMonths()) {
+        if (replace.has(key)) continue;   // this page's clear is waiting to be written: the file is not the base
+        const r = await readMonthFile(key, listed);
+        if (r.state !== "ok") continue;   // missing / unreadable: keep what this page has
+        if (r.arr.some(carriesSecret)) saveLogSecrets(stripEntries(r.arr).secrets);
+        rebaseOnFile(key, r.arr);
+      }
+    });
+  } catch (e) { console.warn(`${MODULE_ID} | log: re-reading the month files failed`, e); }
 }
 
 async function uploadText(name, text) {
@@ -367,6 +403,7 @@ export async function updateCall(id, patch) {
 export async function readLog({ from, to } = {}) {
   if (!isGM()) return [];
   await ensureLoaded();
+  await refreshFromFiles();
   const lo = from ? new Date(from).getTime() : -Infinity;
   const hi = to ? new Date(to).getTime() : Infinity;
   return [...months.values()].flat()
@@ -395,7 +432,9 @@ export function findSubmitEntry(batchId, itemId) {
 }
 
 /** Wpis „batch-result" dla jednego itemu (sukces albo błąd; `status` nadpisuje, np. "cancelled"). */
-export function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, seenAt, saveTries } = {}) {
+export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, seenAt, saveTries } = {}) {
+  // 2026-12-09: the submit rows (and a result row) another GM page wrote are read first
+  if (isGM()) { await initLog(); await refreshFromFiles(); }
   // wznowiony ingest / ponowne czytanie pliku błędów nie dubluje wpisów
   for (const arr of months.values()) {
     if (arr.some((x) => x.kind === "batch-result" && x.batchId === rec.id && x.itemId === itemId)) return Promise.resolve(null);
@@ -439,6 +478,8 @@ export async function settleBatchLog(rec) {
   if (!isGM() || !rec?.id) return { added: 0, updated: 0 };
   try {
     await initLog();
+    // 2026-12-09: another GM page may have written this batch's rows (its submit rows, its results): read them first
+    await refreshFromFiles({ force: true });
     const all = [...months.values()].flat();
     const plan = settlePlan(rec, all);
     for (const u of plan.updates) {

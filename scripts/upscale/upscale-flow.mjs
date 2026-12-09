@@ -123,7 +123,8 @@ export function releaseWorker() {
 /** Adres pliku z Data dla workera (ten sam serwer; prefiks trasy Foundry). */
 export function fileUrl(path) {
   const p = String(path ?? "");
-  if (/^https?:\/\//i.test(p)) return p;
+  // a blob: URL = a raw held in memory (save-image.mjs saveRawImageEx, "Keep the raw model file" off)
+  if (/^(https?:\/\/|blob:)/i.test(p)) return p;
   return new URL(foundry.utils.getRoute(p.replace(/^\/+/, "")), globalThis.location.origin).href;
 }
 

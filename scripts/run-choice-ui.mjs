@@ -20,13 +20,16 @@ export const thinkingHtml = (opts) => opts.map((o) => `<option value="${esc(o.id
 /** The Mode radios (Now checked), each with its price slot. */
 export const runRadiosHtml = () => RUN_MODES.map((m) => `<label class="aiimg-seg-opt" data-tooltip="${esc(L(`AIIMG.GenUi.ModeTip.${m}`))}"><input type="radio" name="run" value="${m}"${m === "fast" ? " checked" : ""}> <b>${esc(L(`AIIMG.GenUi.Mode.${m}`))}</b> <small data-run-price="${m}"></small></label>`).join(" ");
 
-/** The three rows: Model, Thinking (the levels of `choice`, starting on `thinking`), Mode. */
+/**
+ * The three rows: Model, Thinking (the levels of `choice`, starting on `thinking`), Mode. 2026-12-09: Model and Thinking side by
+ * side (one line; Model alone takes it when the model has no levels).
+ */
 export function runChoiceRows({ cls, choice, thinking }) {
   const modelOpts = modelOptionsHtml(choice);
   const think0 = thinkingFor(choice, thinking);
   return `
-    <div class="form-group"><label>${esc(L("AIIMG.Config.Model"))}</label><div class="form-fields"><select name="model">${modelOpts}</select></div></div>
-    <div class="form-group ${cls}-think"${think0.length ? "" : " hidden"}><label>${esc(L("AIIMG.Config.Thinking"))}</label><div class="form-fields"><select name="thinking">${thinkingHtml(think0)}</select></div></div>
+    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.Config.Model"))}</label><div class="form-fields"><select name="model">${modelOpts}</select></div></div>
+    <div class="form-group ${cls}-think"${think0.length ? "" : " hidden"}><label>${esc(L("AIIMG.Config.Thinking"))}</label><div class="form-fields"><select name="thinking">${thinkingHtml(think0)}</select></div></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.GenUi.When"))}</label><div class="form-fields ${cls}-run">${runRadiosHtml()}</div><p class="hint ${cls}-runhint"></p></div>`;
 }
 

@@ -4,6 +4,12 @@
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 /** Escape text for HTML (text and attribute values). */
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
+/**
+ * 2026-12-09 compact form windows ("Generuj scenę", the sketch paint window; styles/module.css .aiimg-hint-tip): a row's hint as
+ * a (?) after its label, the text in the tooltip (and for screen readers), instead of a hint paragraph under the row. `cls` =
+ * an extra class (a hint the window changes later). "" for no text.
+ */
+export const hintTip = (text, cls = "") => (text ? ` <i class="fa-regular fa-circle-question aiimg-hint-tip${cls ? ` ${cls}` : ""}" role="img" tabindex="0" data-tooltip="${esc(text)}" aria-label="${esc(text)}"></i>` : "");
 
 /**
  * D200: re-render a window after async work finished (a prepare, a probe, an action). Never guard it with

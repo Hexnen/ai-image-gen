@@ -47,6 +47,9 @@ export function stateOf(rec) {
     candidates: [...(ing.candidates ?? [])],
     attempts: { ...(ing.attempts ?? {}) },
     saved: { ...(ing.saved ?? {}) },
+    // 2026-12-09 (a paid "Generuj scenę" Flat row had no bytes / optimizedVia): item id -> {bytesBefore, bytesAfter, via} of the
+    // file saved at `saved` (its apply failed, the next attempt reuses the file and saves nothing, so it had no stats to log)
+    savedStats: { ...(ing.savedStats ?? {}) },
     nextTry: { ...(ing.nextTry ?? {}) },
     costs: { ...(ing.costs ?? {}) },         // D161: item id -> cost of every settled item (the end of the batch books the missing ones)
     applying: ing.applying ?? null,         // D160: {id, page, path}: the apply intent written right before the side effect
@@ -73,6 +76,7 @@ export function resultOf(st) {
 const persist = (rec, st) =>
   markIngested(rec.id, st.done, st.cost, st.failed, st.candidates, {
     attempts: st.attempts, saved: st.saved, nextTry: st.nextTry, costs: st.costs, ...(st.applying ? { applying: st.applying } : {}),
+    ...(Object.keys(st.savedStats).length ? { savedStats: st.savedStats } : {}),
     ...(Object.keys(st.saveErrors).length ? { saveErrors: st.saveErrors } : {}), ...(Object.keys(st.seen).length ? { seen: st.seen } : {})
   });
 
@@ -129,10 +133,12 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   else if (candidate) st.candidates.push({ id, path, cost, ...(parked ? { parked: true } : {}) });
   st.cost += cost;
   const seenAt = st.seen[id], saveTries = st.saveErrors[id]?.n;
+  stats ??= st.savedStats[id];   // a reused file (an earlier attempt saved it): the stats of that save
   if (st.saveErrors[id]) st.saveErrors[id] = { ...st.saveErrors[id], saved: !!ok };
   delete st.seen[id];
   delete st.attempts[id];
   delete st.saved[id];
+  delete st.savedStats[id];
   delete st.nextTry[id];
   const marked = await persist(rec, st);
   if (!marked) return false;
@@ -170,7 +176,10 @@ async function handleRow(rec, st, item, row) {
   }
   if (st.applying?.id === id) st.applying = null;   // the side effect failed: no intent stays behind (the item is retried)
   if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
-  if (r.path) st.saved[id] = r.path;
+  if (r.path) {
+    st.saved[id] = r.path;
+    if (r.stats) st.savedStats[id] = { bytesBefore: r.stats.bytesBefore ?? null, bytesAfter: r.stats.bytesAfter ?? null, via: r.stats.via ?? null };
+  }
   appliedHere.delete(applyKey(rec, id));   // D160: the side effect failed: this page's intent no longer says "applied"
   const n =(st.attempts[id] ?? 0) + 1;
   st.attempts[id] = n;

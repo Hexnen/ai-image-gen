@@ -159,6 +159,15 @@
           </div>
           {{/if}}
           {{#if transparentNote}}<p class="aiimg-size-note" role="status">{{transparentNote}}</p>{{/if}}
+          {{#if tokenFrame}}
+          <div class="aiimg-field">
+            <label class="aiimg-check">
+              <input type="checkbox" name="tokenFrame" {{#if tokenFrame.on}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+              <span>{{localize "AIIMG.Config.TokenFrame"}}</span>
+            </label>
+            <p class="hint">{{localize "AIIMG.Config.TokenFrameHint"}}{{#if tokenFrame.off}} {{localize "AIIMG.Config.TokenFrameOff"}}{{/if}}</p>
+          </div>
+          {{/if}}
 
           {{#if isGemini}}
           <div class="aiimg-field">

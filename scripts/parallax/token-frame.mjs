@@ -9,8 +9,13 @@
 // Tokenizer's layout and frame file: the picture at its own resolution, the frame without its grey glass (saved once as
 // a cleared copy under ai-image-gen/_frames, which the flag names so the parallax draws back the same frame), one
 // WebP encode. Other setups still go through Tokenizer's autoToken + the live check.
+// 2026-12-09 (6 vehicle tokens came back in an NPC portrait frame): whether a token is framed at all is a choice per actor
+// type (world setting FRAME_TYPES_SETTING, edited in the token type's settings; default actor-kind.mjs frameDefaultFor:
+// characters yes, vehicles / challenges / unknown types no) and per run (the generate dialog's switch, recorded in the
+// run's meta `tokenFrame`). The world setting FRAME_SETTING stays the master switch (off = never framed).
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
+import { frameDefaultFor } from "../actor-kind.mjs";
 import {
   TOKENIZER_ID, tokenizerLayout, frameLayout, imageRect, tokenizerKind, tokenizerFrame, tokenizerSettings,
   targetFolderOf, folderOf, makeFrameFlag, layoutError, layoutOk, ownFramePlan, ownFrameSize, frameParts, clearFrame,
@@ -31,7 +36,7 @@ const settingOn = () => settingGet(FRAME_SETTING, false) !== false;
 /** Will a token apply on this client go through Tokenizer? */
 export const canFrame = () => settingOn() && !!tokenizerApi() && !!globalThis.game?.user?.can?.("FILES_UPLOAD");
 
-/** World setting (init, from token-parallax registerTokenSettings). */
+/** World settings (init, from token-parallax registerTokenSettings). */
 export function registerFrameSetting() {
   game.settings.register(MODULE_ID, FRAME_SETTING, {
     name: "AIIMG.TokenFrame.Setting.Name",
@@ -39,6 +44,52 @@ export function registerFrameSetting() {
     scope: "world", config: true, restricted: true,
     type: new foundry.data.fields.BooleanField({ initial: true })
   });
+  // per actor type: {"<system>|Actor|<type>": boolean} (keys with "|": Foundry expands dotted keys); missing = the kind's default
+  game.settings.register(MODULE_ID, FRAME_TYPES_SETTING, {
+    scope: "world", config: false, type: new foundry.data.fields.ObjectField({ initial: {} })
+  });
+}
+
+/** World setting: the GM's frame choice per actor type (only the types changed from their default). */
+export const FRAME_TYPES_SETTING = "tokenFrameTypes";
+/** The stored key of a type: the portrait type key ("invincible.Actor.vehicle"; a ".token" key counts as its actor type). */
+export const frameTypeKey = (key) => String(key ?? "").replace(/\.token$/, "").replaceAll(".", "|");
+
+/** Is a token of this type (portrait or token type key) framed when the run does not say? The GM's choice, else the kind's default. */
+export function typeFrameOn(key) {
+  const map = settingGet(FRAME_TYPES_SETTING, null);
+  const v = map && typeof map === "object" ? map[frameTypeKey(key)] : undefined;
+  return typeof v === "boolean" ? v : frameDefaultFor(key);
+}
+
+/** Save the GM's frame choice for a type (the kind's default is stored as "no choice"). One op of the world-store writer. */
+export async function setTypeFrame(key, on) {
+  const k = frameTypeKey(key);
+  const value = !!on === frameDefaultFor(key) ? null : !!on;
+  const cur = settingGet(FRAME_TYPES_SETTING, null) ?? {};
+  if (value === null ? !Object.hasOwn(cur, k) : cur[k] === value) return;   // stored as it is: nothing to write
+  const { worldOp, OPS } = await import("../sync/world-store.mjs");
+  return worldOp(FRAME_TYPES_SETTING, "set", { k, value }, {
+    local: async () => {
+      const next = OPS[FRAME_TYPES_SETTING].set(structuredClone(settingGet(FRAME_TYPES_SETTING, {}) ?? {}), { k, value });
+      await game.settings.set(MODULE_ID, FRAME_TYPES_SETTING, next);
+      return next;
+    }
+  });
+}
+
+/** The actor's type key ("<system>.Actor.<type>"), "" without a type. */
+export const actorTypeKey = (actor) => (actor?.type ? `${globalThis.game?.system?.id ?? ""}.Actor.${actor.type}` : "");
+
+/**
+ * Does this apply want the frame? `choice` = the run's own (boolean, the generate dialog / a batch item's meta); anything
+ * else = the actor type's (typeFrameOn; an actor without a type: framed, as before). Tokenizer itself, the master setting
+ * and the upload right are checked by canFrame.
+ */
+export function frameWanted(actor, choice) {
+  if (typeof choice === "boolean") return choice;
+  const key = actorTypeKey(actor);
+  return key ? typeFrameOn(key) : true;
 }
 
 const tget = (k) => settingGet(k, undefined, TOKENIZER_ID);

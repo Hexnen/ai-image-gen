@@ -2,9 +2,9 @@
 // Koszt NIE jest tu księgowany: robi to ingest.mjs dopiero po zapisaniu markera postępu
 // (inaczej crash między kosztem a markerem liczył koszt drugi raz po wznowieniu).
 import { saveImageBlobEx } from "../save-image.mjs";
-import { applyTargets, changedTargets, itemTargets } from "../history.mjs";
+import { applyTargets, changedTargets, itemTargets, frameOf } from "../history.mjs";
 import { getConfig } from "../config-store.mjs";
-import { outputOptsFromConfig } from "../optimize.mjs";
+import { outputOptsFor } from "../optimize.mjs";
 import { DATA_ROOT } from "../constants.mjs";
 import { batchApplyHandler } from "./external.mjs";
 import { itemSecret } from "./secrets.mjs";
@@ -72,8 +72,9 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
     // it had when the batch was sent. Changed meanwhile: it is NOT applied; it waits for a pick (`parked`), with the reason.
     const parked = !rec?.pick && (await changedTargets(targets)).length > 0;
     if (!path) {
-      // Zapisujemy to, co zapisałby Fast: rozmiar/format z konfiguracji typu (Output).
-      const optimize = { ...outputOptsFromConfig(item.meta?.typeKey ? getConfig(item.meta.typeKey) : {}), ...(item.meta?.transparent ? { alpha: true } : {}) };
+      // Zapisujemy to, co zapisałby Fast. 2026-12-09: with the run's output settings recorded at submit (meta.output: format,
+      // size, quality, alpha), not the type's of the moment the result arrives; older items without them: the type's (as before)
+      const optimize = outputOptsFor(item.meta, getConfig);
       const r = rec?.pick || parked
         ? await saveImageBlobEx(blob, { name: item.meta?.name ?? item.id, dir: candidateDir(rec.id), optimize })
         : await saveImageBlobEx(blob, {
@@ -89,7 +90,8 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
     if (parked) return { ok: true, path, candidate: true, parked: true, stats };
     if (info.gate && !(await info.gate(path))) return { ok: false, lost: true, path, stats };
     // the old image goes to the document's history; the digest / notification offers "Cofnij" (ref = batch id)
-    await applyTargets(targets, path, { source: "batch", ref: rec?.id });
+    // 2026-12-09: the run's Tokenizer-frame choice (meta.tokenFrame, recorded at submit); none = the actor type's
+    await applyTargets(targets, path, { source: "batch", ref: rec?.id, ...frameOf(item.meta) });
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e), path, permanent: isPermanentApplyError(e), ...(e?.reason ? { reason: e.reason } : {}) };
   }
@@ -109,9 +111,10 @@ async function applyExternal(item, blob, rec, savedPath, info) {
   try {
     if (!path) {
       const to = item.meta.saveTo ?? {};
+      const how = externalSaveHow(item.meta);
       const r = await saveImageBlobEx(blob, to.dir && to.name && !rec?.pick
-        ? { dir: to.dir, name: to.name, exactName: true, passthrough: true, ifExists: "reuse" }
-        : { dir: candidateDir(rec?.id ?? "batch"), name: to.name || item.meta?.name || item.id, passthrough: true });
+        ? { dir: to.dir, name: to.name, exactName: true, ...how, ifExists: "reuse" }
+        : { dir: candidateDir(rec?.id ?? "batch"), name: to.name || item.meta?.name || item.id, ...how });
       path = r.path;
       stats = r.stats;
     }
@@ -128,6 +131,12 @@ async function applyExternal(item, blob, rec, savedPath, info) {
   }
   return { ok: true, path, stats };
 }
+
+/**
+ * How another module's result is saved: the caller's `output` recorded at submit (api.submitImageBatch, 2026-12-09)
+ * re-encodes with it; none (or `passthrough`) = the provider's bytes untouched, as before.
+ */
+export const externalSaveHow = (meta) => (meta?.output && !meta.output.passthrough ? { optimize: outputOptsFor(meta, getConfig) } : { passthrough: true });
 
 /** What a module's handler gets for one item (registerBatchApply). */
 const externalArgs = (item, rec, path, cost, extra = {}) => ({

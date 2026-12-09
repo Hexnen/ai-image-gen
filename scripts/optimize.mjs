@@ -105,6 +105,38 @@ export function outputOptsFromConfig(cfg = {}, kind = "result") {
   };
 }
 
+/**
+ * 2026-12-09 (a real 6-token batch saved with the type's settings of the moment it arrived, not the run's): the saved-file
+ * settings a run uses, recorded at submit in its meta (`meta.output`): format, size limit, quality (+ auto) and alpha.
+ */
+export function recordedOutput(cfg = {}) {
+  const { kind, ...o } = outputOptsFromConfig(cfg);
+  return o;
+}
+
+/**
+ * The saved-file settings for a result: the ones recorded at submit (`meta.output`), else the type's saved ones now
+ * (`cfgOf(typeKey)`, results recorded before 2026-12-09); alpha also from the run's `meta.transparent`.
+ */
+export function outputOptsFor(meta, cfgOf, kind = "result") {
+  const rec = meta?.output && typeof meta.output === "object" ? meta.output : null;
+  const base = rec ? { ...outputOptsFromConfig({}, kind), ...pickOutput(rec), kind } : outputOptsFromConfig(meta?.typeKey ? cfgOf(meta.typeKey) : {}, kind);
+  return meta?.transparent ? { ...base, alpha: true } : base;
+}
+
+/** Only the known output fields of a recorded set, in range (a record is world data: never trusted as is). */
+function pickOutput(o) {
+  const out = {};
+  const edge = Number(o.maxEdge), q = Number(o.quality);
+  if (Number.isFinite(edge) && edge >= 0) out.maxEdge = edge;
+  if (Number.isFinite(q) && q > 0) out.quality = Math.min(1, q);
+  if (typeof o.qualityAuto === "boolean") out.qualityAuto = o.qualityAuto;
+  if (FORMATS.includes(o.format)) out.format = o.format;
+  if (o.alpha) out.alpha = true;
+  if (o.passthrough) out.passthrough = true;
+  return out;
+}
+
 /** Pola wpisu logu z wyniku optymalizacji. */
 export const statsPatch = (s) => (s ? { bytesBefore: s.bytesBefore, bytesAfter: s.bytesAfter, optimizedVia: s.via } : {});
 

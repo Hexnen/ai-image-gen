@@ -7,6 +7,7 @@
 // checks that the document still shows `next`), `ref` = the batch id for a batch auto-apply (undo from the digest).
 
 import { diffPaths, plain } from "./shared/sync/doc-write.mjs";
+import { LEGACY_TOKEN_PROMPT_HINT, TOKEN_PROMPT_HINTS, tokenHintFor } from "./actor-kind.mjs";
 
 export const HISTORY_MAX = 5;
 /** The old storage: one ARRAY per slot, written whole (AIG-7: two pages writing at once lost one page's entry). Read only. */
@@ -186,15 +187,18 @@ export const TOKEN_EDGE = 1024;
 export const TOKEN_OUT_EDGE = 1024;
 /** Lowest WebP/JPEG quality of a derived token (2026-12-06: 0.85 visibly smeared small faces; 0.95 ~ 45 dB vs its source). */
 export const TOKEN_OUT_QUALITY = 0.95;
-/** Appended to the portrait's prompt when a token has no settings of its own. */
-export const TOKEN_PROMPT_HINT = "Framed as a map token: head and shoulders, centred, filling a square frame, plain simple background.";
+/** Appended to the portrait's prompt when a token has no settings of its own: a character's (head and shoulders). 2026-12-09:
+ *  the hint follows the actor type (actor-kind.mjs tokenHintFor: things get the whole subject); this stays the character one. */
+export const TOKEN_PROMPT_HINT = LEGACY_TOKEN_PROMPT_HINT;
 
 /**
- * A token sub-type with nothing saved reuses the portrait's settings, square and smaller, with a framing hint.
+ * A token sub-type with nothing saved reuses the portrait's settings, square and smaller, with a framing hint that fits
+ * the actor type of `key` (the token or portrait type key; none = the character hint, as before).
  * (fitConfig afterwards fits the size to the model's rules.)
  */
-export function deriveTokenConfig(cfg = {}) {
+export function deriveTokenConfig(cfg = {}, key = "") {
   const tpl = String(cfg.promptTemplate ?? "{description}");
+  const hint = key ? tokenHintFor(key) : TOKEN_PROMPT_HINT;
   const edge = Number(cfg.outMaxEdge);
   return {
     ...cfg,
@@ -203,7 +207,8 @@ export function deriveTokenConfig(cfg = {}) {
     custom: false,
     outMaxEdge: edge > 0 ? Math.min(edge, TOKEN_OUT_EDGE) : TOKEN_OUT_EDGE,
     outQuality: Math.max(Number(cfg.outQuality) || 0, TOKEN_OUT_QUALITY),
-    promptTemplate: tpl.includes(TOKEN_PROMPT_HINT) ? tpl : `${tpl.trim()} ${TOKEN_PROMPT_HINT}`.trim(),
+    // a portrait template already carrying a token hint (any kind) gets no second one
+    promptTemplate: Object.values(TOKEN_PROMPT_HINTS).some((h) => tpl.includes(h)) ? tpl : `${tpl.trim()} ${hint}`.trim(),
     derivedToken: true
   };
 }

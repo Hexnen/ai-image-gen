@@ -874,4 +874,94 @@ await test("batch saved size (fix 2026-12-09): the record keeps the type's limit
   }
 });
 
+// ---------- 2026-12-09 world setting "Keep the raw model file" (default on = as before) ----------
+await test("\"Keep the raw model file\" off, Now: the raw is asked as `output.raw`, held in memory (blob: URL), painted from, released, never recorded", async () => {
+  const { resolveObjectURL } = await import("node:buffer");
+  const S = mkScene("RAWN", "Rawnow"); scenes.set(S.id, S);
+  const est = Fl.estimateSketch(S, openaiCfg);
+  bitmapSize = { width: est.width, height: est.height };
+  const f0 = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("blob:")) { const b = resolveObjectURL(String(url)); return b ? new Response(b) : new Response("", { status: 404 }); }
+    return f0(url, init);
+  };
+  store.set(`${MODULE_ID}.keepRawFiles`, false);
+  let asked = null, url = "";
+  const { saveRawImageEx } = await import("../scripts/save-image.mjs");
+  Fl.sketchTestHooks.generate = async (o) => {
+    asked = o;
+    // what generateImage's commit does with `output.raw` (api.mjs): saveRawImageEx -> memory with the setting off
+    const r = await saveRawImageEx(new Blob([PNG], { type: "image/png" }), { dir: o.saveTo.dir, name: o.saveTo.name, passthrough: true });
+    url = r.path;
+    return { path: r.path, cost: 0.1 };
+  };
+  const files0 = disk.size;
+  try {
+    const res = await Fl.paintFromSketch(S, { ...openaiCfg });
+    assert.equal(asked.output.raw, true);
+    assert.equal(asked.output.passthrough, true);
+    assert.match(url, /^blob:/);
+    assert.equal(res.raw, "");
+    assert.equal(S.flags[MODULE_ID].sketch.raw, "", "no blob: URL in the scene's record");
+    assert.match(S.firstLevel.background.src, /rawnow-map/);
+    assert.equal(resolveObjectURL(url), undefined, "the memory raw is released");
+    assert.ok(![...disk.keys()].some((k) => /rawnow-raw/.test(k)), "no raw file uploaded");
+    assert.equal(disk.size, files0 + 1, "only the map");
+  } finally {
+    Fl.sketchTestHooks.generate = null; globalThis.fetch = f0; store.delete(`${MODULE_ID}.keepRawFiles`);
+    bitmapSize = { width: 1024, height: 1024 };
+  }
+  // api.mjs generateImage: `output.raw` goes through saveRawImageEx (the chosen version only, in the picker)
+  const a = src("scripts/api.mjs");
+  assert.match(a, /const raw = !!output\?\.raw && !\(pick && rawTaken\);/);
+  assert.match(a, /await \(raw \? saveRawImageEx : saveImageBlobEx\)\(cand\.blob, \{/);
+});
+
+await test("\"Keep the raw model file\": on keeps the batch raw (recorded); off empties it after the map is saved, and an emptied raw is refused (permanent)", async () => {
+  const BIG = new Blob([PNG, new Uint8Array(4096)], { type: "image/png" });
+  const head0 = globalThis.fetch;
+  // the fake server answers HEAD with the file's size (save-image.mjs fileBytes)
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if ((init.method ?? "GET").toUpperCase() === "HEAD" && u.startsWith("/")) {
+      const b = disk.get(decodeURIComponent(u.slice(1)).split("?")[0]);
+      return b ? new Response(null, { headers: { "content-length": String(b.size) } }) : new Response(null, { status: 404 });
+    }
+    return head0(url, init);
+  };
+  const paint = async (id) => {
+    const S = mkScene(id, id); scenes.set(S.id, S);
+    const est = Fl.estimateSketch(S, openaiCfg);
+    bitmapSize = { width: est.width, height: est.height };
+    const r = await Fl.paintFromSketch(S, { mode: "batch", count: 1, ...openaiCfg });
+    const item = R.getBatch(r.batch.id).items[0];
+    const raw = `${item.meta.saveTo.dir}/${item.meta.saveTo.name}.png`;
+    disk.set(raw, BIG);
+    const res = await Fl.applySketchBatchItem({ path: raw, payload: item.meta.payload, secret: null });
+    await R.removeBatch(r.batch.id);
+    return { S, raw, res, payload: item.meta.payload };
+  };
+  try {
+    const on = await paint("RAWON");
+    assert.equal(disk.get(on.raw).size, BIG.size, "on: the raw stays");
+    assert.equal(on.S.flags[MODULE_ID].sketch.raw, on.raw);
+    store.set(`${MODULE_ID}.keepRawFiles`, false);
+    const off = await paint("RAWOFF");
+    assert.ok(disk.get(off.raw).size <= 1024, `off: the raw is emptied (${disk.get(off.raw).size} B)`);
+    assert.match(off.S.firstLevel.background.src, /rawoff-map/, "the map is painted and saved");
+    assert.equal(off.S.flags[MODULE_ID].sketch.raw, "", "an emptied raw is not recorded");
+    // handled again (a picked / re-ingested result): never painted from the 1x1 tombstone
+    await assert.rejects(Fl.applySketchBatchItem({ path: off.raw, payload: off.payload, picked: true }), (e) => e.permanent === true && e.code === "rawEmptied");
+    // a version still to pick (candidates folder) is never emptied
+    const { dropUsedRaw } = await import("../scripts/save-image.mjs");
+    const cand = "ai-image-gen/_candidates/b1/v1.png";
+    disk.set(cand, BIG);
+    assert.equal(await dropUsedRaw(cand), false);
+    assert.equal(disk.get(cand).size, BIG.size);
+  } finally {
+    globalThis.fetch = head0; store.delete(`${MODULE_ID}.keepRawFiles`);
+    bitmapSize = { width: 1024, height: 1024 };
+  }
+});
+
 console.log(`${passed} sketch batch tests passed`);

@@ -1,6 +1,7 @@
 // Zapis wygenerowanego obrazu do Data/ i podpięcie go pod dokument (wspólne dla fast i batch).
-import { DATA_ROOT } from "./constants.mjs";
+import { DATA_ROOT, MODULE_ID } from "./constants.mjs";
 import { optimizeForSave, optimizeEnabled, REF_OUTPUT, fmtBytes, isCanvasSource, canvasToBlob } from "./optimize.mjs";
+import { TOMB_MAX_BYTES } from "./upscale/upscale-core.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 
@@ -262,6 +263,60 @@ export async function tombstoneFile(path) {
   // `optimized: true`: local-media-optimizer must not re-encode (or rename) the tombstone
   return uploadOrThrow(dir, new File([blob], name, { type: blob.type }), { optimized: true });
 }
+
+// ---------- raw model files (2026-12-09, world setting "Keep the raw model file") ----------
+// A flow that turns the provider's picture into another file (the sketch painting: cropped / scaled to the scene; a batch scene:
+// re-encoded at the type's limit) saved the provider's bytes too, next to the result ("<name>-raw-…": NB3 at 4K / 8K = 11-44 MB
+// each). With the setting off (default ON = as before): the Now path holds the raw in memory only (a blob: URL for this page,
+// released after use: never uploaded); a batch raw must be on disk first (the batch saves it before the handler, so a reload or a
+// retry still has it), so it is emptied (tombstoneFile: Foundry cannot delete files) once the flow saved its result. A raw in the
+// batch candidates folder (a version still to pick) is never emptied here.
+
+/** The world setting "Keep the raw model file" (default on; unreadable / not registered = on, the old behaviour). */
+export function keepRawFiles() {
+  try { return game.settings.get(MODULE_ID, "keepRawFiles") !== false; } catch { return true; }
+}
+
+/** A raw held in this page's memory (saveRawImageEx with the setting off): a blob: URL, never a Data path. */
+export const isMemoryPath = (p) => /^blob:/i.test(String(p ?? ""));
+
+/** A path in a batch's candidates folder (batch/apply.mjs candidateDir: versions waiting for the GM's pick). */
+const inCandidates = (p) => String(p ?? "").replace(/^\/+/, "").startsWith(`${DATA_ROOT}/_candidates/`);
+
+/** Does this raw stay on disk after its flow used it? (a memory raw: no; the setting on or a pick candidate: yes) */
+export const rawStays = (p) => !!p && !isMemoryPath(p) && (keepRawFiles() || inCandidates(p));
+
+/**
+ * Save a raw model file: with the setting on, saveImageBlobEx with these options (unchanged); off, nothing is uploaded: the
+ * blob is held in memory and its blob: URL is the path (fetch / createImageBitmap read it; release it with dropUsedRaw).
+ * @returns {Promise<{path:string, stats:object, memory?:true}>}
+ */
+export async function saveRawImageEx(blob, opts = {}) {
+  if (keepRawFiles()) return saveImageBlobEx(blob, opts);
+  const data = isCanvasSource(blob) ? await canvasToBlob(blob, "image/png") : blob;
+  return { path: URL.createObjectURL(data), stats: { changed: false, bytesBefore: data.size, bytesAfter: null, via: "not-kept", blob: data }, memory: true };
+}
+
+/**
+ * After a flow saved its result from a raw: a memory raw is released; a raw on disk is emptied (tombstone) when the setting is
+ * off and it is not a pick candidate. Never throws. @returns {Promise<boolean>} true = a file was emptied
+ */
+export async function dropUsedRaw(path) {
+  if (isMemoryPath(path)) { try { URL.revokeObjectURL(path); } catch { /* gone already */ } return false; }
+  if (!path || rawStays(path)) return false;
+  try { await tombstoneFile(path); return true; }
+  catch (e) { console.warn(`${MODULE_ID} | raw model file ${path} not emptied`, e); return false; }
+}
+
+/** A Data file emptied already (a tombstone: HEAD size <= TOMB_MAX_BYTES); false when unknown. */
+export async function isEmptiedFile(path) {
+  if (!path || isMemoryPath(path)) return false;
+  const n = await fileBytes(path);
+  return n != null && n <= TOMB_MAX_BYTES;
+}
+
+/** A downloaded picture that is a tombstone (a real picture is 100s of KB). */
+export const isTombBlob = (blob) => Number.isFinite(blob?.size) && blob.size <= TOMB_MAX_BYTES;
 
 export const MAX_REF_BYTES = 20 * 1024 * 1024;
 // Stałe referencje trafiają później do dostawców, którzy przyjmują tylko png/jpeg/webp.

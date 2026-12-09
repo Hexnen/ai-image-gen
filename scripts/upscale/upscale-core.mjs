@@ -18,7 +18,7 @@ import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF }
 // the stitcher scales each result into its span (a factor above the wanted scale is shrunk, one below it is enlarged).
 import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
 import { GEMINI_SIZES, GEMINI_EDGE } from "../providers/models.mjs";
-import { TOP_DOWN_VIEW, MAP_SHADOWS } from "../sketch/view-words.mjs";
+import { TOP_DOWN_VIEW, MAP_ROOFS_FLAT, MAP_RAISED, MAP_SHADOWS_SENTENCE } from "../sketch/view-words.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
@@ -123,8 +123,9 @@ export const MAP_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger pictu
  * Fix 2026-12-09 (paid 3-view test, NB3 4K Comic): flat buildings still showed a half to one square strip of brick wall with
  * windows on two sides and long cast shadows, and an elevated rail came as a side-on X-braced truss: roofs fill the footprint
  * to its edge, raised structures show their top surface, shadows short (view-words.mjs MAP_SHADOWS; a style may set the light).
+ * The rules after the camera sentence are view-words.mjs constants: the perspective view keeps them (scene-gen-plan.mjs).
  */
-export const MAP_VIEW_FLAT = `VIEW: ${TOP_DOWN_VIEW}. Buildings and other tall structures are seen as their roofs from straight above (roofing, chimneys, vents, water tanks, hatches), never their facades: each roof fills its building's whole footprint right up to the footprint's edge, with no strip of wall, brick or windows along any side, no wall faces, window rows, fire escapes or doors seen down their sides, and nothing leans outward toward the edges of the picture. Raised structures (bridges, elevated tracks, viaducts, overpasses, walkways, gantries) show only their top surface from above (deck, rails, walkway), never their side trusses, bracing or girders. ${MAP_SHADOWS.charAt(0).toUpperCase()}${MAP_SHADOWS.slice(1)}.`;
+export const MAP_VIEW_FLAT = `VIEW: ${TOP_DOWN_VIEW}. ${MAP_ROOFS_FLAT} ${MAP_RAISED} ${MAP_SHADOWS_SENTENCE}`;
 /**
  * The look words of the scene templates (owner: an art style decides the look alone): left out of the template when the run has
  * a style (scene-gen-plan.mjs scenePrompt); without one they stay, as before.

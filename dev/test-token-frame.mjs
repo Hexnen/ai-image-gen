@@ -310,7 +310,8 @@ globalThis.game = {
   user: { id: "gm", isGM: true, can: (p) => (p === "FILES_UPLOAD" ? canUpload : true) },
   i18n: { has: () => false, localize: (k) => k, format: (k) => k },
   modules: new Map([["vtta-tokenizer", tokenizer]]),
-  settings: { get: (ns, k) => settings.get(`${ns}.${k}`) }
+  system: { id: "invincible" },
+  settings: { get: (ns, k) => settings.get(`${ns}.${k}`), set: async (ns, k, v) => { settings.set(`${ns}.${k}`, structuredClone(v)); return v; } }
 };
 const docs = new Map();
 function mkDoc(uuid, documentName, data) {
@@ -323,15 +324,16 @@ function mkDoc(uuid, documentName, data) {
   return d;
 }
 globalThis.fromUuid = async (u) => docs.get(u) ?? null;
-const { tokenFrameTest } = await import("../scripts/parallax/token-frame.mjs");
+const { tokenFrameTest, typeFrameOn, setTypeFrame, frameWanted } = await import("../scripts/parallax/token-frame.mjs");
 const H = await import("../scripts/history.mjs");
 const MAP = tokenizerLayout({ iw: 1024, ih: 1024 });
 tokenFrameTest.measure = async (actor, image, framed) => ({ flag: makeFrameFlag({ src: framed, image, frame: "f/npc.png", map: MAP, fmap: MAP }), check: { error: 0, share: 1 } });
 
 const IMG = "ai-image-gen/invincible/hero.webp";
-const setup = () => {
+const setup = (type = "npc") => {
   docs.clear(); autoCalls.length = 0; toasts.length = 0;
   const actor = mkDoc("Actor.a", "Actor", { name: "Hero", img: "old.webp", prototypeToken: { texture: { src: "oldtok.webp" }, disposition: -1 } });
+  actor.type = type;
   const tok = mkDoc("Scene.s.Token.t", "Token", { name: "Hero", texture: { src: "oldtok.webp" } });
   tok.actor = actor;
   return { actor, tok };
@@ -373,6 +375,63 @@ test("apply: portrait-only runs never call Tokenizer", async () => {
   setup();
   await H.applyTargets([targets[0]], IMG);
   assert.equal(autoCalls.length, 0);
+});
+
+// 2026-12-09 (6 vehicle tokens got an NPC portrait frame): the frame is a choice per actor type and per run
+test("apply: a vehicle / challenge token is NOT framed by default (plain picture, alpha kept), an npc / superhero is", async () => {
+  for (const type of ["vehicle", "challenge"]) {
+    const { actor, tok } = setup(type);
+    const applied = await H.applyTargets(targets, IMG, { source: "batch" });
+    assert.equal(autoCalls.length, 0, `${type}: Tokenizer not run`);
+    assert.equal(actor._source.prototypeToken.texture.src, IMG, `${type}: the clean (transparent) picture itself`);
+    assert.equal(tok._source.texture.src, IMG);
+    assert.equal(actor._source.prototypeToken.flags?.["moinens-ai-gen"]?.[FRAME_FLAG], undefined, "no frame flag");
+    assert.deepEqual(applied.map((a) => a.path), [IMG, IMG, IMG]);
+  }
+  for (const type of ["npc", "superhero", "minions"]) {
+    setup(type);
+    await H.applyTargets(targets, IMG);
+    assert.equal(autoCalls.length, 1, `${type}: framed as before`);
+  }
+});
+
+test("apply: the run's choice wins (tokenFrame false on an npc = plain; true on a vehicle = framed)", async () => {
+  let { actor } = setup("npc");
+  await H.applyTargets(targets, IMG, { source: "fast", tokenFrame: false });
+  assert.equal(autoCalls.length, 0);
+  assert.equal(actor._source.prototypeToken.texture.src, IMG);
+  ({ actor } = setup("vehicle"));
+  await H.applyTargets(targets, IMG, { source: "fast", tokenFrame: true });
+  assert.equal(autoCalls.length, 1);
+  assert.match(actor._source.prototypeToken.texture.src, /hero\.Token\./);
+  assert.deepEqual(H.frameOf({ tokenFrame: false }), { tokenFrame: false });
+  assert.deepEqual(H.frameOf({ tokenFrame: "yes" }), {}, "only a boolean is a choice");
+  assert.deepEqual(H.frameOf(undefined), {});
+  assert.equal(frameWanted({ type: "" }, undefined), true, "an actor without a type: framed, as before");
+});
+
+test("per type: the GM's choice (world setting) over the kind's default; the default is stored as no choice", async () => {
+  const K = "moinens-ai-gen.tokenFrameTypes";
+  settings.delete(K);
+  assert.equal(typeFrameOn("invincible.Actor.vehicle"), false);
+  assert.equal(typeFrameOn("invincible.Actor.vehicle.token"), false, "a token key counts as its actor type");
+  assert.equal(typeFrameOn("invincible.Actor.npc"), true);
+  assert.equal(typeFrameOn("dnd5e.Actor.character"), true);
+  assert.equal(typeFrameOn("somesystem.Actor.gizmo"), false, "unknown type: no frame");
+  await setTypeFrame("invincible.Actor.vehicle.token", true);
+  assert.deepEqual(settings.get(K), { "invincible|Actor|vehicle": true });
+  await setTypeFrame("invincible.Actor.npc", false);
+  assert.equal(typeFrameOn("invincible.Actor.npc"), false);
+  setup("vehicle");
+  await H.applyTargets(targets, IMG);
+  assert.equal(autoCalls.length, 1, "vehicle framed: the GM said so");
+  setup("npc");
+  await H.applyTargets(targets, IMG);
+  assert.equal(autoCalls.length, 0, "npc not framed: the GM said so");
+  await setTypeFrame("invincible.Actor.vehicle", false);
+  await setTypeFrame("invincible.Actor.npc", true);
+  assert.deepEqual(settings.get(K), {}, "back to the defaults: nothing stored");
+  settings.delete(K);
 });
 
 test("apply: setting off / no Tokenizer / inactive / no upload right = plain image, no flag, no call", async () => {

@@ -32,6 +32,7 @@ import { liveWallet } from "./ui-kit/live.mjs";
 import { runBlockers, runOutcome, fmtMoney } from "./gen-rules.mjs";
 import { targetChoices, defaultTarget, resolveTargets, configKeyFor, portraitKeyOf } from "./history-core.mjs";
 import { hasHistory } from "./history.mjs";
+import { canFrame, typeFrameOn } from "./parallax/token-frame.mjs";
 import { pipelineApplies, planFor, pipelineSettings } from "./pipeline/pipeline-run.mjs";
 import { chainPrice, approvalOf, STEPS as PIPE_STEPS } from "./pipeline/pipeline-core.mjs";
 import { figureReference } from "./background/background-core.mjs";
@@ -252,6 +253,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     this.size = null;
     // One-off override of the type's transparent background; starts from the type's own setting.
     this.transparent = !!cfg.transparent;
+    /** 2026-12-09: Tokenizer frame for this run's token (starts from the actor type's choice: characters yes, vehicles no). */
+    this.tokenFrame = typeFrameOn(key);
     /** The current image sent as the subject: off until chosen, then remembered per image type (dev/current-ref-notes.md). */
     this.useCurrent = !!typePrefs(key).currentRef;
     /** The character sheet (Karta postaci) as the subject reference: ON when the actor has one, unless switched off for this type. */
@@ -294,6 +297,11 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     return resolveTargets(this.target, { uuid: this.doc.uuid, documentName: this.doc.documentName, tokenUuid: this.token?.uuid });
   }
 
+  /** Does this run put a picture on a token that Tokenizer could frame? (the frame switch is shown only then) */
+  #frameable() {
+    return this.doc.documentName === "Actor" && this.target !== "portrait" && canFrame();
+  }
+
   /** {draft, good, best}: model and quality of each tier for this type (tiers.mjs, world overrides included). */
   #tierChoices(key = this.#typeKey()) {
     const base = getConfig(key);
@@ -310,6 +318,8 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const ov = { ...tierOverrides(tier, this.#tierChoices(key), tier === this.tier ? this.custom : {}), ...(this.size ?? {}) };
     const c = effectiveConfig(key, ov);
     if (supportsTransparent(c.provider, c.model)) ov.transparent = this.transparent;
+    // the run's frame choice travels in its meta (generate-flow describe) to the apply, also a batch's a day later
+    if (this.#frameable()) ov.tokenFrame = !!this.tokenFrame;
     // phase 3 (§5): a run whose pipeline cuts the figure out is painted on a key colour (buildPrompt adds it from
     // cfg.keyBg) or, for a model that takes it and a type set so, asks for the model's own transparent background
     const prep = this.#genPrep(key, c);
@@ -495,6 +505,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       outputSummary: outputSummary(effCfg),
       canTransparent,
       transparent: canTransparent && this.transparent,
+      tokenFrame: this.#frameable() ? { on: !!this.tokenFrame } : null,
       maxMb: MAX_EXTRA_REF_BYTES / 1048576,
       canSaveRef: game.user.isGM && !!resolveTypeKey(this.doc) && this.extraRefs.length > 0,
       saveRef: this.saveRef,
@@ -744,6 +755,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
       this.render(); // tier, price, size, prompt and the summary follow the target's settings
     }));
     el.querySelector("input[name=transparent]")?.addEventListener("change", (ev) => { this.transparent = ev.target.checked; this.render(); });
+    el.querySelector("input[name=tokenFrame]")?.addEventListener("change", (ev) => { this.tokenFrame = ev.target.checked; this.render(); });
     el.querySelector("input[name=saveRef]")?.addEventListener("change", (ev) => { this.saveRef = ev.target.checked; });
     el.querySelector("input[name=useCurrent]")?.addEventListener("change", (ev) => { this.useCurrent = ev.target.checked; this.render(); });
     el.querySelector("input[name=useSheet]")?.addEventListener("change", (ev) => { this.useSheet = ev.target.checked; this.render(); });

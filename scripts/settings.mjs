@@ -98,6 +98,17 @@ export function registerSettings() {
     onChange: () => syncOptimizerProfile()
   });
 
+  // 2026-12-09: keep the provider's raw picture next to a result made from it (sketch painting, batch scene): save-image.mjs
+  // keepRawFiles / saveRawImageEx / dropUsedRaw. Off = the Now raw is never uploaded, a batch raw is emptied once its result is saved.
+  game.settings.register(MODULE_ID, "keepRawFiles", {
+    name: "AIIMG.Settings.KeepRawFiles.Name",
+    hint: "AIIMG.Settings.KeepRawFiles.Hint",
+    scope: "world",
+    config: true,
+    restricted: true,
+    type: new BooleanField({ initial: true })
+  });
+
   // W6-N: depth parallax on actor sheet portraits (on by default) + the shared image -> depth map index (hidden)
   registerPortraitSetting();
   registerTokenSettings();    // W6-O: depth parallax on canvas tokens

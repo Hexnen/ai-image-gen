@@ -10,10 +10,10 @@ import { submitBatch } from "./batch/index.mjs";
 import { estimateSyncCost, estimateBatchCost } from "./batch/cost.mjs";
 import { lookupLearned, learnedPrice } from "./cost-learning.mjs";
 import { logCall, updateCall, tokensFrom } from "./call-log.mjs";
-import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
+import { outputOptsFor, recordedOutput, statsPatch } from "./optimize.mjs";
 import { prepareRefs, purposeOverride, estimateSettings } from "./ref-convert.mjs";
 import { outputFamily, outputTokens } from "./image-cost.mjs";
-import { applyTargets, snapshotTargets } from "./history.mjs";
+import { applyTargets, snapshotTargets, frameOf } from "./history.mjs";
 import { resolveTargets, isTokenKey, targetOfList } from "./history-core.mjs";
 import { subjectPrompt, SUBJECT_PURPOSE } from "./current-ref.mjs";
 import { sendEdge } from "./charref/charref-core.mjs";
@@ -211,6 +211,10 @@ function describe(document, description, overrides = {}, typeKey, { extraCount =
     description: description.trim(),
     ...(cfg.transparent ? { transparent: true } : {}),
     ...(cfg.keyBg ? { keyBg: cfg.keyBg } : {}),
+    // 2026-12-09: the run's own choices travel with its results (a batch arrives up to 24 h later, the type may change
+    // meanwhile): the saved-file settings of THIS run (overrides applied) and its Tokenizer-frame choice for a token
+    output: recordedOutput(cfg),
+    ...(typeof cfg.tokenFrame === "boolean" ? { tokenFrame: cfg.tokenFrame } : {}),
     ...(subjectRef ? { subjectRef: true } : {}),
     ...(sheetRef ? { sheetRef: true } : {})
   };
@@ -552,14 +556,14 @@ export async function commitCandidate(document, candidate, meta, { apply = true,
   // p4fix R-20: a version a plan already kept on disk is not saved twice (Use applies that same file)
   let path = candidate.savedPath;
   if (!path) {
-    const optimize = { ...outputOptsFromConfig(meta?.typeKey ? getConfig(meta.typeKey) : {}), ...(candidate.transparent || meta?.transparent ? { alpha: true } : {}) };
+    const optimize = { ...outputOptsFor(meta, getConfig), ...(candidate.transparent ? { alpha: true } : {}) };
     const r = await saveImageBlobEx(candidate.blob, { ...meta, optimize, preOptimized: candidate.opt });
     path = r.path;
     candidate.saved = r.stats;
     candidate.savedPath = path;
     if (candidate.logId) await updateCall(candidate.logId, statsPatch(r.stats));
   }
-  if (apply) candidate.applied = await applyTargets(targets ?? defaultTargets(document), path, { source });
+  if (apply) candidate.applied = await applyTargets(targets ?? defaultTargets(document), path, { source, ...frameOf(meta) });
   return path;
 }
 

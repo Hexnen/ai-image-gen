@@ -219,8 +219,9 @@ await test("wiring: the sketch map, AI Tile, composite and pipeline token hand t
   assert.match(src("scripts/tile/tile-flow.mjs"), /saveImageBlobEx\(cand\.tile, \{/);
   assert.match(src("scripts/background/background-flow.mjs"), /saveImageBlobEx\(c, \{ dir, name: compositeName\(stem, tag\), exactName: true,/);
   assert.match(src("scripts/pipeline/pipeline-run.mjs"), /const \{ path \} = await saveImageBlobEx\(c, \{/);
-  // the raw model file is still saved untouched (passthrough) before the paint is finished
-  assert.match(sk, /output: \{ passthrough: true \}/);
+  // the raw model file is still saved untouched (passthrough) before the paint is finished (2026-12-09: as a raw: the world setting
+  // "Keep the raw model file" off holds it in memory only, save-image.mjs saveRawImageEx)
+  assert.match(sk, /output: \{ passthrough: true, raw: true \}/);
   // upscale / variants: encoded once in the worker at the big-file quality
   assert.match(src("scripts/upscale/upscale-flow.mjs"), /format: "image\/webp", quality: BIG_QUALITY,/);
 });

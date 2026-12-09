@@ -107,6 +107,9 @@
     {{#if canTransparent}}
     <label class="aiimg-more-check"><input type="checkbox" name="transparent" {{#if transparent}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.Transparent"}}</label>
     {{/if}}
+    {{#if tokenFrame}}
+    <label class="aiimg-more-check" data-tooltip="AIIMG.Gen.TokenFrameHint"><input type="checkbox" name="tokenFrame" {{#if tokenFrame.on}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Gen.TokenFrame"}}</label>
+    {{/if}}
     {{#if tierSourceNote}}<p class="aiimg-gen-hint">{{tierSourceNote}}</p>{{/if}}
 
     <div class="aiimg-extra-refs">

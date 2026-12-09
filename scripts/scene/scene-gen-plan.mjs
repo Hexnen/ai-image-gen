@@ -16,7 +16,7 @@ import { MODULE_ID } from "../constants.mjs";
 import { normalizeSceneMode, sceneModeFlags } from "./scene-mode.mjs";
 import { STYLE_FLAG, STYLE_HEAD } from "../sketch/sketch-styles.mjs";
 import { normalizeView, VIEW_FLAG } from "../sketch/sketch-layout.mjs";
-import { perspCameraText, perspLeanText, PERSP_FLAT_PARTS, MAP_SHADOWS } from "../sketch/view-words.mjs";
+import { perspCameraText, perspLeanText, PERSP_FLAT_PARTS, PERSP_UPRIGHT, MAP_ROOFS_PERSP, MAP_RAISED, MAP_SHADOWS_SENTENCE } from "../sketch/view-words.mjs";
 import { MAP_VIEW_FLAT, MAP_LOOK, SCENE_LOOK } from "../upscale/upscale-core.mjs";
 import { offeredAspects, nearestAspect } from "../providers/models.mjs";
 
@@ -178,11 +178,14 @@ export function sceneDescription(description, style = null, mode = "map") {
  * The central-perspective camera of a generated map (no plan behind it, unlike the sketch's perspectiveText): the sketch's
  * camera words over the view's centre, then the lean as the model follows it (view-words.mjs perspLeanText: the sliver of wall
  * at the picture's edge as a share of the building's width; fix 2026-12-09, "the top of a full wall sits 10% of its distance
- * farther out" came back as a low drone photo, about ten times too strong), what stays flat, and the shadows.
+ * farther out" came back as a low drone photo, about ten times too strong), what stays flat, what stays upright.
+ * 2026-12-09 (second paid test): then the flat view's other rules, the same constants as MAP_VIEW_FLAT (view-words.mjs): roofs
+ * fill the footprint (the only extra is the sliver), raised structures show their deck, short soft shadows. Before, the
+ * perspective swapped out MAP_VIEW_FLAT whole and lost them.
  */
 export function sceneViewText(view) {
   const v = normalizeView(view);
-  return `VIEW: CENTRAL PERSPECTIVE: ${perspCameraText(v)} ${perspLeanText(v.strength)}; ${PERSP_FLAT_PARTS.replace(/\.$/, "")}; ${MAP_SHADOWS}.`;
+  return `VIEW: CENTRAL PERSPECTIVE: ${perspCameraText(v)} ${perspLeanText(v.strength)}; ${PERSP_FLAT_PARTS.replace(/\.$/, "")}; ${PERSP_UPRIGHT}. ${MAP_ROOFS_PERSP} ${MAP_RAISED} ${MAP_SHADOWS_SENTENCE}`;
 }
 
 /**

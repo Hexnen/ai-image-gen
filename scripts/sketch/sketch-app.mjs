@@ -2,7 +2,7 @@
 // scene (the sketch is drawn on the canvas, like AI Tile). Shows what is sent (the schematic), the counts, the price; the
 // GM writes a description and paints. A painted scene offers "Restore sketch". The flow: sketch-flow.mjs.
 import { MODULE_ID } from "../constants.mjs";
-import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { esc, hintTip, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, VIEW_FLAG } from "./sketch-layout.mjs";
 import { perspRowsHtml, perspIn } from "./sketch-view-ui.mjs";
@@ -73,12 +73,12 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
       <figcaption class="hint">${esc(L("AIIMG.Sketch.SavedMap"))} · <span class="aiimg-sketch-size">${sizeText(first)}</span><span class="aiimg-sketch-busy" hidden> · <i class="fa-solid fa-spinner fa-spin" inert></i> ${esc(L("AIIMG.Sketch.Redrawing"))}</span></figcaption>
     </figure>
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
-    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.Sketch.StyleHint"))}</p></div>
-    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Mode"))}</label><div class="form-fields"><select name="mode">${PAINT_MODES.map((m) => `<option value="${m}"${m === v0.mode ? " selected" : ""}>${esc(L(m === "perspective" ? "AIIMG.Sketch.ModePerspective" : "AIIMG.Sketch.ModeFlat"))}</option>`).join("")}</select></div><p class="hint">${esc(L("AIIMG.Sketch.ModeHint"))}</p></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}${hintTip(L("AIIMG.Sketch.StyleHint"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Mode"))}${hintTip(L("AIIMG.Sketch.ModeHint"))}</label><div class="form-fields"><select name="mode">${PAINT_MODES.map((m) => `<option value="${m}"${m === v0.mode ? " selected" : ""}>${esc(L(m === "perspective" ? "AIIMG.Sketch.ModePerspective" : "AIIMG.Sketch.ModeFlat"))}</option>`).join("")}</select></div></div>
     ${perspRowsHtml(v0, "aiimg-sketch-persp")}
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Grid"))}</label><div class="form-fields"><input type="checkbox" name="grid" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Lights"))}</label><div class="form-fields"><input type="checkbox" name="lights" checked></div></div>
-    <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div><p class="hint">${esc(L("AIIMG.Sketch.ObjectWallsHint"))}</p></div>
+    <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}${hintTip(L("AIIMG.Sketch.ObjectWallsHint"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.AfterLabel"))}</label><div class="form-fields"><select name="placeholders">${PLACEHOLDER_MODES.map((m) => `<option value="${m}">${esc(L(`AIIMG.Sketch.After.${m}`))}</option>`).join("")}</select></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Count"))}</label><div class="form-fields"><input type="number" name="count" min="1" max="4" step="1" value="1"></div></div>
     ${runChoiceRows({ cls: "aiimg-sketch", choice: choice0, thinking: est?.thinkingLevel || typeThink() })}
@@ -97,7 +97,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
   if (st) buttons.push({ action: "restore", label: L("AIIMG.Sketch.Restore"), icon: "fa-solid fa-rotate-left", callback: () => ({ action: "restore" }) });
   buttons.push({ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", callback: () => null });
   const choice = await DialogV2.wait({
-    window: { title: F("AIIMG.Sketch.TitleScene", { name: scene.name }), icon: "fa-solid fa-pen-ruler" }, position: { width: 520 }, content, buttons, rejectClose: false,
+    window: { title: F("AIIMG.Sketch.TitleScene", { name: scene.name }), icon: "fa-solid fa-pen-ruler" }, classes: ["aiimg-compact"], position: { width: 520 }, content, buttons, rejectClose: false,
     render: (ev, dlg) => {
       const el = dlg.element;
       const f = (el.matches?.("form") ? el : el.querySelector("form"))?.elements ?? {};

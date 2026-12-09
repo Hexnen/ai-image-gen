@@ -4,6 +4,8 @@
 import { MODULE_ID } from "./constants.mjs";
 import { SCHEMA_VERSION } from "./settings.mjs";
 import { getBatch, putBatch } from "./batch/record.mjs";
+import { isTokenKey } from "./history-core.mjs";
+import { migratedTokenTemplate } from "./actor-kind.mjs";
 
 const isConfigLike = (v) => v && typeof v === "object" && !Array.isArray(v) && ("provider" in v || "model" in v);
 const isPlain = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -48,4 +50,25 @@ export async function runMigrations() {
   }
   await game.settings.set(MODULE_ID, "schema", SCHEMA_VERSION);
   return true;
+}
+
+/**
+ * 2026-12-09: a SAVED token type whose prompt still carries the old derived hint word for word ("head and shoulders", added
+ * for every actor type) gets its type's hint (vehicles / challenges / unknown types: the whole subject); own words stay,
+ * character types keep theirs. Idempotent (GM, at ready). `patch(key, fn)` = config-store patchSavedConfig.
+ * @returns {Promise<string[]>} the keys changed
+ */
+export async function migrateTokenHints(patch) {
+  if (!game.user?.isGM) return [];
+  const done = [];
+  for (const k of Object.keys(game.settings.get(MODULE_ID, "imageTypes") ?? {})) {
+    const key = k.replaceAll("|", ".");
+    if (!isTokenKey(key)) continue;
+    const ok = await patch(key, (s) => {
+      const t = migratedTokenTemplate(s.promptTemplate, key);
+      return t === null ? null : { promptTemplate: t };
+    });
+    if (ok) done.push(key);
+  }
+  return done;
 }

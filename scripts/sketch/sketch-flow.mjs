@@ -5,7 +5,7 @@
 // Pure parts: sketch-layout.mjs (model, builders), sketch-frame.mjs (mapping, drift), sketch-render.mjs (schematic, prompt).
 import { MODULE_ID, DATA_ROOT, SKETCH_APPLY_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
-import { saveImageBlobEx, slug, slugWith } from "../save-image.mjs";
+import { saveImageBlobEx, slug, slugWith, rawStays, dropUsedRaw, isEmptiedFile, isMemoryPath, keepRawFiles } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
 import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
@@ -330,11 +330,13 @@ export async function paintFromSketch(scene, o = {}) {
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
     typeKey: SKETCH_TYPE_KEY, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic, ...modelOf(o), ...PAINT_SIZE,
-    aspectRatio: p.layout.rect.w / p.layout.rect.h, count: p.count, pick: true, output: { passthrough: true },
+    aspectRatio: p.layout.rect.w / p.layout.rect.h, count: p.count, pick: true, output: { passthrough: true, raw: true },
     saveTo: { dir: p.dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
   });
   if (!res?.path) throw err("noResult", "No picture came back.");
-  return { ...(await finishPaint(scene, p, res.path, o)), cost: res.cost ?? 0 };
+  // "Keep the raw model file" off: res.path is the raw in memory (a blob: URL), released once the map is saved (or failed)
+  try { return { ...(await finishPaint(scene, p, res.path, o)), cost: res.cost ?? 0 }; }
+  finally { if (isMemoryPath(res.path)) dropUsedRaw(res.path); }
 }
 
 /**
@@ -383,12 +385,16 @@ export async function applySketchBatchItem({ path, payload, secret = null, picke
   const layout = await layoutOf(scene, { levelId: target.levelId });
   const changed = layoutSig(layout) !== p.sig || Uf.sourceOf(target) !== p.map;
   if (changed && !picked) return { park: "changed" };
+  // "Keep the raw model file" off: a raw emptied after an earlier apply of this result is never painted from (a 1x1 picture)
+  if (!keepRawFiles() && await isEmptiedFile(path)) throw Object.assign(new Error(`The raw picture ${path} was emptied after use.`), { permanent: true, userMessage: localizeOr("AIIMG.Sketch.Err.rawEmptied", "This result was already used; its raw picture is not kept (setting \"Keep the raw model file\")."), code: "rawEmptied" });
   try { await paintChecks(scene, target); }
   catch (e) { throw Object.assign(e, { userMessage: localizeOr(`AIIMG.Sketch.Err.${e.code}`, e.message) }); }
   layout.view = normalizeView(p.view ?? layout.view);
   const style = secret?.style ?? styleFor(scene, p.styleId ?? "");
   const frame = planFrame({ rect: layout.rect, outW: p.outW, outH: p.outH });
   const r = await finishPaint(scene, { target, layout, view: layout.view, style, frame, dir: sketchDir(scene) }, path, p);
+  // the map is saved: the raw the batch saved first is emptied when the GM keeps no raw files (a pick candidate stays)
+  await dropUsedRaw(path);
   const report = sketchTestHooks.report ?? (await import("./sketch-app.mjs")).reportPainting;
   report(scene, r, layout, { changed });
   return r;
@@ -421,7 +427,8 @@ export async function finishPaint(scene, { target, layout, view, style, frame, d
   const mode = PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove";
   const put = await storePlaceholders(scene, layout, mode, new Set((before?.hidden ?? []).map((h) => h.id)));
   const state = {
-    v: 1, painted: path, raw, previous, levelId: target.levelId, at: Date.now(),
+    // the raw only when it stays on disk ("Keep the raw model file"; a raw in memory or emptied after use is not recorded)
+    v: 1, painted: path, raw: rawStays(raw) ? raw : "", previous, levelId: target.levelId, at: Date.now(),
     removed: [...(before?.removed ?? []), ...put.removed],
     hidden: [...(before?.hidden ?? []).filter((h) => scene.getEmbeddedDocument(h.documentName, h.id)), ...put.hidden],
     objectWalls: objectWalls.length,
@@ -438,7 +445,7 @@ export async function finishPaint(scene, { target, layout, view, style, frame, d
   await scene.update({ [`flags.${MODULE_ID}.${SCENE_MODE_FLAG}`]: "map", [`flags.${MODULE_ID}.${SKETCH_FLAG}`]: state });
   // depth for the new map when the Scene map type has depth on (free engine, never a download)
   import("../scene/scene-map.mjs").then((m) => m.ensureMapDepth({ scene, levelId: target.levelId })).catch(() => {});
-  return { path, raw, drift: fin.drift, driftWarn: !fin.drift.measured, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
+  return { path, raw: state.raw, drift: fin.drift, driftWarn: !fin.drift.measured, transparent: fin.transparent, alphaWarn: fin.transparent > ALPHA_WARN, stretched: fin.stretched, state };
 }
 
 /**

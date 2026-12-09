@@ -9,6 +9,7 @@
 //   tiers        (hub-app.mjs)       edits {shown, now} (the tier fields changed in the hub, over the stored overrides) / clear
 //   recipes      (readiness/index)   save {recipe} / remove {id} / setDefault {type, id} / saveCustom {recipe}
 //   depthIndex   (depth/depth-index) apply {batch}: this page's queued remember / forget / backfill entries
+//   tokenFrameTypes (parallax/token-frame) set {k, value}: one actor type's Tokenizer-frame choice (null = default)
 // The ops are pure, synchronous and idempotent (set / delete / merge of named keys), so a request taken over by a new writer
 // (D17) may run twice without harm. Not here: `tileOptions` (the AI Tile window saves its whole option set: no read-modify-write,
 // the last save wins by design) and the one-time migrations at ready.
@@ -66,6 +67,19 @@ export const OPS = Object.freeze({
   }),
   depthIndex: Object.freeze({
     apply: (v, { batch }) => mergeIndexBatch(v, batch)
+  }),
+  /** 2026-12-09 (parallax/token-frame.mjs setTypeFrame): one actor type's Tokenizer-frame choice; null = back to the default */
+  tokenFrameTypes: Object.freeze({
+    set: (v, { k, value }) => {
+      const cur = isObj(v) ? v : {};
+      if (typeof value !== "boolean") {
+        if (!Object.hasOwn(cur, k)) return v;
+        const next = { ...cur };
+        delete next[k];
+        return next;
+      }
+      return cur[k] === value ? v : { ...cur, [k]: value };
+    }
   })
 });
 

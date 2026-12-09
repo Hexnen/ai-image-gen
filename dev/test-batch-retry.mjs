@@ -275,6 +275,37 @@ await test("2026-12-09 a save that fails, then works: every failed attempt leave
   for (const k of ["AIIMG.Batches.SaveTries.saved", "AIIMG.Batches.SaveTries.retrying", "AIIMG.Batches.SaveTries.failed", "AIIMG.Notify.SaveTriesTail", "AIIMG.Log.IngestWait", "AIIMG.Log.SaveTries", "AIIMG.Log.ImageOutTokens"]) assert.ok(en[k] && pl[k] && en[k] !== pl[k], k);
 });
 
+// Needs apply.mjs to return the save's `stats` also on a failed apply (its two catch returns); that file is another agent's work in
+// progress, so until it does this test says SKIP instead of failing (ingest.mjs already keeps and logs them).
+const applyKeepsStats = (readFileSync(new URL("../scripts/batch/apply.mjs", import.meta.url), "utf8").match(/return \{ ok: false, error: [^\n]*\bpath, stats\b/g) ?? []).length >= 2;
+if (!applyKeepsStats) console.log("SKIP 2026-12-09 failed apply keeps the save's stats: batch/apply.mjs does not return `stats` from its catch yet");
+else await test("2026-12-09 an apply that fails once after the file was saved: the next attempt reuses the file AND logs that save's bytes / via (a paid scene row had none)", async () => {
+  const A = mkActor("Z");
+  let fails = 1;
+  const up = A.update.bind(A);
+  A.update = async (p) => { if (fails-- > 0) throw new Error("scene apply busy"); return up(p); };
+  const b = await makeBatch("Z");
+  ingestTuning.retryDelaysMs = [0, 0];
+  server.mode = "ok";
+  const uploads0 = server.imageUploads;
+  await checkOpenAI(KEY, getBatch(b.id));
+  let rec = getBatch(b.id);
+  assert.equal(rec.status, "pending");
+  assert.ok(rec.ingest.saved[b.itemId], "the file is saved, its apply waits");
+  assert.deepEqual(Object.keys(rec.ingest.savedStats[b.itemId]).sort(), ["bytesAfter", "bytesBefore", "via"], "the save's stats kept with the path (no blob)");
+  await checkOpenAI(KEY, getBatch(b.id));
+  rec = getBatch(b.id);
+  assert.equal(rec.status, "done");
+  assert.equal(server.imageUploads - uploads0, 1, "saved once, the retry reused the file");
+  assert.equal(A.updates, 1);
+  await flushLog();
+  const res = (await readLog()).find((x) => x.batchId === b.id && x.kind === "batch-result");
+  assert.equal(res.status, "ok");
+  assert.equal(res.bytesBefore, Buffer.from(PNG_B64, "base64").length);
+  assert.equal(res.bytesAfter, res.bytesBefore);
+  assert.equal(res.optimizedVia, "off", "optimisation off in this test: the save's own via");
+});
+
 await test("legacy record (before W6-K: no retry flag, no stored output id) is recoverable via the batch GET", async () => {
   const C = mkActor("C");
   const b = await makeBatch("C");

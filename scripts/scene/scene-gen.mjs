@@ -22,11 +22,11 @@
 import { MODULE_ID, SCENE_GEN_APPLY_ID } from "../constants.mjs";
 import { normalizeSceneMode, sceneTypeKey } from "./scene-mode.mjs";
 import { SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, SCENE_VIEWS, viewChoice, sceneShapes, fitShape, shapeKind, sceneSizeArgs, savedSize, gridSizeFor, sceneData, scenePrompt } from "./scene-gen-plan.mjs";
-import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { esc, hintTip, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { getConfig } from "../config-store.mjs";
 import { outputOptsFromConfig, optimizeEnabled } from "../optimize.mjs";
-import { saveImageBlobEx, slugWith, typeDirFor } from "../save-image.mjs";
+import { saveImageBlobEx, slugWith, typeDirFor, dropUsedRaw, isTombBlob, keepRawFiles } from "../save-image.mjs";
 import { batchOffKey, sizeTierChoices, SIZE_AUTO, parseModelChoice } from "../model-choice.mjs";
 import { runChoiceRows, runIn, wireRunChoice } from "../run-choice-ui.mjs";
 import { normalizeView } from "../sketch/sketch-layout.mjs";
@@ -127,21 +127,22 @@ async function ask() {
   const tiers0 = tierChoices(choice0, SIZE_AUTO);
   const keyWarn = (e) => (e && !e.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(e.providerLabel) }) : "");
   const content = `
-    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenMode"))}</label><div class="form-fields"><select name="view">${SCENE_VIEWS.map((k) => `<option value="${k}"${k === c0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.View.${k}`))}</option>`).join("")}</select></div><p class="hint aiimg-scene-mode-hint">${esc(L(`AIIMG.SceneMap.ViewHint.${c0}`))}</p></div>
+    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenMode"))}${hintTip(L(`AIIMG.SceneMap.ViewHint.${c0}`), "aiimg-scene-mode-hint")}</label><div class="form-fields"><select name="view">${SCENE_VIEWS.map((k) => `<option value="${k}"${k === c0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.View.${k}`))}</option>`).join("")}</select></div></div>
     ${perspRowsHtml(p0, "aiimg-scene-persp")}
-    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenName"))}</label><div class="form-fields"><input type="text" name="name" value="${esc(nameDefault(m0))}"></div></div>
-    <div class="form-group stacked"><label>${esc(L("AIIMG.SceneMap.GenDescription"))}</label><textarea name="description" rows="4" placeholder="${esc(L("AIIMG.SceneMap.GenDescriptionHint"))}"></textarea></div>
-    <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.SceneMap.GenStyleHint"))}</p></div>
-    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenShape"))}</label><div class="form-fields"><select name="shape">${shapeOptionsHtml(shapes0, fitShape(MODE_SHAPE[m0], shapes0))}</select></div></div>
-    <div class="form-group aiimg-scene-tier"${m0 === "totm" && tiers0 ? "" : " hidden"}><label>${esc(L("AIIMG.Depth.GenSize"))}</label><div class="form-fields"><select name="tier">${tierOptionsHtml(tiers0)}</select></div><p class="hint">${esc(L("AIIMG.SceneMap.TierHint"))}</p></div>
-    <div class="form-group aiimg-scene-squares"><label>${esc(L("AIIMG.SceneMap.GenSquares"))}</label><div class="form-fields"><input type="number" name="squares" min="${SQUARES_RANGE[0]}" max="${SQUARES_RANGE[1]}" step="1" value="${SQUARES_DEFAULT}"></div><p class="hint">${esc(L("AIIMG.SceneMap.GenSquaresHint"))}</p></div>
+    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenName"))}</label><div class="form-fields"><input type="text" name="name" value="${esc(nameDefault(m0))}"></div></div>
+    <div class="form-group aiimg-wide"><label>${esc(L("AIIMG.Sketch.Style"))}${hintTip(L("AIIMG.SceneMap.GenStyleHint"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div></div></div>
+    <div class="form-group stacked"><label>${esc(L("AIIMG.SceneMap.GenDescription"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.SceneMap.GenDescriptionHint"))}"></textarea></div>
+    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenShape"))}</label><div class="form-fields"><select name="shape">${shapeOptionsHtml(shapes0, fitShape(MODE_SHAPE[m0], shapes0))}</select></div></div>
+    <div class="form-group aiimg-scene-tier"${m0 === "totm" && tiers0 ? "" : " hidden"}><label>${esc(L("AIIMG.Depth.GenSize"))}${hintTip(L("AIIMG.SceneMap.TierHint"))}</label><div class="form-fields"><select name="tier">${tierOptionsHtml(tiers0)}</select></div></div>
+    <div class="form-group aiimg-scene-squares"><label>${esc(L("AIIMG.SceneMap.GenSquares"))}${hintTip(L("AIIMG.SceneMap.GenSquaresHint"))}</label><div class="form-fields"><input type="number" name="squares" min="${SQUARES_RANGE[0]}" max="${SQUARES_RANGE[1]}" step="1" value="${SQUARES_DEFAULT}"></div></div></div>
     ${runChoiceRows({ cls: "aiimg-scene", choice: choice0, thinking: e0?.thinkingLevel || typeOf(m0).thinkingLevel })}
     <p class="hint aiimg-scene-size">${sizeText(e0)}</p>
     <p class="hint aiimg-scene-price">${priceLine(e0)}</p>
     <p class="hint aiimg-scene-nokey">${keyWarn(e0)}</p>
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> <span class="aiimg-scene-settings">${esc(settingsText(m0))}</span></a></p>`;
   return DialogV2.prompt({
-    window: { title: L("AIIMG.SceneMap.Generate"), icon: "fa-solid fa-map" }, position: { width: 500 }, content, rejectClose: false,
+    // 2026-12-09 compact (the perspective view did not fit a 1080p window): pairs of rows, hints as (?) tooltips (hintTip)
+    window: { title: L("AIIMG.SceneMap.Generate"), icon: "fa-solid fa-map" }, classes: ["aiimg-compact"], position: { width: 500 }, content, rejectClose: false,
     ok: { label: L("AIIMG.SceneMap.GenRun"), icon: "fa-solid fa-wand-magic-sparkles", callback: (ev, b) => {
       const f = b.form.elements;
       const { mode, view } = viewChoice(f.view.value, perspIn(f));
@@ -216,7 +217,9 @@ async function ask() {
           el.querySelector(".aiimg-scene-squares").hidden = mode === "totm";
           el.querySelector(".aiimg-scene-settings").textContent = settingsText(mode);
         }
-        el.querySelector(".aiimg-scene-mode-hint").textContent = L(`AIIMG.SceneMap.ViewHint.${f.view.value}`);
+        // the view's hint is the (?) tooltip after the View label
+        const hint = el.querySelector(".aiimg-scene-mode-hint"), ht = L(`AIIMG.SceneMap.ViewHint.${f.view.value}`);
+        if (hint) { hint.dataset.tooltip = ht; hint.setAttribute?.("aria-label", ht); }
         showPersp();
         setTiers();
         refresh();
@@ -355,8 +358,13 @@ async function applyJob({ path, payload } = {}) {
   const name = String(p.name ?? "") || nameDefault(mode);
   const planned = Number(p.maxEdge);
   const optimize = { ...outputOptsFromConfig(getConfig(typeKey)), ...(p.maxEdge != null && Number.isFinite(planned) && planned >= 0 ? { maxEdge: planned } : {}) };
-  const { path: src } = await saveImageBlobEx(await res.blob(), { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize });
+  const blob = await res.blob();
+  // a raw emptied after an earlier apply ("Keep the raw model file" off, the scene deleted since): never a scene from a 1x1 picture
+  if (!keepRawFiles() && isTombBlob(blob)) throw Object.assign(new Error(`The raw picture ${path} was emptied after use.`), { permanent: true, code: "rawEmptied" });
+  const { path: src } = await saveImageBlobEx(blob, { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize });
   const scene = await createGeneratedScene({ src, name, squares: p.squares, mode, style: p.styleId ?? "", paintView: mode === "map" ? p.view ?? null : null, jobId: p.jobId, view: false });
+  // the scene's map is saved: the raw the batch saved first is emptied when the GM keeps no raw files (a pick candidate stays)
+  if (scene) await dropUsedRaw(path);
   return { scene, path: src };
 }
 

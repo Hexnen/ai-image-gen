@@ -194,7 +194,7 @@ export const isConfigured = (key) => sk(key) in all();
 export function getConfig(key) {
   const store = all();
   // UX F3: an actor's token sub-type with nothing saved reuses the portrait's settings (square, smaller file, framing hint)
-  if (isTokenKey(key) && !(sk(key) in store)) return fitConfig(deriveTokenConfig(getConfig(portraitKeyOf(key))));
+  if (isTokenKey(key) && !(sk(key) in store)) return fitConfig(deriveTokenConfig(getConfig(portraitKeyOf(key)), key));
   const saved = store[sk(key)] ?? {};
   // A type with no saved configuration gets the saved-file limit that fits its kind (Actor 1024, Item 256, Macro 128);
   // an existing save keeps whatever it has (old saves without the field stay at the general default).
@@ -251,10 +251,48 @@ export const defaultQuality = (key) => (isTokenKey(key) ? TOKEN_OUT_QUALITY : vi
 
 /** The saved quality fields: `outQualityAuto` (data's flag; without one: qualityIsAuto against the type's default) and, when
  *  auto, the type's default quality (a value left on the slider is not kept as a choice). */
-function qualityChoice(key, data) {
+function qualityChoice(key, data, saved = null) {
   const base = defaultQuality(key);
   const auto = qualityIsAuto(data, base);
-  return auto ? { outQualityAuto: true, outQuality: normalizeOutput({ outQuality: base }).outQuality } : { outQualityAuto: false };
+  if (!auto) return { outQualityAuto: false };
+  const q = { outQualityAuto: true, outQuality: normalizeOutput({ outQuality: base }).outQuality };
+  // fix 2026-12-09: a save from before the flag that already reads as auto (getConfig: qualityIsAuto) keeps its shape: the
+  // flag is not added by a save that did not change the quality
+  if (saved && typeof saved === "object" && !("outQualityAuto" in saved) && qualityIsAuto(saved, base)) delete q.outQualityAuto;
+  return q;
+}
+
+/** Nested blocks of a type's config with their normaliser (getConfig and setConfig read them the same way). */
+const BLOCKS = Object.freeze({
+  depth: (v, vd) => normalizeDepth(v, depthEnv(), vd),
+  upscale: (v, vd) => normalizeUpscaleSettings(v, vd),
+  charRef: (v, vd) => normalizeCharRefSettings(v, vd),
+  cutout: (v, vd) => normalizeCutoutSettings(v, cutoutModelIds(), vd),
+  pipeline: (v, vd) => normalizePipelineSettings(v, vd),
+  background: (v, vd) => normalizeBackground(v, vd)
+});
+
+/** Plain-data deep equality (normalised settings: objects, arrays, primitives). */
+function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && sameData(a[k], b[k]));
+}
+
+/**
+ * Fix 2026-12-09 (setConfig side effect): what a save stores for one nested block. A save writes what the GM changed;
+ * defaults and schema migrations (normalizeDepth v4 -> v6 …) are applied on READ (getConfig), never persisted by a save of
+ * another field. So: the caller's block (normalised) when it differs from what the stored one reads as; else the stored
+ * block byte for byte; a block with nothing stored and nothing changed stays absent (getConfig fills the type's defaults).
+ * `undefined` = leave the field out of the record. Every case reads back exactly as `target` (normalisers are idempotent).
+ */
+function blockToStore(name, data, saved, vd) {
+  const norm = BLOCKS[name];
+  const has = !!saved && typeof saved === "object" && saved[name] !== undefined;
+  const target = norm(data?.[name] ?? (has ? saved[name] : undefined) ?? vd?.[name], vd?.[name]);
+  if (has) return sameData(target, norm(saved[name], vd?.[name])) ? saved[name] : target;
+  return sameData(target, norm(vd?.[name], vd?.[name])) ? undefined : target;
 }
 
 export async function setConfig(key, data) {
@@ -262,6 +300,8 @@ export async function setConfig(key, data) {
   if (!PROVIDER_IDS.includes(data.provider)) throw new Error(`Unknown provider: ${data.provider}`);
   const known = providers.listModels(data.provider);
   const model = known.length && !known.some((m) => m.id === data.model) ? known[0].id : String(data.model);
+  const saved = all()[sk(key)] ?? null;
+  const vd = virtualDefaults(key);
   let clean = {
     provider: String(data.provider),
     model,
@@ -276,22 +316,16 @@ export async function setConfig(key, data) {
     imageSize: String(data.imageSize ?? DEFAULT_CONFIG.imageSize),
     thinkingLevel: String(data.thinkingLevel ?? ""),
     ...normalizeOutput(data),
-    ...qualityChoice(key, data),
-    ...normalizeRefOpts(data, cleanRefs(data.refs)),
-    // W6-G: a caller that sends no depth (older code paths) keeps the saved one
-    // v5 (2026-12-06): with the type's own depth defaults (Scene map: 770 px), also when nothing was saved yet
-    depth: normalizeDepth(data.depth ?? all()[sk(key)]?.depth ?? virtualDefaults(key)?.depth, depthEnv(), virtualDefaults(key)?.depth),
-    // Upscale: same rule (no upscale sent = keep the saved one)
-    upscale: normalizeUpscaleSettings(data.upscale ?? all()[sk(key)]?.upscale, virtualDefaults(key)?.upscale),
-    // Karta postaci: same rule
-    charRef: normalizeCharRefSettings(data.charRef ?? all()[sk(key)]?.charRef, virtualDefaults(key)?.charRef),
-    // Wycinanie: same rule
-    cutout: normalizeCutoutSettings(data.cutout ?? all()[sk(key)]?.cutout, cutoutModelIds(), virtualDefaults(key)?.cutout),
-    // Potok: same rule
-    pipeline: normalizePipelineSettings(data.pipeline ?? all()[sk(key)]?.pipeline, virtualDefaults(key)?.pipeline),
-    // Tło: same rule
-    background: normalizeBackground(data.background ?? all()[sk(key)]?.background, virtualDefaults(key)?.background)
+    ...qualityChoice(key, data, saved),
+    ...normalizeRefOpts(data, cleanRefs(data.refs))
   };
+  // W6-G: a caller that sends no depth (older code paths) keeps the saved one; same for upscale, charRef (Karta postaci), cutout
+  // (Wycinanie), pipeline (Potok) and background (Tło). v5 (2026-12-06): with the type's own defaults (Scene map: 770 px).
+  // Fix 2026-12-09: a block the save did not change is stored as it was (blockToStore): no migration as a side effect
+  for (const name of Object.keys(BLOCKS)) {
+    const v = blockToStore(name, data, saved, vd);
+    if (v !== undefined) clean[name] = v;
+  }
   clean = fitConfig(clean);
   if (!providers.supportsBatchFor(clean.provider, clean.model)) clean.defaultMode = "fast";
   await typesOp("set", { k: sk(key), value: clean }, () => game.settings.set(MODULE_ID, "imageTypes", { ...all(), [sk(key)]: clean }));

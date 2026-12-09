@@ -12,8 +12,8 @@ import * as providers from "./providers/index.mjs";
 import { executeGeneration, estimateInfo, templateChars, loadRefs, normalizeRef, maxRefsFor, MAX_VERSIONS, sendableRefs } from "./generate-flow.mjs";
 import { submitBatch } from "./batch/index.mjs";
 import { batchApplyHandler } from "./batch/external.mjs";
-import { saveImageBlobEx, slug } from "./save-image.mjs";
-import { outputOptsFromConfig, statsPatch } from "./optimize.mjs";
+import { saveImageBlobEx, saveRawImageEx, slug } from "./save-image.mjs";
+import { outputOptsFromConfig, recordedOutput, statsPatch } from "./optimize.mjs";
 import { updateCall } from "./call-log.mjs";
 import { redact } from "./redact.mjs";
 import { PickApp } from "./pick-app.mjs";
@@ -146,8 +146,10 @@ async function toBlobs(refs) {
  * @param {{dir?:string, name?:string, source?:"data", exactName?:boolean}} [o.saveTo]  folder (inside Data) and file name
  *   stem; `exactName: true` = the file is called exactly `<name>.<ext>` (no time/random suffix; an existing file of that
  *   name is an error: pick a unique name), only with count 1 and without `pick`
- * @param {{maxEdge?:number, quality?:number, format?:string, passthrough?:boolean}} [o.output]  saved-file settings, over
- *   the type's own; `passthrough: true` = save the provider's bytes untouched (OpenAI: lossless PNG; no resize/re-encode)
+ * @param {{maxEdge?:number, quality?:number, format?:string, passthrough?:boolean, raw?:boolean}} [o.output]  saved-file settings,
+ *   over the type's own; `passthrough: true` = save the provider's bytes untouched (OpenAI: lossless PNG; no resize/re-encode);
+ *   `raw: true` = the caller makes its own file from this one: with the world setting "Keep the raw model file" off it is not
+ *   uploaded, `path` is a blob: URL valid on this page only (release it with save-image.mjs dropUsedRaw)
  * @param {string} [o.provider] [o.model] [o.quality]  override the type's provider / model / quality for this call
  * @param {string} [o.imageSize]  Gemini size tier for this call, or "auto" (the tier that reaches the planned pixel size)
  * @param {string} [o.thinkingLevel]  Gemini thinking level ("minimal" | "medium" | "high"; one the model lacks = its default)
@@ -185,10 +187,15 @@ export async function generateImage(o = {}) {
   let cost = res.cost;
 
   const dir = saveTo?.dir ?? typeDirFor(typeKey, owner);
-  const outOpts = { ...outputOptsFromConfig(cfg) };
-  for (const k of ["maxEdge", "quality", "format"]) if (output?.[k] !== undefined) outOpts[k] = output[k];
+  const outOpts = { ...outputOptsFromConfig(cfg), ...callerOutput(output) };
+  // `output.raw` (2026-12-09): the file is the provider's raw picture the caller turns into its own result (the sketch painting):
+  // saveRawImageEx (world setting "Keep the raw model file" off = held in memory, a blob: URL, nothing uploaded). In the picker
+  // only the chosen version (its first commit) is that raw; other versions the GM asks to keep are saved as files.
+  let rawTaken = false;
   const commit = async (cand) => {
-    const { path, stats } = await saveImageBlobEx(cand.blob, {
+    const raw = !!output?.raw && !(pick && rawTaken);
+    rawTaken = true;
+    const { path, stats } = await (raw ? saveRawImageEx : saveImageBlobEx)(cand.blob, {
       dir, name: saveTo?.name ?? name ?? "image", optimize: outOpts, preOptimized: cand.opt,
       passthrough: !!output?.passthrough, exactName: !!saveTo?.exactName
     });
@@ -252,9 +259,17 @@ export async function generateImage(o = {}) {
   });
 }
 
+/** The caller's saved-file wishes (generateImage / submitImageBatch `output`): only the known fields it gave. */
+function callerOutput(output) {
+  const o = {};
+  for (const k of ["maxEdge", "quality", "format"]) if (output?.[k] !== undefined) o[k] = output[k];
+  return o;
+}
+
 /**
  * Batch for other modules (half price, up to 24 h; OpenAI gpt-image-2.5 and Gemini; gpt-image-2.6 has no Batch API).
- * Nothing is applied to a document: each result is saved (provider bytes untouched, `saveTo` names exactly) and handed
+ * Nothing is applied to a document: each result is saved (provider bytes untouched unless `output` asks otherwise, `saveTo`
+ * names exactly) and handed
  * to the caller's handler registered with `registerBatchApply(apply, fn)`. Handlers live in memory: register them at
  * every start (results that arrive while no handler is registered stay saved and are retried / retryable).
  * A handler that throws is retried, unless its error has `permanent: true`; an error with `userMessage` (the module's own
@@ -272,6 +287,10 @@ export async function generateImage(o = {}) {
  * @param {string} [o.imageSize]  Gemini size tier for all items, or "auto" (per item: the tier that reaches its planned pixel size)
  * @param {string} [o.thinkingLevel]  Gemini thinking level ("minimal" | "medium" | "high"; one the model lacks = its default)
  * @param {string} [o.promptTemplate]  the template for all items instead of the type's ({description}, {name}, {type})
+ * @param {boolean} [o.transparent]  transparent background for all items (only models that take it; an item's own
+ *   `transparent` wins), as generateImage's
+ * @param {{maxEdge?:number, quality?:number, format?:string, passthrough?:boolean}} [o.output]  saved-file settings for all
+ *   items (an item's own `output` wins), as generateImage's; without any the provider's bytes are saved untouched (as before)
  * @param {boolean} [o.pick]  the items are versions of ONE picture: they wait in the candidates folder for the GM's pick (the
  *   batches window / notification opens the picker) and only the chosen one goes to the handler, with `picked: true`
  * @param {string} [o.caller]
@@ -279,7 +298,7 @@ export async function generateImage(o = {}) {
  */
 export async function submitImageBatch(o = {}) {
   assertGM();
-  const { typeKey, apply, items = [], provider, model, quality, imageSize, thinkingLevel, promptTemplate, pick = false } = o;
+  const { typeKey, apply, items = [], provider, model, quality, imageSize, thinkingLevel, promptTemplate, transparent, output, pick = false } = o;
   if (!typeKey) throw new Error("typeKey is required.");
   if (!apply || !batchApplyHandler(apply)) throw new Error(`No batch handler "${apply}" is registered (registerBatchApply).`);
   if (!items.length) throw new Error("No items.");
@@ -292,7 +311,13 @@ export async function submitImageBatch(o = {}) {
   const out = [];
   let cfg0 = null;
   for (const it of items) {
-    const cfg = configFor(typeKey, { width: it.width, height: it.height, aspectRatio: it.aspectRatio, provider, model, quality: it.quality ?? quality, imageSize, thinkingLevel, promptTemplate });
+    // 2026-12-09: the per-run overrides generateImage takes reach every item too (transparent was dropped: an alpha run
+    // came back opaque); an item's own transparent / output win over the call's
+    const cfg = configFor(typeKey, { width: it.width, height: it.height, aspectRatio: it.aspectRatio, provider, model, quality: it.quality ?? quality, imageSize, thinkingLevel, promptTemplate, transparent: it.transparent ?? transparent });
+    // the caller's re-encode wishes (maxEdge / quality / format); `passthrough` or none (or only flags such as `raw`) = the
+    // provider's bytes untouched at arrival, as before
+    const out1 = it.output ?? output;
+    const own = out1 && typeof out1 === "object" && !out1.passthrough ? callerOutput(out1) : {};
     if (cfg0 && (cfg.provider !== cfg0.provider || cfg.model !== cfg0.model)) throw new Error("All items of a batch must use one provider and model.");
     cfg0 ??= cfg;
     const refs = it.refs ?? [];
@@ -314,6 +339,9 @@ export async function submitImageBatch(o = {}) {
       target: {},
       meta: {
         typeKey, name: it.name || it.id, description: String(it.description ?? "").trim().slice(0, 2000), apply, caller,
+        ...(cfg.transparent ? { transparent: true } : {}),
+        // saved-file settings recorded at submit (batch/apply.mjs applyExternal): the type's with the caller's over them
+        ...(Object.keys(own).length ? { output: { ...recordedOutput(cfg), ...own } } : {}),
         ...(it.saveTo ? { saveTo: { dir: String(it.saveTo.dir ?? ""), name: String(it.saveTo.name ?? "") } } : {}),
         ...(it.payload ? { payload: it.payload } : {}),
         // bugfix H-06: JSON the handler gets back as `secret` ONLY in the browser that sent the partia (never in the world

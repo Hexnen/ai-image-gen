@@ -50,13 +50,18 @@ await test("a fresh Scene map type runs at 770; a portrait and a token keep 518"
   assert.equal(store.getConfig("invincible.Actor.superhero.token").depth.resolution, 518);
 });
 
-await test("an untouched v4 Scene map save at 518 reads as 770 and is stored as 770 by a save that sends no depth", async () => {
-  types = { [sk(UPSCALE_TYPE_KEY)]: { provider: "openai", model: "gpt-image-2.5-flare", depth: { v: 4, enabled: false, engine: "browser", model: "da2-large", precision: "fp16", resolution: 518 } } };
+await test("an untouched v4 Scene map save at 518 reads as 770; a save that sends no depth (or the read one) leaves the stored block as it was", async () => {
+  // fix 2026-12-09: migrations are applied on read (getConfig), a save of another field does not persist them
+  const v4 = { v: 4, enabled: false, engine: "browser", model: "da2-large", precision: "fp16", resolution: 518 };
+  types = { [sk(UPSCALE_TYPE_KEY)]: { provider: "openai", model: "gpt-image-2.5-flare", depth: structuredClone(v4) } };
   assert.equal(store.getConfig(UPSCALE_TYPE_KEY).depth.resolution, 770);
   const { depth, ...rest } = store.getConfig(UPSCALE_TYPE_KEY);
   await store.setConfig(UPSCALE_TYPE_KEY, rest);
-  assert.equal(types[sk(UPSCALE_TYPE_KEY)].depth.v, DEPTH_SCHEMA);
-  assert.equal(types[sk(UPSCALE_TYPE_KEY)].depth.resolution, 770);
+  assert.equal(JSON.stringify(types[sk(UPSCALE_TYPE_KEY)].depth), JSON.stringify(v4));
+  await store.setConfig(UPSCALE_TYPE_KEY, store.getConfig(UPSCALE_TYPE_KEY));
+  assert.equal(JSON.stringify(types[sk(UPSCALE_TYPE_KEY)].depth), JSON.stringify(v4));
+  assert.equal(store.getConfig(UPSCALE_TYPE_KEY).depth.resolution, 770);
+  assert.equal(store.getConfig(UPSCALE_TYPE_KEY).depth.v, DEPTH_SCHEMA);
 });
 
 await test("a value the GM set stays: 518 saved after v5, a v4 portrait save at 518, a v4 map save at another model", async () => {
