@@ -243,6 +243,60 @@ export const CUTOUT = Object.freeze({ focus: 0, holeFill: 0 });
  *  a cut-out (its frame is the rim): pass `framed`. */
 export const shapeUniforms = (shape, framed = false) => (shape === "cutout" && !framed ? { uFocus: CUTOUT.focus, uWhole: 1, uHoleFill: CUTOUT.holeFill } : { uFocus: FOCUS, uWhole: 0, uHoleFill: 1 });
 
+// ------------------------------------------------------------------ lean like the map (owner, 2026-12-09)
+// "Te tokeny powinny defaultowo mieć wychylenie mapy, z możliwością nadpisania." A cut-out token is an object standing on the map
+// (a car, a tank, a helicopter): by default its own relief leans with the MAP's camera, not with the mouse / the token drive, so
+// it and the buildings around it lean the same way and by a matching amount, also when the scene's strength or the zoom change.
+// The map (moinens-map-parallax api.tokenTilt, soft link) gives the camera's tilt at the token: screen px of lean per screen px of
+// height (away from the screen centre). The token's height is its own scale (its depth map spans the object's own relief, not the
+// map's height range): its top (depth 1) stands `height` x its shorter side above its ground (depth 0, CUTOUT focus 0), so the
+// top leans tilt x height x side px while the ground rides the map rigidly (map-parallax tokens). A thing as tall as the token's
+// side x height on the map would lean exactly as much in the same place. Each token (and prototype token) can override this in
+// its configuration: "map" for any token, "own" = the token drive as before. Where the map shows no parallax on this client
+// (map-parallax off / not installed, the scene without map parallax, the depth held flat) the token falls back to its own drive.
+
+/** Token flags of the lean (token / prototype token configuration). */
+export const LEAN_FLAG = "tokenLean", LEAN_HEIGHT_FLAG = "tokenLeanHeight";
+/** "" = auto (cut-out tokens like the map, every other token its own drive), "map", "own". */
+export const LEAN_MODES = Object.freeze(["", "map", "own"]);
+/** The token's height as a share of its shorter side (a vehicle seen from above: about half as tall as it is wide). */
+export const LEAN_HEIGHT_DEFAULT = 0.5;
+export const LEAN_HEIGHT_RANGE = Object.freeze([0.05, 3, 0.05]);
+
+/** The lean settings from a token's module flags (junk = auto, the default height). */
+export function cleanLean(flags) {
+  const f = flags && typeof flags === "object" ? flags : {};
+  const mode = LEAN_MODES.includes(f[LEAN_FLAG]) ? f[LEAN_FLAG] : "";
+  const raw = f[LEAN_HEIGHT_FLAG], n = Number(raw);
+  const [min, max, step] = LEAN_HEIGHT_RANGE;
+  const height = raw === null || raw === undefined || raw === "" || !Number.isFinite(n) ? LEAN_HEIGHT_DEFAULT
+    : Math.round((Math.round((clamp(n, min, max) - min) / step) * step + min) * 1000) / 1000;
+  return { mode, height };
+}
+
+/** Does a token lean like the map (when the map shows a parallax)? Auto: only cut-out pictures (a framed token is never one). */
+export const followsMap = (mode, shape) => mode === "map" || (mode === "" && shape === "cutout");
+
+/**
+ * The filter's motion uniforms of a token leaning like the map (motionUniforms' shape): `tilt` = the map's tilt at the token
+ * (api.tokenTilt), `height` = the token's height (share of its shorter side). The rim band / frame (`cam`) takes the map's lean
+ * too; the breathing (a look, `breath`, at the token's `strength`) still adds to the picture inside. `look` = the look the token's
+ * own drive would need for the same shift (clamped): the light / rim amounts grow with it as before.
+ */
+export function mapLeanUniforms(tilt, height, breath, strength, wt, origW, origH) {
+  const side = wt && origW > 0 && origH > 0 ? shortSide(wt, origW, origH) : 0;
+  const k = (Number(height) > 0 ? Number(height) : 0) * side;
+  const tx = (Number(tilt?.x) || 0) * k, ty = (Number(tilt?.y) || 0) * k;
+  const cam = screenToUv(tx, ty, wt, origW, origH);
+  const b = breath && (breath.x || breath.y) ? uvOffset(breath, strength, wt, origW, origH) : null;
+  const off = b ? { x: cam.x + b.x, y: cam.y + b.y } : cam;
+  const unit = clamp01(strength) * MAX_SHIFT * side;
+  const bx = b ? (breath.x || 0) : 0, by = b ? (breath.y || 0) : 0;
+  const look = unit > 0 ? clampLook(tx / unit + bx, ty / unit + by) : { x: 0, y: 0 };
+  const l = Math.hypot(look.x, look.y), c = unit > 0 ? Math.min(1, Math.hypot(tx, ty) / unit) : 0;
+  return { off, cam, camLight: l > 1e-6 ? clamp01(c / l) : 1, look };
+}
+
 /** A rim tap past the edge of an unframed token reads the token this far (share of its uv) inside the edge: clear of the
  *  linear blend with the filter's transparent padding at the exact border (TOKEN_FS rimW). */
 export const RIM_EDGE_INSET = 0.01;
@@ -376,9 +430,19 @@ export function cameraLook(client, screenW, screenH) {
 export function uvOffset(look, strength, wt, origW, origH) {
   if (!wt || !(origW > 0 && origH > 0)) return { x: 0, y: 0 };
   const l = clampLook(Number(look?.x) || 0, Number(look?.y) || 0);
-  const sw = Math.hypot(wt.a, wt.b) * origW, sh = Math.hypot(wt.c, wt.d) * origH;
-  const px = clamp01(strength) * MAX_SHIFT * Math.min(sw, sh);
-  const vx = l.x * px, vy = l.y * px;
+  const px = clamp01(strength) * MAX_SHIFT * shortSide(wt, origW, origH);
+  return screenToUv(l.x * px, l.y * px, wt, origW, origH);
+}
+
+/** The token's shorter displayed side (screen px) under the mesh's linear transform. */
+export const shortSide = (wt, origW, origH) => Math.min(Math.hypot(wt.a, wt.b) * origW, Math.hypot(wt.c, wt.d) * origH);
+
+/**
+ * A screen-space shift (vx, vy px) of depth 1 vs depth 0 as a uv offset in the token texture, through the inverse of the mesh's
+ * linear transform (uvOffset's mapping: scale, mirror, rotation). {0, 0} for a degenerate transform.
+ */
+export function screenToUv(vx, vy, wt, origW, origH) {
+  if (!wt || !(origW > 0 && origH > 0)) return { x: 0, y: 0 };
   const det = wt.a * wt.d - wt.b * wt.c;
   if (!det || !Number.isFinite(det)) return { x: 0, y: 0 };
   const lx = (wt.d * vx - wt.c * vy) / det, ly = (-wt.b * vx + wt.a * vy) / det;

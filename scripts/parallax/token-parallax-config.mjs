@@ -2,7 +2,7 @@
 // token-parallax.mjs). The scene box's live preview (this client only) is kept here; token-parallax.mjs reads it through
 // preview() and passes in what the "now" line and the preview need.
 import { MODULE_ID } from "../constants.mjs";
-import { sceneFieldPlace, sceneNowKey } from "./token-core.mjs";
+import { sceneFieldPlace, sceneNowKey, cleanLean, LEAN_FLAG, LEAN_HEIGHT_FLAG, LEAN_HEIGHT_DEFAULT, LEAN_HEIGHT_RANGE } from "./token-core.mjs";
 import { FLAG, tokenMode, mirrorGmOn } from "./token-flags.mjs";
 import { coinTokenFields } from "./token-coin.mjs";
 
@@ -143,6 +143,7 @@ export function createConfigForms({ sceneOn, worldOn, slow, reducedMotion, refre
       sel.append(o);
     }
     tab.append(formGroup(game.i18n.localize("AIIMG.TokenParallax.Token.Label"), game.i18n.localize("AIIMG.TokenParallax.Token.Hint"), sel));
+    tab.append(...leanFields(doc));
     // thick tokens: the side's colour and shape of this token (token-coin.mjs, own flag paths)
     try { tab.append(...coinTokenFields(doc, formGroup)); } catch (e) { console.warn(`${MODULE_ID} | thick tokens: token config`, e); }
     // W6-U: saving the form as a GM confirms "on" in the scene's GM-only list (also for an unchanged, older plain "on")
@@ -158,5 +159,36 @@ export function createConfigForms({ sceneOn, worldOn, slow, reducedMotion, refre
     }
   }
 
-  return { preview: () => scenePreview, addSceneTab, setScenePreview, sceneConfigField, tokenConfigField };
+  /** 2026-12-09: the token's lean (token-core LEAN_*): like the map / own drive, and its height. Named flags.<module>.* inside
+   *  the window's form, so its own Save writes them (on a prototype token: every new token of the actor takes them). */
+  function leanFields(doc) {
+    const L = (k) => game.i18n.localize(`AIIMG.TokenParallax.Lean.${k}`);
+    const cur = cleanLean(doc?.flags?.[MODULE_ID]);
+    const sel = document.createElement("select");
+    sel.name = `flags.${MODULE_ID}.${LEAN_FLAG}`;
+    for (const [v, k] of [["", "Auto"], ["map", "Map"], ["own", "Own"]]) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = L(k);
+      if (v === cur.mode) o.selected = true;
+      sel.append(o);
+    }
+    const [min, max, step] = LEAN_HEIGHT_RANGE;
+    const h = Object.assign(document.createElement("input"), { type: "number", name: `flags.${MODULE_ID}.${LEAN_HEIGHT_FLAG}`, min, max, step, placeholder: String(LEAN_HEIGHT_DEFAULT) });
+    const raw = doc?.flags?.[MODULE_ID]?.[LEAN_HEIGHT_FLAG];
+    if (raw !== null && raw !== undefined && raw !== "") h.value = String(cur.height);
+    return [formGroup(L("Label"), L("Hint"), sel), formGroup(L("HeightLabel"), L("HeightHint"), h)];
+  }
+
+  /** 2026-12-09: the prototype token's configuration gets the lean fields only (the token's mode stays a placed token's). */
+  function prototypeConfigField(app, html) {
+    if (!game.user.isGM) return;
+    const root = rootOf(html, app);
+    const doc = app?.token;
+    if (!root || !doc || root.querySelector(".aiimg-token-parallax")) return;
+    const tab = root.querySelector('.tab[data-tab="appearance"]');
+    if (tab) tab.append(...leanFields(doc));
+  }
+
+  return { preview: () => scenePreview, addSceneTab, setScenePreview, sceneConfigField, tokenConfigField, prototypeConfigField };
 }

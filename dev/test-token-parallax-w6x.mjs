@@ -163,7 +163,8 @@ await test("wiring: arm in step(), camera set in repick, fresh stage transform, 
   assert.match(src, /const c = stageClient\(t\.center\);/, "camera boxes from the next render's transform");
   assert.match(src, /t\.updateLocalTransform\(\);\s+return t\.localTransform\.apply/);
   assert.match(src, /this\.ampC = this\.ampCV = this\.ampB = this\.ampBV = this\.ampD = this\.ampDV = 0;/, "leaving the screen drops the amounts");
-  assert.match(src, /const look = v\.effLook\(\);/, "apply shows the eased camera look");
+  // 2026-12-09: a token leaning like the map shows the map's tilt instead (test-token-lean.mjs); every other token the eased look
+  assert.match(src, /const look = ml \? ml\.look : v\.effLook\(\);/, "apply shows the eased camera look");
   assert.match(src, /stepAmp\(this\.ampC, this\.ampCV, this\.drive === "camera" && this\.camSel \? 1 : 0, dt, CAMERA_OMEGA\)/);
 });
 

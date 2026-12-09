@@ -49,12 +49,13 @@ import {
   tokenWanted, unsupportedReason, pointerLook, cameraLook, motionUniforms, cameraOnlyLook, cleanStrength, lookIsRest, gmOnListAfter,
   stepLook, stepAmp, scaleLook, needsStep, tokenOnScreen, depthKey, guardVerdict, probeFrame,
   DRIVES, STRENGTH_RANGE, STRENGTH_DEFAULT, TOKEN_VS, TOKEN_FS, TOKEN_FS_FRAMED,
-  pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown, FOCUS, shapeUniforms
+  pickCamera, cameraEffLook, shouldArm, MAX_CAMERA_TOKENS, CAMERA_OMEGA, AMP_ON, sceneOnShown, FOCUS, shapeUniforms,
+  cleanLean, followsMap, mapLeanUniforms, LEAN_FLAG, LEAN_HEIGHT_FLAG
 } from "./token-core.mjs";
 import { rgbaShape, SHAPE_SIDE } from "../img/alpha-shape.mjs";
 import { frameFor, frameSig, depthImage, FRAME_FLAG } from "./token-frame-core.mjs";
 import { registerFrameSetting } from "./token-frame.mjs";
-import { registerCoinSettings, registerTokenCoins, coinApi } from "./token-coin.mjs";
+import { registerCoinSettings, registerTokenCoins, coinApi, mapApi } from "./token-coin.mjs";
 import { FLAG, FLAG_GM_ON, tokenMode, gmOn, mirrorGmOn, reconcileGmOn } from "./token-flags.mjs";
 import { createTokenDepth } from "./token-depth.mjs";
 import { warmProgram } from "./gl-warm.mjs";
@@ -87,6 +88,8 @@ let panStale = false;           // W6-U: a pan / zoom happened; re-read the poin
 let pointerClient = null;       // W6-P: pointer in client px while it is on the board (cap selection; W6-U: re-read on pan)
 let pickDue = false;            // W6-X: camera drive: the set must be re-picked (pan, resize, a token moved)
 let lastBreathS = 0, lastDustS = 0;   // W6-U: strengths kept while an extra fades out after being switched off
+let mapLive = false;            // 2026-12-09: moinens-map-parallax draws its parallax on this client (its api.surface.onFrame)
+let mapUnsub = null;
 const counters = { attached: 0, detached: 0, depthLoads: 0, depthDestroyed: 0, frames: 0, stepped: 0, applies: 0, voidSkips: 0, workerMaps: 0, inlineMaps: 0, armed: 0, offScreenDrops: 0 };
 
 /** W6-X: counts read from the live views (the old `animatedCount` variable survived a detachAll: stale 12 at 0 views). */
@@ -280,10 +283,13 @@ function filterClass() {
         u.otherMatrix = m;
         u.uTokToIn = this._inv.copyFrom(m).invert();
         if (u.uHasFrame) u.uTok = mesh.texture;   // Tokenizer frame: the framed file's own alpha (token-core TOKEN_FS composite)
-        const look = v.effLook();
         const o = mesh._texture.orig, wt = mesh.worldTransform;
+        // 2026-12-09: a token leaning like the map (token-core mapLeanUniforms) takes the map's camera tilt at its drawn place
+        const tilt = v.mapTilt();
+        const ml = tilt ? mapLeanUniforms(tilt, v.lean.height, v.breath, v.strength, wt, o.width, o.height) : null;
+        const look = ml ? ml.look : v.effLook();
         // hover split: the picture inside moves by the whole look, the rim band by the camera's own look only
-        ({ off, cam, camLight } = motionUniforms(look, v.camLook(), v.strength, wt, o.width, o.height));
+        ({ off, cam, camLight } = ml ?? motionUniforms(look, v.camLook(), v.strength, wt, o.width, o.height));
         // W6-P extras (W6-U: light / dust amounts eased by the view's fades)
         const fx = tokenFx();
         const lightK = v.ampL, dustK = v.ampD;
@@ -342,6 +348,7 @@ class TokenView {
     this.settled = true;
     this.drive = drive();
     this.strength = strength();
+    this.readLean();
     this.status = "loading";
     this.error = "";
     this.applied = 0;
@@ -498,11 +505,25 @@ class TokenView {
     return cameraOnlyLook(this.drive, this.drive === "camera" ? this.cameraLook() : null, this.ampC);
   }
 
+  /** 2026-12-09: the token's lean settings (token-core cleanLean: like the map / own drive, its height). */
+  readLean() { this.lean = cleanLean(this.token?.document?.flags?.[MODULE_ID]); }
+
+  /** Does it lean like the map (when the map shows a parallax here)? Auto = cut-out pictures only. */
+  followsMap() { return this.status === "ready" && followsMap(this.lean.mode, this.shape); }
+
+  /** The map's tilt at this token as drawn now (map-parallax api.tokenTilt), or null: not leaning like the map, or no map
+   *  parallax on this client (its own drive then, as before). Read while rendering. */
+  mapTilt() {
+    if (!mapLive || !this.followsMap()) return null;
+    try { return mapApi()?.tokenTilt?.(this.token) ?? null; } catch { return null; }
+  }
+
   /** Enabled only when it changes the picture (W6-U: and only once settled at rest; camera: only on screen;
    *  W6-X camera: and only while its eased camera / breathing / dust amount is above zero, i.e. in the capped set or
-   *  fading out of it). */
+   *  fading out of it). 2026-12-09: a token leaning like the map: on while the map is drawn with its parallax. */
   sync() {
     if (!this.filter) return;
+    if (mapLive && this.followsMap()) { this.filter.enabled = true; return; }
     this.filter.enabled = this.drive === "camera"
       ? this.onScreen && (this.arming || this.ampC > AMP_ON || this.ampB > AMP_ON || this.ampD > AMP_ON)
       : !(this.settled && lookIsRest(this.look)) || this.ampD > 0.001;
@@ -589,7 +610,8 @@ class TokenView {
       enabled: !!this.filter?.enabled, onMesh: !!this.mesh?.filters?.includes?.(this.filter), look: { ...this.effLook() }, camLook: { ...this.camLook() }, animated: this.animated,
       amp: { breath: this.ampB, dust: this.ampD, light: this.ampL, camera: this.ampC }, camSel: this.camSel, settled: this.settled, onScreen: this.onScreen,
       depthOk: !!this.filter?.uniforms?.uDepth?.baseTexture && !this.entry?.dead,
-      drive: this.drive, strength: this.strength, applied: this.applied
+      drive: this.drive, strength: this.strength, applied: this.applied,
+      lean: { ...this.lean, followsMap: !!this.lean && this.followsMap(), tilt: this.mapTilt() }
     };
   }
 }
@@ -820,6 +842,26 @@ function tooSlow() {
   if (!notified) { notified = true; ui.notifications?.info(game.i18n.localize("AIIMG.TokenParallax.Slow")); }
 }
 
+// ------------------------------------------------------------------ the map's parallax (cut-out tokens lean like the map)
+
+/**
+ * 2026-12-09: listen to moinens-map-parallax's frames (soft link: api.surface.onFrame, called before each render while the map
+ * leans, null once when it stops). Tokens leaning like the map (token-core followsMap) switch their filter on while it leans and
+ * go back to their own drive when it stops. Nothing happens without the module (or with an older one without tokenTilt).
+ */
+function linkMap() {
+  if (mapUnsub) return;
+  const api = mapApi(), s = api?.surface;
+  if (typeof api?.tokenTilt !== "function" || typeof s?.onFrame !== "function") return;
+  mapUnsub = s.onFrame((surface) => {
+    const on = !!surface;
+    if (on === mapLive) return;
+    mapLive = on;
+    for (const v of views.values()) if (v.followsMap()) { v.settled = false; v.sync(); }
+    kick();
+  });
+}
+
 // ------------------------------------------------------------------ input
 
 function onPointerMove(ev) {
@@ -853,7 +895,8 @@ export function registerTokenParallax() {
   // thick tokens (token-coin.mjs): the coin side follows this module's camera look of a token with a depth view (hover
   // split: the camera only, never the mouse / breathing)
   registerTokenCoins({ look: (t) => { const v = views.get(t); return v?.status === "ready" && v.filter ? v.camLook() : null; } });
-  Hooks.on("canvasReady", () => refreshTokens());
+  Hooks.on("canvasReady", () => { linkMap(); refreshTokens(); });
+  Hooks.once("ready", () => linkMap());
   Hooks.on("canvasTearDown", () => { detachAll({ dropDepth: true }); pointer = null; });
   Hooks.on("drawToken", (token) => { if (canvas?.ready) attach(token).catch((e) => console.warn(`${MODULE_ID} | token parallax`, e)); });
   Hooks.on("destroyToken", (token) => detach(token));
@@ -875,6 +918,11 @@ export function registerTokenParallax() {
     if (flagChanged(changes) || flagChanged(changes, FRAME_FLAG) || foundry.utils.hasProperty(changes, "texture.src") || foundry.utils.hasProperty(changes, "ring")) {
       if (doc.object) attach(doc.object).catch(() => {});
     }
+    // 2026-12-09: the token's lean (like the map / own drive, height) is read again; no new map needed
+    if (flagChanged(changes, LEAN_FLAG) || flagChanged(changes, LEAN_HEIGHT_FLAG)) {
+      const v = doc.object ? views.get(doc.object) : null;
+      if (v) { v.readLean(); v.settled = false; v.sync(); kick(); }
+    }
   });
   // W6-U: a token a GM places with "on" (e.g. from a prototype) is confirmed by that GM
   Hooks.on("createToken", (doc, _options, userId) => {
@@ -889,6 +937,7 @@ export function registerTokenParallax() {
   Hooks.on("renderSceneConfig", forms.sceneConfigField);
   Hooks.on("closeSceneConfig", (app) => forms.setScenePreview(app?.document, null));
   Hooks.on("renderTokenConfig", forms.tokenConfigField);
+  Hooks.on("renderPrototypeTokenConfig", forms.prototypeConfigField);
   depthIndex.onChange(() => refreshTokens());
   try { globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", () => { fxCache = null; refreshTokens(); }); } catch { /* old engine */ }
   globalThis.addEventListener?.("pointermove", onPointerMove, { passive: true });
@@ -952,7 +1001,7 @@ export function registerTokenSettings() {
 /** For macros / checks: `api.parallax.tokens`. */
 export const tokenApi = {
   status: () => ({
-    active: tokenParallaxActive(), setting: worldOn(), scene: sceneOn(), drive: drive(), strength: strength(), disabled,
+    active: tokenParallaxActive(), setting: worldOn(), scene: sceneOn(), drive: drive(), strength: strength(), disabled, mapLive, mapLinked: !!mapUnsub,
     reducedMotion: reducedMotion(), loop: loopOn, pointer: pointer ? { ...pointer } : null, guard: guard?.state() ?? null,
     fx: { ...tokenFx() }, animated: animatedNow(), maxAnimated: MAX_ANIMATED_TOKENS,
     cameraSelected: cameraNow(), maxCamera: MAX_CAMERA_TOKENS, enabled: countViews((v) => !!v.filter?.enabled),

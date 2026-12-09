@@ -286,6 +286,8 @@ await test("lang: every AIIMG.TokenParallax.* key used exists in en and pl", () 
   const used = new Set(src.match(/AIIMG\.TokenParallax\.[A-Za-z.]+[A-Za-z]/g));
   used.delete("AIIMG.TokenParallax.Token"); // the template `AIIMG.TokenParallax.Token.${k}`
   for (const k of ["Inherit", "On", "Off"]) used.add(`AIIMG.TokenParallax.Token.${k}`);
+  used.delete("AIIMG.TokenParallax.Lean"); // 2026-12-09 lean fields: L(k) = `AIIMG.TokenParallax.Lean.${k}`
+  for (const k of ["Label", "Hint", "Auto", "Map", "Own", "HeightLabel", "HeightHint"]) used.add(`AIIMG.TokenParallax.Lean.${k}`);
   used.delete("AIIMG.TokenParallax.Scene"); // the helper L(k) = `AIIMG.TokenParallax.Scene.${k}`
   for (const k of ["Label", "Hint", "Legend", "Intro", "Tab", "Now.Unsaved", ...["World", "Slow", "Reduced", "On", "Off", "OnElsewhere", "OffElsewhere"].map((x) => `Now.${x}`)]) {
     used.add(`AIIMG.TokenParallax.Scene.${k}`);

@@ -170,7 +170,8 @@ await test("GLSL: one new uniform; the march, the hole fill and the light use th
 await test("wiring: the filter sets uCam from motionUniforms; the coins get the camera look, never effLook", () => {
   const tp = read("scripts/parallax/token-parallax.mjs");
   assert.match(tp, /uCam: new Float32Array\(\[0, 0, 1\]\),/);
-  assert.match(tp, /\(\{ off, cam, camLight \} = motionUniforms\(look, v\.camLook\(\), v\.strength, wt, o\.width, o\.height\)\);/);
+  // 2026-12-09: a token leaning like the map takes mapLeanUniforms (test-token-lean.mjs); every other token motionUniforms as before
+  assert.match(tp, /\(\{ off, cam, camLight \} = ml \?\? motionUniforms\(look, v\.camLook\(\), v\.strength, wt, o\.width, o\.height\)\);/);
   assert.match(tp, /u\.uCam\[0\] = cam\.x; u\.uCam\[1\] = cam\.y; u\.uCam\[2\] = camLight;/);
   assert.match(tp, /camLook\(\) \{\s*return cameraOnlyLook\(this\.drive, this\.drive === "camera" \? this\.cameraLook\(\) : null, this\.ampC\);/);
   assert.match(tp, /registerTokenCoins\(\{ look: \(t\) => \{ const v = views\.get\(t\); return v\?\.status === "ready" && v\.filter \? v\.camLook\(\) : null; \} \}\);/);

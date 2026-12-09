@@ -62,8 +62,9 @@ const readWorld = () => ({
 });
 const readShare = () => (get(COIN_OFF_SETTING, false) === true ? 0 : thicknessOf(get(COIN_SETTING, THICKNESS_DEFAULT)));
 
-/** Map-parallax's api when it is active and new enough to give the lean, else null (checked per frame: cheap). */
-function mapApi() {
+/** Map-parallax's api when it is active and new enough to give the lean, else null (checked per frame: cheap). Also the
+ *  cut-out tokens' map lean (token-parallax.mjs, api.tokenTilt). */
+export function mapApi() {
   const m = game.modules?.get?.(MAP_ID);
   return m?.active && typeof m.api?.tokenLean === "function" ? m.api : null;
 }
