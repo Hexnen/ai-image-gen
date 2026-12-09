@@ -437,6 +437,16 @@ await test("Batch (OpenAI 2.5) ingested on a fresh page: the registered handler 
   const map = sc.levels[0].background.src;
   assert.match(map, /barn-map/);
   assert.ok(disk.has(map), "the map saved as a file of its own (the type's format and limit), next to the raw picture");
+  // 2026-12-09: the batch log row reports the map's own save (bytes / via / format), not the raw passthrough save; raw size apart
+  const { readLog, flushLog } = await import("../scripts/call-log.mjs");
+  await flushLog();
+  const row = (await readLog()).find((x) => x.batchId === rec.id && x.kind === "batch-result");
+  assert.ok(row, "a result row");
+  assert.equal(row.status, "ok");
+  assert.notEqual(row.optimizedVia, "passthrough", "the map's save, not the raw's");
+  assert.equal(row.bytesAfter, disk.get(map).size, "the saved map's bytes");
+  assert.equal(row.savedFormat, map.split(".").pop().toLowerCase().replace("jpg", "jpeg"), "the saved map's format");
+  assert.equal(row.rawBytes, PNG.length, "the raw passthrough file's size kept apart");
   // handled twice: still one scene
   const again = await G.applySceneGenBatchItem({ path: map, payload: rec.items[0].meta.payload });
   assert.equal(again.scene, sc);

@@ -202,7 +202,9 @@ export class LogApp extends HandlebarsApplicationMixin(ApplicationV2) {
           ["AIIMG.Log.ImageOutTokens", e.tokens?.imgOut ?? ""],
           // a batch result: the wait between its arrival and its save (retried saves), apart from the provider's time
           ["AIIMG.Log.IngestWait", e.ingestMs != null ? `${dur(e.ingestMs)}${e.saveTries ? ` · ${game.i18n.format("AIIMG.Log.SaveTries", { n: e.saveTries })}` : ""}` : ""],
-          ["AIIMG.Log.Optimized", e.bytesBefore != null ? `${fmtBytes(e.bytesBefore)} → ${fmtBytes(e.bytesAfter)} (${e.optimizedVia ?? "?"})` : ""],
+          ["AIIMG.Log.Optimized", e.bytesBefore != null ? `${fmtBytes(e.bytesBefore)} → ${fmtBytes(e.bytesAfter)} (${e.optimizedVia ?? "?"}${e.savedFormat ? `, ${String(e.savedFormat).toUpperCase()}` : ""})` : ""],
+          // 2026-12-09: a module's handler re-saved the batch's raw file (scene map): the raw file's own size
+          ["AIIMG.Log.RawBytes", e.rawBytes != null ? fmtBytes(e.rawBytes) : ""],
           ["AIIMG.Log.Transparent", e.transparent ? "✓" : ""],
           ["AIIMG.Log.Description", e.description && e.description !== e.prompt ? e.description : ""], ["AIIMG.Log.Type", e.typeKey], ["AIIMG.Log.Batch", e.batchId],
           ["AIIMG.Log.Uuid", e.docUuid], ["AIIMG.Log.Caller", e.caller], ["AIIMG.Log.User", e.user]

@@ -744,6 +744,7 @@
   "AIIMG.Err.KeptInPicker": "Wygenerowany obraz czeka w oknie wyboru: zapisz go stamtąd.",
   "AIIMG.Pick.SizeTip": "Rozmiar pliku: oryginał → tak, jak zostanie zapisany",
   "AIIMG.Log.Optimized": "Rozmiar pliku (przed → po)",
+  "AIIMG.Log.RawBytes": "Surowy plik modelu",
   "AIIMG.Cost.FromRuns": "z {n} generacji",
   "AIIMG.Cost.Table": "szacunek z tabeli",
   "AIIMG.Settings.ApiKey.anthropic.Name": "Klucz API Anthropic (różdżka opisu i kreator AI)",

@@ -138,7 +138,11 @@ function pickOutput(o) {
 }
 
 /** Pola wpisu logu z wyniku optymalizacji. */
-export const statsPatch = (s) => (s ? { bytesBefore: s.bytesBefore, bytesAfter: s.bytesAfter, optimizedVia: s.via } : {});
+export const statsPatch = (s) => (s ? {
+  bytesBefore: s.bytesBefore, bytesAfter: s.bytesAfter, optimizedVia: s.via,
+  // 2026-12-09: the saved file's format and, when a handler re-saved a raw file (apply.mjs handlerSaveStats), the raw's size
+  ...(s.format ? { savedFormat: s.format } : {}), ...(s.rawBytes != null ? { rawBytes: s.rawBytes } : {})
+} : {});
 
 export function fmtBytes(n) {
   const v = Number(n);

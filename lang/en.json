@@ -744,6 +744,7 @@
   "AIIMG.Err.KeptInPicker": "The generated image was kept in the picker window: save it from there.",
   "AIIMG.Pick.SizeTip": "File size: original → as it will be saved",
   "AIIMG.Log.Optimized": "File size (before → after)",
+  "AIIMG.Log.RawBytes": "Raw model file",
   "AIIMG.Cost.FromRuns": "from {n} runs",
   "AIIMG.Cost.Table": "table estimate",
   "AIIMG.Settings.ApiKey.anthropic.Name": "Anthropic API key (description wand and AI builder)",

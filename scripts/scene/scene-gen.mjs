@@ -361,11 +361,13 @@ async function applyJob({ path, payload } = {}) {
   const blob = await res.blob();
   // a raw emptied after an earlier apply ("Keep the raw model file" off, the scene deleted since): never a scene from a 1x1 picture
   if (!keepRawFiles() && isTombBlob(blob)) throw Object.assign(new Error(`The raw picture ${path} was emptied after use.`), { permanent: true, code: "rawEmptied" });
-  const { path: src } = await saveImageBlobEx(blob, { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize });
+  const { path: src, stats: saved } = await saveImageBlobEx(blob, { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize });
   const scene = await createGeneratedScene({ src, name, squares: p.squares, mode, style: p.styleId ?? "", paintView: mode === "map" ? p.view ?? null : null, jobId: p.jobId, view: false });
   // the scene's map is saved: the raw the batch saved first is emptied when the GM keeps no raw files (a pick candidate stays)
   if (scene) await dropUsedRaw(path);
-  return { scene, path: src };
+  // 2026-12-09: the map's own save (bytes / via) for the batch log row (apply.mjs handlerSaveStats; the raw save's size kept apart)
+  const { blob: _b, ...stats } = saved ?? {};
+  return { scene, path: src, ...(saved ? { stats } : {}) };
 }
 
 /** The batches window's "open" of a job: its scene when made, else the generator window. */

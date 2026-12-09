@@ -55,7 +55,7 @@ export const isPermanentApplyError = (e) => /Document not found/i.test(String(e?
  *   modułu. `gate` (D160, ingest.mjs): called with the saved path right BEFORE the side effect (the handler, applyTargets, the tile),
  *   after the file is saved; false = this page may not apply it (lost the batch): returns {ok:false, lost:true} and applies nothing.
  *   Nothing awaits between a true gate and the start of the side effect. Not called for a candidate (pick / parked: no side effect).
- * @returns {Promise<{ok:boolean, error?:string, path?:string, candidate?:boolean, permanent?:boolean, lost?:boolean}>}
+ * @returns {Promise<{ok:boolean, error?:string, path?:string, stats?:object|null, candidate?:boolean, permanent?:boolean, lost?:boolean}>}
  */
 export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
   // Wynik dla innego modułu (api.submitImageBatch): zapis bajtów dostawcy pod nazwą wołającego, potem jego handler.
@@ -93,7 +93,8 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
     // 2026-12-09: the run's Tokenizer-frame choice (meta.tokenFrame, recorded at submit); none = the actor type's
     await applyTargets(targets, path, { source: "batch", ref: rec?.id, ...frameOf(item.meta) });
   } catch (e) {
-    return { ok: false, error: String(e?.message ?? e), path, permanent: isPermanentApplyError(e), ...(e?.reason ? { reason: e.reason } : {}) };
+    // the file may already be saved: its stats go back too (ingest keeps them for the retry that reuses the file)
+    return { ok: false, error: String(e?.message ?? e), path, stats, permanent: isPermanentApplyError(e), ...(e?.reason ? { reason: e.reason } : {}) };
   }
   return { ok: true, path, stats };
 }
@@ -124,10 +125,13 @@ async function applyExternal(item, blob, rec, savedPath, info) {
     if (info?.gate && !(await info.gate(path))) return { ok: false, lost: true, path, stats };
     called = true;
     const out = await handler(externalArgs(item, rec, path, info?.cost));
+    // 2026-12-09: a handler that saves its own file from this one (scene-gen: the map in the type's format) returns that
+    // save's `stats`; the log row reports it, the raw passthrough save's size kept apart (rawBytes)
+    if (out?.stats && typeof out.stats === "object") stats = handlerSaveStats(out, stats);
     if (out?.park) return { ok: true, path, candidate: true, parked: true, stats };
   } catch (e) {
     const own = called ? moduleErrorText(e) : "";
-    return { ok: false, error: own || String(e?.message ?? e), path, permanent: !!e?.permanent, ...(e?.reason ? { reason: e.reason } : {}) };
+    return { ok: false, error: own || String(e?.message ?? e), path, stats, permanent: !!e?.permanent, ...(e?.reason ? { reason: e.reason } : {}) };
   }
   return { ok: true, path, stats };
 }
@@ -137,6 +141,21 @@ async function applyExternal(item, blob, rec, savedPath, info) {
  * re-encodes with it; none (or `passthrough`) = the provider's bytes untouched, as before.
  */
 export const externalSaveHow = (meta) => (meta?.output && !meta.output.passthrough ? { optimize: outputOptsFor(meta, getConfig) } : { passthrough: true });
+
+/**
+ * The stats logged for a module's item whose handler saved its own file (`out` = {stats, path?}): that save's bytes / via /
+ * format (the saved file's extension first), and the raw passthrough file's size as `rawBytes` (the raw save's, else the bytes
+ * the handler read: its save's `bytesBefore`). Pure.
+ */
+export function handlerSaveStats(out, raw) {
+  const s = out?.stats ?? {};
+  const ext = String(out?.path ?? "").match(/\.([a-z0-9]{2,5})(?:\?.*)?$/i)?.[1]?.toLowerCase();
+  const rawBytes = raw?.bytesAfter ?? raw?.bytesBefore ?? s.bytesBefore ?? null;
+  return {
+    bytesBefore: s.bytesBefore ?? rawBytes, bytesAfter: s.bytesAfter ?? null, via: s.via ?? null,
+    format: (ext === "jpg" ? "jpeg" : ext) || s.format || null, rawBytes
+  };
+}
 
 /** What a module's handler gets for one item (registerBatchApply). */
 const externalArgs = (item, rec, path, cost, extra = {}) => ({

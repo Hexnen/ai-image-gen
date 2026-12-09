@@ -31,6 +31,7 @@ export const LOG_FIELDS = [
   "estTokens",                // W6-D: estimate {refs, out} (third-party token tables) shown next to the real `tokens`
   "target", "tokenUuid",      // bugfix H-01: the slot a Teraz run was for (portrait / token / both) and its placed token
   "ingestMs", "saveTries",    // 2026-12-09 batch result: time from the result's arrival to its save (retries), failed save attempts before it
+  "savedFormat", "rawBytes",  // 2026-12-09 batch result: the saved file's format; a handler's re-save (scene map): the raw file's size
   LOCAL_FLAG                  // decision 27: prompt/description kept only in the calling GM's browser (never in the file)
 ];
 
@@ -432,7 +433,7 @@ export function findSubmitEntry(batchId, itemId) {
 }
 
 /** Wpis „batch-result" dla jednego itemu (sukces albo błąd; `status` nadpisuje, np. "cancelled"). */
-export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, seenAt, saveTries } = {}) {
+export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, savedFormat, rawBytes, seenAt, saveTries } = {}) {
   // 2026-12-09: the submit rows (and a result row) another GM page wrote are read first
   if (isGM()) { await initLog(); await refreshFromFiles(); }
   // wznowiony ingest / ponowne czytanie pliku błędów nie dubluje wpisów
@@ -454,6 +455,7 @@ export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0,
     cost, costKind: "actual",
     tokens: tokens ?? undefined,
     bytesBefore, bytesAfter, optimizedVia,
+    savedFormat: savedFormat || undefined, rawBytes: Number(rawBytes) > 0 ? Number(rawBytes) : undefined,
     // czas oczekiwania na wynik (od wysyłki), nie czas jednego żądania. 2026-12-09: until the result was first READ here
     // (`seenAt`, ingest.mjs), not until it was saved: a save retried after 60 s + 180 s no longer counts as provider time;
     // that wait is `ingestMs` (with `saveTries` failed attempts before it)
@@ -527,7 +529,7 @@ export async function settleBatchLog(rec) {
 
 export const CSV_COLUMNS = ["ts", "kind", "status", "provider", "model", "route", "durationMs", "cost", "costKind",
   "tokensIn", "tokensOut", "tokensThoughts", "cacheRead", "cacheWrite", "size", "quality", "imageSize", "thinkingLevel", "refsCount", "docName", "docUuid",
-  "typeKey", "batchId", "bytesBefore", "bytesAfter", "optimizedVia", "transparent", "caller", "user", "description", "prompt", "error"];
+  "typeKey", "batchId", "bytesBefore", "bytesAfter", "optimizedVia", "savedFormat", "rawBytes", "transparent", "caller", "user", "description", "prompt", "error"];
 
 const csvCell = (v) => {
   let s = v == null ? "" : String(v);
