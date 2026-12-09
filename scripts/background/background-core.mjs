@@ -138,13 +138,31 @@ export function featherWeight(A, w, h, r = featherPx(w, h)) {
  * keeps its own map (never behind the plane), blended by the feathered weight.
  */
 export function compositeDepth(D, A, w, h, { bgDepth = 0, feather = featherPx(w, h) } = {}) {
+  const { Wt, p } = compositeWeights(D, A, w, h, { bgDepth, feather });
+  const out = new Float32Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = p + (clamp(D[i], 0, 1) - p) * Wt[i];
+  return out;
+}
+
+/**
+ * The composite's weight of the figure's own map per pixel (compositeDepth: depth = p + (D - p) * Wt): the feathered
+ * weight where the figure is in front of the plane, 0 where it is flattened onto it. @returns {{Wt: Float32Array, p: number}}
+ */
+export function compositeWeights(D, A, w, h, { bgDepth = 0, feather = featherPx(w, h) } = {}) {
   const Wt = featherWeight(A, w, h, feather);
   const p = clamp(Number(bgDepth) || 0, 0, 1);
-  const out = new Float32Array(w * h);
-  for (let i = 0; i < out.length; i++) {
-    const f = Math.max(p, clamp(D[i], 0, 1));
-    out[i] = p + (f - p) * Wt[i];
-  }
+  for (let i = 0; i < Wt.length; i++) if (!(clamp(D[i], 0, 1) > p)) Wt[i] = 0;
+  return { Wt, p };
+}
+
+/**
+ * 2026-12-09: one component `c` (0 x, 1 y, 2 z) of the figure map's surface normals (NB3, w x h) in the composite: blended
+ * with the flat plane's normal (0, 0, 1, facing the camera) by the same weights as the depth (compositeWeights); the
+ * caller renormalises (depth/nb3.mjs normalsPng). The feather's own ramp is not added (a soft edge, a few px).
+ */
+export function compositeNormal(F, Wt, c) {
+  const out = new Float32Array(F.length);
+  for (let i = 0; i < out.length; i++) out[i] = Wt[i] * F[i] + (c === 2 ? 1 - Wt[i] : 0);
   return out;
 }
 

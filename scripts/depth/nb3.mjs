@@ -184,14 +184,20 @@ export function pictureToDepth(rgba, iw, ih, w, h, { channels = 4 } = {}) {
 
 /**
  * A normals picture (iw x ih) -> the 8-bit RGB PNG saved next to a map of w x h (NB3 encoding, resized as vectors).
- * `warp` ((F: Float32Array w x h) -> Float32Array): the warp the depth map got when it was lined up with its picture
- * (run.mjs alignGenerative), applied to each component so the normals stay on the depth; then renormalised.
+ * `warp` ((F: Float32Array w x h, w, h, c: component 0..2) -> Float32Array): the geometry the depth map got, applied to each
+ * component so the normals stay on the depth, then renormalised: the warp when it was lined up with its picture (run.mjs
+ * alignGenerative, at generation and "Align to picture"), the crop of a token's map, the composite's blend onto its flat
+ * background (2026-12-09: maps derived from a map carry its normals, run.mjs carryNormals). `out` ([ow, oh], default
+ * [w, h]) = the warp's output size (a crop): the PNG is ow x oh then. None of these mirrors or rotates the picture (a warp
+ * is a positive scale + shift + a smooth field), so the components need no swapping; one that did would have to do it in
+ * `warp` (it gets the component).
  * @returns {Promise<{bytes: Uint8Array, facing: number}>}
  */
-export async function normalsPng(rgba, iw, ih, w, h, deflate, { channels = 4, warp = null } = {}) {
+export async function normalsPng(rgba, iw, ih, w, h, deflate, { channels = 4, warp = null, out = null } = {}) {
   let N = decodeNormals(rgba, iw, ih, w, h, { channels });
-  if (typeof warp === "function") N = warpVec3(N, w, h, warp);
-  const bytes = await encodePng({ width: w, height: h, colorType: 2, bitDepth: 8, raw: encodeNormalsRgb(N, w, h) }, deflate);
+  const [ow, oh] = typeof warp === "function" && out ? out : [w, h];
+  if (typeof warp === "function") N = warpVec3(N, w, h, warp, ow, oh);
+  const bytes = await encodePng({ width: ow, height: oh, colorType: 2, bitDepth: 8, raw: encodeNormalsRgb(N, ow, oh) }, deflate);
   return { bytes, facing: facingShare(N) };
 }
 
@@ -215,16 +221,17 @@ export function decodeNormals(rgba, iw, ih, w = iw, h = ih, { channels = 4 } = {
   return out;
 }
 
-/** Each component of unit 3-vectors through `warp`, renormalised (a zero vector faces the camera). */
-function warpVec3(N, w, h, warp) {
-  const n = w * h, out = new Float32Array(n * 3);
+/** Each component of unit 3-vectors (w x h) through `warp` (-> ow x oh), renormalised (a zero vector faces the camera). */
+function warpVec3(N, w, h, warp, ow = w, oh = h) {
+  const n = w * h, m = ow * oh, out = new Float32Array(m * 3);
   for (let c = 0; c < 3; c++) {
     const F = new Float32Array(n);
     for (let i = 0; i < n; i++) F[i] = N[i * 3 + c];
-    const W = warp(F, w, h);
-    for (let i = 0; i < n; i++) out[i * 3 + c] = W[i];
+    const W = warp(F, w, h, c);
+    if (!(W?.length === m)) throw new Error(`The normals' warp gave ${W?.length} values, not ${ow} x ${oh}.`);
+    for (let i = 0; i < m; i++) out[i * 3 + c] = W[i];
   }
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < m; i++) {
     const x = out[i * 3], y = out[i * 3 + 1], z = out[i * 3 + 2], l = Math.hypot(x, y, z);
     if (l > 1e-6) { out[i * 3] = x / l; out[i * 3 + 1] = y / l; out[i * 3 + 2] = z / l; }
     else { out[i * 3] = 0; out[i * 3 + 1] = 0; out[i * 3 + 2] = 1; }

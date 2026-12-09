@@ -4,7 +4,8 @@
 // Covers: which maps count as generative, source = kept paid picture vs the saved 16-bit map, a NEW map version (the
 // original name is never written), applied through the index, sidecar `realign`, a map already lined up / without a
 // reference / not improvable = nothing written (warning when still off), a map already warped at generation is not
-// re-warped from its raw picture, errors for no map / not generative.
+// re-warped from its raw picture, errors for no map / not generative; 2026-12-09: the map's NB3 normals go with the new
+// version (the same warp, byte for byte the generation path), a broken normals file leaves them out, no normals = unchanged.
 // Run from the module folder: node dev/test-depth-realign.mjs
 import assert from "node:assert/strict";
 
@@ -24,7 +25,8 @@ globalThis.ui = { notifications: { warn: (m, o) => warned.push({ m, o }) } };
 
 const AL = await import("../scripts/depth/align.mjs");
 const { depthPathsFor, encodeDepthPng16 } = await import("../scripts/depth/post.mjs");
-const { realignDepth, activeGenerativeMap, candidateFor, DEPTH_CANDIDATE_DIR } = await import("../scripts/depth/run.mjs");
+const RUN = await import("../scripts/depth/run.mjs");
+const { realignDepth, activeGenerativeMap, candidateFor, DEPTH_CANDIDATE_DIR } = RUN;
 const { normalizeDepth } = await import("../scripts/depth-settings.mjs");
 const PC = await import("../scripts/parallax/parallax-core.mjs");
 
@@ -59,10 +61,14 @@ const CAND = `${DEPTH_CANDIDATE_DIR}/${depthPathsFor(KEY).stem}.${(2000).toStrin
  * Stubbed world: the picture, an optional browser map (reference), the active generative map (saved 16-bit file +
  * sidecar), an optional kept candidate picture.
  */
-async function world({ saved, cand = null, refMap = REF, meta = {}, activeEngine = "generative" } = {}) {
+async function world({ saved, cand = null, refMap = REF, meta = {}, activeEngine = "generative", normals = null } = {}) {
   const uploads = new Map(), remembered = [], blobs = new Map(), loads = [];
   const mk = (D) => { const b = new Blob([new Uint8Array([blobs.size])], { type: "image/png" }); blobs.set(b, { rgba: toRGBA(D), w: W, h: H }); return b; };
   const srcBlob = mk(REF), candBlob = cand ? mk(cand) : null, refBlob = refMap ? mk(refMap) : null;
+  // 2026-12-09: the map's NB3 normals (an RGBA picture at the map's size, recorded in its sidecar); "broken" = unreadable file
+  let normalsBlob = null;
+  if (normals && normals !== "broken") { normalsBlob = new Blob([new Uint8Array([blobs.size])], { type: "image/png" }); blobs.set(normalsBlob, { rgba: normals, w: W, h: H }); }
+  if (normals) meta = { ...meta, normals: { path: GEN.normals, encoding: "nb3", decode: "x", size: [W, H], generated: [W, H], facing: 0.5, candidate: null } };
   const active = activeEngine === "generative" ? GEN : BRO;
   const files = new Map([[GEN.depth, await encodeDepthPng16(saved, W, H)]]);
   const sidecars = new Map([[GEN.meta, { v: 2, source: KEY, depth: GEN.depth, run: GEN.run, engine: "generative", model: "GPT Image (openai)", dtype: "low", encoding: { format: "png16", mask: null }, generated: [W, H], candidate: cand ? CAND : null, post: { normalize: true, lowPct: 1, highPct: 99, flyingPixels: true, guided: true, edgeSnap: 1, dilatePx: 3, smoothPx: 3, gamma: 0.8 }, ...meta }],
@@ -90,6 +96,7 @@ async function world({ saved, cand = null, refMap = REF, meta = {}, activeEngine
       if (p === KEY) return { ...blobs.get(srcBlob), blob: srcBlob };
       if (p === CAND && candBlob) return { blob: candBlob };
       if (p === BRO.depth && refBlob) return { blob: refBlob };
+      if (p === GEN.normals && normalsBlob) return { blob: normalsBlob };
       throw new Error(`unexpected load ${p}`);
     },
     loadBytes: async (p) => { loads.push(p); if (files.has(p)) return files.get(p); throw new Error(`unexpected bytes ${p}`); },
@@ -220,5 +227,73 @@ await test("errors: no generative map / an explicit browser map; no paid code pa
   await assert.rejects(realignDepth({ path: KEY, depth, deps: b.deps }), (e) => e.code === "realignNoMap");
   await assert.rejects(realignDepth({ path: KEY, depthPath: BRO.depth, depth, deps: b.deps }), (e) => e.code === "realignNotGenerative");
 });
+
+// ---------- 2026-12-09: the map's NB3 normals go with the new version (owner: "why do we drop normals when we have them") ----------
+const N3 = await import("../scripts/depth/nb3.mjs");
+const { readPng } = await import("./png-node.mjs");
+const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
+const os = await import("node:os"), pathMod = await import("node:path");
+const tmp = mkdtempSync(pathMod.join(os.tmpdir(), "aigen-realign-normals-"));
+/** Normals tied to a map's figure: tilted right-facing (nx 0.6, nz 0.8) where the map is near (> 0.5), facing the camera elsewhere. */
+const normalsOn = (D) => { const o = new Uint8ClampedArray(D.length * 4); for (let i = 0; i < D.length; i++) o.set(D[i] > 0.5 ? [51, 128, 230, 255] : [128, 128, 255, 255], i * 4); return o; };
+const readUpload = (w, p) => { const f = pathMod.join(tmp, `n${Math.random().toString(36).slice(2)}.png`); writeFileSync(f, w.uploads.get(p)); return readPng(f); };
+/** Tilted-normals mask of a decoded normals PNG (nx > 0.3), the figure mask of a depth map (> 0.5), their IoU. */
+const tilted = (px) => { const M = new Uint8Array(px.length / 4); for (let i = 0; i < M.length; i++) M[i] = 1 - (2 * px[i * 4]) / 255 > 0.3 ? 1 : 0; return M; };
+const fig = (D) => Uint8Array.from(D, (v) => (v > 0.5 ? 1 : 0));
+const iouOf = (a, b) => { let i = 0, u = 0; for (let k = 0; k < a.length; k++) { i += a[k] & b[k]; u += a[k] | b[k]; } return u ? i / u : 1; };
+
+for (const from of ["map", "candidate"]) {
+  await test(`normals carried (${from}): the new version's normals get exactly the depth's warp, own name, recorded; old file untouched`, async () => {
+    const off = figure(W, H, { dx: -0.04, dy: 0.02, s: 0.95 });
+    const w = await world({ saved: off, cand: from === "candidate" ? off : null, normals: normalsOn(off) });
+    // the real align module, with the warp it chose kept for the check below
+    let chosen = null;
+    w.deps.align = { ...AL, alignDepth: (...a) => (chosen = AL.alignDepth(...a)) };
+    const r = await realignDepth({ path: KEY, depth, deps: w.deps });
+    assert.equal(r.realign.from, from);
+    assert.equal(r.realign.saved, true, r.align.summary);
+    const m = sidecarOf(w, r);
+    const nPath = r.depthPath.replace(/_depth\.png$/, "_normals.png");
+    assert.equal(r.normalsPath, nPath);
+    assert.deepEqual([m.normals.path, m.normals.encoding, m.normals.size, m.normals.from, m.normals.warped], [nPath, "nb3", [W, H], GEN.normals, true]);
+    assert.equal((await RUN.normalsOfMap(r.depthPath, { readJson: async (p) => { if (p === r.metaPath) return m; throw new Error("404"); } })).path, nPath, "Map Parallax's api.depthMaps.normalsOf finds them");
+    assert.ok(!r.notes.includes("normalsFailed"), r.notes.join());
+    assert.ok(w.uploads.has(nPath) && !w.uploads.has(GEN.normals), "new normals file; the old one is never written");
+    assert.ok(w.loads.includes(GEN.normals));
+    // byte for byte the generation-time path (nb3 normalsPng + align warpFull) with the warp the depth got
+    assert.ok(chosen?.warp, "a warp was used");
+    const want = await N3.normalsPng(normalsOn(off), W, H, W, H, undefined, { warp: (F, fw, fh) => AL.warpFull(F, fw, fh, ...chosen.warp.args) });
+    assert.deepEqual(Array.from(w.uploads.get(nPath)), Array.from(want.bytes));
+    const n = readUpload(w, nPath);
+    assert.deepEqual([n.w, n.h], [W, H]);
+    for (let i = 0; i < n.px.length; i += 4 * 97) {
+      const x = 1 - (2 * n.px[i]) / 255, y = (2 * n.px[i + 1]) / 255 - 1, z = (2 * n.px[i + 2]) / 255 - 1;
+      assert.ok(Math.abs(Math.hypot(x, y, z) - 1) < 0.02, `|n| ${Math.hypot(x, y, z)}`);
+    }
+    // the normals moved WITH the depth: their tilted figure sits on the new map's figure, not on the old one
+    const T = tilted(n.px), onNew = iouOf(T, fig(r.depth)), onOld = iouOf(T, fig(off));
+    assert.ok(onNew > 0.9 && onNew > onOld + 0.03, `IoU new ${onNew.toFixed(3)} old ${onOld.toFixed(3)}`);
+  });
+}
+
+await test("normals file unreadable: the new version is saved WITHOUT normals (never the stale old record), note normalsFailed", async () => {
+  const w = await world({ saved: figure(W, H, { dx: -0.04, dy: 0.02, s: 0.95 }), normals: "broken" });
+  const r = await realignDepth({ path: KEY, depth, deps: w.deps });
+  assert.equal(r.realign.saved, true);
+  assert.ok(r.notes.includes("normalsFailed") && r.normalsError, r.notes.join());
+  assert.equal(sidecarOf(w, r).normals, undefined);
+  assert.equal(r.normalsPath, undefined);
+});
+
+await test("a map without normals: realign unchanged (no normals file read or written, no normals in the sidecar)", async () => {
+  const w = await world({ saved: figure(W, H, { dx: -0.04, dy: 0.02, s: 0.95 }) });
+  const r = await realignDepth({ path: KEY, depth, deps: w.deps });
+  assert.equal(r.realign.saved, true);
+  assert.ok(!w.loads.some((p) => /_normals\.png$/.test(p)));
+  assert.ok(![...w.uploads.keys()].some((p) => /_normals\.png$/.test(p)));
+  assert.ok(!("normals" in sidecarOf(w, r)));
+  assert.ok(!r.notes.includes("normalsFailed"));
+});
+rmSync(tmp, { recursive: true, force: true });
 
 console.log(`\n${passed} passed`);

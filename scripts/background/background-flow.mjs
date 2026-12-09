@@ -13,7 +13,7 @@ import { saveImageBlobEx } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { cutoutTarget, resizeMap } from "../cutout/cutout-core.mjs";
 import {
-  normalizeBackground, backgroundRect, tileOrigins, compositeRGBA, compositeDepth, compositeRecords, compositeName,
+  normalizeBackground, backgroundRect, tileOrigins, compositeRGBA, compositeDepth, compositeWeights, compositeNormal, compositeRecords, compositeName,
   figureOf, compositeOf, figureState, figureReference, flattenOn, keyColourFor, KEY_COLOURS,
   FLAG_FIGURE, FLAG_BACKGROUND, FLAG_COMPOSITE
 } from "./background-core.mjs";
@@ -147,7 +147,9 @@ export async function composeFigure({ doc, figure, background, figRGBA = null, w
     const Am = Dw === w && Dh === h ? A : resizeMap(A, w, h, Dw, Dh);
     D = compositeDepth(fd.D, Am, Dw, Dh, { bgDepth: bg.depth });
     const { saveDerivedDepth } = await import("../depth/run.mjs");
-    depthPath = (await saveDerivedDepth({ path, D, w: Dw, h: Dh, from: f.depth, engine: "composite" })).depthPath;
+    // 2026-12-09: the figure map's normals (NB3), when it has them, blended onto the flat plane by the same weights
+    const { Wt } = compositeWeights(fd.D, Am, Dw, Dh, { bgDepth: bg.depth });
+    depthPath = (await saveDerivedDepth({ path, D, w: Dw, h: Dh, from: f.depth, engine: "composite", normals: { w: Dw, h: Dh, fn: (F, _w, _h, c) => compositeNormal(F, Wt, c) } })).depthPath;
   }
   const prev = recordsOf(doc).composite;
   const rec = compositeRecords({ figure: f, background: bg, path, depth: depthPath, prev });

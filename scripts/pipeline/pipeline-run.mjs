@@ -693,9 +693,11 @@ const RUNNERS = {
     }
     if (M) {
       const k = M.w / w;
-      const D = cropMap(M.D, M.w, M.h, { x: rect.x * k, y: rect.y * k, s: rect.s * k }, n);
+      const cut = { x: rect.x * k, y: rect.y * k, s: rect.s * k };
+      const D = cropMap(M.D, M.w, M.h, cut, n);
       const { saveDerivedDepth } = await import("../depth/run.mjs");
-      await saveDerivedDepth({ path, D, w: n, h: n, from: M.from, crop: rect });
+      // 2026-12-09: the portrait map's normals (NB3), when it has them, get the same crop
+      await saveDerivedDepth({ path, D, w: n, h: n, from: M.from, crop: rect, normals: { w: M.w, h: M.h, fn: (F, fw, fh) => cropMap(F, fw, fh, cut, n) } });
       s.note = L("AIIMG.Pipe.Note.tokenDepth");
     } else s.note = L("AIIMG.Pipe.Note.tokenNoDepth");
   },

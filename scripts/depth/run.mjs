@@ -252,15 +252,18 @@ export async function normalsCandidateOf(depthCandidate, io) {
 }
 
 /**
- * v7: write the normals picture `blob` next to the map `paths` (its run names) at the map's size (w x h). Never throws:
+ * v7: write the normals picture `blob` next to the map `paths` (its run names) at the map's size (w x h). Never throws.
+ * `warp` ({args, AL}): the depth was warped onto its picture (alignGenerative, at generation or "Align to picture"): the
+ * normals get the very same warp. `map` ({w, h, fn}, 2026-12-09): the depth is a map derived from another one (a crop, a
+ * composite): the normals are read at w x h and `fn(F, w, h, c)` gives each component at the map's size (nb3 normalsPng).
  * @returns {Promise<{path:string, facing:number, generated:number[]}|{error:string}>}
  */
-async function saveNormals({ io, decode, blob, paths, w, h, warp = null }) {
+async function saveNormals({ io, decode, blob, paths, w, h, warp = null, map = null }) {
   try {
     const pic = await decode(blob);
     if (!(pic?.w > 0 && pic?.h > 0) || isTombPicture(pic)) throw new Error("The normals picture could not be read.");
-    // `warp` ({args, AL}): the depth was warped onto its picture (alignGenerative): the normals get the very same warp
-    const n = await normalsPng(pic.rgba, pic.w, pic.h, w, h, undefined, warp ? { warp: (F, fw, fh) => warp.AL.warpFull(F, fw, fh, ...warp.args) } : {});
+    const n = map ? await normalsPng(pic.rgba, pic.w, pic.h, map.w, map.h, undefined, { warp: map.fn, out: [w, h] })
+      : await normalsPng(pic.rgba, pic.w, pic.h, w, h, undefined, warp ? { warp: (F, fw, fh) => warp.AL.warpFull(F, fw, fh, ...warp.args) } : {});
     const path = await uploadWithRetry(io, paths.normals, n.bytes, "image/png");
     return { path, facing: Math.round(n.facing * 1000) / 1000, generated: [pic.w, pic.h], ...(warp ? { warped: true } : {}) };
   } catch (e) {
@@ -271,6 +274,29 @@ async function saveNormals({ io, decode, blob, paths, w, h, warp = null }) {
 
 /** v7: the sidecar's record of a saved normals file (Map Parallax reads `path` and `encoding`). */
 const normalsMeta = (n, candidate) => ({ path: n.path, encoding: NORMALS_ENCODING.id, decode: NORMALS_ENCODING.decode, size: null, generated: n.generated, facing: n.facing, candidate: candidate ?? null, ...(n.warped ? { warped: true } : {}) });
+
+/** v7: a sidecar's normals record when it is a usable one (a path, our encoding), else null. */
+const normalsRecordOf = (meta) => {
+  const n = meta && typeof meta === "object" ? meta.normals : null;
+  return n && typeof n === "object" && typeof n.path === "string" && n.path && n.encoding === NORMALS_ENCODING.id ? n : null;
+};
+
+/**
+ * 2026-12-09 (owner: "why do we drop normals when we have them"): a NEW depth version made from an existing map (Align to
+ * picture, a token's crop, a composite) gets that map's normals with exactly the depth's geometry (`warp` / `map`, saveNormals),
+ * saved under the new version's names and recorded in its sidecar. `src` = the source map's normals record (normalsRecordOf).
+ * Never throws: {record} (the new sidecar's `normals`, `from` = the source normals file) or {error}.
+ */
+async function carryNormals({ src, io, load, decode, paths, w, h, warp = null, map = null }) {
+  let blob = null;
+  try { blob = (await load(normalizeImagePath(src.path) || src.path))?.blob ?? null; }
+  catch (e) { console.warn(`${MODULE_ID} | depth normals not read: ${src.path}`, e); }
+  if (!blob) return { error: "The source map's normals file could not be read." };
+  const n = await saveNormals({ io, decode, blob, paths, w, h, warp, map });
+  if (!n.path) return { error: n.error };
+  const warped = !!(n.warped || src.warped);
+  return { record: { ...normalsMeta({ ...n, warped }, src.candidate ?? null), size: [w, h], from: normalizeImagePath(src.path) || src.path } };
+}
 
 export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, view = "", subject = null, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
@@ -759,6 +785,15 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
   res.paths = paths;
   res.depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
   const maskPath = fmt === "png16" && maskFile ? maskFile : null;   // the original mask file still fits the picture
+  // 2026-12-09: the source map's normals (NB3) get the very same warp and go with the new version (never the old file: it
+  // fits the old geometry); one that cannot be carried is left out (note "normalsFailed"), never kept stale
+  const srcNormals = normalsRecordOf(meta);
+  let normals = null;
+  if (srcNormals) {
+    const c = await carryNormals({ src: srcNormals, io, load, decode, paths, w: img.w, h: img.h, warp: al.warp ?? null });
+    if (c.record) { normals = c.record; res.normalsPath = c.record.path; }
+    else { res.normalsError = c.error; res.notes.push("normalsFailed"); }
+  }
   const side = {
     ...meta, v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
     size: [img.w, img.h], near: "bright",
@@ -767,6 +802,8 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
     align: al.info, realign: { of: map.depthPath, from, at: new Date(runAt).toISOString() },
     timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
   };
+  if (normals) side.normals = normals;
+  else delete side.normals;
   try {
     res.metaPath = await uploadWithRetry(io, paths.meta, new TextEncoder().encode(JSON.stringify(side, null, 2)), "application/json", { delays: [] });
   } catch (e) {
@@ -795,8 +832,14 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
 // the token's map is the same crop of the portrait's map (free, no download, no paid call); phase 2: the composite
 // with a background (engine "composite"). Saved like a run of the engine "crop" / "composite" (new names, sidecar with the source map) and remembered in the shared index.
 // ---------------------------------------------------------------------------------------------------------------
-/** @returns {Promise<{depthPath:string, metaPath:string|null}>} */
-export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, engine = "crop", deps = {} }) {
+/**
+ * `normals` (2026-12-09): how this map was made from the map `from`, for its normals (NB3) when that map has them:
+ * {w, h, fn(F, w, h, c)} = the source map's size and each normals component (w x h) -> this map's size (the same crop / blend
+ * as the depth; carryNormals). Without it, or when `from` has no normals, nothing is read and the map has none (as before).
+ * `deps` (tests): {io, index, now, readJson, loadImage, decode}.
+ * @returns {Promise<{depthPath:string, metaPath:string|null, normalsPath?:string, normalsError?:string}>}
+ */
+export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, engine = "crop", normals: carry = null, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -808,14 +851,23 @@ export async function saveDerivedDepth({ path, D, w, h, from = "", crop = null, 
   await io.ensureDir(dir);
   const paths = freeRunPaths(key, engine, runAt.toString(36), await io.list(dir));
   const depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
+  const out = { depthPath, metaPath: null };
+  let normals = null;
+  if (carry && typeof carry.fn === "function" && from) {
+    const src = await normalsOfMap(from, { readJson: deps.readJson ?? fetchJson });
+    if (src) {
+      const c = await carryNormals({ src, io, load: deps.loadImage ?? loadImage, decode: deps.decode ?? decodeBlob, paths, w, h, map: carry });
+      if (c.record) { normals = c.record; out.normalsPath = c.record.path; }
+      else out.normalsError = c.error;
+    }
+  }
   const meta = { v: 2, module: MODULE_ID, source: key, depth: depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
-    size: [w, h], near: "bright", encoding: { format: "png16", decode: "d = gray / 65535", mask: null }, engine, from, crop };
-  let metaPath = null;
-  try { metaPath = await uploadWithRetry(io, paths.meta, new TextEncoder().encode(JSON.stringify(meta, null, 2)), "application/json", { delays: [] }); }
+    size: [w, h], near: "bright", encoding: { format: "png16", decode: "d = gray / 65535", mask: null }, engine, from, crop, ...(normals ? { normals } : {}) };
+  try { out.metaPath = await uploadWithRetry(io, paths.meta, new TextEncoder().encode(JSON.stringify(meta, null, 2)), "application/json", { delays: [] }); }
   catch (e) { console.warn(`${MODULE_ID} | depth sidecar not written: ${paths.meta}`, e); }
-  await index.remember(key, { depth: depthPath, format: "png16", mask: null, sidecar: !!metaPath, rev: runAt });
-  try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: depthPath, format: "png16" }); } catch { /* no hooks (tests) */ }
-  return { depthPath, metaPath };
+  await index.remember(key, { depth: depthPath, format: "png16", mask: null, sidecar: !!out.metaPath, rev: runAt });
+  try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: depthPath, format: "png16", ...(normals ? { normals: normals.path } : {}) }); } catch { /* no hooks (tests) */ }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -951,8 +1003,8 @@ export async function normalsOfMap(depthPath, { readJson = fetchJson } = {}) {
   if (!/_depth\.png$/i.test(p)) return null;
   let meta = null;
   try { meta = await readJson(sidecarPathOf(p)); } catch { return null; }
-  const n = meta?.normals;
-  if (!n || typeof n.path !== "string" || n.encoding !== NORMALS_ENCODING.id) return null;
+  const n = normalsRecordOf(meta);
+  if (!n) return null;
   return { path: normalizeImagePath(n.path), encoding: n.encoding, decode: n.decode ?? NORMALS_ENCODING.decode, size: Array.isArray(n.size) ? n.size : null, facing: n.facing ?? null };
 }
 
