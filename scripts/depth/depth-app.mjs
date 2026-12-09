@@ -396,6 +396,9 @@ export async function confirmPaid(est) {
     // 2026-12-09 (Nano Banana 3): the size tier (picked from the picture's size, or the GM's) and the thinking level
     est.provider === "gemini" ? F("AIIMG.DepthRun.PaidTier", { tier: est.imageSize, how: L(est.autoSize ? "AIIMG.DepthRun.TierAuto" : "AIIMG.DepthRun.TierFixed"), thinking: est.thinkingLevel ? L(`AIIMG.Thinking.${est.thinkingLevel}`) : "-" }) : "",
     est.mode === "batch" ? L("AIIMG.DepthRun.PaidBatch") : "",
+    // v7 (NB3 dense perception): the metric task and the second (normals) call, both in the price
+    est.metric ? L("AIIMG.DepthRun.PaidMetric") : "",
+    est.normals ? L("AIIMG.DepthRun.PaidNormals") : "",
     est.styleRef ? F("AIIMG.DepthRun.PaidStyle", { w: est.styleRef.width, h: est.styleRef.height, file: String(est.stylePath ?? "").split("/").pop() }) : "",
     est.outTokens != null ? F("AIIMG.DepthRun.PaidTokens", { out: est.outTokens, ref: est.refTokens ?? "?", usd: usd(est.tokensUSD) }) : "",
     F("AIIMG.DepthRun.PaidCost", { usd: usd(est.usd), source: L(est.source === "learned" ? "AIIMG.DepthRun.SrcLearned" : "AIIMG.DepthRun.SrcTable") })

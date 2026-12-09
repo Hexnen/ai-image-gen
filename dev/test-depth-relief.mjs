@@ -227,7 +227,7 @@ await test("settings: Runware is one of the depth engines (paid), between the br
 await test("wiring: the scene map's depth uses the Scene map type's own settings and levels; the Depth tab and window list Runware", () => {
   const sm = read("scripts/scene/scene-map.mjs");
   // 2026-12-08: the scene's mode picks the type; the floor is levelled on a top-down map only (dev/test-scene-mode.mjs)
-  assert.match(sm, /runDepthAsked\(\{ path: map\.src, typeKey: sceneTypeKey\(mode\),[^\n]*level: levelsFloor\(mode\) \}\)/);
+  assert.match(sm, /runDepthAsked\(\{ path: map\.src, typeKey: sceneTypeKey\(mode\),[^\n]*level: levelsFloor\(mode\)(, view: viewOf\(mode\))? \}\)/);
   // 2026-12-09: a run the GM starts carries its run window's engine / model (scene-depth-run.mjs); the automatic run names none
   // (the old check here held two backspace characters instead of word boundaries and never matched anything)
   assert.match(sm, /runDepthAsked\(\{[^}]*[ ,]engine, gen, recover,/);

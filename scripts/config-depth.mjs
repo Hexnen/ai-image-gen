@@ -7,12 +7,12 @@ import { maskChoices } from "./depth/plan.mjs";
 import { gpuCaps } from "./depth/gpu-caps.mjs";
 import {
   ENGINES, PRECISIONS, OUTPUT_FORMATS, RANGES, modelByKey, maskByKey, modelsFor, defaultModelKey,
-  fmtMB, sizeLine, GEN_PROMPT_DEFAULT, GEN_IMAGE_SIZE_AUTO, isPaidEngine
+  fmtMB, sizeLine, GEN_PROMPT_DEFAULT, GEN_IMAGE_SIZE_AUTO, GEN_CODES, isPaidEngine
 } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getKey } from "./settings.mjs";
 import { estimateInfo } from "./generate-flow.mjs";
-import { genDepthConfig, genEstimate, genModelsFor, genPrompt, runwareDepthEstimate } from "./depth/generative.mjs";
+import { genDepthConfig, genEstimate, genModelsFor, genCalls, genCallsEstimate, genStyleUsed, perceptionOf, runwareDepthEstimate } from "./depth/generative.mjs";
 import { thinkingOptions, sizeTierChoices } from "./model-choice.mjs";
 import { RUNWARE, RUNWARE_LABEL, runwareModels } from "./runware/runware-core.mjs";
 import { estimateSettings, fmtUsd } from "./ref-convert.mjs";
@@ -122,13 +122,19 @@ export function genContext(dp) {
   try {
     cfg = genDepthConfig(dp, { width: 1024, height: 1536 });
     // W6-M: a style example is a second input image (its real size is only known at run time: costed like a square 1024)
-    const style = g.styleRef ? { width: 1024, height: 1024 } : null;
-    const info = estimateInfo(cfg, style ? 2 : 1, "sync", { promptChars: genPrompt(dp, { style: !!style, cfg }).length });
+    const style = genStyleUsed(dp, cfg) ? { width: 1024, height: 1024 } : null;
+    // v7: every call of one map (NB3: the depth and the normals)
+    const info = genCallsEstimate(estimateInfo, cfg, genCalls(dp, cfg, { style: !!style }), "sync");
     est = genEstimate(cfg, { width: 1024, height: 1536 }, info.display, estimateSettings(), style);
   } catch (e) { console.warn(`${MODULE_ID} | depth estimate`, e); }
   const provider = cfg?.provider ?? g.provider;
   const model = providers.getModel(provider, cfg?.model ?? g.model);
+  // v7: Nano Banana 3's dense perception (metric depth / grey prompt, the surface normals): only for a model that has it
+  const perc = cfg ? perceptionOf({ ...dp, gen: { ...g, code: "metric", normals: true } }, cfg) : { metric: false };
   return {
+    perception: perc.metric,
+    codes: GEN_CODES.map((id) => ({ id, label: L(`AIIMG.Depth.GenCode_${id}`), selected: id === g.code })),
+    normals: !!g.normals,
     providers: provList.map((p) => ({ ...p, selected: p.id === provider })),
     models: genModelsFor(provider).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === cfg?.model })),
     qualities: provider === "openai" ? (model?.qualities ?? ALL_QUALITIES).map((q) => ({ id: q, selected: q === cfg?.quality, label: game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q })) : null,
@@ -141,6 +147,7 @@ export function genContext(dp) {
     styleRef: g.styleRef,
     hasKey: !!getKey(provider),
     estimate: est ? F("AIIMG.Depth.GenEstimate", { usd: fmtUsd(est.usd), w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height })
-      + (est.provider === "gemini" ? ` · ${F("AIIMG.Depth.GenTierLine", { tier: est.imageSize })}` : "") : ""
+      + (est.provider === "gemini" ? ` · ${F("AIIMG.Depth.GenTierLine", { tier: est.imageSize })}` : "")
+      + (perc.metric && g.normals ? ` · ${L("AIIMG.Depth.GenNormalsLine")}` : "") : ""
   };
 }

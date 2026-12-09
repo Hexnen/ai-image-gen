@@ -132,7 +132,7 @@ await test("wiring: api.colors (the shared moinen-color library, no copy) and ap
   assert.match(entry, /import \{ suggestHex, sampleAt, mean, tone, deltaE \} from "\.\.\/shared\/color\/index\.mjs";/);
   assert.match(entry, /api\.colors = \{ version: 2, suggest: suggestHex, sampleAt, mean, tone, deltaE \};/);
   const depth = read("scripts/depth/entry.mjs");
-  assert.match(depth, /version: 5,/);   // v5 (2026-12-09) run/scene.run take `gen`, scene.choose / scene.submitBatch; v3 (2026-12-04) = v2 + maxSide / tiles / mask:false and api.depth.scene; v4 (2026-12-06) engine runware, level, relief check
+  assert.match(depth, /version: 6,/);   // v6 (2026-12-09) NB3 metric depth + normals, run() `view`; v5 (2026-12-09) run/scene.run take `gen`, scene.choose / scene.submitBatch; v3 (2026-12-04) = v2 + maxSide / tiles / mask:false and api.depth.scene; v4 (2026-12-06) engine runware, level, relief check
   // v5: engine / gen / mask:false of the run merged by depth-settings.mjs withRunChoice (dev/test-depth-nb3.mjs), then normalised
   assert.match(depth, /const raw = withRunChoice\(depth \?\? \(typeKey \? getConfig\(typeKey\)\.depth : \{\}\), \{ engine, gen, mask \}\);\s*const d = normalizeDepth\(raw, /);
   assert.match(depth, /if \(!typeKey && document\) typeKey = resolveTypeKey\(document\)/);

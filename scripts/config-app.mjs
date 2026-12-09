@@ -822,7 +822,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #wireDepth(el) {
     const panel = el.querySelector("#aiimg-panel-depth");
     if (!panel) return;
-    for (const name of ["depth.engine", "depth.model", "depth.gen.provider", "depth.gen.model", "depth.gen.quality", "depth.gen.imageSize", "depth.gen.thinkingLevel", "depth.runware.model"]) {
+    for (const name of ["depth.engine", "depth.model", "depth.gen.provider", "depth.gen.model", "depth.gen.quality", "depth.gen.imageSize", "depth.gen.thinkingLevel", "depth.gen.code", "depth.gen.normals", "depth.runware.model"]) {
       panel.querySelectorAll(`input[name="${name}"], select[name="${name}"]`).forEach((r) => r.addEventListener("change", () => {
         this.#focusDepth = name;
         this.#readForm(); // normalisation moves model / precision / resolution to values the new choice has

@@ -446,12 +446,13 @@ export function depthPathsFor(src, { fallbackDir = DEPTH_FALLBACK_DIR, engine = 
   const d = writable ? dir : fallbackDir;
   const hash = hashKey(raw);
   const stem = `${base}-${ext}-${hash}`;
-  const legacy = { depth: `${d}/${base}_depth.png`, mask: `${d}/${base}_mask.png`, meta: `${d}/${base}_depth.json` };
+  // v7: `normals` = NB3's surface normals of the map (8-bit RGB PNG, depth/nb3.mjs NORMALS_ENCODING), named like its map
+  const legacy = { depth: `${d}/${base}_depth.png`, mask: `${d}/${base}_mask.png`, meta: `${d}/${base}_depth.json`, normals: `${d}/${base}_normals.png` };
   const out = { dir: d, base, ext, hash, stem, writable, prefix: `${d}/${stem}.`, legacy, ...legacy };
   const eng = safeTag(engine), rid = String(run ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "");
   if (eng && rid) {
     const name = `${d}/${stem}.${eng}-${rid}`;
-    Object.assign(out, { engine: eng, run: rid, depth: `${name}_depth.png`, mask: `${name}_mask.png`, meta: `${name}_depth.json` });
+    Object.assign(out, { engine: eng, run: rid, depth: `${name}_depth.png`, mask: `${name}_mask.png`, meta: `${name}_depth.json`, normals: `${name}_normals.png` });
   }
   return out;
 }

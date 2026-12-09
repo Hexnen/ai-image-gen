@@ -265,7 +265,7 @@ await test("run.mjs loads the style example from cfg.depth.gen.styleRef before t
   const run = readFileSync(new URL("../scripts/depth/run.mjs", import.meta.url), "utf8");
   assert.match(run, /depth\.gen\?\.styleRef/);
   assert.match(run, /load\(normalizeImagePath\(stylePath\) \|\| stylePath\)/);
-  assert.match(run, /runGenerativeDepth\(\{ depth, typeKey, name: depthPathsFor\(key\)\.base, img, style \}/);
+  assert.match(run, /runGenerativeDepth\(\{ depth, typeKey, name: depthPathsFor\(key\)\.base, img, style(, view)? \}/);
   // 2026-12-09: the prompt's length goes with it (its text tokens are priced)
   assert.match(run, /estimate: \(cfg, refCount = 1, o\) => F\.estimateInfo\(cfg, refCount, "sync", o\)/);
   assert.match(run, /code: "styleRef"/);

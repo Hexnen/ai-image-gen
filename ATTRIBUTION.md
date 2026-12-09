@@ -36,3 +36,13 @@ loader (manifest `assets.json`, sha256 per file and chunk), and keeps them in it
 | ToonOut (BiRefNet Swin-L fine-tuned on anime / comic art) | weights `joelseytre/toonout` (Hugging Face); BiRefNet code `ZhengPeng7/BiRefNet` | MIT (weights and code); the fine-tune data set is CC BY 4.0 | split ONNX export, asset `toonout` in `assets.json`, from the public repo `moinen/toonout-onnx` |
 | Steppe (FLUX.2 VAE encoder + `steppe_flux_2_200M_1step` + VAE decoder; upscale engine "steppe", P21) | our own split fp16 ONNX export (`dev/upscale/steppe-browser/export_onnx.py --dynamic`) of the owner's local `steppe_flux_2_200M_1step.safetensors` and `flux2-vae.safetensors`, architecture code from ComfyUI-Steppe (github.com/TensorForger/ComfyUI-Steppe, commit `0267ec1`, MIT) | Steppe weights (`TensorForger/Steppe-Flux.2`, file sha256 equal to the HF original): MIT, Copyright (c) 2026 TensorForger; FLUX.2 VAE: Apache-2.0, Copyright (c) 2025 Black Forest Labs (github.com/black-forest-labs/flux2, section "FLUX.2 autoencoder"; separate from the FLUX.2 [dev] non-commercial licence); checked 2026-12-02 (D280) | asset `steppe` in `assets.json`, from the public repo `moinen/steppe-flux2-onnx-web` (commit `e185bfa1`; README, NOTICE, LICENSE-MIT-Steppe, LICENSE-APACHE-2.0 there); the same files stay in `Data/ai-image-gen/_models/steppe` |
 
+
+## Ported formulas (Nano Banana 3 dense perception, 2026-12-09)
+
+`scripts/depth/nb3.mjs` decodes Nano Banana 3's metric depth and surface normals. No code was copied verbatim; the formulas were
+re-implemented in JavaScript from:
+
+| Source | Licence | What |
+|---|---|---|
+| Google Gemini cookbook, `quickstarts/Promptable_visual_perception.ipynb` (github.com/google-gemini/cookbook) | Apache-2.0 | the rounded-corner RGB colour path of the metric depth (corner radius 10/255), the projection onto it, metres = 10·((1−w)^−0.5 − 1), the normals encoding R = (1−nx)/2, G = (1+ny)/2, B = (1+nz)/2; the depth / normals prompts' colour scales |
+| xikhar/playbanana3, `src/maps.js` | MIT | off-path cut (distance > 0.28 → no depth), w ≥ 0.992 → sky, rainbow-vs-grey test by mean saturation > 0.2 |

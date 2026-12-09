@@ -421,6 +421,22 @@
               <p class="hint">{{localize "AIIMG.Depth.GenThinkingHint"}}</p>
             </div>
             {{/if}}
+            {{#if depth.gen.perception}}
+            <div class="aiimg-field">
+              <label class="aiimg-lbl" for="aiimg-dgcode">{{localize "AIIMG.Depth.GenCode"}}</label>
+              <select id="aiimg-dgcode" name="depth.gen.code" aria-describedby="aiimg-dgcode-hint" {{#unless isGM}}disabled{{/unless}}>
+                {{#each depth.gen.codes}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+              </select>
+              <p class="hint" id="aiimg-dgcode-hint">{{localize "AIIMG.Depth.GenCodeHint"}}</p>
+            </div>
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="depth.gen.normals" aria-describedby="aiimg-dgnorm-hint" {{#if depth.gen.normals}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.Depth.GenNormals"}}</span>
+              </label>
+              <p class="hint" id="aiimg-dgnorm-hint">{{localize "AIIMG.Depth.GenNormalsHint"}}</p>
+            </div>
+            {{/if}}
             {{#if depth.gen.estimate}}<p class="hint">{{depth.gen.estimate}}</p>{{/if}}
             <p class="hint">{{localize "AIIMG.Depth.GenConfirmHint"}}</p>
             {{/if}}

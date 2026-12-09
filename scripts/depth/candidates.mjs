@@ -22,6 +22,26 @@ import { normalizeImagePath } from "./depth-index.mjs";
 
 /** Where paid generative pictures are kept until their map is saved (W6-R). */
 export const DEPTH_CANDIDATE_DIR = `${DATA_ROOT}/_candidates/depth`;
+/**
+ * v7 (2026-12-09, NB3 normals): the paid normals picture of a run, kept under the SAME `<stem>.<run>` as its depth picture in this
+ * sub-folder (the sweep above lists only DEPTH_CANDIDATE_DIR itself, so it never touches them); emptied once its map's normals
+ * file is written (run.mjs).
+ */
+export const NORMALS_CANDIDATE_DIR = `${DEPTH_CANDIDATE_DIR}/normals`;
+
+/** `<dir>/<stem>.<run>` of a kept picture in `from` (no extension), moved to folder `to`; null when it is not one. */
+function swapBase(path, from, to) {
+  const p = normalizeImagePath(String(path ?? ""));
+  if (!p.startsWith(`${from}/`)) return null;
+  const name = p.slice(from.length + 1);
+  const m = /^([^/]+\.[0-9a-z]+)\.(png|webp|jpe?g)$/i.exec(name);
+  return m ? `${to}/${m[1]}` : null;
+}
+/** v7: a kept depth picture -> where its normals picture is kept (without extension), or null. */
+export const normalsCandidateBase = (depthCandidate) => swapBase(depthCandidate, DEPTH_CANDIDATE_DIR, NORMALS_CANDIDATE_DIR);
+/** v7: a kept normals picture -> its depth picture's name (without extension), or null. */
+export const depthCandidateBase = (normalsCandidate) => swapBase(normalsCandidate, NORMALS_CANDIDATE_DIR, DEPTH_CANDIDATE_DIR);
+
 /** A file not larger than this is a tombstone (the 1x1 PNG / WebP / JPEG is 40-700 B; a real picture is 100s of KB). Same as upscale's TOMB_MAX_BYTES. */
 export const CANDIDATE_TOMB_MAX_BYTES = 1024;
 /** A decoded picture this small is a tombstone too (when the server gave no size): never a usable depth picture. */

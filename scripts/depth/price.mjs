@@ -5,7 +5,7 @@
 import { estimateInfo } from "../generate-flow.mjs";
 import { isPaidEngine } from "../depth-settings.mjs";
 import { estimateTask, sendSize, DEPTH_SEND_EDGE } from "../runware/runware-core.mjs";
-import { genDepthConfig, genPrompt } from "./generative.mjs";
+import { genDepthConfig, genCalls, genCallsEstimate, genStyleUsed } from "./generative.mjs";
 
 /** The picture the paid prices are quoted for when the caller has none: a 2:3 portrait (the depth window's sample). */
 export const PRICE_SAMPLE = Object.freeze({ width: 1024, height: 1536 });
@@ -23,12 +23,11 @@ export function depthPriceInfo(d, src = PRICE_SAMPLE) {
     const usd = estimateTask("depth", { model: d.runware?.model, w: z.width, h: z.height }).usd;
     return { paid: true, cost: usd, low: usd, source: "table", n: 0 };
   }
-  const g = d.gen ?? {};
   try {
     // the request the engine sends (generative.mjs: model / quality / Gemini tier and thinking fitted, its prompt's length)
     const cfg = genDepthConfig(d, src);
-    const style = !!g.styleRef;
-    const i = estimateInfo(cfg, style ? 2 : 1, "sync", { promptChars: genPrompt(d, { style, cfg }).length });
+    // v7: every call of one map (NB3: depth + normals)
+    const i = genCallsEstimate(estimateInfo, cfg, genCalls(d, cfg, { style: genStyleUsed(d, cfg) }), "sync");
     return { paid: true, cost: i.limit, low: i.display, source: i.source, n: i.n };
   } catch { return { paid: true, cost: null, low: null, source: "table", n: 0 }; }
 }

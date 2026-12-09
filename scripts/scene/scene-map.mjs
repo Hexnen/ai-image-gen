@@ -17,6 +17,9 @@
 // Banana 3 with its size tier and thinking: scene-depth-run.mjs, the Scenes tab's button), Now or through the Batch API
 // (submitSceneDepthBatch; the result comes back to applySceneDepthBatchItem, which saves it like a Now run). The automatic run
 // (ensureMapDepth) still takes only the type's settings.
+// 2026-12-09 (NB3 dense perception, schema v7): a map's run on Nano Banana 3 asks for its metric depth as a top-down battle map
+// (`view` "top"; a theatre-of-the-mind picture: any picture) and its surface normals (a second call / batch line); both are saved
+// together (run.mjs), the normals next to the map for Map Parallax's relief light.
 // 2026-12-08: the scene's mode (scene-mode.mjs) picks the type: a theatre-of-the-mind scene uses the "Theatre of the mind"
 // type's Depth tab and its floor is NOT levelled (an eye-level picture's floor really runs away from the camera); the hook
 // carries the mode, so Map Parallax may treat the picture as a scene, not a map.
@@ -69,13 +72,16 @@ export async function sceneDepth({ scene, levelId = "", engine = "", gen = null,
   // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
   // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows). Only on a map:
   // a theatre-of-the-mind picture keeps its real perspective depth (levelsFloor)
-  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, engine, gen, recover, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode) });
+  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, engine, gen, recover, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode), view: viewOf(mode) });
   delete r.raw; delete r.depth; delete r.maskA;
   Object.assign(r, { src: map.src, levelId: map.levelId, mode });
   try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why, mode }); }
   catch (e) { console.warn(`${MODULE_ID} | ${SCENE_DEPTH_HOOK}`, e); }
   return r;
 }
+
+/** v7: the perception prompts' scene line of a scene's map: "top" (a top-down battle map) unless theatre of the mind. */
+export const viewOf = (mode) => (levelsFloor(mode) ? "top" : "");
 
 /**
  * 2026-12-09: the depth settings of one scene-map run: the scene type's, with the GM's choice (`engine`, `gen`), never a mask.
@@ -103,6 +109,7 @@ export async function submitSceneDepthBatch({ scene, levelId = "", gen = null } 
   const run = Date.now().toString(36);
   return submitGenerativeDepthBatch({
     depth, apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene), caller: "sceneDepth", maxSide: MAP_DEPTH_MAX_SIDE,
+    view: viewOf(sceneModeOf(scene)), normals: true,
     items: [{
       id: `sd-${run}`, path: map.src, name: scene.name ?? "",
       saveTo: { dir: DEPTH_CANDIDATE_DIR, name: `${depthPathsFor(depthIndex.keyOf(map.src)).stem}.${run}` },
@@ -117,6 +124,13 @@ export async function submitSceneDepthBatch({ scene, levelId = "", gen = null } 
  * another map now: parked for the GM's pick in the batches window; a picked one is saved for the map it was made for.
  */
 export async function applySceneDepthBatchItem({ path, payload, batch = {}, picked = false } = {}) {
+  // v7: the NB3 normals line: joined to its map when that map is saved already, else the map's own line finds it by name
+  if (payload?.normals === true) {
+    const { attachNormals } = await import("../depth/run.mjs");
+    const r = await attachNormals({ path: payload.src, normalsPath: path });
+    if (!r.attached && r.why === "save") throw new Error(`Normals not saved: ${r.error ?? "?"}`);
+    return null;
+  }
   const scene = payload?.sceneUuid ? await fromUuid(payload.sceneUuid).catch(() => null) : null;
   if (!scene) throw Object.assign(new Error(`Scene ${payload?.sceneUuid ?? "?"} not found.`), { permanent: true });
   const map = await sceneMapOf(scene, payload.levelId ?? "");

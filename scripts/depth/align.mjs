@@ -414,7 +414,9 @@ export function alignDepth(D, w, h, { ref = null, L = null, limits = ALIGN_LIMIT
   const global = { kx: A.kx, ky: A.ky, dx: A.dx, dy: A.dy };
   if (score(after) <= score(before)) return done({ D, status: "warn", warped: false, before, after, global, field, reason: "noGain" });
   const out = useField ? Dw : Dg;
-  return done({ D: out, status: passes(after, limits.goodIoU, limits.goodEdge) ? "aligned" : "warn", warped: true, before, after, global, field: { ...field, used: useField } });
+  // `warp` (2026-12-09): the same warp for another layer of this picture (NB3's normals, run.mjs): warpFull(X, w, h, ...warp.args)
+  const warp = { args: useField ? [A, ux, uy, k.w, k.h] : [A] };
+  return done({ D: out, status: passes(after, limits.goodIoU, limits.goodEdge) ? "aligned" : "warn", warped: true, before, after, global, field: { ...field, used: useField }, warp });
 }
 
 /** One number for "better aligned": IoU minus 10 × the mean edge distance (share of the long side). */

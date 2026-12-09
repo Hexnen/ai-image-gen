@@ -192,6 +192,9 @@ export const MODELS = {
       // Real calls 2026-12-08 (1K, medium): generateContent works; Interactions refused `delivery` (fixed, not re-sent yet).
       id: "gemini-nano-banana-3", label: "Nano Banana 3", note: "nb3",
       api: "interactions", // like 2.1: AI Studio's image guide shows Interactions; fallback -> generateContent
+      // dense perception by prompt (metric depth, surface normals; lossless PNG asked): only this model, only Gemini directly
+      // (the paid pilot of 2026-12-09 on Interactions; OpenRouter's image API cannot ask for PNG)
+      perception: true,
       tier: "nb3", dims: "nb3", sizes: ["1K", "2K", "4K", "8K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
       // thinking tokens billed per picture (at the text-output rate), by level, when the size tier is not known (the per-tier
@@ -292,6 +295,9 @@ export const getModel = (provider, id) => (MODELS[provider] ?? []).find((m) => m
  */
 export const supportsTransparent = (provider, id) =>
   (provider === "openai" || provider === "gemini") && getModel(provider, id)?.transparent === true;
+
+/** 2026-12-09: does this model take NB3's dense perception prompts (metric depth, normals) with a lossless PNG reply? */
+export const supportsPerception = (provider, id) => provider === "gemini" && getModel(provider, id)?.perception === true;
 
 /** Pierwszy model providera (domyślny dla nowych konfiguracji). */
 export const defaultModelId = (provider) => MODELS[provider]?.[0]?.id ?? "";

@@ -34,14 +34,16 @@ const test = async (name, fn) => {
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
 
 const { normalizeDepth, depthDefaults, withRunChoice, DEPTH_SCHEMA, GEN_PROMPT_DEFAULT, GEN_GEMINI_FRAME, GEN_STYLE_PREFIX } = S;
-const nb3 = (gen = {}, rest = {}) => normalizeDepth({ engine: "generative", ...rest, gen: { provider: "gemini", model: NB3, ...gen } });
+// v7 (2026-12-09): these tests pin NB3's GREY route (gen.code "grey", no normals): the request it sent before the dense
+// perception was added must stay byte for byte the same. The metric / normals route: dev/test-depth-nb3-perception.mjs.
+const nb3 = (gen = {}, rest = {}) => normalizeDepth({ engine: "generative", ...rest, gen: { provider: "gemini", model: NB3, code: "grey", normals: false, ...gen } });
 // the city scene (i2MqcWNonscreapO, 8192x4608) as a scene-map depth run reads it (scene-map.mjs MAP_DEPTH_MAX_SIDE 4096)
 const CITY = { width: 4096, height: 2304 };
 const PORTRAIT = { width: 1024, height: 1536 };
 
 // ---------- settings ----------
 await test("settings v6: Gemini size tier 'auto' and thinking 'minimal' by default; tiers and levels kept, junk dropped", () => {
-  assert.equal(DEPTH_SCHEMA, 6);
+  assert.equal(DEPTH_SCHEMA, 7);
   const g = depthDefaults().gen;
   assert.deepEqual([g.imageSize, g.thinkingLevel], ["auto", "minimal"]);
   assert.deepEqual([g.provider, g.model], ["openai", "gpt-image-2.5-sunburst"], "the default depth model is unchanged");
@@ -207,6 +209,7 @@ await test("Now: the depth run's call = Interactions, 16:9 at 4K, thinking minim
   assert.deepEqual(b.input.map((p) => p.type), ["image", "text"]);
   assert.ok(b.input[1].text.endsWith(GEN_GEMINI_FRAME));
   assert.deepEqual(b.response_format, { type: "image", aspect_ratio: "16:9", image_size: "1K", background: "opaque" });
+  assert.equal(calls[0].init.headers["Api-Revision"], undefined, "the grey route sends no revision header (v7: only PNG perception requests do)");
   assert.deepEqual(b.generation_config, { thinking_level: "minimal" });
   assert.equal(JSON.stringify(b).includes(KEY), false, "the key goes in a header only");
 });
@@ -299,7 +302,7 @@ await test("wiring: scene button opens the run window; sceneDepth passes the cho
   assert.match(sm, /return \{ park: "changed" \}/);
   const entry = read("scripts/depth/entry.mjs");
   assert.match(entry, /registerBatchApply\(SCENE_DEPTH_APPLY_ID/);
-  assert.match(entry, /version: 5,/);
+  assert.match(entry, /version: 6,/);
   assert.match(entry, /withRunChoice\(depth \?\? /);
   assert.match(entry, /m\.confirmPaid\(est\)/);
   const tpl = read("templates/config.hbs");

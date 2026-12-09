@@ -10,7 +10,16 @@
 //
 // The planning part is pure (Node tests: dev/test-depth-gen-batch.mjs); Foundry / network code comes in through `deps`
 // and is imported lazily, so the module loads in Node.
-import { genDepthConfig, genPrompt, GEN_REF_PURPOSE, GEN_STYLE_PURPOSE } from "./generative.mjs";
+import { genDepthConfig, genPrompt, genNormalsPrompt, perceptionOf, GEN_REF_PURPOSE, GEN_STYLE_PURPOSE } from "./generative.mjs";
+import { DEPTH_CANDIDATE_DIR, NORMALS_CANDIDATE_DIR } from "./candidates.mjs";
+
+// v7 (2026-12-09, NB3 dense perception): a Nano Banana 3 line asks for its metric depth (genPrompt), and a caller that opts in
+// (`normals: true`: the scene map) gets a SECOND line per item for the surface normals: id `<id>-n`, the same source, its own
+// prompt, saved under the depth line's `<stem>.<run>` in NORMALS_CANDIDATE_DIR (payload `normals: true`). Whichever line is
+// applied second joins them (run.mjs: runDepth recover finds the normals picture by name; attachNormals adds late normals).
+// A batch line has no lossless-PNG field (generateContent; none verified with a real key): the decoder takes what comes.
+/** Suffix of a normals line's id. */
+export const NORMALS_ID_SUFFIX = "-n";
 
 export const BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -18,11 +27,11 @@ export const BATCH_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  * One batch line (without the reference blobs) for a source of size `src` ({width, height}), with or without a style
  * example. Returns {cfg, line}: `line` has the shape batch/index.mjs submitBatch takes (refs filled in by the caller).
  */
-export function genBatchLine(depth, src, { id, style = false, typeKey = "", apply = "", caller = "", name = "", saveTo = null, payload = null } = {}) {
+export function genBatchLine(depth, src, { id, style = false, typeKey = "", apply = "", caller = "", name = "", saveTo = null, payload = null, view = "" } = {}) {
   if (!BATCH_ID_RE.test(String(id ?? ""))) throw new Error(`Depth batch: bad item id "${id}".`);
   const cfg = genDepthConfig(depth, src);
   const line = {
-    id: String(id), prompt: genPrompt(depth, { style: !!style, cfg }), width: cfg.width, height: cfg.height, quality: cfg.quality,
+    id: String(id), prompt: genPrompt(depth, { style: !!style, cfg, view }), width: cfg.width, height: cfg.height, quality: cfg.quality,
     transparent: false, ...(cfg.opaque ? { opaque: true } : {}), imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, target: {},
     meta: {
       typeKey, name: name || String(id), description: "depth map", apply, caller, docType: "depth",
@@ -31,6 +40,23 @@ export function genBatchLine(depth, src, { id, style = false, typeKey = "", appl
     }
   };
   return { cfg, line };
+}
+
+/**
+ * v7: the normals line of a depth line (NB3 with gen.normals; null otherwise, or when the depth line is not kept in
+ * DEPTH_CANDIDATE_DIR: the pairing is by name). Same size, tier and thinking; its own prompt; refs filled in by the caller.
+ */
+export function genNormalsLine(depth, cfg, depthLine, { view = "" } = {}) {
+  if (!perceptionOf(depth, cfg).normals) return null;
+  const to = depthLine.meta?.saveTo;
+  if (!to || to.dir !== DEPTH_CANDIDATE_DIR || !to.name) return null;
+  const id = `${depthLine.id}${NORMALS_ID_SUFFIX}`;
+  if (!BATCH_ID_RE.test(id)) throw new Error(`Depth batch: bad item id "${id}".`);
+  return {
+    ...depthLine, id, prompt: genNormalsPrompt(view), refs: undefined,
+    meta: { ...depthLine.meta, name: `${depthLine.meta.name} (normals)`, description: "normal map", saveTo: { dir: NORMALS_CANDIDATE_DIR, name: to.name },
+      payload: { ...(depthLine.meta.payload ?? {}), normals: true } }
+  };
 }
 
 /** Purposes of the references of one line, in request order (image 1 = source, image 2 = style example). */
@@ -64,7 +90,7 @@ const defaultDeps = async () => {
  * @returns {Promise<object>} the batch record ({id, status:"pending", estimatedCost, ...})
  *   Errors carry `code`: "noHandler", "noBatch" (model / provider without a Batch API), "styleRef", "source".
  */
-export async function submitGenerativeDepthBatch({ depth, apply, items = [], typeKey = "", caller = "depth", maxSide = 0 } = {}, deps = null) {
+export async function submitGenerativeDepthBatch({ depth, apply, items = [], typeKey = "", caller = "depth", maxSide = 0, view = "", normals = false } = {}, deps = null) {
   const d = deps ?? (await defaultDeps());
   if (!apply || !d.hasHandler(apply)) throw Object.assign(new Error(`No batch handler "${apply}" is registered (registerBatchApply).`), { code: "noHandler" });
   if (!items.length) throw new Error("Depth batch: no items.");
@@ -81,14 +107,16 @@ export async function submitGenerativeDepthBatch({ depth, apply, items = [], typ
   const out = [];
   let cfg0 = null;
   for (const it of items) {
-    const stylePath = typeof it.style === "string" ? it.style.trim() : String(depth?.gen?.styleRef ?? "").trim();
+    let stylePath = typeof it.style === "string" ? it.style.trim() : String(depth?.gen?.styleRef ?? "").trim();
     let src;
     try { src = await d.loadImage(it.path, maxSide > 0 ? { maxSide } : undefined); }
     catch (e) { throw Object.assign(new Error(`Source ${it.path}: ${e?.message ?? e}`), { code: "source", path: it.path }); }
     if (!(src?.w > 0 && src?.h > 0) || !src.blob) throw Object.assign(new Error(`Source ${it.path} could not be read.`), { code: "source", path: it.path });
+    // v7: NB3's metric task takes no style example
+    if (perceptionOf(depth, genDepthConfig(depth, { width: src.w, height: src.h })).metric) stylePath = "";
     const style = stylePath ? await loadStyle(stylePath) : null;
     const { cfg, line } = genBatchLine(depth, { width: src.w, height: src.h }, {
-      id: it.id, style: !!style, typeKey, apply, caller, name: it.name, saveTo: it.saveTo, payload: it.payload
+      id: it.id, style: !!style, typeKey, apply, caller, name: it.name, saveTo: it.saveTo, payload: it.payload, view
     });
     if (!cfg0) {
       if (!d.supportsBatchFor(cfg.provider, cfg.model)) {
@@ -105,6 +133,9 @@ export async function submitGenerativeDepthBatch({ depth, apply, items = [], typ
     }
     line.refs = styleRef ? [srcRef, styleRef] : [srcRef];
     if (style) line.meta.styleRef = stylePath;
+    // the normals line goes first: when the results come in request order, the map's own line then finds its normals by name
+    const nl = normals ? genNormalsLine(depth, cfg, line, { view }) : null;
+    if (nl) out.push({ ...nl, refs: [srcRef] });
     out.push(line);
   }
   return d.submitBatch({ provider: cfg0.provider, model: cfg0.model, items: out });

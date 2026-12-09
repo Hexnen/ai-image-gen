@@ -93,6 +93,12 @@ export function registerParallax() {
       stats: () => depthIndex.stats(),
       invalidate: (src) => depthIndex.invalidate(src),
       reportMissing: (src) => depthIndex.reportMissing(src),
+      /**
+       * v7 (2026-12-09): the NB3 surface normals saved with a depth map (by its path: the sidecar's `normals`), or null.
+       * {path, encoding: "nb3", decode, size, facing}: an 8-bit RGB PNG at the map's size, R = (1 - nx)/2, G = (1 + ny)/2,
+       * B = (1 + nz)/2 (camera space, +y up). Map Parallax's relief light reads it.
+       */
+      normalsOf: (depthPath) => import("../depth/run.mjs").then((m) => m.normalsOfMap(depthPath)).catch(() => null),
       /** load a found map: {D, mask, w, h, bits, format, meta, path} (Float32 0..1, 1 = near) */
       load: (info) => import("./parallax-load.mjs").then((m) => m.loadDepth({ path: info.depth, format: info.format, sidecar: info.sidecar, rev: info.rev || null })),
       ...(game.user.isGM ? { remember: (src, info) => depthIndex.remember(src, info), forget: (src) => depthIndex.forget(src) } : {})

@@ -8,10 +8,13 @@
 // request can also go through the provider's Batch API (half price, later): depth/gen-batch.mjs builds its lines from
 // genDepthConfig / genPrompt here; this sync path is unchanged.
 // Pure except for the injected deps, so dev/test-depth-gen.mjs runs it in Node with stubs (no network, no key).
-import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGeminiThinking, geminiTierFor, geminiDims } from "../providers/models.mjs";
+import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGeminiThinking, geminiTierFor, geminiDims, supportsPerception } from "../providers/models.mjs";
 import { planRef, openaiInputTokens, rulesFor, outputFamily, outputTokens, estimateRequest, DEFAULTS as EST } from "../image-cost.mjs";
-import { GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, GEN_GEMINI_FRAME, GEN_IMAGE_SIZE_AUTO, depthDefaults } from "../depth-settings.mjs";
-import { imageToDepth } from "./post.mjs";
+import {
+  GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, GEN_GEMINI_FRAME, GEN_IMAGE_SIZE_AUTO, depthDefaults,
+  NB3_DEPTH_PROMPT, NB3_DEPTH_TOP, NB3_DEPTH_ANY, NB3_NORMALS_PROMPT, NB3_NORMALS_TOP, NB3_NORMALS_ANY
+} from "../depth-settings.mjs";
+import { pictureToDepth } from "./nb3.mjs";
 import { pictureEmpty } from "./relief.mjs";
 import { RUNWARE, RUNWARE_LABEL, DEPTH_SEND_EDGE, fitRunwareModel, runwareModel, sendSize, estimateTask } from "../runware/runware-core.mjs";
 
@@ -108,6 +111,21 @@ export function genGeminiSize(model, imageSize, src) {
  * `gen.thinkingLevel` (fitted to the model's levels); width / height are the picture Gemini returns at that tier and aspect
  * (`maxLong` is OpenAI's cap: a Gemini tier fixes the pixel count). `autoSize` says the tier was picked from the source.
  */
+/**
+ * 2026-12-09 (NB3 dense perception, schema v7): what a run of `depth` on the model of `cfg` asks for. Only a model with
+ * `perception` (Nano Banana 3 directly) reads gen.code / gen.normals: `metric` = its metric-depth task (rainbow, PNG, decoded by
+ * nb3.mjs; the GM's grey prompt and the style example are not sent), `normals` = a second call for the surface normals.
+ * Every other model: {metric: false, normals: false}, i.e. exactly the request it sent before.
+ */
+export function perceptionOf(depth, cfg) {
+  const on = !!cfg && supportsPerception(cfg.provider, cfg.model);
+  const g = depth?.gen ?? {};
+  return { metric: on && g.code !== "grey", normals: on && g.normals !== false };
+}
+
+/** Does a run send the style example (gen.styleRef set, not Runware, not NB3's metric task)? */
+export const genStyleUsed = (depth, cfg) => !!String(depth?.gen?.styleRef ?? "").trim() && !isRunwareDepth(depth) && !perceptionOf(depth, cfg).metric;
+
 export function genDepthConfig(depth, src) {
   const g = depth?.gen ?? {};
   // Runware: no image-model fields (a batch refuses it: Runware has no Batch API)
@@ -138,6 +156,8 @@ export function genDepthConfig(depth, src) {
     transparent: false, refs: [], refPurposes: [], refPurpose: GEN_REF_PURPOSE, refMaxEdge: EST.maxEdge,
     promptTemplate: "{description}", defaultMode: "fast", defaultCount: 1, outMaxEdge: 0
   };
+  // v7: NB3's metric depth comes as a lossless PNG (a JPEG's colour subsampling corrupts the colour code); a grey map as before
+  if (perceptionOf(depth, cfg).metric) cfg.png = true;
   return cfg;
 }
 
@@ -150,10 +170,43 @@ const geminiLike = (provider, model) => provider === "gemini" || (provider === "
  * 2026-12-09: `cfg` = the run's genDepthConfig; for a Gemini model GEN_GEMINI_FRAME follows the depth prompt (also after a
  * GM's own prompt: it is about the picture's frame, not the map's look). OpenAI prompts are unchanged.
  */
-export function genPrompt(depth, { style = false, cfg = null } = {}) {
+export function genPrompt(depth, { style = false, cfg = null, view = "" } = {}) {
+  // v7: NB3's metric depth task: its own fixed prompt (the colour scale is the decoder's), no style prefix, no grey prompt;
+  // `view` "top" = a top-down battle map (the scene map), else any picture
+  if (perceptionOf(depth, cfg).metric) return `${NB3_DEPTH_PROMPT} ${view === "top" ? NB3_DEPTH_TOP : NB3_DEPTH_ANY}`;
   let p = String(depth?.gen?.prompt ?? "").trim() || GEN_PROMPT_DEFAULT;
   if (geminiLike(cfg?.provider, cfg?.model)) p = `${p}\n\n${GEN_GEMINI_FRAME}`;
   return style ? `${GEN_STYLE_PREFIX}\n\n${p}` : p;
+}
+
+/** v7: the prompt of NB3's surface-normals call (`view` as genPrompt's). */
+export const genNormalsPrompt = (view = "") => `${NB3_NORMALS_PROMPT} ${view === "top" ? NB3_NORMALS_TOP : NB3_NORMALS_ANY}`;
+
+/**
+ * v7: the paid calls of ONE depth map, in order: the depth picture, then (NB3 with normals) the surface normals of the same source.
+ * Each: {kind: "depth" | "normals", prompt, refs (images sent)}. Every price of a map (the run's question, the scene run window,
+ * the readiness board, a batch's lines) adds these up, so the price always covers both calls.
+ */
+export function genCalls(depth, cfg, { style = false, view = "" } = {}) {
+  const st = !!style && !perceptionOf(depth, cfg).metric;
+  const calls = [{ kind: "depth", prompt: genPrompt(depth, { style: st, cfg, view }), refs: st ? 2 : 1 }];
+  if (perceptionOf(depth, cfg).normals) calls.push({ kind: "normals", prompt: genNormalsPrompt(view), refs: 1 });
+  return calls;
+}
+
+/**
+ * v7: estimateInfo of every call of a map added up ({display, limit, source, n} like one call's; `calls` = how many).
+ * `estimate(cfg, refCount, mode, {promptChars})` = generate-flow.mjs estimateInfo (or the run's deps.estimate without `mode`).
+ */
+export function genCallsEstimate(estimate, cfg, calls, mode = "sync") {
+  let display = 0, limit = 0, source = "table", n = 0, unknown = false;
+  calls.forEach((c, i) => {
+    const r = estimate(cfg, c.refs, mode, { promptChars: c.prompt.length });
+    if (!Number.isFinite(r?.display)) unknown = true;
+    display += r?.display ?? 0; limit += r?.limit ?? r?.display ?? 0;
+    if (i === 0) { source = r?.source ?? "table"; n = r?.n ?? 0; }
+  });
+  return { display: unknown ? null : display, limit: unknown ? null : limit, source, n, calls: calls.length };
 }
 
 /**
@@ -193,33 +246,44 @@ const cancelled = () => Object.assign(new Error("Cancelled."), { name: "AbortErr
  * @param {{estimate:(cfg:object, refCount:number, o?:{promptChars:number})=>{display:number,source:string,n:number}, execute:(args:object)=>Promise<{candidates:{blob:Blob,cost:number}[],cost:number}>,
  *   runware?:(args:{model:string, img:object, size:{w:number,h:number}, estimate:number, name:string, typeKey:string})=>Promise<{blob:Blob,cost:number}>,
  *   confirm:(est:object)=>Promise<boolean>, decode:(blob:Blob)=>Promise<{rgba:Uint8ClampedArray,w:number,h:number}>, prices?:object, signal?:AbortSignal,
- *   keep?:(blob:Blob)=>Promise<string|null>}} deps
+ *   keep?:(blob:Blob)=>Promise<string|null>, keepNormals?:(blob:Blob)=>Promise<string|null>}} deps
+ *   v7 (NB3 perception): `view` ("top" = a top-down battle map) picks the perception prompts' scene line; with normals the GM's
+ *   ONE yes covers both calls (the estimate adds them up: `estimate.calls` 2, `estimate.normals` true); the normals call runs only
+ *   after the depth picture is kept and only while the window is open; its picture is kept by `keepNormals`; a failed normals
+ *   call never loses the depth (result `normals.error`).
  *   W6-R: `signal` (the window) cancels BEFORE the paid call (checked before and after the confirmation); once the request
  *   is sent it is not aborted (the picture is paid for). `keep(blob)` stores the returned picture (e.g. under
  *   `_candidates/`) BEFORE anything else touches it; every error after the paid call carries `e.recover`
  *   ({blob, candidatePath, cost, estimate, returned?}) so the caller can save it again without paying. A window closed
  *   during the call -> the picture is kept, then AbortError (with `recover`), no post-processing.
- * @returns {Promise<{D:Float32Array, cost:number, estimate:object, returned:{w:number,h:number}, ms:number, blob:Blob, candidatePath:string|null, keepError:string|null}>}
+ * @returns {Promise<{D:Float32Array, cost:number, estimate:object, returned:{w:number,h:number}, ms:number, blob:Blob, candidatePath:string|null, keepError:string|null,
+ *   code:"metric"|"grey", metric:object|null, normals:{blob:Blob|null, candidatePath:string|null, cost:number, error:string|null}|null}>}
  */
-export async function runGenerativeDepth({ depth, typeKey = "", name = "image", img, style = null }, deps) {
+export async function runGenerativeDepth({ depth, typeKey = "", name = "image", img, style = null, view = "" }, deps) {
   if (!img?.blob || !(img.w > 0) || !(img.h > 0)) throw new Error("No source image.");
   if (style && (!style.blob || !(style.w > 0) || !(style.h > 0))) throw new Error("The style example image could not be read.");
   if (deps.signal?.aborted) throw cancelled();
   const rw = isRunwareDepth(depth);
   if (rw) style = null;   // Runware's depth model takes no style example
   const cfg = rw ? null : genDepthConfig(depth, { width: img.w, height: img.h });
+  // v7: NB3's metric task takes no style example (its colour code is fixed)
+  const perc = rw ? { metric: false, normals: false } : perceptionOf(depth, cfg);
+  if (perc.metric) style = null;
   const refs = style ? [img.blob, style.blob] : [img.blob];
   const purposes = style ? [GEN_REF_PURPOSE, GEN_STYLE_PURPOSE] : [GEN_REF_PURPOSE];
   // the prompt is priced too (its text tokens; a Gemini call ~800 characters with the frame line)
-  const prompt = rw ? "" : genPrompt(depth, { style: !!style, cfg });
+  const calls = rw ? [] : genCalls(depth, cfg, { style: !!style, view });
+  const prompt = rw ? "" : calls[0].prompt;
   let estimate;
   if (rw) estimate = runwareDepthEstimate(depth, { width: img.w, height: img.h });
   else {
-    const info = deps.estimate(cfg, refs.length, { promptChars: prompt.length });
+    const info = genCallsEstimate((c, n, _mode, o) => deps.estimate(c, n, o), cfg, calls);
     estimate = genEstimate(cfg, { width: img.w, height: img.h }, info?.display, deps.prices, style ? { width: style.w, height: style.h } : null);
     if (style) estimate.stylePath = style.path ?? "";
     estimate.source = info?.source ?? "table";
     estimate.samples = info?.n ?? 0;
+    if (perc.metric) estimate.metric = true;
+    if (perc.normals) { estimate.normals = true; estimate.calls = calls.length; }
   }
   // ALWAYS ask: a paid call never starts without the GM's yes for this exact estimate
   const ok = await deps.confirm(estimate);
@@ -239,8 +303,7 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
   });
   const cand = res?.candidates?.[0];
   if (!cand?.blob) throw new Error("The image model returned no picture.");
-  const cost = res.cost ?? cand.cost ?? 0;
-  const ms = Date.now() - t0;
+  let cost = res.cost ?? cand.cost ?? 0;
   // W6-R: the paid picture is stored before anything can fail
   let candidatePath = null, keepError = null;
   if (deps.keep) {
@@ -250,13 +313,43 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
   const recover = { blob: cand.blob, candidatePath, keepError, cost, estimate };
   const fail = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { recover });
   if (deps.signal?.aborted) throw fail(cancelled());
+  // v7: the surface normals (NB3): a second call of the same source, after the depth picture is safe; its failure keeps the depth
+  let normals = null;
+  if (perc.normals) {
+    normals = { blob: null, candidatePath: null, cost: 0, error: null };
+    try {
+      const nr = await deps.execute({
+        doc: { name: `${name} (normals)`, type: "depth", documentName: "", uuid: undefined },
+        description: "normal map", key: typeKey || "depth.generative", cfg: { ...cfg, png: true }, prompt: calls[1].prompt,
+        meta: { system: "depth", docType: "depth", name, typeKey, normals: true },
+        count: 1, extraRefs: [img.blob], extraRefPurposes: [GEN_REF_PURPOSE], runKind: "fast", caller: "depth"
+      });
+      const nc = nr?.candidates?.[0];
+      normals.cost = nr?.cost ?? nc?.cost ?? 0;
+      if (!nc?.blob) throw new Error("The image model returned no normals picture.");
+      normals.blob = nc.blob;
+      if (deps.keepNormals) {
+        try { normals.candidatePath = (await deps.keepNormals(nc.blob)) ?? null; }
+        catch (e) { console.warn("moinens-ai-gen | depth: normals picture not kept", e); }
+      }
+    } catch (e) {
+      normals.error = String(e?.message ?? e);
+      normals.cost = normals.cost || Number(e?.cost) || 0;
+    }
+    cost += normals.cost;
+    recover.cost = cost;
+    recover.normals = normals.blob ? { blob: normals.blob, candidatePath: normals.candidatePath } : null;
+    if (deps.signal?.aborted) throw fail(cancelled());
+  }
+  const ms = Date.now() - t0;
   let pic;
   try { pic = await deps.decode(cand.blob); } catch (e) { throw fail(e); }
   if (!(pic?.w > 0 && pic?.h > 0) || pic.rgba?.length < pic.w * pic.h * 4) throw fail(new Error("The returned picture could not be read."));
   recover.returned = { w: pic.w, h: pic.h };
   // 2026-12-06: an empty reply (fully transparent, or one grey) is no map: stopped here, never saved (the paid picture is kept)
   if (pictureEmpty(pic.rgba, pic.w, pic.h)) throw fail(Object.assign(new Error("The depth model returned an empty picture; nothing was saved."), { code: "emptyReply" }));
-  let D;
-  try { D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h); } catch (e) { throw fail(e); }
-  return { D, cost, estimate, returned: { w: pic.w, h: pic.h }, ms, blob: cand.blob, candidatePath, keepError };
+  // v7: one reader for every depth picture (a rainbow = NB3's metric depth decoded exactly, else its brightness as before)
+  let r;
+  try { r = pictureToDepth(pic.rgba, pic.w, pic.h, img.w, img.h); } catch (e) { throw fail(e); }
+  return { D: r.D, code: r.code, metric: r.info, cost, estimate, returned: { w: pic.w, h: pic.h }, ms, blob: cand.blob, candidatePath, keepError, normals };
 }

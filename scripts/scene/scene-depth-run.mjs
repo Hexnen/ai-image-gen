@@ -8,7 +8,7 @@
 // The planning part (sceneDepthEstimate, runChoiceOf) is pure enough for Node (dev/test-depth-nb3.mjs).
 import { MODULE_ID } from "../constants.mjs";
 import { ENGINES, GEN_PROVIDERS, GEN_IMAGE_SIZE_AUTO } from "../depth-settings.mjs";
-import { genDepthConfig, genEstimate, genPrompt, isRunwareDepth, runwareDepthEstimate } from "../depth/generative.mjs";
+import { genDepthConfig, genEstimate, genCalls, genCallsEstimate, genStyleUsed, perceptionOf, isRunwareDepth, runwareDepthEstimate } from "../depth/generative.mjs";
 import { estimateInfo } from "../generate-flow.mjs";
 import { supportsBatchFor, noBatchReason, getModel } from "../providers/index.mjs";
 import { parseModelChoice } from "../model-choice.mjs";
@@ -24,16 +24,19 @@ const STYLE_SAMPLE = Object.freeze({ width: 1024, height: 1024 });
  * prompt's length), priced by estimateInfo (learned median or table). Browser = free; Runware = its documented price.
  * @returns {object} genEstimate's object + {paid, mode, limit, canBatch, noBatchReason} (browser: {paid:false, usd:0})
  */
-export function sceneDepthEstimate(depth, src, mode = "now", { estimate = estimateInfo, prices } = {}) {
+export function sceneDepthEstimate(depth, src, mode = "now", { estimate = estimateInfo, prices, view = "" } = {}) {
   if (depth?.engine === "browser") return { paid: false, usd: 0, mode: "now", canBatch: false };
   if (isRunwareDepth(depth)) return { ...runwareDepthEstimate(depth, src), paid: true, mode: "now", canBatch: false, noBatchReason: "provider" };
   const cfg = genDepthConfig(depth, src);
-  const style = depth?.gen?.styleRef ? STYLE_SAMPLE : null;
+  const style = genStyleUsed(depth, cfg) ? STYLE_SAMPLE : null;
   const batch = mode === "batch";
-  const info = estimate(cfg, style ? 2 : 1, batch ? "batch" : "sync", { promptChars: genPrompt(depth, { style: !!style, cfg }).length });
+  // v7: every call of the map (NB3: the depth and the normals), each with its own prompt's length
+  const info = genCallsEstimate(estimate, cfg, genCalls(depth, cfg, { style: !!style, view }), batch ? "batch" : "sync");
   const est = genEstimate(cfg, src, info.display, prices, style);
+  const perc = perceptionOf(depth, cfg);
   return {
     ...est, paid: true, mode: batch ? "batch" : "now", limit: info.limit, source: info.source, samples: info.n,
+    ...(perc.metric ? { metric: true } : {}), ...(perc.normals ? { normals: true, calls: info.calls } : {}),
     ...(batch && est.tokensUSD != null ? { tokensUSD: est.tokensUSD / 2 } : {}),
     canBatch: supportsBatchFor(cfg.provider, cfg.model), noBatchReason: noBatchReason(cfg.provider, cfg.model)
   };
@@ -91,6 +94,7 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
   if (!SM.isMapPicture(map.src)) { ui.notifications.warn(L("AIIMG.SceneMap.NoScenes")); return null; }
   const src = readSize(await pictureSize(map.src, scene), SM.MAP_DEPTH_MAX_SIDE);
   const typeDepth = SM.sceneRunDepth(scene);
+  const view = SM.viewOf(sceneModeOf(scene));
   const prices = estimateSettings();
   const typeCfg = (() => { try { return genDepthConfig({ ...typeDepth, engine: "generative" }, src); } catch { return null; } })();
   const choice0 = { provider: typeCfg?.provider ?? typeDepth.gen.provider, model: typeCfg?.model ?? typeDepth.gen.model };
@@ -133,7 +137,7 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
       const choiceFor = (mode) => runChoiceOf({ ...values(f), engine: "generative", run: mode === "batch" ? "batch" : "fast" });
       const rows = RC.wireRunChoice({
         el, f, cls: CLS, typeThink: () => typeDepth.gen.thinkingLevel,
-        estimate: (pick, mode) => { try { return priced(sceneDepthEstimate(depthOf(choiceFor(mode)), src, mode === "batch" ? "batch" : "now", { prices })); } catch (e) { console.warn(`${MODULE_ID} | scene depth estimate`, e); return null; } }
+        estimate: (pick, mode) => { try { return priced(sceneDepthEstimate(depthOf(choiceFor(mode)), src, mode === "batch" ? "batch" : "now", { prices, view })); } catch (e) { console.warn(`${MODULE_ID} | scene depth estimate`, e); return null; } }
       });
       // this window's own fields of the model (quality for OpenAI, size tier for Gemini), the GM's pick kept where the new model has it
       const fill = () => {
@@ -157,10 +161,11 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
         const gen = c.engine === "generative";
         show(`.${CLS}-gen`, gen);
         // the image model: the shared rows price Now / Batch; browser / Runware: this window prices its one mode
-        const cur = gen ? rows.refresh().cur : priced(sceneDepthEstimate(depthOf(c), src, "now", { prices }));
+        const cur = gen ? rows.refresh().cur : priced(sceneDepthEstimate(depthOf(c), src, "now", { prices, view }));
         el.querySelector(`.${CLS}-price`).innerHTML = !cur?.paid ? esc(L("AIIMG.SceneDepthRun.Free"))
           : esc(F("AIIMG.SceneDepthRun.Price", { model: cur.modelLabel ?? "", w: cur.size?.width ?? "", h: cur.size?.height ?? "", usd: fmtUsd(cur.usd ?? 0) })
-            + (cur.provider === "gemini" ? ` · ${F("AIIMG.Depth.GenTierLine", { tier: cur.imageSize })}` : ""));
+            + (cur.provider === "gemini" ? ` · ${F("AIIMG.Depth.GenTierLine", { tier: cur.imageSize })}` : "")
+          + (cur.normals ? ` · ${L("AIIMG.Depth.GenNormalsLine")}` : ""));
         const prov = gen ? parseModelChoice(f.model?.value).provider : c.engine;
         const noKey = !!cur?.paid && !!prov && !getKey(prov);
         el.querySelector(`.${CLS}-block`).innerHTML = noKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(cur.providerLabel ?? prov) }) : "";
@@ -179,7 +184,7 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
   if (!picked) return null;
   if (picked.mode === "batch") {
     try {
-      const est = sceneDepthEstimate(depthOf(picked), src, "batch", { prices });
+      const est = sceneDepthEstimate(depthOf(picked), src, "batch", { prices, view });
       if ((await confirmPaid(est)) !== true) return null;
       const rec = await SM.submitSceneDepthBatch({ scene, levelId: map.levelId, gen: picked.gen });
       ui.notifications.info(F("AIIMG.SceneMap.DepthBatchSent", { name: esc(scene.name) }));

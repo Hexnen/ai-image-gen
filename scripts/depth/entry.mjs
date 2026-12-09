@@ -15,7 +15,7 @@ const openApp = (o) => import("./depth-app.mjs").then((m) => m.DepthApp.open(o))
  * 2026-12-09: `gen` = this run's own image model / quality / Gemini size tier / thinking (depth-settings.mjs withRunChoice);
  * the paid question is the depth window's (model, size, tier, thinking, price: depth-app.mjs confirmPaid).
  */
-export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", gen = null, signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false, subject = null } = {}) {
+export async function runDepthAsked({ path, typeKey = "", document = null, depth, engine = "", gen = null, signal = null, recover = null, onStatus = null, onProgress = null, noDownload = false, maxSide = 0, tiles = false, mask = null, level = false, view = "", subject = null } = {}) {
   const [{ runDepth, isTokenPicture }, { normalizeDepth, withRunChoice }] = await Promise.all([import("./run.mjs"), import("../depth-settings.mjs")]);
   if (!typeKey && document) typeKey = resolveTypeKey(document) ?? "";
   // v3: `mask: false` = no figure mask for this run (a map has no figure), whatever the type says
@@ -29,7 +29,7 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
     // (`subject` given: its own row, e.g. the automatic token depth: target "token", caller "autoTokenDepth")
     // 2026-12-09: a document's token picture is target "token" (a cut-out token's map spans its object's own relief, run.mjs)
     subject: subject ?? (document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : isTokenPicture(path, document) ? "token" : undefined } : null),
-    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level,
+    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level, view: view === "top" ? "top" : "",
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),
       ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
@@ -64,8 +64,11 @@ export function registerDepth() {
        *  5 (2026-12-09, Nano Banana 3 for depth): run() takes `gen` ({provider, model, quality, imageSize, thinkingLevel} of
        *  this run only; imageSize "auto" = the Gemini tier from the picture's size); scene.run() takes `engine` and `gen`;
        *  scene.choose(scene) opens the run window (engine, model, tier, thinking, Now / Batch, price) and does what the GM
-       *  picks; scene.submitBatch({scene, levelId, gen}) sends a scene map's depth as a batch (the CALLER asks about the cost). */
-      version: 5,
+       *  picks; scene.submitBatch({scene, levelId, gen}) sends a scene map's depth as a batch (the CALLER asks about the cost).
+       *  6 (2026-12-09, NB3 dense perception): on Nano Banana 3 a run draws NB3's metric depth (decoded exactly) and its surface
+       *  normals (a second call, saved next to the map: api.depthMaps.normalsOf); run() takes `view` ("top" = a top-down battle
+       *  map: the perception prompts' scene line). Other models are unchanged. */
+      version: 6,
       /** Open the window, optionally on an image path and with a type's depth settings. */
       open: ({ path = "", typeKey = "" } = {}) => openApp({ path, typeKey }),
       /**

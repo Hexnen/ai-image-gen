@@ -93,6 +93,8 @@ for (const [name, t] of [["shifted 5%", { dx: 0.05, dy: -0.02 }], ["scaled 1.1",
       assert.ok(r.after.iou > r.before.iou && r.after.iou >= AL.ALIGN_LIMITS.goodIoU, AL.alignSummary(r));
       assert.ok(r.after.edge <= AL.ALIGN_LIMITS.goodEdge);
       assert.ok(r.field.fold <= AL.ALIGN_LIMITS.maxFold);
+      // 2026-12-09: r.warp replays the same warp on another layer of the picture (NB3's normals): exactly the map's own result
+      assert.deepEqual(Array.from(AL.warpFull(D, W, H, ...r.warp.args)), Array.from(r.D));
       // the warp moves values, it never invents new ones
       let lo = Infinity, hi = -Infinity; for (const v of r.D) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
       assert.ok(lo >= 0.08 - 1e-6 && hi <= 0.8 + 1e-6);

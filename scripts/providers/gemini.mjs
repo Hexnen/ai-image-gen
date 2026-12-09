@@ -7,6 +7,10 @@
 //    Prawdziwe wywołania 2026-12-08 (NB3, 1K): Interactions odrzucił `response_format.delivery: "inline"` (400 "Image
 //    delivery mode is not supported."), generateContent zadziałał. Body Interactions BEZ `delivery` (jak w przykładach
 //    przewodnika obrazów AI Studio) NIE był jeszcze wysłany z prawdziwym kluczem.
+//    2026-12-09 (paid pilot, dense perception, NB3 1K): Interactions WITHOUT `delivery`, with `mime_type: "image/png"` and the
+//    header `Api-Revision: 2026-05-20` worked and returned a real lossless PNG (steps[] "model_output" -> content[] "image");
+//    usage fields total_input_tokens / total_output_tokens / output_tokens_by_modality / total_thought_tokens (batch/cost.mjs).
+//    A layer-decomposition reply carries SEVERAL images (one "model_output" step each, in order): findImages keeps them all.
 //  • pozostałe modele: generateContent (port z roleplay imageGen/gemini.ts).
 import { GEN_TIMEOUT_MS, withTimeout, scaledTimeout, httpError, b64ToBlob, blobToB64, mimeOf, nearestAspect } from "./util.mjs";
 import { getModel, fitGeminiSize, fitGeminiThinking, supportsTransparent } from "./models.mjs";
@@ -66,13 +70,19 @@ const UNSUPPORTED_RE = /not (found|supported)|unsupported|unknown|unrecogni[sz]e
 export const isUnsupportedStatus = (status, message = "") =>
   status === 404 || status === 405 || status === 501 || (status === 400 && UNSUPPORTED_RE.test(message));
 
-export async function generate({ apiKey, model, prompt, refs = [], width, height, aspectRatio, imageSize, thinkingLevel, transparent = false, opaque = false, signal }) {
+/** Header of the Interactions revision the perception pilot used (2026-12-09); sent with every PNG (perception) request. */
+export const API_REVISION = "2026-05-20";
+
+/**
+ * `png` (2026-12-09, NB3 dense perception: metric depth / normals) = ask for a lossless PNG (JPEG 4:2:0 corrupts the colour codes).
+ */
+export async function generate({ apiKey, model, prompt, refs = [], width, height, aspectRatio, imageSize, thinkingLevel, transparent = false, opaque = false, png = false, signal }) {
   const m = getModel("gemini", model);
   const size = fitGeminiSize(model, imageSize);
   const think = fitGeminiThinking(model, thinkingLevel);
   const aspect = nearestAspect({ aspectRatio, width, height }, m?.aspects ?? LEGACY_ASPECTS);
   const background = backgroundFor(model, { transparent, opaque });
-  const ctx = { apiKey, model, prompt, refs, aspect, size, think, background, defaultThink: m?.defaultThinking ?? "", modalities: m?.modalities ?? ["IMAGE"], signal };
+  const ctx = { apiKey, model, prompt, refs, aspect, size, think, background, png: !!png, defaultThink: m?.defaultThinking ?? "", modalities: m?.modalities ?? ["IMAGE"], signal };
 
   if (m?.api === "interactions") {
     try {
@@ -88,7 +98,7 @@ export async function generate({ apiKey, model, prompt, refs = [], width, height
 
 // ---------- Interactions API ----------
 
-export function buildInteractionsBody({ model, prompt, parts, aspect, size, think, background = "" }) {
+export function buildInteractionsBody({ model, prompt, parts, aspect, size, think, background = "", png = false }) {
   return {
     model,
     // domyślnie Interactions zapisuje prompt i referencje po stronie Google (store=true); wyłączamy
@@ -99,13 +109,15 @@ export function buildInteractionsBody({ model, prompt, parts, aspect, size, thin
     // image_size: enum "512" | "1K" | "2K" | "4K" ("0.5K" z katalogu to w Interactions "512"); Nano Banana 3 także "8K"
     // (przewodnik obrazów AI Studio, 2026-12-08; schemat OpenAPI jeszcze go nie zna).
     // background (Nano Banana 3): "transparent" wymaga PNG (z JPEG serwer zwraca 400), więc wtedy prosimy o image/png.
+    // 2026-12-09: `png` (dense perception) asks for image/png too: the paid pilot showed the server takes it (the schema note above
+    // is out of date) and returns a real lossless PNG.
     // BEZ `delivery`: schemat OpenAPI ma delivery "inline" | "uri", ale serwer odrzuca je dla obrazów (prawdziwe wywołanie
     // NB3 2026-12-08: 400 "Image delivery mode is not supported."); przykłady przewodnika go nie wysyłają, obraz wraca
     // inline (steps[].type "model_output" -> content[].type "image" -> data, mime_type).
     response_format: {
       type: "image", aspect_ratio: aspect, image_size: size === "0.5K" ? "512" : size,
       ...(background ? { background } : {}),
-      ...(background === "transparent" ? { mime_type: "image/png" } : {}),
+      ...(background === "transparent" || png ? { mime_type: "image/png" } : {}),
     },
     ...(think ? { generation_config: { thinking_level: think } } : {}),
   };
@@ -116,7 +128,7 @@ async function viaInteractions(ctx) {
   for (const blob of ctx.refs) parts.push({ type: "image", data: await blobToB64(blob), mime_type: await mimeOf(blob) });
   const res = await fetch(`${GEMINI_BASE}/v1beta/interactions`, {
     method: "POST",
-    headers: { "x-goog-api-key": ctx.apiKey, "Content-Type": "application/json" },
+    headers: { "x-goog-api-key": ctx.apiKey, "Content-Type": "application/json", ...(ctx.png ? { "Api-Revision": API_REVISION } : {}) },
     // domyślny poziom thinking modelu pomijamy (jak w generateContent)
     body: JSON.stringify(buildInteractionsBody({ ...ctx, parts, think: ctx.think !== ctx.defaultThink ? ctx.think : "" })),
     signal: withTimeout(requestTimeout(ctx), ctx.signal),
@@ -129,10 +141,51 @@ async function viaInteractions(ctx) {
     throw err;
   }
   const json = await res.json();
+  return imageReply(json, ctx, "interactions");
+}
+
+/**
+ * A reply with its pictures: `blob` = the result picture as before (findImage), `blobs` = EVERY output picture in reply order
+ * (findImages: a layer decomposition's layers); none = noImageError (its usage still billed).
+ */
+function imageReply(json, ctx, route) {
   const img = findImage(json);
   if (!img) throw noImageError(json, ctx);
   const { cost, estimated } = responseCost(json, ctx);
-  return { blob: b64ToBlob(img.data, img.mime), cost, ...(estimated ? { costEstimated: true } : {}), raw: json, route: "interactions" };
+  const blobs = findImages(json).map((x) => (x.data === img.data ? null : b64ToBlob(x.data, x.mime)));
+  const blob = b64ToBlob(img.data, img.mime);
+  // (the result picture is one of them: decoded once, the same Blob in both places)
+  return { blob, blobs: blobs.length ? blobs.map((b) => b ?? blob) : [blob], cost, ...(estimated ? { costEstimated: true } : {}), raw: json, route };
+}
+
+/**
+ * 2026-12-09: EVERY output picture of a reply, in order: interaction.steps[] of type "model_output" (each image of each step;
+ * "user_input" and "thought" steps skipped), else the candidates' parts (`thought: true` parts skipped), else
+ * output_image alone. [] when there is none.
+ */
+export function findImages(json) {
+  const out = [];
+  const walk = (n, depth = 0) => {
+    if (!n || typeof n !== "object" || depth > 8) return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, depth + 1); return; }
+    if (n.thought === true) return;
+    const inl = n.inlineData ?? n.inline_data;
+    if (typeof inl?.data === "string" && inl.data) { out.push({ data: inl.data, mime: inl.mimeType || inl.mime_type || "image/png" }); return; }
+    const mime = n.mime_type || n.mimeType;
+    if (typeof n.data === "string" && n.data.length > 64 && (n.type === "image" || String(mime).startsWith("image/"))) {
+      out.push({ data: n.data, mime: mime || "image/png" });
+      return;
+    }
+    for (const k of Object.keys(n)) walk(n[k], depth + 1);
+  };
+  if (Array.isArray(json?.steps)) walk(json.steps.filter((st) => st?.type === "model_output").map((st) => st.content ?? []));
+  else if (json?.candidates || json?.response) walk(json.candidates ?? json.response);
+  if (!out.length) {
+    const direct = json?.output_image ?? json?.outputImage;
+    if (typeof direct?.data === "string" && direct.data) out.push({ data: direct.data, mime: direct.mime_type || direct.mimeType || "image/png" });
+  }
+  if (!out.length && !Array.isArray(json?.steps)) walk(json);
+  return out;
 }
 
 /**
@@ -210,9 +263,5 @@ async function viaGenerateContent(ctx, route = "generateContent") {
     signal: withTimeout(requestTimeout(ctx), ctx.signal),
   });
   if (!res.ok) throw await httpError(`Gemini ${ctx.model}`, res);
-  const json = await res.json();
-  const img = findImage(json);
-  if (!img) throw noImageError(json, ctx);
-  const { cost, estimated } = responseCost(json, ctx);
-  return { blob: b64ToBlob(img.data, img.mime), cost, ...(estimated ? { costEstimated: true } : {}), raw: json, route };
+  return imageReply(await res.json(), ctx, route);
 }

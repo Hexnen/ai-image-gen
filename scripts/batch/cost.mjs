@@ -31,8 +31,10 @@ const num = (...v) => { for (const x of v) { const n = Number(x); if (Number.isF
 /**
  * Koszt jednej odpowiedzi Gemini z usageMetadata (stawki batch). Brak rozbicia → całość jak obraz.
  * Tokeny „thinking" (thoughtsTokenCount) rozliczane są jak wyjście tekstowe; działa też dla wiersza
- * bez obrazu (odmowa/sam tekst), bo tokeny i tak zostały naliczone. Alternatywne nazwy pól
- * (Interactions API: input_tokens/output_tokens) są NIEZWERYFIKOWANE.
+ * bez obrazu (odmowa/sam tekst), bo tokeny i tak zostały naliczone. Nazwy pól Interactions API ZWERYFIKOWANE prawdziwymi
+ * wywołaniami NB3 (pilot 2026-12-09: total_input_tokens, total_output_tokens, output_tokens_by_modality [{modality:"image",
+ * tokens}], total_thought_tokens; koszt z nich = rachunek co do grosza, dev/test-depth-nb3-perception.mjs); input_tokens /
+ * output_tokens / thought_tokens zostają jako zapas.
  */
 export function geminiBatchCost(u, model) {
   const r = GEMINI_BATCH[geminiTierOf(model)];

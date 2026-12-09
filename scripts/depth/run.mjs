@@ -10,7 +10,7 @@
 // any later failure (flat, encode, mask, upload, session lost) leaves `e.recover`, and `runDepth({recover})` saves it
 // again from that picture without a new paid call.
 import { MODULE_ID } from "../constants.mjs";
-import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, imageToDepth, maskUsable, parseRunFile, resizeBilinear } from "./post.mjs";
+import { postProcess, luminance, encodeDepthPng16, encodeDepthRG16, encodeGray8, depthPathsFor, maskUsable, parseRunFile, resizeBilinear } from "./post.mjs";
 import { planBrowserRun } from "./plan.mjs";
 import { postAndEncode } from "./infer.mjs";
 import { blobPixels } from "../img/decode.mjs";
@@ -18,7 +18,8 @@ import { rgbaShape } from "../img/alpha-shape.mjs";
 import { alphaOf } from "../cutout/cutout-core.mjs";
 import { depthIndex, encodeDataPath, normalizeImagePath } from "./depth-index.mjs";
 import { freeStatusOf, freeRunEntry } from "../call-log-free.mjs";
-import { DEPTH_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf } from "./candidates.mjs";
+import { DEPTH_CANDIDATE_DIR, NORMALS_CANDIDATE_DIR, candidateFor, candidateDecision, activeNeeds, isTombSize, isTombPicture, parseCandidate, stemsOf, normalsCandidateBase, depthCandidateBase } from "./candidates.mjs";
+import { pictureToDepth, normalsPng, NORMALS_ENCODING } from "./nb3.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 const now = () => performance.now();
@@ -141,7 +142,7 @@ export async function uploadWithRetry(io, path, bytes, type, { delays = UPLOAD_R
 export function freeRunPaths(key, engine, runId, listed) {
   for (let n = 1; n < 100; n++) {
     const p = depthPathsFor(key, { engine, run: n === 1 ? runId : `${runId}-${n}` });
-    if (![p.depth, p.mask, p.meta].some((f) => listed.has(f))) return p;
+    if (![p.depth, p.mask, p.meta, p.normals].some((f) => listed.has(f))) return p;
   }
   throw new Error(`No free depth file name for ${key}`);
 }
@@ -209,7 +210,7 @@ export async function alignGenerative({ D, img, key, mask, plan, E, io, load, de
     edgePct: pct((r.after ?? r.before)?.edge), edgeHit: pct(r.before?.edgeHit)
   };
   const note = { ok: "alignOk", aligned: "aligned", warn: "alignWarn", unchecked: "alignUnchecked" }[r.status] ?? "alignUnchecked";
-  return { D: r.D, note, info };
+  return { D: r.D, note, info, warp: r.warped && r.warp ? { args: r.warp.args, AL } : null };
 }
 
 /**
@@ -235,7 +236,43 @@ export function isTokenPicture(path, document = null) {
   } catch { return false; }
 }
 
-export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, subject = null, deps = {} }) {
+/**
+ * v7 (NB3 normals): the kept normals picture of a kept depth picture (same `<stem>.<run>` in NORMALS_CANDIDATE_DIR), or null.
+ * A tombstone (emptied after its map was saved) does not count.
+ */
+export async function normalsCandidateOf(depthCandidate, io) {
+  const base = normalsCandidateBase(depthCandidate);
+  if (!base) return null;
+  const listed = await io.list(NORMALS_CANDIDATE_DIR);
+  for (const ext of ["png", "webp", "jpg", "jpeg"]) {
+    const p = `${base}.${ext}`;
+    if (listed.has(p) && !isTombSize(await sizeOf(io, p))) return p;
+  }
+  return null;
+}
+
+/**
+ * v7: write the normals picture `blob` next to the map `paths` (its run names) at the map's size (w x h). Never throws:
+ * @returns {Promise<{path:string, facing:number, generated:number[]}|{error:string}>}
+ */
+async function saveNormals({ io, decode, blob, paths, w, h, warp = null }) {
+  try {
+    const pic = await decode(blob);
+    if (!(pic?.w > 0 && pic?.h > 0) || isTombPicture(pic)) throw new Error("The normals picture could not be read.");
+    // `warp` ({args, AL}): the depth was warped onto its picture (alignGenerative): the normals get the very same warp
+    const n = await normalsPng(pic.rgba, pic.w, pic.h, w, h, undefined, warp ? { warp: (F, fw, fh) => warp.AL.warpFull(F, fw, fh, ...warp.args) } : {});
+    const path = await uploadWithRetry(io, paths.normals, n.bytes, "image/png");
+    return { path, facing: Math.round(n.facing * 1000) / 1000, generated: [pic.w, pic.h], ...(warp ? { warped: true } : {}) };
+  } catch (e) {
+    console.warn(`${MODULE_ID} | depth normals not saved: ${paths.normals}`, e);
+    return { error: String(e?.message ?? e) };
+  }
+}
+
+/** v7: the sidecar's record of a saved normals file (Map Parallax reads `path` and `encoding`). */
+const normalsMeta = (n, candidate) => ({ path: n.path, encoding: NORMALS_ENCODING.id, decode: NORMALS_ENCODING.decode, size: null, generated: n.generated, facing: n.facing, candidate: candidate ?? null, ...(n.warped ? { warped: true } : {}) });
+
+export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maskA = null, noDownload = false, maxSide = 0, tiles = false, level = false, view = "", subject = null, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
@@ -322,7 +359,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   const agreed = new Set(missing);
   if (aborted()) throw cancelled();
 
-  let D, modelSize = 518, paid = null;
+  let D, modelSize = 518, paid = null, alignWarp = null;
   if (recover) {
     // W6-R: save again from the stored paid picture: no generation, no cost
     status("post");
@@ -344,9 +381,16 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     }
     if (!blob) throw new Error("The paid picture is not available any more.");
     if (!(pic?.w > 0 && pic?.h > 0)) throw new Error("The stored picture could not be read.");
-    D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
+    const dec = pictureToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
+    D = dec.D;
+    if (dec.code === "metric") { res.code = "metric"; res.metric = dec.info; }
     modelSize = Math.min(pic.w, pic.h);
-    paid = { ...recover, blob, returned: { w: pic.w, h: pic.h } };
+    // v7: the run's normals picture: given, else kept next to the depth picture's name (a batch line, an earlier Now run)
+    let normals = recover.normals ?? null;
+    if (!normals?.blob && !normals?.candidatePath && candPath) {
+      try { const c = await normalsCandidateOf(candPath, io); if (c) normals = { candidatePath: c }; } catch { normals = null; }
+    }
+    paid = { ...recover, blob, returned: { w: pic.w, h: pic.h }, normals };
     Object.assign(res, { model: recover.model ?? (recover.estimate ? `${recover.estimate.modelLabel} (${recover.estimate.provider})` : "generative"), device: "api", dtype: recover.estimate?.quality ?? "", cost: 0, recovered: true, candidatePath: recover.candidatePath ?? null, returned: paid.returned });
     res.notes.push("recovered");
   } else if (paidRun) {
@@ -368,7 +412,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     }
     status("generate");
     const stem = depthPathsFor(key).stem;
-    const r = await G.runGenerativeDepth({ depth, typeKey, name: depthPathsFor(key).base, img, style }, {
+    const r = await G.runGenerativeDepth({ depth, typeKey, name: depthPathsFor(key).base, img, style, view }, {
       ...gdeps,
       confirm: (est) => ui.confirmPaid ? ui.confirmPaid(est) : Promise.resolve(false),
       decode,
@@ -378,12 +422,19 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
         const ext = MIME_EXT[blob.type] ?? "png";
         const p = `${DEPTH_CANDIDATE_DIR}/${stem}.${runId}.${ext}`;
         return uploadWithRetry(io, p, new Uint8Array(await blob.arrayBuffer()), blob.type || "image/png");
+      },
+      // v7: the NB3 normals picture, kept under the same `<stem>.<run>` in its own folder (the depth sweep never lists it)
+      keepNormals: async (blob) => {
+        const ext = MIME_EXT[blob.type] ?? "png";
+        return uploadWithRetry(io, `${NORMALS_CANDIDATE_DIR}/${stem}.${runId}.${ext}`, new Uint8Array(await blob.arrayBuffer()), blob.type || "image/png");
       }
     });
     D = r.D;
+    if (r.code === "metric") { res.code = "metric"; res.metric = r.metric; }
     modelSize = Math.min(r.returned.w, r.returned.h);
     t.generateMs = r.ms;
-    paid = { blob: r.blob, candidatePath: r.candidatePath, keepError: r.keepError, cost: r.cost, estimate: r.estimate, returned: r.returned };
+    paid = { blob: r.blob, candidatePath: r.candidatePath, keepError: r.keepError, cost: r.cost, estimate: r.estimate, returned: r.returned, normals: r.normals?.blob ? { blob: r.normals.blob, candidatePath: r.normals.candidatePath } : null };
+    if (r.normals?.error) { res.normalsError = r.normals.error; res.notes.push("normalsFailed"); }
     Object.assign(res, { model: `${r.estimate.modelLabel} (${r.estimate.provider})`, device: "api", dtype: r.estimate.quality, cost: r.cost, estimate: r.estimate, returned: r.returned, styleRef: style ? stylePath : null, candidatePath: r.candidatePath });
     if (r.keepError) res.notes.push("candidateNotKept");
   } else {
@@ -407,7 +458,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
   // W6-R: from here on a generative result is paid for: every failure carries `recover` (save again, no new call)
   const withRecover = (e) => {
     if (paid && e && typeof e === "object" && !e.recover) {
-      e.recover = { blob: paid.blob, candidatePath: paid.candidatePath ?? null, cost: paid.cost ?? 0, estimate: paid.estimate ?? null, model: res.model };
+      e.recover = { blob: paid.blob, candidatePath: paid.candidatePath ?? null, cost: paid.cost ?? 0, estimate: paid.estimate ?? null, model: res.model, ...(paid.normals ? { normals: paid.normals } : {}) };
     }
     return e;
   };
@@ -431,6 +482,7 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       const r = await alignGenerative({ D, img, key, mask: A, plan, E, io, load, decode, deps });
       t.alignMs = now() - t0;
       D = r.D;
+      if (r.warp) alignWarp = r.warp;
       res.align = r.info;
       res.notes.push(r.note);
       // ui.quietAlign (2026-11-30, character pipeline): the caller shows the misfit in its own words (no toast with IoU / px)
@@ -465,12 +517,21 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     res.paths = paths;
     res.depthPath = await uploadWithRetry(io, paths.depth, bytes, "image/png");
     if (p.maskBytes) res.maskPath = await uploadWithRetry(io, paths.mask, p.maskBytes, "image/png");
+    // v7: NB3 surface normals next to the map, at its size (a failure keeps the map: note "normalsFailed")
+    let normals = null;
+    if (paid?.normals?.blob || paid?.normals?.candidatePath) {
+      const nb = paid.normals.blob ?? (await load(paid.normals.candidatePath).then((x) => x.blob).catch(() => null));
+      const n = nb ? await saveNormals({ io, decode, blob: nb, paths, w: img.w, h: img.h, warp: alignWarp }) : { error: "The normals picture is not available any more." };
+      if (n.path) { normals = { ...normalsMeta(n, paid.normals.candidatePath), size: [img.w, img.h] }; res.normalsPath = n.path; }
+      else { res.normalsError = n.error; res.notes.push("normalsFailed"); }
+    }
     const meta = {
       v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
       size: [img.w, img.h], ...(res.sourceSize ? { sourceSize: res.sourceSize } : {}), ...(res.tiles ? { tiles: res.tiles } : {}), near: "bright",
       encoding: fmt === "png-rg16" ? { format: "png-rg16", decode: "d = (r*255*256 + g*255) / 65535", mask: A && depth.output.maskChannel ? "B" : null } : { format: "png16", decode: "d = gray / 65535", mask: res.maskPath ?? null },
       engine: fileEngine, ...(engine === "runware" ? { provider: "runware" } : {}), model: res.model, repo: res.repo, device: res.device, dtype: res.dtype, resolution: res.resolution,
       ...(paidRun ? { generated: res.returned ? [res.returned.w, res.returned.h] : null, styleRef: res.styleRef ?? null, candidate: res.candidatePath ?? null, recovered: !!recover } : {}),
+      ...(res.code === "metric" ? { code: "metric", metric: res.metric } : {}), ...(normals ? { normals } : {}),
       maskModel: res.mask?.ok ? res.mask.repo : ownMask ? "cutout" : null, ...(cutout ? { cutout: true } : {}), post: depth.post, ...(res.leveled ? { leveled: res.leveled } : {}),
       ...(res.align ? { align: res.align } : {}), timings: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v ?? 0)]))
     };
@@ -494,6 +555,10 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: res.depthPath, format: fmt }); } catch (e) { console.warn(`${MODULE_ID} | depthSaved hook`, e); }
     // D237: the image's map changed: its kept paid pictures nothing can use any more are emptied (never fails the run)
     res.candidates = await sweepDepthCandidates({ keys: [key], deps: { io, index, readJson: deps.readJson } });
+    // v7: the kept normals picture is in the saved normals file now: emptied (never fails the run)
+    if (normals?.candidate && res.metaPath && typeof io.tombstone === "function") {
+      try { await io.tombstone(normals.candidate); } catch (e) { console.warn(`${MODULE_ID} | depth: emptying ${normals.candidate}`, e); }
+    }
     res.depth = p.depth;
     res.maskA = A;
     res.bytes = bytes.length;
@@ -611,7 +676,7 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
     const pic = await decode((await load(candidatePath)).blob);
     if (isTombPicture(pic)) candidatePath = null;
     else {
-      D = imageToDepth(pic.rgba, pic.w, pic.h, img.w, img.h);
+      D = pictureToDepth(pic.rgba, pic.w, pic.h, img.w, img.h).D;
       const g = Array.isArray(meta.generated) && meta.generated.length === 2 && meta.generated.every((v) => v > 0) ? meta.generated : [pic.w, pic.h];
       modelSize = Math.min(...g);
       res.candidatePath = candidatePath;
@@ -833,6 +898,62 @@ export async function sweepDepthCandidates({ keys = null, deps = {} } = {}) {
     if (out.cleared) console.info(`${MODULE_ID} | depth: ${out.cleared} kept paid picture(s) emptied (${(out.bytes / 1048576).toFixed(1)} MB): a map from them is saved and not needed for "Align to picture" any more`);
   } catch (e) { console.warn(`${MODULE_ID} | depth: kept pictures clean-up`, e); }
   return out;
+}
+
+/**
+ * v7 (NB3 normals through the Batch API): the normals line's picture `normalsPath` (kept in NORMALS_CANDIDATE_DIR under the
+ * depth line's `<stem>.<run>`) arrives after its depth map was already saved: it is written next to that map (the map whose
+ * sidecar names the depth picture of the same run, without normals yet), the sidecar records it, and when that map is the image's
+ * active one its index entry gets a new revision (consumers reload). When no such map exists yet nothing is done: the depth
+ * line's apply finds the normals picture by its name (runDepth recover). GM only. Never touches another run's map.
+ * @returns {Promise<{attached:boolean, why:string, normalsPath?:string}>}
+ */
+export async function attachNormals({ path, normalsPath, deps = {} }) {
+  if (!game.user.isGM) throw new Error("Only a GM can add depth.");
+  const io = deps.io ?? foundryIO;
+  const index = deps.index ?? depthIndex;
+  const load = deps.loadImage ?? loadImage;
+  const decode = deps.decode ?? decodeBlob;
+  const readJson = deps.readJson ?? fetchJson;
+  const key = index.keyOf(path);
+  const base = depthCandidateBase(normalsPath);
+  if (!key || !base) return { attached: false, why: "name" };
+  const hit = (await generativeSidecars(key, io, readJson))
+    .filter((s) => typeof s.meta.candidate === "string" && normalizeImagePath(s.meta.candidate).replace(/\.[a-z0-9]+$/i, "") === base)
+    .sort((a, b) => b.rev - a.rev || b.n - a.n)[0];
+  if (!hit) return { attached: false, why: "noMap" };
+  if (hit.meta.normals?.path) return { attached: false, why: "has" };
+  const size = Array.isArray(hit.meta.size) && hit.meta.size.length === 2 ? hit.meta.size : null;
+  if (!size) return { attached: false, why: "size" };
+  const depthPath = typeof hit.meta.depth === "string" ? normalizeImagePath(hit.meta.depth) : hit.path.replace(/_depth\.json$/i, "_depth.png");
+  const paths = { normals: depthPath.replace(/_depth\.png$/i, "_normals.png") };
+  const blob = (await load(normalsPath)).blob;
+  const n = await saveNormals({ io, decode, blob, paths, w: size[0], h: size[1] });
+  if (!n.path) return { attached: false, why: "save", error: n.error };
+  const meta = { ...hit.meta, normals: { ...normalsMeta(n, normalsPath), size } };
+  await uploadWithRetry(io, hit.path, new TextEncoder().encode(JSON.stringify(meta, null, 2)), "application/json", { delays: [] });
+  const info = await index.lookup(key).catch(() => null);
+  if (info?.depth && normalizeImagePath(info.depth) === depthPath) {
+    try { await index.remember(key, { depth: info.depth, format: info.format, mask: info.mask, sidecar: true, rev: (deps.now ?? Date.now)() }); }
+    catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
+    try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key, depth: depthPath, format: info.format, normals: n.path }); } catch { /* no hooks (tests) */ }
+  }
+  if (typeof io.tombstone === "function") { try { await io.tombstone(normalsPath); } catch (e) { console.warn(`${MODULE_ID} | depth: emptying ${normalsPath}`, e); } }
+  return { attached: true, why: "", normalsPath: n.path };
+}
+
+/**
+ * v7: the saved normals of a depth map ({path, encoding, decode, size, ...}) from its sidecar (`…_depth.png` -> `…_depth.json`
+ * field `normals`), or null (no sidecar, no normals, not ours). For other modules: api.depthMaps.normalsOf (Map Parallax's light).
+ */
+export async function normalsOfMap(depthPath, { readJson = fetchJson } = {}) {
+  const p = normalizeImagePath(String(depthPath ?? "").split(/[?#]/)[0]);
+  if (!/_depth\.png$/i.test(p)) return null;
+  let meta = null;
+  try { meta = await readJson(sidecarPathOf(p)); } catch { return null; }
+  const n = meta?.normals;
+  if (!n || typeof n.path !== "string" || n.encoding !== NORMALS_ENCODING.id) return null;
+  return { path: normalizeImagePath(n.path), encoding: n.encoding, decode: n.decode ?? NORMALS_ENCODING.decode, size: Array.isArray(n.size) ? n.size : null, facing: n.facing ?? null };
 }
 
 let candidatesSwept = null;

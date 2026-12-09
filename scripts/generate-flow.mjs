@@ -436,7 +436,9 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
     width: cfg.width, height: cfg.height, quality: cfg.quality, transparent: !!cfg.transparent,
     imageSize: cfg.imageSize, thinkingLevel: cfg.thinkingLevel, signal,
     // 2026-12-09: `cfg.opaque` = a run that must never come back see-through (a generative depth map on Nano Banana 3)
-    ...((subject || sheet || cfg.opaque) && !cfg.transparent ? { opaque: true } : {})
+    ...((subject || sheet || cfg.opaque) && !cfg.transparent ? { opaque: true } : {}),
+    // 2026-12-09: `cfg.png` = a lossless PNG reply (NB3 dense perception: metric depth / normals; Gemini only reads it)
+    ...(cfg.png ? { png: true } : {})
   };
   const share = est / count;
   const results = [];
