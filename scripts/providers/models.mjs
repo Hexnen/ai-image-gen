@@ -194,19 +194,24 @@ export const MODELS = {
       api: "interactions", // like 2.1: AI Studio's image guide shows Interactions; fallback -> generateContent
       tier: "nb3", dims: "nb3", sizes: ["1K", "2K", "4K", "8K"], defaultSize: "1K",
       thinking: ["minimal", "medium", "high"], defaultThinking: "medium",
-      // thinking tokens billed per picture (at the text-output rate), by level, at 1K (the tier `thoughtsBySize` scales from):
+      // thinking tokens billed per picture (at the text-output rate), by level, when the size tier is not known (the per-tier
+      // table `thoughtsBySize` below wins where it has the level and tier):
       // - medium: MEASURED, the real calls of 2026-12-08 (1,522 for a 47-token portrait prompt, 1,579 for a 3,212-token sketch
       //   prompt + schematic; the dearer one).
-      // - high: MEASURED as a ratio to medium (fix 2026-12-09, real batch alleys sketch paint at 4K high: 9,539 thought tokens
-      //   vs 1,026 at 4K medium, ~9.3x; the old guess of twice medium priced it $0.068, billed $0.0957). Kept as that ratio so
-      //   4K high gives the measured 9,539; other tiers at high assume the same ratio (NOT measured).
+      // - high: ~9k at every tier (MEASURED at 4K 9,539 and 8K 9,039; fix 2026-12-09: was 9.3x medium per tier, which priced an
+      //   8K high batch scene $0.365 against $0.2043 billed). The figure here is the ASSUMED value of the unmeasured tiers.
       // - minimal: NOT measured (assumed a quarter of medium).
       // Unmeasured figures hold until the log has real runs of that kind (the learned price then takes over).
-      thoughts: { minimal: 400, medium: 1580, high: Math.round(1580 * 9539 / 1026) },
-      // thinking grows with the size tier (MEASURED, real batch sketch paints at medium, 2026-12-08: 1K 1,522 / 1,579, 2K 899,
-      // 4K 1,026, 8K 5,580: the 8K estimate was 8 % low): the tokens per tier at the default level; the other levels scale by
-      // the same share (geminiThoughtTokens). A tier missing here keeps `thoughts`.
-      thoughtsBySize: { "1K": 1580, "2K": 899, "4K": 1026, "8K": 5580 },
+      thoughts: { minimal: 400, medium: 1580, high: 9300 },
+      // thinking per level x size tier (fix 2026-12-09, real NB3 calls; the level does not scale with the tier the same way):
+      // - medium MEASURED at every tier (batch sketch paints 2026-12-08: 1K 1,522 / 1,579, 2K 899, 4K 1,026, 8K 5,580);
+      // - high MEASURED at 4K (9,539, batch alleys sketch paint) and 8K (9,039, batch "Generuj scenę" city block, 2:3); 1K and 2K
+      //   NOT measured: ASSUMED ~9k like the measured tiers (`thoughts.high`).
+      // A level missing here scales its `thoughts` figure by the default level's tier share (minimal: geminiThoughtTokens).
+      thoughtsBySize: {
+        medium: { "1K": 1580, "2K": 899, "4K": 1026, "8K": 5580 },
+        high: { "1K": 9300, "2K": 9300, "4K": 9539, "8K": 9039 }
+      },
       aspects: ASPECTS_WIDE, maxRefs: 14, modalities: ["TEXT", "IMAGE"],
       transparent: true,
       price: { "1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402 },
@@ -344,6 +349,14 @@ export function allowedAspects(provider, modelId) {
   return null;
 }
 
+/**
+ * The aspects ("w:h") a window may offer for `provider` / `modelId` (2026-12-09, "Generuj scenę" shapes): the model's own list
+ * (allowedAspects: NB3 14, OpenRouter 10); OpenAI takes any size within its ratio rule (normalizeOpenAISize), so the common
+ * ratios that fit it (ASPECTS_BASE, at most 21:9).
+ */
+export const offeredAspects = (provider, modelId) => [...(allowedAspects(provider, modelId)
+  ?? ASPECTS_BASE.filter((a) => { const [w, h] = aspectOf(a); return Math.max(w / h, h / w) <= MAX_RATIO; }))];
+
 /** Wymiary reprezentujące aspekt "a:b": preset 1024/1536, inaczej krok 16 z dłuższym bokiem ~1536. */
 function dimsForAspect(aspect) {
   let [a, b] = aspectOf(aspect);
@@ -439,13 +452,18 @@ export function geminiTierFor(modelId, width, height, floor = "", fill = GEMINI_
 
 /**
  * Thinking tokens one picture is billed for at `level` (catalogue `thoughts`; "" / unknown = the model's default level; 0 = no
- * figure) and size tier `size` (catalogue `thoughtsBySize`, measured at the default level: the level's figure scaled by the
- * tier's share of the default level's; no `size` or an unmeasured tier = `thoughts` alone).
+ * figure) and size tier `size` (catalogue `thoughtsBySize[level][tier]` where it has them; a level without its own row: its
+ * figure scaled by the tier's share of the default level's row; no `size` or an unknown tier = `thoughts` alone).
  */
 export function geminiThoughtTokens(modelId, level, size = "") {
   const m = getModel("gemini", modelId);
-  const base = Number(m?.thoughts?.[fitGeminiThinking(modelId, level)]) || 0;
-  const bySize = size ? Number(m?.thoughtsBySize?.[fitGeminiSize(modelId, size)]) : 0;
+  const lv = fitGeminiThinking(modelId, level);
+  const base = Number(m?.thoughts?.[lv]) || 0;
+  if (!size) return base;
+  const tier = fitGeminiSize(modelId, size);
+  const own = Number(m?.thoughtsBySize?.[lv]?.[tier]);
+  if (own > 0) return own;
+  const bySize = Number(m?.thoughtsBySize?.[m?.defaultThinking]?.[tier]);
   const ref = Number(m?.thoughts?.[m?.defaultThinking]) || 0;
   return bySize > 0 && ref > 0 ? Math.round(base * bySize / ref) : base;
 }

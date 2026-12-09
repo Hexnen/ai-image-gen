@@ -1,6 +1,6 @@
 // Zapis wygenerowanego obrazu do Data/ i podpięcie go pod dokument (wspólne dla fast i batch).
 import { DATA_ROOT } from "./constants.mjs";
-import { optimizeForSave, optimizeEnabled, REF_OUTPUT, fmtBytes } from "./optimize.mjs";
+import { optimizeForSave, optimizeEnabled, REF_OUTPUT, fmtBytes, isCanvasSource, canvasToBlob } from "./optimize.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 
@@ -37,8 +37,13 @@ const sniffBlob = async (blob) => sniffMime(await blob.slice(0, 16).arrayBuffer(
 
 const EXT = { "image/png": "png", "image/webp": "webp", "image/jpeg": "jpg" };
 
-/** Re-encode to WebP via canvas. Any failure (no canvas, decode error) returns the original blob. */
+/** Re-encode to WebP via canvas. Any failure (no canvas, decode error) returns the original blob. A canvas (isCanvasSource) is
+ *  encoded straight; one the browser cannot encode as WebP becomes a lossless PNG. */
 export async function blobToWebp(blob, quality = 0.92) {
+  if (isCanvasSource(blob)) {
+    const out = await canvasToBlob(blob, "image/webp", quality).catch(() => null);
+    return out?.type === "image/webp" ? out : canvasToBlob(blob, "image/png");
+  }
   try {
     if (blob.type === "image/webp") return blob;
     const bmp = await createImageBitmap(blob);
@@ -172,7 +177,9 @@ async function fileInDir(dir, filename) {
 }
 
 /**
- * Upload a blob to `ai-image-gen/<system>/<docType>/` in the user Data folder (or to `dir` when given).
+ * Upload a blob to `ai-image-gen/<system>/<docType>/` in the user Data folder (or to `dir` when given). `blob` may also be a
+ * finished canvas (OffscreenCanvas / <canvas>, fix 2026-12-09): it is encoded once, straight to the saved format (no PNG in
+ * between; `passthrough` = a lossless PNG of it).
  * With `optimize` ({maxEdge, quality, format}) the image is shrunk/re-encoded first (see optimize.mjs; skipped when
  * the world setting "Optimize AI images" is off, then the old plain WebP re-encode applies). `preOptimized` is an
  * earlier optimizeForSave result for this same blob (the picker measures candidates up front).
@@ -184,16 +191,17 @@ async function fileInDir(dir, filename) {
  */
 export async function saveImageBlobEx(blob, { system = "core", docType = "Document", name = "image", webp = true, dir: dirOverride, optimize, preOptimized, passthrough = false, exactName = false, ifExists = "error" } = {}) {
   let data, stats = null;
-  if (passthrough) data = blob;
-  else if (preOptimized && preOptimized.via !== "error") { stats = preOptimized; data = stats.blob; }
+  const canvasSrc = isCanvasSource(blob);
+  if (passthrough) data = canvasSrc ? await canvasToBlob(blob, "image/png") : blob;
+  else if (preOptimized && preOptimized.via !== "error" && !canvasSrc) { stats = preOptimized; data = stats.blob; }
   else if (optimize && optimizeEnabled()) { stats = await optimizeForSave(blob, optimize); data = stats.blob; }
-  else data = webp ? await blobToWebp(blob) : blob;
+  else data = webp ? await blobToWebp(blob) : canvasSrc ? await canvasToBlob(blob, "image/png") : blob;
   const type = (await sniffBlob(data)) ?? (data.type || "image/png");
   const dir = dirOverride ?? `${DATA_ROOT}/${slug(system, "core")}/${slug(docType, "doc")}`;
   const filename = exactName ? exactFileName(name, type)
     : `${slug(name)}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}.${EXT[type] ?? "png"}`;
   await ensureDir(dir);
-  const statsOut = () => stats ?? { changed: data !== blob, bytesBefore: blob.size, bytesAfter: data.size, via: passthrough ? "passthrough" : "off", blob: data };
+  const statsOut = () => stats ?? { changed: data !== blob, bytesBefore: canvasSrc ? null : blob.size, bytesAfter: data.size, via: passthrough ? "passthrough" : "off", blob: data };
   if (exactName && (await fileInDir(dir, filename))) {
     if (ifExists === "reuse") return { path: `${dir}/${filename}`, stats: statsOut(), reused: true };
     throw new Error(`exactName: ${dir}/${filename} already exists (it would be overwritten).`);

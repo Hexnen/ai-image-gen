@@ -14,9 +14,14 @@
 // picked from the wanted map (scene-gen-plan.mjs), a caption with the saved picture's size and px per square, a price that
 // follows every choice. Batch: the module's batch system, handler SCENE_GEN_APPLY_ID (scene-gen-entry.mjs) creates the scene
 // when the result arrives. Pure parts: scene-gen-plan.mjs.
+// 2026-12-09 (real NB3 8K Batch test; owner "Potrzebujemy 3 presetów"): the shape lists the aspects the chosen model takes
+// (9:16 and the rest), the first row picks one of three views (flat top-down map, top-down map in central perspective with the
+// sketch window's lean / centre rows, theatre of the mind; a map's view recorded as the sketch's VIEW_FLAG), the template's look
+// words yield to an art style and its camera sentence to the view (scenePrompt), and a Batch run records the size the caption
+// promised (the type's limit at sending), applied with it when the result arrives.
 import { MODULE_ID, DATA_ROOT, SCENE_GEN_APPLY_ID } from "../constants.mjs";
-import { SCENE_MODES, normalizeSceneMode, sceneTypeKey } from "./scene-mode.mjs";
-import { SCENE_SHAPES, SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, sceneSizeArgs, savedSize, gridSizeFor, sceneData, sceneDescription } from "./scene-gen-plan.mjs";
+import { normalizeSceneMode, sceneTypeKey } from "./scene-mode.mjs";
+import { SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, SCENE_VIEWS, viewChoice, sceneShapes, fitShape, shapeKind, sceneSizeArgs, savedSize, gridSizeFor, sceneData, scenePrompt } from "./scene-gen-plan.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { getConfig } from "../config-store.mjs";
@@ -24,10 +29,12 @@ import { outputOptsFromConfig, optimizeEnabled } from "../optimize.mjs";
 import { saveImageBlobEx, slug, slugWith } from "../save-image.mjs";
 import { batchOffKey } from "../model-choice.mjs";
 import { runChoiceRows, runIn, wireRunChoice } from "../run-choice-ui.mjs";
+import { normalizeView } from "../sketch/sketch-layout.mjs";
+import { perspRowsHtml, perspIn } from "../sketch/sketch-view-ui.mjs";
 import { pickStyle, styleList } from "../sketch/sketch-styles.mjs";
 import { openStyleEditor, styleOptionsHtml, savedStyles } from "../sketch/sketch-styles-app.mjs";
 
-export { SCENE_SHAPES, SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, gridSizeFor, sceneData } from "./scene-gen-plan.mjs";
+export { SCENE_SHAPES, SCENE_VIEWS, SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, gridSizeFor, sceneData } from "./scene-gen-plan.mjs";
 
 /**
  * Tests / live checks, never a paid call: `generate` replaces api.generateImage, `submit` api.submitImageBatch (same arguments);
@@ -48,9 +55,11 @@ const modelOf = (o) => ({ ...(o.provider ? { provider: o.provider } : {}), ...(o
 const typeDir = (typeKey) => `${DATA_ROOT}/${slug(MODULE_ID, "module")}/${slug(typeKey.split(".").slice(1).join("-"), "image")}`;
 
 /**
- * Price and size of one run (no call). `o` = the window's answers: mode, shape, squares, description (the GM's words), style
- * (the style object, or null), provider / model / thinkingLevel (the run's model; default the mode's type's), run "fast" | "batch".
- * -> estimateGeneration's estimate + typeKey, sizeArgs (what the call gets) and `saved` {width, height, pxPerSquare (map only)}.
+ * Price and size of one run (no call). `o` = the window's answers: mode, view (a map's paint view), shape, squares, description
+ * (the GM's words), style (the style object, or null), provider / model / thinkingLevel (the run's model; default the mode's
+ * type's), run "fast" | "batch".
+ * -> estimateGeneration's estimate + typeKey, sizeArgs (what the call gets), `prompt` {description, promptTemplate?} (what the
+ * call gets: scenePrompt), `maxEdge` (the type's saved-file limit now) and `saved` {width, height, pxPerSquare (map only)}.
  */
 export function estimateScene(o = {}) {
   const mode = normalizeSceneMode(o.mode);
@@ -58,13 +67,11 @@ export function estimateScene(o = {}) {
   const cfg = getConfig(typeKey);
   const out = outputOptsFromConfig(cfg);
   const sizeArgs = sceneSizeArgs(o.provider ?? cfg.provider, { mode, shape: o.shape, squares: o.squares, maxEdge: out.maxEdge });
+  const prompt = scenePrompt({ template: cfg.promptTemplate, description: o.description, style: o.style ?? null, mode, view: o.view });
   const api = game.modules.get(MODULE_ID)?.api;
-  const e = api.estimateGeneration({
-    typeKey, count: 1, mode: o.run === "batch" ? "batch" : "sync", ...sizeArgs, ...modelOf(o),
-    description: sceneDescription(o.description, o.style ?? null, mode)
-  });
+  const e = api.estimateGeneration({ typeKey, count: 1, mode: o.run === "batch" ? "batch" : "sync", ...sizeArgs, ...modelOf(o), ...prompt });
   const s = savedSize(e.width, e.height, out.maxEdge, optimizeEnabled());
-  return { ...e, typeKey, sizeArgs, saved: { ...s, pxPerSquare: mode === "map" ? gridSizeFor(s.width, o.squares) : 0 } };
+  return { ...e, typeKey, sizeArgs, prompt, maxEdge: out.maxEdge, saved: { ...s, pxPerSquare: mode === "map" ? gridSizeFor(s.width, o.squares) : 0 } };
 }
 
 /** Width and height of a Data picture (the browser's decoder). */
@@ -83,31 +90,41 @@ const settingsText = (mode) => F("AIIMG.SceneMap.Settings", { type: L(mode === "
 /** The caption: the picture as saved (the type's limit), with px per square on a map. */
 const sizeText = (e) => (e ? `${esc(L(e.saved.pxPerSquare ? "AIIMG.Sketch.SavedMap" : "AIIMG.SceneMap.GenSaved"))} · ${e.saved.width}×${e.saved.height} px`
   + (e.saved.pxPerSquare ? ` · ${e.saved.pxPerSquare} px / ${esc(L("AIIMG.Sketch.Square"))}` : "") : "");
+/** The shape options: each aspect the model takes, by its kind ("Portrait 9:16"); `sel` selected. */
+const shapeOptionsHtml = (list, sel) => list.map((a) => `<option value="${a}"${a === sel ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.Shape.${shapeKind(a)}`))} ${a}</option>`).join("");
 const priceLine = (e) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage) }) : "");
 
-/** The dialog: mode, name, description, style, shape, squares across (a map only), model, thinking, Now / Batch; the price. -> the answers or null. */
+/**
+ * The dialog: view (flat map / perspective map with its lean and centre / theatre of the mind), name, description, style, shape
+ * (the model's aspects), squares across (a map only), model, thinking, Now / Batch; the price. -> the answers or null.
+ */
 async function ask() {
   const { DialogV2 } = foundry.applications.api;
-  const m0 = "map";
+  const c0 = SCENE_VIEWS[0], m0 = viewChoice(c0).mode;
+  const p0 = normalizeView({});
   const last = game.user?.flags?.[MODULE_ID]?.[LAST_STYLE_FLAG] ?? "";
   const styleOpts = () => styleOptionsHtml(styleList(savedStyles(), localizeOr), styleOf(last), L("AIIMG.Sketch.StyleNone"));
   // the window's own inputs -> estimateScene's options (the first price: the defaults)
   // (runIn's `mode` is the run mode: it goes as `run`, the scene mode stays `mode`)
-  const optsIn = (f) => (f ? {
-    mode: normalizeSceneMode(f.mode?.value), shape: f.shape?.value, squares: Number(f.squares?.value), description: String(f.description?.value ?? "").trim(),
-    style: styleOf(f.style?.value), ...modelOf(runIn(f)), run: runIn(f).mode
-  } : { mode: m0, shape: MODE_SHAPE[m0], squares: SQUARES_DEFAULT, description: "", style: styleOf(last) });
+  const optsIn = (f) => {
+    if (!f) return { ...viewChoice(c0), shape: MODE_SHAPE[m0], squares: SQUARES_DEFAULT, description: "", style: styleOf(last) };
+    const r = runIn(f);
+    return { ...viewChoice(f.view?.value, perspIn(f)), shape: f.shape?.value, squares: Number(f.squares?.value), description: String(f.description?.value ?? "").trim(),
+      style: styleOf(f.style?.value), ...modelOf(r), run: r.mode };
+  };
   const est = (o) => { try { return estimateScene(o); } catch (e) { console.warn(`${MODULE_ID} | scene estimate`, e); return null; } };
   const e0 = est(optsIn(null));
   const typeOf = (mode) => getConfig(sceneTypeKey(mode));
   const choice0 = { provider: e0?.provider ?? typeOf(m0).provider, model: e0?.model ?? typeOf(m0).model };
+  const shapes0 = sceneShapes(choice0.provider, choice0.model);
   const keyWarn = (e) => (e && !e.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(e.providerLabel) }) : "");
   const content = `
-    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenMode"))}</label><div class="form-fields"><select name="mode">${SCENE_MODES.map((k) => `<option value="${k}"${k === m0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.Mode.${k}`))}</option>`).join("")}</select></div><p class="hint aiimg-scene-mode-hint">${esc(L(`AIIMG.SceneMap.ModeHint.${m0}`))}</p></div>
+    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenMode"))}</label><div class="form-fields"><select name="view">${SCENE_VIEWS.map((k) => `<option value="${k}"${k === c0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.View.${k}`))}</option>`).join("")}</select></div><p class="hint aiimg-scene-mode-hint">${esc(L(`AIIMG.SceneMap.ViewHint.${c0}`))}</p></div>
+    ${perspRowsHtml(p0, "aiimg-scene-persp")}
     <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenName"))}</label><div class="form-fields"><input type="text" name="name" value="${esc(nameDefault(m0))}"></div></div>
     <div class="form-group stacked"><label>${esc(L("AIIMG.SceneMap.GenDescription"))}</label><textarea name="description" rows="4" placeholder="${esc(L("AIIMG.SceneMap.GenDescriptionHint"))}"></textarea></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.SceneMap.GenStyleHint"))}</p></div>
-    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenShape"))}</label><div class="form-fields"><select name="shape">${Object.keys(SCENE_SHAPES).map((k) => `<option value="${k}"${k === MODE_SHAPE[m0] ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.Shape.${k}`))}</option>`).join("")}</select></div></div>
+    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenShape"))}</label><div class="form-fields"><select name="shape">${shapeOptionsHtml(shapes0, fitShape(MODE_SHAPE[m0], shapes0))}</select></div></div>
     <div class="form-group aiimg-scene-squares"><label>${esc(L("AIIMG.SceneMap.GenSquares"))}</label><div class="form-fields"><input type="number" name="squares" min="${SQUARES_RANGE[0]}" max="${SQUARES_RANGE[1]}" step="1" value="${SQUARES_DEFAULT}"></div><p class="hint">${esc(L("AIIMG.SceneMap.GenSquaresHint"))}</p></div>
     ${runChoiceRows({ cls: "aiimg-scene", choice: choice0, thinking: e0?.thinkingLevel || typeOf(m0).thinkingLevel })}
     <p class="hint aiimg-scene-size">${sizeText(e0)}</p>
@@ -118,10 +135,10 @@ async function ask() {
     window: { title: L("AIIMG.SceneMap.Generate"), icon: "fa-solid fa-map" }, position: { width: 500 }, content, rejectClose: false,
     ok: { label: L("AIIMG.SceneMap.GenRun"), icon: "fa-solid fa-wand-magic-sparkles", callback: (ev, b) => {
       const f = b.form.elements;
-      const mode = normalizeSceneMode(f.mode.value);
+      const { mode, view } = viewChoice(f.view.value, perspIn(f));
       const r = runIn(f);
       return {
-        mode, name: f.name.value.trim() || nameDefault(mode), description: f.description.value.trim(), shape: f.shape.value, squares: Number(f.squares.value),
+        mode, ...(view ? { view } : {}), name: f.name.value.trim() || nameDefault(mode), description: f.description.value.trim(), shape: f.shape.value, squares: Number(f.squares.value),
         style: f.style?.value ?? "", ...modelOf(r), run: r.mode
       };
     } },
@@ -130,7 +147,8 @@ async function ask() {
       const form = el.matches?.("form") ? el : el.querySelector("form");
       const f = form?.elements ?? {};
       const runBtn = el.querySelector('button[data-action="ok"]');
-      const run = wireRunChoice({ el, f, cls: "aiimg-scene", typeThink: () => typeOf(f.mode?.value).thinkingLevel,
+      const modeNow = () => viewChoice(f.view?.value).mode;
+      const run = wireRunChoice({ el, f, cls: "aiimg-scene", typeThink: () => typeOf(modeNow()).thinkingLevel,
         estimate: (pick, mode) => est({ ...optsIn(f), ...pick, run: mode }) });
       // price, Batch on / off, key, caption for the run as chosen; a run without a price (an error) cannot be started
       const refresh = () => {
@@ -140,31 +158,47 @@ async function ask() {
         el.querySelector(".aiimg-scene-nokey").innerHTML = keyWarn(cur);
         if (runBtn) runBtn.disabled = !cur;
       };
+      // the shapes the chosen model takes: the GM's shape kept, else the nearest it has
+      const shapesNow = () => { const r = runIn(f); return sceneShapes(r.provider, r.model); };
+      const setShapes = () => {
+        if (!f.shape) return;
+        const list = shapesNow(), keep = fitShape(f.shape.value, list);
+        f.shape.innerHTML = shapeOptionsHtml(list, keep);
+        f.shape.value = keep;
+      };
+      const showPersp = () => el.querySelectorAll(".aiimg-scene-persp").forEach((g) => { g.hidden = f.view?.value !== "perspective"; });
+      showPersp();
       refresh();
-      // every input that changes the prompt or the size reprices: the GM's words (as typed), the style, shape, squares
+      // every input that changes the prompt or the size reprices: the GM's words (as typed), the style, shape, squares, the view
       f.description?.addEventListener("input", refresh);
-      for (const k of ["shape", "squares", "thinking"]) f[k]?.addEventListener("change", refresh);
+      for (const k of ["shape", "squares", "thinking", "strength", "cx", "cy"]) f[k]?.addEventListener("change", refresh);
       f.squares?.addEventListener("input", refresh);
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", refresh));
-      // the model (and its thinking levels) is the GM's per run; untouched, it follows the mode's type
+      // the model (and its thinking levels, its shapes) is the GM's per run; untouched, it follows the mode's type
       let modelTouched = false;
-      f.model?.addEventListener("change", () => { modelTouched = true; run.setThinking(); refresh(); });
+      f.model?.addEventListener("change", () => { modelTouched = true; run.setThinking(); setShapes(); refresh(); });
       f.style?.addEventListener("change", refresh);
-      f.mode?.addEventListener("change", () => {
-        const mode = normalizeSceneMode(f.mode.value);
-        const prev = mode === "totm" ? "map" : "totm";
-        // the name / shape the GM left at the other mode's default follow the mode; own choices stay
-        if (f.name.value.trim() === nameDefault(prev)) f.name.value = nameDefault(mode);
-        if (f.shape.value === MODE_SHAPE[prev]) f.shape.value = MODE_SHAPE[mode];
-        if (!modelTouched && f.model) {
-          const t = typeOf(mode);
-          f.model.value = `${t.provider}|${t.model}`;
-          if (f.thinking) f.thinking.value = "";
-          run.setThinking();
+      let mode = modeNow();
+      f.view?.addEventListener("change", () => {
+        const prev = mode;
+        mode = modeNow();
+        if (mode !== prev) {
+          // the name / shape the GM left at the other mode's default follow the mode; own choices stay
+          if (f.name.value.trim() === nameDefault(prev)) f.name.value = nameDefault(mode);
+          if (!modelTouched && f.model) {
+            const t = typeOf(mode);
+            f.model.value = `${t.provider}|${t.model}`;
+            if (f.thinking) f.thinking.value = "";
+            run.setThinking();
+            setShapes();
+          }
+          const list = shapesNow();
+          if (f.shape.value === fitShape(MODE_SHAPE[prev], list)) f.shape.value = fitShape(MODE_SHAPE[mode], list);
+          el.querySelector(".aiimg-scene-squares").hidden = mode === "totm";
+          el.querySelector(".aiimg-scene-settings").textContent = settingsText(mode);
         }
-        el.querySelector(".aiimg-scene-squares").hidden = mode === "totm";
-        el.querySelector(".aiimg-scene-mode-hint").textContent = L(`AIIMG.SceneMap.ModeHint.${mode}`);
-        el.querySelector(".aiimg-scene-settings").textContent = settingsText(mode);
+        el.querySelector(".aiimg-scene-mode-hint").textContent = L(`AIIMG.SceneMap.ViewHint.${f.view.value}`);
+        showPersp();
         refresh();
         dlg.setPosition?.({ height: "auto" });
       });
@@ -176,18 +210,18 @@ async function ask() {
         if ([...f.style.options].some((o) => o.value === keep)) f.style.value = keep;
         refresh();   // the chosen style's text may have been edited
       });
-      el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(f.mode?.value) })));
+      el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(modeNow()) })));
     }
   }).catch(() => null);
 }
 
 /**
- * Create the scene from a saved picture, then its thumbnail and depth. `view` = show it (Now; a batch result arriving later
- * never moves the GM's view). @returns {Promise<Scene|null>}
+ * Create the scene from a saved picture, then its thumbnail and depth. `paintView` = a map's view (sceneData), `view` = show it
+ * (Now; a batch result arriving later never moves the GM's view). @returns {Promise<Scene|null>}
  */
-export async function createGeneratedScene({ src, name, squares, mode, style = "", jobId = "", view = true }) {
+export async function createGeneratedScene({ src, name, squares, mode, style = "", paintView = null, jobId = "", view = true }) {
   const { w, h } = await pictureSize(src);
-  const data = sceneData({ name, src, w, h, squares, mode, style });
+  const data = sceneData({ name, src, w, h, squares, mode, style, view: paintView });
   if (jobId) data.flags[MODULE_ID][JOB_FLAG] = jobId;
   const scene = await getDocumentClass("Scene").create(data);
   if (!scene) return null;
@@ -208,34 +242,39 @@ export async function generateScene() {
 }
 
 /**
- * One run from the window's answers (`a`: mode, name, description, shape, squares, style id, provider / model / thinkingLevel,
- * run "fast" | "batch"). Now: the picker, then the scene. Batch: sent; the scene is created when the result arrives.
+ * One run from the window's answers (`a`: mode, view (a map's paint view; none = flat), name, description, shape, squares, style
+ * id, provider / model / thinkingLevel, run "fast" | "batch"). Now: the picker, then the scene. Batch: sent; the scene is created
+ * when the result arrives, saved at the size the window showed (the record keeps the type's limit at sending).
  */
 export async function runSceneGen(a) {
   if (!game.user?.isGM) return null;
   const api = game.modules.get(MODULE_ID)?.api;
   if (!a.description) { ui.notifications.warn(L("AIIMG.SceneMap.GenNeedDescription")); return null; }
   const mode = normalizeSceneMode(a.mode);
+  const paintView = mode === "map" ? normalizeView(a.view ?? {}) : null;
   const style = styleOf(a.style);
   const styleId = style?.id ?? "";
   const batch = a.run === "batch";
   let e;
-  try { e = estimateScene({ ...a, mode, style, run: a.run }); }
+  try { e = estimateScene({ ...a, mode, view: paintView, style, run: a.run }); }
   catch (err) { ui.notifications.error(F("AIIMG.SceneMap.GenFailed", { error: esc(err?.message ?? err) })); return null; }
   if (!e.hasKey && !sceneGenTestHooks.generate && !sceneGenTestHooks.submit) { ui.notifications.warn(F("AIIMG.SceneMap.GenNoKey", { provider: e.providerLabel })); return null; }
   if (batch && !e.canBatch) { ui.notifications.warn(F(batchOffKey(e.noBatchReason, "list"), { model: esc(e.modelLabel), provider: esc(e.providerLabel) })); return null; }
   // the window starts on this style next time
   if ((game.user.flags?.[MODULE_ID]?.[LAST_STYLE_FLAG] ?? "") !== styleId) game.user.update?.({ [`flags.${MODULE_ID}.${LAST_STYLE_FLAG}`]: styleId })?.catch?.(() => {});
-  const description = sceneDescription(a.description, style, mode);
+  const { description, promptTemplate } = e.prompt;
+  const tpl = promptTemplate ? { promptTemplate } : {};
   const { imageSize, ...size } = e.sizeArgs;
   if (batch) {
     const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
-    const payload = { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId };
+    // the saved size as the window showed it: the type's limit at sending (maxEdge) is what the result is saved with
+    const payload = { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId, ...(paintView ? { view: paintView } : {}),
+      maxEdge: e.maxEdge, saved: { width: e.saved.width, height: e.saved.height, pxPerSquare: e.saved.pxPerSquare } };
     const submit = sceneGenTestHooks.submit ?? api.submitImageBatch;
     let rec;
     try {
       rec = await submit({
-        typeKey: e.typeKey, apply: SCENE_GEN_APPLY_ID, caller: MODULE_ID, ...modelOf(a), ...(imageSize ? { imageSize } : {}),
+        typeKey: e.typeKey, apply: SCENE_GEN_APPLY_ID, caller: MODULE_ID, ...modelOf(a), ...(imageSize ? { imageSize } : {}), ...tpl,
         items: [{ id: `${jobId}-0`, description, name: a.name, ...size, saveTo: { dir: typeDir(e.typeKey), name: `${slugWith(a.name, "-raw", "scene")}-${jobId}` }, payload }]
       });
     } catch (err) {
@@ -250,7 +289,7 @@ export async function runSceneGen(a) {
   try {
     const gen = sceneGenTestHooks.generate ?? api.generateImage;
     res = await gen({
-      typeKey: e.typeKey, description, name: a.name, count: 1, pick: true, ...size, ...(imageSize ? { imageSize } : {}), ...modelOf(a),
+      typeKey: e.typeKey, description, name: a.name, count: 1, pick: true, ...size, ...(imageSize ? { imageSize } : {}), ...modelOf(a), ...tpl,
       caller: MODULE_ID, title: L("AIIMG.SceneMap.Generate")
     });
   } catch (err) {
@@ -258,7 +297,7 @@ export async function runSceneGen(a) {
     return null;
   }
   if (!res?.path) return null;
-  return createGeneratedScene({ src: res.path, name: a.name, squares: a.squares, mode, style: styleId });
+  return createGeneratedScene({ src: res.path, name: a.name, squares: a.squares, mode, style: styleId, paintView });
 }
 
 /** The scene a batch job made, or null. */
@@ -266,8 +305,10 @@ export const sceneOfJob = (jobId) => (jobId ? game.scenes?.find?.((s) => s.flags
 
 /**
  * A batch result (registerBatchApply SCENE_GEN_APPLY_ID, scene-gen-entry.mjs; any GM page the batch machinery picks, also after
- * a reload): the provider's picture (saved untouched by the batch) is saved like a Now result (the type's format and limit),
- * then the scene is created (not viewed) and the GM told. A job already made (handled twice) is not made again.
+ * a reload): the provider's picture (saved untouched by the batch) is saved like a Now result (the type's format), at the limit
+ * recorded when it was sent (fix 2026-12-09: the type's limit at arrival decided the size, not the one the window showed; an
+ * older record without it: the type's limit now), then the scene is created (not viewed) and the GM told. A job already made
+ * (handled twice) is not made again.
  */
 export async function applySceneGenBatchItem({ path, payload } = {}) {
   const p = payload ?? {};
@@ -278,8 +319,10 @@ export async function applySceneGenBatchItem({ path, payload } = {}) {
   const res = await fetch((await import("../upscale/upscale-flow.mjs")).fileUrl(path), { cache: "no-store" });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
   const name = String(p.name ?? "") || nameDefault(mode);
-  const { path: src } = await saveImageBlobEx(await res.blob(), { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize: outputOptsFromConfig(getConfig(typeKey)) });
-  const scene = await createGeneratedScene({ src, name, squares: p.squares, mode, style: p.styleId ?? "", jobId: p.jobId, view: false });
+  const planned = Number(p.maxEdge);
+  const optimize = { ...outputOptsFromConfig(getConfig(typeKey)), ...(p.maxEdge != null && Number.isFinite(planned) && planned >= 0 ? { maxEdge: planned } : {}) };
+  const { path: src } = await saveImageBlobEx(await res.blob(), { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize });
+  const scene = await createGeneratedScene({ src, name, squares: p.squares, mode, style: p.styleId ?? "", paintView: mode === "map" ? p.view ?? null : null, jobId: p.jobId, view: false });
   return { scene, path: src };
 }
 

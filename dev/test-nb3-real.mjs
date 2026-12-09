@@ -219,7 +219,8 @@ await test("5: thinking is estimated per size tier where measured: NB3 8K / 4K r
   assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 1026, 5580]);
   assert.equal(t("medium", ""), 1580, "no size: the level's figure, as before");
   assert.equal(t("", "8K"), 5580, "the default level = medium");
-  assert.equal(t("high", "8K"), Math.round(M.getModel("gemini", NB3).thoughts.high * 5580 / 1580), "other levels scale by the tier's share");
+  assert.equal(t("high", "8K"), 9039, "high has its own measured row (fix 2026-12-09), not medium's tier share");
+  assert.equal(t("minimal", "8K"), Math.round(M.getModel("gemini", NB3).thoughts.minimal * 5580 / 1580), "a level without its own row scales by the tier's share");
   assert.ok(t("minimal", "8K") < t("medium", "8K") && t("medium", "8K") < t("high", "8K"));
   // a model without measured tiers keeps its level figure at every size
   assert.equal(M.geminiThoughtTokens("gemini-nano-banana-2.1", "medium", "4K"), M.geminiThoughtTokens("gemini-nano-banana-2.1", "medium"));
@@ -265,6 +266,29 @@ await test("6: thinking high is the measured ~9.3x medium: NB3 4K high batch pai
     near(info.display, HIGH_4K_BILLED - 3215 * 0.75 / 1e6 + Math.ceil(ALLEYS_PROMPT_CHARS / 4) * 0.75 / 1e6, 1e-12);
     near(info.limit, info.display * CL.LIMIT_MARGIN, 1e-12);
   } finally { CL.setLearned(new Map()); }
+});
+
+// ---------- 7. thinking HIGH is ~9k at every tier (fix 2026-12-09, real NB3 8K high batch "Generuj scenę") ----------
+// real thought tokens: 8K high 9,039, 4K high 9,539, 8K medium 5,580, 4K medium 1,026, 2K medium 899, 1K medium ~1,550. The old
+// rule (high = 9.3x medium at every tier) priced the 8K high scene $0.365 in Batch; billed $0.2043 (2:3 8K picture, the
+// 2,022-character prompt of scratchpad scenegen-8k-high/prompt.txt, no reference)
+const SCENE_8K_BILLED = 0.2043, SCENE_8K_OLD = 0.365, SCENE_8K_PROMPT_CHARS = 2022;
+await test("7: thinking per level x tier from the measurements: NB3 8K high batch scene estimated within 1 % of the bill (was +79 %)", () => {
+  const t = (level, size) => M.geminiThoughtTokens(NB3, level, size);
+  assert.deepEqual(["4K", "8K"].map((s) => t("high", s)), [9539, 9039], "measured");
+  assert.deepEqual(["1K", "2K"].map((s) => t("high", s)), [9300, 9300], "assumed ~9k (labelled in the catalogue)");
+  assert.deepEqual(["1K", "2K", "4K", "8K"].map((s) => t("medium", s)), [1580, 899, 1026, 5580], "medium unchanged");
+  assert.equal(t("high", ""), 9300, "no tier: the level's figure");
+  for (const s of ["1K", "2K", "4K", "8K"]) assert.ok(t("high", s) > t("medium", s) && t("high", s) < 10000, `${s}: high ~9k, above medium`);
+  const est = C.estimateBatchCost("gemini", NB3, [{ imageSize: "8K", thinkingLevel: "high", refs: [], promptChars: SCENE_8K_PROMPT_CHARS }]);
+  within(est, SCENE_8K_BILLED, 0.01);
+  assert.ok(SCENE_8K_OLD / SCENE_8K_BILLED > 1.7, "the old estimate really was far off");
+  // the learned price still wins with 3 real runs of the kind (cost-learning, unchanged)
+  const rows = [0, 1, 2].map((i) => ({ ts: `2026-12-09T1${i}:00:00Z`, status: "ok", costKind: "actual", kind: "batch-result",
+    provider: "gemini", model: NB3, imageSize: "8K", thinkingLevel: "high", refsCount: 0, cost: 0.25 }));
+  CL.setLearned(CL.summarize(rows));
+  try { const d = CL.estimateBatchInfo("gemini", NB3, [{ imageSize: "8K", thinkingLevel: "high", refs: [] }]).display; assert.ok(Math.abs(d - 0.25) < 0.01, `learned ${d}`); }
+  finally { CL.setLearned(new Map()); }
 });
 
 console.log(`${passed} passed${process.exitCode ? ", some FAILED" : ""}`);

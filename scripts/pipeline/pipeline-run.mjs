@@ -670,9 +670,9 @@ const RUNNERS = {
     const g = c.getContext("2d");
     g.imageSmoothingQuality = "high";
     g.drawImage(img, rect.x, rect.y, rect.s, rect.s, 0, 0, n, n);
-    const blob = await c.convertToBlob({ type: "image/png" });
     const tokenKey = configKeyFor(run.typeKey, "token");
-    const { path } = await saveImageBlobEx(blob, {
+    // the canvas goes to the saver as it is (fix 2026-12-09: no PNG in between, the saver encodes it once)
+    const { path } = await saveImageBlobEx(c, {
       system: game.system.id, docType: [doc.documentName, doc.type].filter(Boolean).join("-"), name: `${doc.name ?? "token"} token`,
       // phase 3: a token cut from the figure without a background keeps its transparency (never a JPEG)
       optimize: { ...outputOptsFromConfig(getConfig(tokenKey)), ...(run.ctx.clear ? { alpha: true } : {}) }

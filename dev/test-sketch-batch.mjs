@@ -266,7 +266,7 @@ await test("submit (OpenAI gpt-image-2.5-sunburst): ONE edits request per versio
   assert.equal(it.meta.apply, SKETCH_APPLY_ID);
   assert.equal(it.meta.typeKey, Rn.SKETCH_TYPE_KEY);
   const p = it.meta.payload;
-  assert.deepEqual(Object.keys(p).sort(), ["jobId", "levelId", "map", "objectWalls", "outH", "outW", "placeholders", "sceneId", "sig", "styleId", "view"].sort());
+  assert.deepEqual(Object.keys(p).sort(), ["jobId", "levelId", "map", "objectWalls", "outH", "outMaxEdge", "outW", "placeholders", "sceneId", "sig", "styleId", "view"].sort());
   assert.equal(p.sceneId, "S1"); assert.equal(p.levelId, "L1"); assert.equal(p.map, "maps/old.webp"); assert.equal(p.placeholders, "hide");
   assert.equal(p.outW, est.width); assert.equal(p.outH, est.height);
   assert.match(it.meta.saveTo.dir, /sketch\/inn$/); assert.match(it.meta.saveTo.name, /^inn-raw-/);
@@ -673,25 +673,32 @@ await test("saved map size (fix 2026-12-09): the paid 4K / 8K resolution is kept
   const S = mkScene("SK8", "Big"); scenes.set(S.id, S);
   const raw = "ai-image-gen/sketch/big/big-raw-test.jpg";
   disk.set(raw, new Blob([PNG], { type: "image/png" }));
-  const drawn = [];
+  const drawn = [], encoded = [];
   const OC = globalThis.OffscreenCanvas;
-  globalThis.OffscreenCanvas = class extends OC { constructor(w, h) { super(w, h); drawn.push([w, h]); } };
+  // (2026-12-09) every encode of a map-size canvas, as asked: the finished map must be encoded once, straight to the saved format
+  globalThis.OffscreenCanvas = class extends OC {
+    constructor(w, h) { super(w, h); drawn.push([w, h]); }
+    async convertToBlob({ type = "image/png" } = {}) { if (this.width >= 1000 || this.height >= 1000) encoded.push([this.width, this.height, type]); return new Blob([PNG], { type }); }
+  };
   const paint = async (w, h) => {
     bitmapSize = { width: w, height: h };
-    drawn.length = 0;
+    drawn.length = 0; encoded.length = 0;
     const r = await Fl.applySketchBatchItem({ path: raw, payload: { sceneId: S.id, levelId: "L1", outW: w, outH: h }, picked: true });
+    const enc = [...encoded];   // the paint and its save only (the schematic below is the window's own picture)
     const map = (await Fl.renderSchematic(S, { width: w, height: h })).map;
-    return { st: r.state, map, big: drawn.find(([a, b]) => a >= 1000 || b >= 1000) };
+    return { st: r.state, map, big: drawn.find(([a, b]) => a >= 1000 || b >= 1000), enc };
   };
   try {
     // 4K: the whole crop (4380 x 3504, 438 px / square), not 3072
     let p = await paint(4672, 3504);
     assert.deepEqual(p.big, [4380, 3504], "the map drawn at the crop's own size");
+    assert.deepEqual(p.enc, [[4380, 3504, "image/webp"]], "the finished map: one WebP encode, no intermediate PNG");
     assert.equal(p.st.pxPerSquare, 438);
     assert.deepEqual([p.map.width, p.map.height, p.map.pxPerSquare], [4380, 3504, 438], "the window's caption = the saved map");
     // 8K: the crop is 8760 x 7008, the map cap 8192 x 6554 (819 px / square, recorded from the map as saved)
     p = await paint(9344, 7008);
     assert.deepEqual(p.big, [8192, 6554]);
+    assert.deepEqual(p.enc, [[8192, 6554, "image/webp"]], "8K: one WebP encode, no intermediate PNG");
     assert.equal(p.st.pxPerSquare, 819);
     assert.deepEqual([p.map.width, p.map.height, p.map.pxPerSquare], [8192, 6554, 819]);
     // a GM's lower limit (Output tab): drawn at that size straight away, the record and the caption follow it
@@ -842,6 +849,29 @@ await test("thinking in the window: shown only for a model with levels, starts o
   assert.equal(seen.nb2b, "minimal");
   assert.equal(gen?.thinkingLevel, "high", "Now: the generate call gets the window's level");
   assert.equal(gen?.model, "gemini-nano-banana-3");
+});
+
+await test("batch saved size (fix 2026-12-09): the record keeps the type's limit at sending; the result is drawn and saved with it, not the limit at arrival", async () => {
+  const { getConfig, setConfig } = await import("../scripts/config-store.mjs");
+  const S = mkScene("SKL", "Limit"); scenes.set(S.id, S);
+  const r = await Fl.paintFromSketch(S, { mode: "batch", count: 1, description: "x", ...openaiCfg });
+  const payload = R.getBatch(r.batch.id).items[0].meta.payload;
+  assert.equal(payload.outMaxEdge, getConfig(Rn.SKETCH_TYPE_KEY).outMaxEdge, "the limit the window's caption used");
+  const raw = "ai-image-gen/sketch/limit/limit-raw-test.jpg";
+  disk.set(raw, new Blob([PNG], { type: "image/png" }));
+  const paint = async (o) => { bitmapSize = { width: 9344, height: 7008 }; return (await Fl.applySketchBatchItem({ path: raw, payload: { sceneId: S.id, levelId: "L1", outW: 9344, outH: 7008, ...o }, picked: true })).state; };
+  try {
+    // sent at 3072, the GM raised the limit to 8192 before it arrived: still 3072 (307 px / square), as the caption said
+    assert.equal((await paint({ outMaxEdge: 3072 })).pxPerSquare, 307);
+    // sent at 8192, lowered to 3072 since: 8192 (819 px / square)
+    await setConfig(Rn.SKETCH_TYPE_KEY, { ...getConfig(Rn.SKETCH_TYPE_KEY), outMaxEdge: 3072 });
+    assert.equal((await paint({ outMaxEdge: 8192 })).pxPerSquare, 819);
+    // an older record without it: the type's limit now (as before)
+    assert.equal((await paint({})).pxPerSquare, 307);
+  } finally {
+    await setConfig(Rn.SKETCH_TYPE_KEY, { ...getConfig(Rn.SKETCH_TYPE_KEY), outMaxEdge: 8192 });
+    bitmapSize = { width: 1024, height: 1024 };
+  }
 });
 
 console.log(`${passed} sketch batch tests passed`);

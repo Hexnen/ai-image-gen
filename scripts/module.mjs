@@ -26,8 +26,9 @@ import * as jobsRegistry from "./workshop/registry.mjs";
 import { TILE_TYPE_KEY, DEFAULT_TILE_PROMPT, isLegacyTilePrompt } from "./tile/tile-core.mjs";
 import { installTileFade, fadeState } from "./tile/tile-fade.mjs";
 import { installTileLayer } from "./tile/tile-layer.mjs";
-import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT } from "./upscale/upscale-core.mjs";
+import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT, LEGACY_MAP_GENERATE_PROMPTS, LEGACY_SCENE_GENERATE_PROMPTS } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
+import { registerSceneDrop } from "./scene/scene-drop.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
 import { registerSceneGen } from "./scene/scene-gen-entry.mjs";
 import { SCENE_TYPE_MODEL } from "./scene/scene-gen-plan.mjs";
@@ -73,6 +74,7 @@ Hooks.once("init", () => {
   installTileFade();   // W8: AI Tile fade-in on every client (create by this GM / reveal to players)
   installTileLayer();  // W10: AI Tile mesh under the scene's map overlays (darkness/zones/wet ground apply to it)
   registerSceneButtons();   // 2026-12-04: Scenes tab footer (GM): generate scene, upscale, depth, AI Tile (scene/scene-buttons.mjs)
+  registerSceneDrop();      // 2026-12-09: a picture dropped on the Scenes tab -> a new scene (scene/scene-drop.mjs)
   registerFlatten();        // 2026-12-08: flattened tiles hidden on every client + api.flatten (flatten/flatten-entry.mjs)
   registerMapHistory();     // 2026-12-08: the map's version history + AI tile history, recorded on the GM page (maphistory/)
 });
@@ -193,9 +195,12 @@ Hooks.once("ready", async () => {
     } catch (e) { console.error(`${MODULE_ID} | upscale type`, e); }
     // 2026-12-04: a saved Scene map type whose Image-tab prompt is still the old default (the upscale's text, unused by the
     // upscale itself) gets the map-generation default; an own prompt stays
-    configStore.patchSavedConfig(UPSCALE_TYPE_KEY, (s) => (s.promptTemplate === MAP_UPSCALE_PROMPT ? { promptTemplate: MAP_GENERATE_PROMPT } : null))
-      .then((done) => done && console.info(`${MODULE_ID} | Scene map: the Image tab's prompt is now the map-generation default`))
-      .catch((e) => console.warn(`${MODULE_ID} | Scene map prompt migration`, e));
+    // 2026-12-09: so does one still holding an earlier generation default (strict camera, look words apart), both scene types
+    for (const [key, now, old] of [[UPSCALE_TYPE_KEY, MAP_GENERATE_PROMPT, [MAP_UPSCALE_PROMPT, ...LEGACY_MAP_GENERATE_PROMPTS]], [TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, LEGACY_SCENE_GENERATE_PROMPTS]]) {
+      configStore.patchSavedConfig(key, (s) => (old.includes(s.promptTemplate) ? { promptTemplate: now } : null))
+        .then((done) => done && console.info(`${MODULE_ID} | ${key}: the Image tab's prompt is now the current generation default`))
+        .catch((e) => console.warn(`${MODULE_ID} | ${key} prompt migration`, e));
+    }
     api.upscale = {
       open: (o) => import("./upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open(o)),
       // prepare(doc, {field, levelId, opts, mode}): plan + cost of an upscale, nothing sent

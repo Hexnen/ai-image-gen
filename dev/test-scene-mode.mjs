@@ -67,15 +67,15 @@ await test("the two types are registered with their own prompts and the same oth
 await test("generated scene: a map gets a square grid of `squares` across; theatre of the mind is gridless; both record the mode", () => {
   const map = G.sceneData({ name: "A", src: "x.webp", w: 2400, h: 2400, squares: 24 });
   assert.deepEqual(map.grid, { size: 100 });
-  assert.deepEqual(map.flags, { "moinens-ai-gen": { sceneMode: "map" } });
+  assert.deepEqual(map.flags, { "moinens-ai-gen": { sceneMode: "map", sketchView: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } } }, "a map records its view (flat when none: 2026-12-09)");
   const totm = G.sceneData({ name: "B", src: "y.webp", w: 3072, h: 2048, squares: 24, mode: "totm" });
   assert.deepEqual(totm.grid, { type: 0 }, "CONST.GRID_TYPES.GRIDLESS");
   assert.deepEqual(totm.flags, { "moinens-ai-gen": { sceneMode: "totm" } });
   assert.deepEqual(totm.levels, [{ name: "B", background: { src: "y.webp" } }]);
   assert.equal(totm.width, 3072);
   assert.equal(G.sceneData({ name: "C", src: "z", w: 100, h: 100, squares: 6, mode: "bad" }).flags["moinens-ai-gen"].sceneMode, "map");
-  assert.deepEqual({ ...G.MODE_SHAPE }, { map: "square", totm: "landscape" });
-  assert.ok(Object.values(G.MODE_SHAPE).every((k) => k in G.SCENE_SHAPES));
+  assert.deepEqual({ ...G.MODE_SHAPE }, { map: "1:1", totm: "3:2" }, "2026-12-09: shapes are the model's aspects");
+  assert.ok(Object.values(G.MODE_SHAPE).every((k) => Object.values(G.SCENE_SHAPES).includes(k)));
 });
 
 await test("scene generation uses the mode's type for price, key, settings and the call (scene-gen.mjs)", () => {
@@ -84,7 +84,7 @@ await test("scene generation uses the mode's type for price, key, settings and t
   // (2026-12-09: the type is picked once, in estimateScene, and the run uses the estimate's typeKey; dev/test-scene-gen.mjs drives it)
   assert.match(s, /const mode = normalizeSceneMode\(o\.mode\);\s*const typeKey = sceneTypeKey\(mode\);/);
   assert.match(s, /typeKey: e\.typeKey, description, name: a\.name/);
-  assert.match(s, /sceneData\(\{ name, src, w, h, squares, mode, style \}\)/);
+  assert.match(s, /sceneData\(\{ name, src, w, h, squares, mode, style, view: paintView \}\)/);
 });
 
 await test("depth: the floor is levelled only on a map; the scene's type gives the settings; the hook says the mode (scene-map.mjs)", () => {

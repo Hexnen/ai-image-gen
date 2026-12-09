@@ -24,7 +24,7 @@ function fmtValue(field, v, cfg) {
     case "provider": return providers.PROVIDERS[v]?.label ?? String(v);
     case "model": return providers.listModels(cfg?.provider).find((m) => m.id === v)?.label ?? String(v);
     case "quality": return game.i18n.has(`AIIMG.Quality.${v}`) ? L(`AIIMG.Quality.${v}`) : String(v);
-    case "transparent": return L(v ? "AIIMG.Copy.Yes" : "AIIMG.Copy.No");
+    case "transparent": case "outQualityAuto": return L(v ? "AIIMG.Copy.Yes" : "AIIMG.Copy.No");
     case "refs": return plural("AIIMG.Copy.RefsN", v.length);
     case "refPurposes": return String(v.length);
     case "depth": return L(v?.enabled ? "AIIMG.Copy.DepthOn" : "AIIMG.Copy.DepthOff");

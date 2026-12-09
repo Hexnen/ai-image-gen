@@ -4,7 +4,8 @@
 import { MODULE_ID } from "../constants.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
-import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, STRENGTH_RANGE, VIEW_FLAG } from "./sketch-layout.mjs";
+import { layoutCounts, layoutEmpty, normalizeView, PAINT_MODES, VIEW_FLAG } from "./sketch-layout.mjs";
+import { perspRowsHtml, perspIn } from "./sketch-view-ui.mjs";
 import { SKETCH_TYPE_KEY, PAINT_GRID } from "./sketch-render.mjs";
 import { PLACEHOLDER_MODES, estimateSketch, paintDescription, paintFromSketch, renderSchematic, restoreSketch, sketchRefs, sketchState, savedStyles, styleFor } from "./sketch-flow.mjs";
 import { getConfig } from "../config-store.mjs";
@@ -74,8 +75,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <div class="form-group stacked"><label>${esc(L("AIIMG.Sketch.Description"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.Sketch.DescriptionHint"))}"></textarea></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Style"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div><p class="hint">${esc(L("AIIMG.Sketch.StyleHint"))}</p></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Mode"))}</label><div class="form-fields"><select name="mode">${PAINT_MODES.map((m) => `<option value="${m}"${m === v0.mode ? " selected" : ""}>${esc(L(m === "perspective" ? "AIIMG.Sketch.ModePerspective" : "AIIMG.Sketch.ModeFlat"))}</option>`).join("")}</select></div><p class="hint">${esc(L("AIIMG.Sketch.ModeHint"))}</p></div>
-    <div class="form-group aiimg-sketch-persp"><label>${esc(L("AIIMG.Sketch.Strength"))}</label><div class="form-fields"><input type="number" name="strength" min="${STRENGTH_RANGE[0] * 100}" max="${STRENGTH_RANGE[1] * 100}" step="1" value="${Math.round(v0.strength * 100)}"></div><p class="hint">${esc(L("AIIMG.Sketch.StrengthHint"))}</p></div>
-    <div class="form-group aiimg-sketch-persp"><label>${esc(L("AIIMG.Sketch.Centre"))}</label><div class="form-fields"><input type="number" name="cx" min="0" max="100" step="1" value="${Math.round(v0.cx * 100)}"><input type="number" name="cy" min="0" max="100" step="1" value="${Math.round(v0.cy * 100)}"></div></div>
+    ${perspRowsHtml(v0, "aiimg-sketch-persp")}
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Grid"))}</label><div class="form-fields"><input type="checkbox" name="grid" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.Lights"))}</label><div class="form-fields"><input type="checkbox" name="lights" checked></div></div>
     <div class="form-group"><label>${esc(L("AIIMG.Sketch.ObjectWalls"))}</label><div class="form-fields"><input type="checkbox" name="objectWalls" checked></div><p class="hint">${esc(L("AIIMG.Sketch.ObjectWallsHint"))}</p></div>
@@ -86,7 +86,7 @@ export async function openSketch({ scene = globalThis.canvas?.scene } = {}) {
     <p class="hint aiimg-sketch-block">${est && !est.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(est.providerLabel) }) : ""}</p>
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> ${esc(F("AIIMG.SceneMap.Settings", { type: L("AIIMG.Sketch.TypeLabel") }))}</a></p>`;
   // the run's model ("provider|model"), thinking level and mode: run-choice-ui.mjs pickIn / runIn
-  const viewIn = (f) => ({ mode: f.mode?.value ?? v0.mode, strength: Number(f.strength?.value) / 100, cx: Number(f.cx?.value) / 100, cy: Number(f.cy?.value) / 100 });
+  const viewIn = (f) => ({ mode: f.mode?.value ?? v0.mode, ...perspIn(f) });
   const read = (b) => {
     const f = b.form.elements;
     return { description: f.description.value.trim(), style: f.style?.value ?? sceneStyleId(scene), grid: f.grid.checked, lights: f.lights.checked, objectWalls: f.objectWalls?.checked !== false, placeholders: f.placeholders.value, count: Number(f.count.value) || 1, view: viewIn(f), ...runIn(f) };

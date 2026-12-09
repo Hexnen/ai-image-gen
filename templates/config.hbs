@@ -250,9 +250,11 @@
           <div class="aiimg-field aiimg-range">
             <label class="aiimg-lbl" for="aiimg-outq">{{localize "AIIMG.Config.OutQuality"}}</label>
             <div class="aiimg-range-row">
-              <input id="aiimg-outq" type="range" name="outQualityPct" value="{{outQualityPct}}" min="50" max="100" step="5" {{#unless isGM}}disabled{{/unless}} {{#if outLossless}}disabled{{/if}}>
+              <input id="aiimg-outq" type="range" name="outQualityPct" value="{{outQualityPct}}" min="50" max="100" step="5" {{#unless isGM}}disabled{{/unless}} {{#if outLossless}}disabled{{/if}} {{#if outQualityAuto}}disabled{{/if}}>
               <output data-role="outQualityVal" for="aiimg-outq">{{outQualityPct}}%</output>
             </div>
+            <label class="aiimg-check"><input type="checkbox" name="outQualityAuto" {{#if outQualityAuto}}checked{{/if}} {{#unless isGM}}disabled{{/unless}} {{#if outLossless}}disabled{{/if}}> {{localize "AIIMG.Config.OutQualityAuto"}}</label>
+            <p class="hint" data-role="outQualityNote" {{#if outLossless}}hidden{{/if}}>{{outQualityNote}}</p>
           </div>
           <p class="hint">{{#if outOn}}<em>{{outVia}}</em>{{else}}<strong>{{localize "AIIMG.Config.OutOff"}}</strong>{{/if}}</p>
         </section>

@@ -1,5 +1,5 @@
 import { MODULE_ID } from "./constants.mjs";
-import { optimizeEnabled, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
+import { optimizeEnabled, outputOptsFromConfig, fmtBytes, qualityInfo } from "./optimize.mjs";
 import { redact } from "./redact.mjs";
 import { reasonSentence } from "./reason-text.mjs";
 import { describeError } from "./describe-error.mjs";
@@ -87,7 +87,9 @@ function outputSummary(cfg) {
   if (!optimizeEnabled()) return game.i18n.localize("AIIMG.Gen.OutputOff");
   const o = outputOptsFromConfig(cfg);
   const edge = o.maxEdge ? `≤ ${o.maxEdge} px` : game.i18n.localize("AIIMG.Config.OutNoResize");
-  return `${o.format.toUpperCase()} · ${edge} · ${Math.round(o.quality * 100)}%`;
+  // auto quality: the type's default, and the big-file quality from BIG_EDGE px on (optimize.mjs saveQuality)
+  const q = qualityInfo(cfg);
+  return `${o.format.toUpperCase()} · ${edge} · ${q.pct}%${q.auto && q.bigPct ? ` (${q.bigPct}% ≥ ${q.bigEdge} px)` : ""}`;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { MODULE_ID, PROVIDER_IDS } from "./constants.mjs";
 import * as providers from "./providers/index.mjs";
-import { DEFAULT_OUTPUT, MAX_EDGES, FORMATS } from "./optimize.mjs";
+import { DEFAULT_OUTPUT, MAX_EDGES, FORMATS, qualityIsAuto } from "./optimize.mjs";
 import { defaultEdgeForKey } from "./output-preview.mjs";
 import { virtualDefaults } from "./image-types.mjs";
 import { DEFAULTS as EST, fitPurpose, clampMaxEdge, PURPOSE_IDS } from "./image-cost.mjs";
@@ -11,7 +11,7 @@ import { normalizeCutoutSettings, transparentModels } from "./cutout/cutout-core
 import { normalizePipelineSettings } from "./pipeline/pipeline-core.mjs";
 import { normalizeBackground } from "./background/background-core.mjs";
 import { fillPromptTemplate } from "./config-ui-model.mjs";
-import { isTokenKey, portraitKeyOf, deriveTokenConfig } from "./history-core.mjs";
+import { isTokenKey, portraitKeyOf, deriveTokenConfig, TOKEN_OUT_QUALITY } from "./history-core.mjs";
 
 /** OpenAI models that take a transparent background (the cutout's OpenAI method). */
 const cutoutModelIds = () => transparentModels(providers.listModels("openai"));
@@ -35,6 +35,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   outMaxEdge: DEFAULT_OUTPUT.maxEdge,
   outFormat: DEFAULT_OUTPUT.format,
   outQuality: DEFAULT_OUTPUT.quality,
+  // 2026-12-09: the quality is the type's default (auto: at least optimize.mjs BIG_QUALITY for a saved file >= BIG_EDGE px)
+  // until the GM unticks "Auto" in the Output tab and sets one (then exactly that, big or small)
+  outQualityAuto: true,
   // W6-D: referencje są zmniejszane przed wysyłką (image-cost.mjs): przeznaczenie → próg, limit dłuższego boku,
   // nadpisania per obraz [{path, purpose}] (tablica, bo ścieżki mają kropki, a ObjectField rozwija klucze z kropkami).
   refPurpose: EST.purpose,
@@ -200,6 +203,11 @@ export function getConfig(key) {
   const dflt = vd ? { ...DEFAULT_CONFIG, ...vd, refs: cleanRefs(vd.refs) } : DEFAULT_CONFIG;
   const base = sk(key) in store ? dflt : { ...dflt, outMaxEdge: vd?.outMaxEdge ?? defaultEdgeForKey(key) };
   const cfg = { ...base, ...saved, refs: cleanRefs(saved.refs ?? (vd ? dflt.refs : undefined)) };
+  // the file quality: the GM's own (explicit) or the type's default (auto; a save from before the flag counts as auto when it
+  // holds the type's default, the value every save then stored)
+  const baseQ = defaultQuality(key);
+  cfg.outQualityAuto = qualityIsAuto(saved, baseQ);
+  if (cfg.outQualityAuto) cfg.outQuality = baseQ;
   Object.assign(cfg, normalizeRefOpts(cfg));
   // W6-G: depth settings (tab "Głębia") live under cfg.depth; old saves without them get the defaults.
   cfg.depth = normalizeDepth(saved.depth ?? vd?.depth, depthEnv(), vd?.depth);
@@ -238,6 +246,17 @@ function assertGM() {
 export const clampCount = (v) => Math.min(8, Math.max(1, Math.floor(Number(v)) || 1));
 const clampSize = (v, fallback) => Math.max(64, Math.min(3840, Math.round(Number(v)) || fallback));
 
+/** A type's default file quality (its "auto" base): a registered type's own, a token's TOKEN_OUT_QUALITY, else 0.85. */
+export const defaultQuality = (key) => (isTokenKey(key) ? TOKEN_OUT_QUALITY : virtualDefaults(key)?.outQuality ?? DEFAULT_CONFIG.outQuality);
+
+/** The saved quality fields: `outQualityAuto` (data's flag; without one: qualityIsAuto against the type's default) and, when
+ *  auto, the type's default quality (a value left on the slider is not kept as a choice). */
+function qualityChoice(key, data) {
+  const base = defaultQuality(key);
+  const auto = qualityIsAuto(data, base);
+  return auto ? { outQualityAuto: true, outQuality: normalizeOutput({ outQuality: base }).outQuality } : { outQualityAuto: false };
+}
+
 export async function setConfig(key, data) {
   assertGM();
   if (!PROVIDER_IDS.includes(data.provider)) throw new Error(`Unknown provider: ${data.provider}`);
@@ -257,6 +276,7 @@ export async function setConfig(key, data) {
     imageSize: String(data.imageSize ?? DEFAULT_CONFIG.imageSize),
     thinkingLevel: String(data.thinkingLevel ?? ""),
     ...normalizeOutput(data),
+    ...qualityChoice(key, data),
     ...normalizeRefOpts(data, cleanRefs(data.refs)),
     // W6-G: a caller that sends no depth (older code paths) keeps the saved one
     // v5 (2026-12-06): with the type's own depth defaults (Scene map: 770 px), also when nothing was saved yet

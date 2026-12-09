@@ -118,7 +118,7 @@ export const CONFIG_PARTS = Object.freeze({
   prompt: Object.freeze(["promptTemplate"]),
   refs: Object.freeze(["refs", "refPurpose", "refMaxEdge", "refPurposes"]),
   mode: Object.freeze(["defaultMode", "defaultCount"]),
-  output: Object.freeze(["outMaxEdge", "outFormat", "outQuality"]),
+  output: Object.freeze(["outMaxEdge", "outFormat", "outQuality", "outQualityAuto"]),
   depth: Object.freeze(["depth"])
 });
 export const PART_IDS = Object.freeze(Object.keys(CONFIG_PARTS));

@@ -18,6 +18,7 @@ import { STEPPE, STEPPE_EDGE, normalizeHff, passesFor, steppeTile, DEFAULT_HFF }
 // the stitcher scales each result into its span (a factor above the wanted scale is shrunk, one below it is enlarged).
 import { RUNWARE, UPSCALE_TILE } from "../runware/runware-core.mjs";
 import { GEMINI_SIZES, GEMINI_EDGE } from "../providers/models.mjs";
+import { TOP_DOWN_VIEW } from "../sketch/view-words.mjs";
 import { diffPaths, plain } from "../shared/sync/doc-write.mjs";
 
 export const UPSCALE_TYPE_KEY = "moinens-ai-gen.upscale";
@@ -115,24 +116,52 @@ export const DEFAULT_UPSCALE_PROMPT = [
 export const MAP_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger picture (or the whole picture)", "a larger top-down battle map");
 
 /**
+ * The camera of a flat top-down map (fix 2026-12-09, a real NB3 8K city block came back with its buildings leaning outward,
+ * brick fronts and fire escapes showing; owner: maps strictly top-down): the sketch paint's own flat-view words
+ * (sketch/view-words.mjs) and what that means for buildings. "Generuj scenę" swaps exactly this sentence for its central-
+ * perspective camera when that view is chosen (scene-gen-plan.mjs scenePrompt).
+ */
+export const MAP_VIEW_FLAT = `VIEW: ${TOP_DOWN_VIEW}. Buildings and other tall structures are seen as their roofs from straight above (roofing, chimneys, vents, water tanks, hatches), never their facades: no wall faces, window rows, fire escapes or doors seen down their sides, and nothing leans outward toward the edges of the picture.`;
+/**
+ * The look words of the scene templates (owner: an art style decides the look alone): left out of the template when the run has
+ * a style (scene-gen-plan.mjs scenePrompt); without one they stay, as before.
+ */
+export const MAP_LOOK = ", even lighting with soft shadows";
+export const SCENE_LOOK = "; atmospheric, mood-setting lighting";
+
+/**
  * 2026-12-04: the Scene map type's Image tab generates whole maps ("Generuj scenę", scene/scene-gen.mjs); its default
  * template ({description} = the GM's description). Before, the type kept the upscale text there (used by nothing).
+ * 2026-12-09: the strict camera sentence (MAP_VIEW_FLAT) and the look words apart (MAP_LOOK); the older default text is in
+ * LEGACY_MAP_GENERATE_PROMPTS (a saved type still holding it gets this one: module.mjs).
  */
 export const MAP_GENERATE_PROMPT = [
-  "A top-down battle map for a tabletop role-playing game, seen straight from above (orthographic, no perspective, no horizon): {description}.",
-  "Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows.",
+  "A top-down battle map for a tabletop role-playing game, seen straight from above: {description}.",
+  MAP_VIEW_FLAT,
+  `Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square)${MAP_LOOK}.`,
   "Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters."
 ].join(" ");
+/** Earlier defaults of the Scene map type's template (replaced by MAP_GENERATE_PROMPT where a saved type still has one). */
+export const LEGACY_MAP_GENERATE_PROMPTS = Object.freeze([
+  "A top-down battle map for a tabletop role-playing game, seen straight from above (orthographic, no perspective, no horizon): {description}. Readable terrain, walls, doors and furniture at one consistent scale (a person would fill about one 5-foot square), even lighting with soft shadows. Fill the whole picture edge to edge. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters."
+]);
 
 /** Theatre of the mind (2026-12-08): the upscale text for an eye-level scene picture (the same text, no "map"). */
 export const SCENE_UPSCALE_PROMPT = DEFAULT_UPSCALE_PROMPT.replace("a larger picture (or the whole picture)", "a larger eye-level illustration of a scene (or the whole picture)");
 
-/** Theatre of the mind (2026-12-08): the TOTM_TYPE_KEY type's default generation template ({description} = the GM's text). */
+/**
+ * Theatre of the mind (2026-12-08): the TOTM_TYPE_KEY type's default generation template ({description} = the GM's text).
+ * 2026-12-09: the look words apart (SCENE_LOOK, left out under an art style); the older text in LEGACY_SCENE_GENERATE_PROMPTS.
+ */
 export const SCENE_GENERATE_PROMPT = [
   "An eye-level illustration of a place for theatre-of-the-mind play in a tabletop role-playing game (a cinematic establishing shot, not a map): {description}.",
-  "Seen from a person's height with natural perspective, depth and a visible horizon or far wall; atmospheric, mood-setting lighting and rich environmental detail.",
+  `Seen from a person's height with natural perspective, depth and a visible horizon or far wall, and rich environmental detail${SCENE_LOOK}.`,
   "Fill the whole picture edge to edge. No grid lines, text, labels, borders, frames or map symbols, and no characters close up in the foreground."
 ].join(" ");
+/** Earlier defaults of the Theatre of the mind type's template. */
+export const LEGACY_SCENE_GENERATE_PROMPTS = Object.freeze([
+  "An eye-level illustration of a place for theatre-of-the-mind play in a tabletop role-playing game (a cinematic establishing shot, not a map): {description}. Seen from a person's height with natural perspective, depth and a visible horizon or far wall; atmospheric, mood-setting lighting and rich environmental detail. Fill the whole picture edge to edge. No grid lines, text, labels, borders, frames or map symbols, and no characters close up in the foreground."
+]);
 
 /** Zdanie dla drugiego obrazu (kontekst), dopisywane do {description}. */
 export const CONTEXT_PROMPT = "The second image is the whole picture at low resolution; the red rectangle on it marks where this tile is. Use it only to keep the style and colours consistent; do not draw the second image or the red rectangle.";

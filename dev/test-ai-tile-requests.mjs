@@ -115,7 +115,10 @@ await test("W9 + crop (2026-11-27): every result goes through the change analysi
   assert.match(src, /const rect = tileRectFor\(\{ tileRect: job\.tileRect, expansion, crop \}\);/);
   assert.match(src, /processResult\(bmp, \{ \.\.\.job\.geom, tileRect: rect \}/, "the saved file is cut to the chosen rectangle");
   assert.match(src, /createTile\(scene, cand\.rect \?\? job\.tileRect, path/, "the Tile document follows the same rectangle");
-  assert.match(src, /cand\.tileBlob = null;/, "switching crop drops the cached file blob");
+  // fix 2026-12-09: no cached PNG of the tile any more: the saver encodes the candidate's current canvas (cut as chosen) once
+  assert.doesNotMatch(src, /tileBlob|canvasToBlob\(cand\.tile|canvasToBlob\(tile, "image\/png"\)/, "no intermediate PNG of the tile");
+  assert.match(src, /saveImageBlobEx\(cand\.tile, \{/, "accept saves the candidate's canvas as cut");
+  assert.match(src, /const r = await saveImageBlobEx\(tile, \{/, "a batch result saves its canvas");
   assert.match(src, /bounds: \{ x: bounds\.x, y: bounds\.y, width: bounds\.width, height: bounds\.height \}/);
   const app = fs.readFileSync(new URL("../scripts/tile/tile-app.mjs", import.meta.url), "utf8");
   assert.match(app, /this\.job\.opts = \{ \.\.\.this\.job\.opts, crop: tileOptions\(\)\.crop \}/, "the remembered choice reaches the job");

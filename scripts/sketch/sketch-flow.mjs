@@ -130,7 +130,9 @@ async function loadBitmap(path) {
 /**
  * The returned picture -> the painted map: cropped back to the scene (one scale), flattened when it came back
  * transparent, moved back (shift and scale) when it drifted. `view` = the paint view (perspective: the drift is measured
- * on the walls' footprints and tops as drawn). @returns {Promise<{blob, width, height, q, transparent, drift, stretched}>}
+ * on the walls' footprints and tops as drawn). @returns {Promise<{canvas, width, height, q, transparent, drift, stretched}>}
+ *   canvas = the finished map, handed to the saver as it is (fix 2026-12-09: it was encoded to PNG here and decoded again by the
+ *   saver before its WebP encode, ~0.6 s + 0.2 s at 4K, ~2.5 s + 1 s at 8K, for the same output pixels)
  *   drift: {dx, dy (scene px), scale, used, measured, gain, margin}; measured false = no clear measurement (tell the GM);
  *   q = map px per scene px; `maxEdge` = the map's longest side (mapEdge: the type's saved-file limit)
  */
@@ -179,9 +181,8 @@ export async function finishPainting(path, frame, layout, view = layout.view, { 
     for (const copy of driftEdges(d, W, H, aW, aH).copies) fctx.drawImage(fixed, ...copy);
     c = fixed;
   }
-  const blob = await c.convertToBlob({ type: "image/png" });
   return {
-    blob, width: W, height: H, q, transparent, partialAlpha: partial, stretched: crop.stretched,
+    canvas: c, width: W, height: H, q, transparent, partialAlpha: partial, stretched: crop.stretched,
     drift: { dx: Math.round((dx / q) * 10) / 10, dy: Math.round((dy / q) * 10) / 10, scale: Math.round(d.scale * 1000) / 1000, used: d.used, measured: d.confident, gain: d.gain, margin: d.margin }
   };
 }
@@ -351,7 +352,9 @@ export async function submitSketchBatch(scene, o = {}) {
     sceneId: scene.id, levelId: p.target.levelId, jobId, outW: p.frame.outW, outH: p.frame.outH,
     // what the picture was painted over: a sketch or map changed since makes the result wait for the GM's pick
     sig: layoutSig(p.layout), map: (await U()).sourceOf(p.target), view: p.view, styleId: p.style?.id ?? "",
-    placeholders: PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove", objectWalls: o.objectWalls !== false
+    placeholders: PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove", objectWalls: o.objectWalls !== false,
+    // the type's saved-file limit at sending: the map is drawn and saved at the size the window showed (finishPaint)
+    outMaxEdge: outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)).maxEdge
   };
   const items = Array.from({ length: p.count }, (_, i) => ({
     id: `${jobId}-${i}`, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic,
@@ -394,14 +397,16 @@ export async function applySketchBatchItem({ path, payload, secret = null, picke
 /**
  * After the picture arrives (Now and Batch, one path): crop / scale, drift, the level's map, object walls, the placeholders put
  * away, the sketch record (style, view), depth. `p` = preparePaint's {target, layout, view, style, frame, dir}; `raw` = the
- * provider's picture (Data path); `o` = {placeholders, objectWalls}.
+ * provider's picture (Data path); `o` = {placeholders, objectWalls, outMaxEdge (a batch: the type's limit when it was sent)}.
  */
 export async function finishPaint(scene, { target, layout, view, style, frame, dir }, raw, o = {}) {
   // the map is drawn at its final size (the type's limit, mapEdge) and saved with that same limit: never shrunk a second time
+  // (fix 2026-12-09) a batch result: the limit recorded when it was sent (`o.outMaxEdge`), not the type's limit at arrival
   const out = outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY));
-  const maxEdge = mapEdge(out.maxEdge);
+  const sent = o.outMaxEdge != null && Number.isFinite(Number(o.outMaxEdge)) ? Number(o.outMaxEdge) : null;
+  const maxEdge = mapEdge(sent ?? out.maxEdge);
   const fin = await finishPainting(raw, frame, layout, view, { maxEdge });
-  const { path, stats } = await saveImageBlobEx(fin.blob, { dir, name: slugWith(scene.name, "-map", "scene"), optimize: { ...out, maxEdge, alpha: false } });
+  const { path, stats } = await saveImageBlobEx(fin.canvas, { dir, name: slugWith(scene.name, "-map", "scene"), optimize: { ...out, maxEdge, alpha: false } });
   // px per square of the map AS SAVED (Map Parallax and others read it; fix 2026-12-09: it was the picture's before the save
   // shrank it, 130 / 228 recorded for a real 85): the saver's measured width when it reports one, else the drawn width
   const savedW = Number(stats?.width) > 0 ? Number(stats.width) : fin.width;

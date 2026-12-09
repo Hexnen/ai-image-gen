@@ -202,8 +202,8 @@ export async function processCandidate(job, blob, { crop = job.opts?.crop !== fa
 }
 
 /**
- * Okno wersji: ten sam wynik modelu z przycięciem albo bez. Zmienia kandydata w miejscu (tile, rect, crop); plik do
- * zapisu (`tileBlob`) liczony od nowa przy akceptacji.
+ * Okno wersji: ten sam wynik modelu z przycięciem albo bez. Zmienia kandydata w miejscu (tile, rect, crop); plik zapisu
+ * powstaje z `cand.tile` dopiero przy akceptacji.
  */
 export async function setCandidateCrop(job, cand, crop) {
   cand.views ??= {};
@@ -218,7 +218,6 @@ export async function setCandidateCrop(job, cand, crop) {
   cand.tile = v.tile;
   cand.rect = v.rect;
   cand.crop = !!crop;
-  cand.tileBlob = null;
   return cand;
 }
 
@@ -253,8 +252,8 @@ export async function createTile(scene, tileRect, path, info = {}) {
 /** Akceptuj wariant Fast: zapis pliku (optymalizacja z typu) + Tile. @returns {Promise<{path, tile}>} */
 export async function acceptVariant(job, cand) {
   const scene = game.scenes.get(job.sceneId);
-  const blob = cand.tileBlob ?? (cand.tileBlob = await canvasToBlob(cand.tile, "image/png"));
-  const { path, stats } = await saveImageBlobEx(blob, { dir: tileDir(scene), name: `ai-tile-${slug(job.description || "tile", "tile").slice(0, 32)}`, optimize: tileSaveOpts(job.cfg) });
+  // the tile canvas goes to the saver as it is (fix 2026-12-09: no PNG in between, the saver encodes it once)
+  const { path, stats } = await saveImageBlobEx(cand.tile, { dir: tileDir(scene), name: `ai-tile-${slug(job.description || "tile", "tile").slice(0, 32)}`, optimize: tileSaveOpts(job.cfg) });
   if (cand.logId) await updateCall(cand.logId, statsPatch(stats)).catch(() => {});
   const tile = await createTile(scene, cand.rect ?? job.tileRect, path, {
     key: `${job.id}-${cand.index}`, prompt: String(job.description ?? "").slice(0, 500), provider: job.cfg.provider, model: job.cfg.model
@@ -300,8 +299,7 @@ export async function applyTileBatchItem(item, blob, rec, savedPath, { candidate
     if (!path) {
       const cfg = getConfig(TILE_TYPE_KEY);
       const { canvas: tile } = await processResult(blob, geom, { maxEdge: outEdge(cfg) });
-      const png = await canvasToBlob(tile, "image/png");
-      const r = await saveImageBlobEx(png, { dir: rec?.pick ? candidateDir(rec.id) : tileDir(scene), name: item.meta?.name ?? "ai-tile", optimize: tileSaveOpts(cfg) });
+      const r = await saveImageBlobEx(tile, { dir: rec?.pick ? candidateDir(rec.id) : tileDir(scene), name: item.meta?.name ?? "ai-tile", optimize: tileSaveOpts(cfg) });
       path = r.path; stats = r.stats;
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };

@@ -233,11 +233,13 @@ const node = (props = {}) => {
   const lsn = {};
   return { ...props, listeners: lsn, style: {}, hidden: false, addEventListener(t, fn) { (lsn[t] ??= []).push(fn); }, fire(t) { for (const fn of lsn[t] ?? []) fn({}); } };
 };
+const persp = [node(), node()];
 function fakeWindow({ model = "gemini|gemini-nano-banana-3", style = "" } = {}) {
   const radios = ["fast", "batch"].map((v) => node({ value: v, checked: v === "fast", disabled: false }));
   const f = {
-    mode: node({ value: "map" }), name: node({ value: "AIIMG.SceneMap.GenNameDefault" }), description: node({ value: "" }), style: node({ value: style }),
-    shape: node({ value: "square" }), squares: node({ value: "24" }), model: node({ value: model }), thinking: node({ value: "medium", innerHTML: "" }),
+    view: node({ value: "flat" }), strength: node({ value: "10" }), cx: node({ value: "50" }), cy: node({ value: "50" }),
+    name: node({ value: "AIIMG.SceneMap.GenNameDefault" }), description: node({ value: "" }), style: node({ value: style }),
+    shape: node({ value: "1:1", innerHTML: "" }), squares: node({ value: "24" }), model: node({ value: model }), thinking: node({ value: "medium", innerHTML: "" }),
     run: { get value() { return radios.find((r) => r.checked)?.value; } }
   };
   const sel = {
@@ -245,7 +247,7 @@ function fakeWindow({ model = "gemini|gemini-nano-banana-3", style = "" } = {}) 
     ".aiimg-scene-nokey": node({ innerHTML: "" }), ".aiimg-scene-squares": node(), ".aiimg-scene-mode-hint": node(), ".aiimg-scene-settings": node(),
     'button[data-action="ok"]': node(), '[data-run-price="fast"]': node(), '[data-run-price="batch"]': node()
   };
-  const el = { matches: () => false, querySelector: (s) => sel[s] ?? null, querySelectorAll: (s) => (s === 'input[name="run"]' ? radios : []) };
+  const el = { matches: () => false, querySelector: (s) => sel[s] ?? null, querySelectorAll: (s) => (s === 'input[name="run"]' ? radios : s === ".aiimg-scene-persp" ? persp : []) };
   return { f, sel, el, radios, form: { elements: f } };
 }
 
@@ -273,12 +275,22 @@ await test("window: starts on Nano Banana 3 and the last style; caption, price a
     seen.batchPrice = sel['[data-run-price="batch"]'].textContent;
     seen.batchLine = sel[".aiimg-scene-price"].innerHTML;
     seen.answers = ok.callback(null, { form: w.form });
-    // OpenAI 2.6 Flare has no Batch API: Batch off, the reason said, Now checked again; no thinking levels
+    seen.perspHidden0 = persp.every((g) => g.hidden);
+    // the perspective view: its rows shown, its camera in the priced template, the answers carry the view
+    f.view.value = "perspective"; f.view.fire("change");
+    f.strength.value = "14"; f.cx.value = "40"; f.strength.fire("change");
+    seen.persp = { shown: persp.every((g) => !g.hidden), tpl: estCalls.at(-1).promptTemplate ?? "", hint: sel[".aiimg-scene-mode-hint"].textContent, answers: ok.callback(null, { form: w.form }) };
+    // the shape: 9:16 (NB3 has it), the caption follows
+    f.shape.value = "9:16"; f.shape.fire("change");
+    seen.tall = sel[".aiimg-scene-size"].innerHTML;
+    f.view.value = "flat"; f.view.fire("change");
+    // OpenAI 2.6 Flare has no Batch API: Batch off, the reason said, Now checked again; no thinking levels; its own shapes
     f.model.value = "openai|gpt-image-2.6-flare"; f.model.fire("change");
-    seen.flare = { batchOff: radios[1].disabled, now: radios[0].checked, hint: sel[".aiimg-scene-runhint"].innerHTML, thinkHidden: sel[".aiimg-scene-think"].hidden };
+    seen.flare = { batchOff: radios[1].disabled, now: radios[0].checked, hint: sel[".aiimg-scene-runhint"].innerHTML, thinkHidden: sel[".aiimg-scene-think"].hidden, shapes: f.shape.innerHTML, shape: f.shape.value };
+    f.shape.value = "1:1";
     // the mode: an untouched model follows the type; a touched one stays
-    f.mode.value = "totm"; f.mode.fire("change");
-    seen.totm = { model: f.model.value, squaresHidden: sel[".aiimg-scene-squares"].hidden, size: sel[".aiimg-scene-size"].innerHTML, shape: f.shape.value };
+    f.view.value = "totm"; f.view.fire("change");
+    seen.totm = { model: f.model.value, squaresHidden: sel[".aiimg-scene-squares"].hidden, size: sel[".aiimg-scene-size"].innerHTML, shape: f.shape.value, perspHidden: persp.every((g) => g.hidden) };
     return null;
   };
   try { assert.equal(await G.generateScene(), null); } finally { DialogV2.prompt = p0; m.api = { ...m.api, estimateGeneration: realEst }; }
@@ -293,13 +305,31 @@ await test("window: starts on Nano Banana 3 and the last style; caption, price a
   assert.equal(seen.small, "AIIMG.Sketch.SavedMap · 2048×2048 px · 171 px / AIIMG.Sketch.Square", "12 squares: 2K, the same sharpness");
   assert.ok(seen.comicDearer, "the style reprices (its text is priced as prompt input)");
   assert.ok(seen.batchPrice.startsWith("$"), seen.batchPrice);
-  assert.deepEqual(seen.answers, { mode: "map", name: "AIIMG.SceneMap.GenNameDefault", description: "a ruined chapel in a pine forest", shape: "square", squares: 24,
+  assert.deepEqual(seen.answers, { mode: "map", view: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 }, name: "AIIMG.SceneMap.GenNameDefault", description: "a ruined chapel in a pine forest", shape: "1:1", squares: 24,
     style: "comic", provider: "gemini", model: "gemini-nano-banana-3", thinkingLevel: "medium", run: "batch" });
+  // three views, the first row named apart from the Now / Batch row; the shapes are the model's aspects
+  assert.match(seen.content, /<select name="view"><option value="flat" selected>AIIMG\.SceneMap\.View\.flat<\/option><option value="perspective">AIIMG\.SceneMap\.View\.perspective<\/option><option value="totm">/);
+  assert.match(seen.content, /<option value="1:1" selected>AIIMG\.SceneMap\.Shape\.square 1:1<\/option>/);
+  assert.match(seen.content, /<option value="9:16">AIIMG\.SceneMap\.Shape\.portrait 9:16<\/option>/);
+  assert.match(seen.content, /<option value="21:9">AIIMG\.SceneMap\.Shape\.landscape 21:9<\/option>/);
+  assert.match(seen.content, /name="strength"[^]*name="cx"[^]*name="cy"/, "the sketch window's lean / centre rows");
+  assert.equal(seen.perspHidden0, true, "flat: no lean rows");
+  assert.equal(seen.persp.shown, true);
+  assert.match(seen.persp.tpl, /VIEW: CENTRAL PERSPECTIVE: one camera high above the point 40% across and 50% down the map[^]*about 14% of its distance/);
+  assert.ok(!seen.persp.tpl.includes(U.MAP_VIEW_FLAT), "the flat camera sentence swapped out");
+  assert.equal(seen.persp.hint, "AIIMG.SceneMap.ViewHint.perspective");
+  assert.deepEqual([seen.persp.answers.mode, seen.persp.answers.view], ["map", { mode: "perspective", strength: 0.14, cx: 0.4, cy: 0.5 }]);
+  assert.equal(seen.tall, "AIIMG.Sketch.SavedMap · 3060×5440 px · 128 px / AIIMG.Sketch.Square", "NB3 4K 9:16 (this test saves unshrunk: image optimisation off)");
+  { const [, w, h] = seen.tall.match(/(\d+)×(\d+)/).map(Number); assert.ok(Math.abs(w / h - 9 / 16) < 0.01, seen.tall); }
   assert.deepEqual([seen.flare.batchOff, seen.flare.now, seen.flare.thinkHidden], [true, true, true]);
+  assert.match(seen.flare.shapes, /value="9:16"/);
+  assert.ok(!/value="1:4"/.test(seen.flare.shapes), "OpenAI: only ratios within its 3:1 rule");
+  assert.equal(seen.flare.shape, "9:16", "the GM's shape kept when the new model has it");
+  assert.equal(seen.totm.perspHidden, true);
   assert.match(seen.flare.hint, /AIIMG\.GenUi\.BatchOff\.modelList/);
   assert.equal(seen.totm.model, "openai|gpt-image-2.6-flare", "the GM's model stays");
   assert.equal(seen.totm.squaresHidden, true);
-  assert.equal(seen.totm.shape, "landscape");
+  assert.equal(seen.totm.shape, "3:2");
   assert.match(seen.totm.size, /^AIIMG\.SceneMap\.GenSaved · \d+×\d+ px$/);
   const s = src("scripts/scene/scene-gen.mjs");
   assert.match(s, /\$\{runChoiceRows\(\{ cls: "aiimg-scene",/, "the sketch window's rows, not a copy");
@@ -313,7 +343,7 @@ await test("window: an untouched model follows the mode's type", async () => {
   const { DialogV2 } = foundry.applications.api;
   const p0 = DialogV2.prompt;
   let after;
-  DialogV2.prompt = async ({ render }) => { render(null, { element: w.el, setPosition() {} }); w.f.mode.value = "totm"; w.f.mode.fire("change"); after = w.f.model.value; return null; };
+  DialogV2.prompt = async ({ render }) => { render(null, { element: w.el, setPosition() {} }); w.f.view.value = "totm"; w.f.view.fire("change"); after = w.f.model.value; return null; };
   try { await G.generateScene(); } finally { DialogV2.prompt = p0; store.delete(`${MODULE_ID}.imageTypes`); }
   assert.equal(after, "openai|gpt-image-2.5-sunburst");
 });
@@ -333,13 +363,16 @@ await test("Now: the picker call gets the type, the styled words, the wanted siz
     assert.deepEqual([c.width, c.height, c.imageSize, c.provider, c.model, c.thinkingLevel, c.pick, c.count], [2400, 2400, "auto", "gemini", "gemini-nano-banana-3", "high", true, 1]);
     assert.match(c.description, /^a ruined chapel\. ART STYLE[^]*Hand-painted digital battle-map art/);
     assert.deepEqual([sc.grid.size, sc.width / sc.grid.size], [171, 24]);
-    assert.deepEqual(sc.flags[MODULE_ID], { sceneMode: "map", [STYLE_FLAG]: "painted" });
+    assert.deepEqual(sc.flags[MODULE_ID], { sceneMode: "map", [STYLE_FLAG]: "painted", sketchView: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } });
+    // a style: the template's look words left out (the style alone decides the look), the camera kept
+    assert.ok(c.promptTemplate && !c.promptTemplate.includes(U.MAP_LOOK) && c.promptTemplate.includes(U.MAP_VIEW_FLAT), c.promptTemplate);
     assert.equal(viewed, v0 + 1, "Now shows the new scene");
     assert.equal(game.user.flags[MODULE_ID][G.LAST_STYLE_FLAG], "painted", "the window starts on it next time");
     // OpenAI: the aspect only (the type's budget), as before
     await G.runSceneGen({ mode: "map", name: "B", description: "x", shape: "landscape", squares: 24, style: "", provider: "openai", model: "gpt-image-2.5-sunburst", run: "fast" });
     assert.deepEqual([calls[1].aspectRatio, calls[1].width, calls[1].imageSize], [3 / 2, undefined, undefined]);
     assert.equal(calls[1].description, "x", "no style: the words as before");
+    assert.equal(calls[1].promptTemplate, undefined, "no style, flat: the type's own template");
   } finally { G.sceneGenTestHooks.generate = null; }
 });
 
@@ -356,7 +389,8 @@ await test("Batch (Gemini NB3): one item through api.submitImageBatch, the tier 
     assert.deepEqual([rec.provider, rec.model, rec.items.length], ["gemini", "gemini-nano-banana-3", 1]);
     const it = rec.items[0];
     assert.equal(it.meta.apply, SCENE_GEN_APPLY_ID);
-    assert.deepEqual(Object.keys(it.meta.payload).sort(), ["jobId", "mode", "name", "squares", "styleId"]);
+    assert.deepEqual(Object.keys(it.meta.payload).sort(), ["jobId", "maxEdge", "mode", "name", "saved", "squares", "styleId", "view"]);
+    assert.deepEqual([it.meta.payload.maxEdge, it.meta.payload.saved], [4096, { width: 4096, height: 4096, pxPerSquare: 171 }], "the caption's size recorded");
     assert.equal(it.meta.payload.styleId, "ink");
     assert.ok(!JSON.stringify(rec).includes("a flooded crypt"), "the description stays out of the world record");
     const lines = sent.gemini[before];
@@ -435,6 +469,134 @@ await test("lang: the new keys in English and Polish", () => {
   const used = new Set([...src("scripts/scene/scene-gen.mjs").matchAll(/"(AIIMG\.[A-Za-z.]+)"/g), ...src("scripts/scene/scene-gen-entry.mjs").matchAll(/"(AIIMG\.[A-Za-z.]+)"/g), ...src("scripts/run-choice-ui.mjs").matchAll(/"(AIIMG\.[A-Za-z.]+)"/g)].map((m) => m[1]));
   for (const k of used) { assert.ok(en[k], `en ${k}`); assert.ok(pl[k], `pl ${k}`); }
   assert.equal(pl["AIIMG.SceneMap.GenOpen"], "Otwórz scenę");
+});
+
+// ---------- 2026-12-09: the real NB3 8K Batch test's fixes + the three views ----------
+await test("shapes follow the model: NB3's 14 aspects (9:16 too), OpenAI's ratios within 3:1; old names still read; the wanted size and the call's aspect follow", () => {
+  const nb3 = P.sceneShapes("gemini", "gemini-nano-banana-3");
+  assert.equal(nb3.length, 14);
+  assert.deepEqual(nb3.slice(0, 2), ["1:1", "5:4"], "square first, then landscape from the squarest");
+  assert.ok(nb3.includes("9:16") && nb3.includes("16:9") && nb3.includes("1:8"));
+  assert.ok(nb3.indexOf("4:5") > nb3.indexOf("8:1"), "portrait after landscape");
+  const oa = P.sceneShapes("openai", "gpt-image-2.6-flare");
+  assert.ok(oa.includes("9:16") && !oa.includes("1:4"));
+  assert.deepEqual(P.sceneShapes("gemini", "gemini-3-pro-image").length, 10);
+  assert.deepEqual(["square", "landscape", "portrait", "9:16", "bogus"].map(P.shapeAspect), ["1:1", "3:2", "2:3", "9:16", "1:1"]);
+  assert.deepEqual(["1:1", "16:9", "9:16"].map(P.shapeKind), ["square", "landscape", "portrait"]);
+  assert.equal(P.fitShape("1:8", oa), "9:16", "a shape the model lacks: the nearest it has");
+  assert.equal(P.fitShape("portrait", nb3), "2:3");
+  assert.deepEqual(P.wantedSize({ squares: 24, shape: "9:16", maxEdge: 8192 }), { width: 2400, height: 4267 });
+  assert.deepEqual(P.sceneSizeArgs("openai", { shape: "9:16" }), { aspectRatio: 9 / 16 });
+  const e = est({ shape: "9:16", squares: 39 });
+  assert.equal(e.width / e.height, 6120 / 10880, "NB3 sends 9:16 (the owner's ask), not 2:3");
+});
+
+await test("views: flat map, central-perspective map (the sketch's camera words, lean and centre), theatre of the mind; recorded as the sketch's view", async () => {
+  const { VIEW_FLAG } = await import("../scripts/sketch/sketch-layout.mjs");
+  const W = await import("../scripts/sketch/view-words.mjs");
+  assert.deepEqual(P.SCENE_VIEWS, ["flat", "perspective", "totm"]);
+  assert.deepEqual(P.viewChoice("flat"), { mode: "map", view: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } });
+  assert.deepEqual(P.viewChoice("perspective", { strength: 0.2, cx: 0.3, cy: 0.6 }), { mode: "map", view: { mode: "perspective", strength: 0.2, cx: 0.3, cy: 0.6 } });
+  assert.deepEqual(P.viewChoice("totm"), { mode: "totm", view: null });
+  assert.equal(P.viewChoice("?").view.mode, "flat", "default: flat");
+  const pv = P.sceneViewText({ mode: "perspective", strength: 0.1, cx: 0.5, cy: 0.5 });
+  assert.ok(pv.includes(W.perspCameraText({ cx: 0.5, cy: 0.5 })) && pv.endsWith(W.PERSP_FLAT_PARTS), "the sketch's camera words, one copy");
+  assert.match(pv, /about 10% of its distance/);
+  const persp = { mode: "perspective", strength: 0.1, cx: 0.5, cy: 0.5 };
+  const a = P.scenePrompt({ template: U.MAP_GENERATE_PROMPT, description: "a city block", mode: "map", view: persp });
+  assert.equal(a.promptTemplate, U.MAP_GENERATE_PROMPT.replace(U.MAP_VIEW_FLAT, pv));
+  assert.equal(a.description, "a city block");
+  assert.deepEqual(P.scenePrompt({ template: U.MAP_GENERATE_PROMPT, description: "x", mode: "map", view: { mode: "flat" } }), { description: "x" }, "flat: the type's template");
+  // an own template without the camera sentence: the perspective goes after the words
+  const own = P.scenePrompt({ template: "Map: {description}.", description: "a crypt", mode: "map", view: persp });
+  assert.equal(own.promptTemplate, undefined);
+  assert.ok(own.description.startsWith("a crypt. VIEW: CENTRAL PERSPECTIVE") && !own.description.endsWith("."));
+  assert.deepEqual(P.scenePrompt({ template: U.SCENE_GENERATE_PROMPT, description: "x", mode: "totm", view: persp }), { description: "x" }, "theatre of the mind: no map view");
+  // recorded where the sketch keeps its view; theatre of the mind none
+  assert.deepEqual(P.sceneData({ name: "A", src: "a", w: 100, h: 100, squares: 6, view: persp }).flags[MODULE_ID][VIEW_FLAG], persp);
+  assert.ok(!(VIEW_FLAG in P.sceneData({ name: "B", src: "b", w: 100, h: 100, mode: "totm", view: persp }).flags[MODULE_ID]));
+  // Now: the call gets the swapped template, the scene the view
+  const calls = [];
+  G.sceneGenTestHooks.generate = async (o) => { calls.push(o); return { path: "ai-image-gen/x/p.webp", cost: 0.1 }; };
+  try {
+    const sc = await G.runSceneGen({ mode: "map", view: { mode: "perspective", strength: 0.14, cx: 0.4, cy: 0.5 }, name: "P", description: "a market", shape: "1:1", squares: 24, style: "", run: "fast" });
+    assert.match(calls[0].promptTemplate, /CENTRAL PERSPECTIVE: one camera high above the point 40% across and 50% down[^]*about 14%/);
+    assert.deepEqual(sc.flags[MODULE_ID][VIEW_FLAG], { mode: "perspective", strength: 0.14, cx: 0.4, cy: 0.5 });
+    const t = await G.runSceneGen({ mode: "totm", name: "T", description: "a tavern", shape: "16:9", squares: 24, style: "", run: "fast" });
+    assert.ok(!(VIEW_FLAG in t.flags[MODULE_ID]));
+  } finally { G.sceneGenTestHooks.generate = null; }
+});
+
+await test("prompt: the map's camera is strictly top-down (the sketch's flat-view words, roofs not facades); the look words yield to a style only", async () => {
+  const W = await import("../scripts/sketch/view-words.mjs");
+  const Rn = await import("../scripts/sketch/sketch-render.mjs");
+  assert.ok(U.MAP_GENERATE_PROMPT.includes(`VIEW: ${W.TOP_DOWN_VIEW}.`));
+  assert.match(U.MAP_VIEW_FLAT, /roofs from straight above[^]*never their facades: no wall faces, window rows, fire escapes or doors seen down their sides[^]*nothing leans outward/);
+  assert.ok(Rn.SKETCH_PROMPT.includes(`VIEW (unless the notes at the end ask for CENTRAL PERSPECTIVE): ${W.TOP_DOWN_VIEW}.`), "the sketch reads the same words");
+  assert.ok(Rn.perspectiveText({ mode: "perspective", cx: 0.5, cy: 0.5 }).includes(W.perspCameraText({ cx: 0.5, cy: 0.5 })));
+  // what the template asks is unchanged: scale, edge to edge, no grid / text / tokens
+  assert.match(U.MAP_GENERATE_PROMPT, /one consistent scale \(a person would fill about one 5-foot square\), even lighting with soft shadows\. Fill the whole picture edge to edge\. No grid lines, text, labels, legend, compass, borders, frames, tokens or characters\.$/);
+  const { BUILTIN_STYLES } = await import("../scripts/sketch/sketch-styles.mjs");
+  const comic = BUILTIN_STYLES.find((x) => x.id === "comic");
+  const m = P.scenePrompt({ template: U.MAP_GENERATE_PROMPT, description: "x", style: comic, mode: "map", view: { mode: "flat" } });
+  assert.equal(m.promptTemplate, U.MAP_GENERATE_PROMPT.replace(U.MAP_LOOK, ""));
+  assert.ok(!/soft shadows/.test(m.promptTemplate) && /no soft shading/.test(m.description), "the comic style's look alone");
+  assert.ok(m.promptTemplate.includes("(a person would fill about one 5-foot square). Fill"));
+  const t = P.scenePrompt({ template: U.SCENE_GENERATE_PROMPT, description: "x", style: comic, mode: "totm" });
+  assert.equal(t.promptTemplate, U.SCENE_GENERATE_PROMPT.replace(U.SCENE_LOOK, ""));
+  assert.ok(t.promptTemplate.includes("far wall, and rich environmental detail. Fill"));
+  // the earlier defaults move to the new ones (module.mjs), an own template stays
+  assert.ok(U.LEGACY_MAP_GENERATE_PROMPTS[0].includes("(orthographic, no perspective, no horizon)") && !U.LEGACY_MAP_GENERATE_PROMPTS.includes(U.MAP_GENERATE_PROMPT));
+  assert.ok(U.LEGACY_SCENE_GENERATE_PROMPTS[0].includes("; atmospheric, mood-setting lighting and rich environmental detail."));
+  const mod = src("scripts/module.mjs");
+  assert.match(mod, /\[UPSCALE_TYPE_KEY, MAP_GENERATE_PROMPT, \[MAP_UPSCALE_PROMPT, \.\.\.LEGACY_MAP_GENERATE_PROMPTS\]\], \[TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, LEGACY_SCENE_GENERATE_PROMPTS\]/);
+  assert.match(mod, /patchSavedConfig\(key, \(s\) => \(old\.includes\(s\.promptTemplate\) \? \{ promptTemplate: now \} : null\)\)/);
+});
+
+await test("Batch: saved at the size the window showed (the type's limit at sending), not the limit when the result arrives", async () => {
+  // the record keeps the limit; the type's limit lowered afterwards
+  G.sceneGenTestHooks.submit = async (o) => o;
+  let sentO;
+  try { sentO = (await G.runSceneGen({ mode: "map", view: { mode: "perspective" }, name: "Lim", description: "x", shape: "1:1", squares: 40, style: "", run: "batch" })).batch; }
+  finally { G.sceneGenTestHooks.submit = null; }
+  const payload = sentO.items[0].payload;
+  assert.equal(payload.maxEdge, 4096);
+  assert.deepEqual(payload.view, { mode: "perspective", strength: 0.1, cx: 0.5, cy: 0.5 });
+  assert.match(sentO.promptTemplate, /CENTRAL PERSPECTIVE/, "the batch is sent the view's template too");
+  const raw = "ai-image-gen/x/lim-raw.png";
+  disk.set(raw, new Blob([PNG], { type: "image/png" }));
+  store.set(`${MODULE_ID}.imageTypes`, { [`${MODULE_ID}|upscale`]: { ...P.SCENE_TYPE_MODEL, width: 2048, height: 2048, outMaxEdge: 2048 } });
+  store.set(`${MODULE_ID}.optimizeImages`, true);
+  const OC = globalThis.OffscreenCanvas, made = [];
+  globalThis.OffscreenCanvas = class extends OC { constructor(w, h) { super(w, h); made.push([w, h]); } async convertToBlob({ type = "image/png" } = {}) { return new Blob([PNG], { type }); } };
+  bitmapSize = { width: 8192, height: 8192 };
+  pic = { w: 4096, h: 4096 };
+  try {
+    made.length = 0;
+    const r = await G.applySceneGenBatchItem({ path: raw, payload: { ...payload, jobId: "lim1" } });
+    assert.ok(made.some(([w, h]) => w === 4096 && h === 4096), `saved at the recorded 4096: ${JSON.stringify(made)}`);
+    assert.ok(!made.some(([w]) => w === 2048), "not at the type's limit now");
+    assert.deepEqual(r.scene.flags[MODULE_ID].sketchView, payload.view, "the view recorded on the scene");
+    // an older record without the limit: the type's limit now (as before)
+    made.length = 0;
+    const { maxEdge, saved, ...old } = payload;
+    await G.applySceneGenBatchItem({ path: raw, payload: { ...old, jobId: "lim2" } });
+    assert.ok(made.some(([w, h]) => w === 2048 && h === 2048), JSON.stringify(made));
+  } finally {
+    globalThis.OffscreenCanvas = OC;
+    bitmapSize = { width: 1024, height: 1024 };
+    store.delete(`${MODULE_ID}.imageTypes`); store.delete(`${MODULE_ID}.optimizeImages`);
+  }
+});
+
+await test("lang: the view row and the run row are named apart (View / When, Widok / Kiedy); three view labels and hints in both languages", () => {
+  const en = JSON.parse(src("lang/en.json")), pl = JSON.parse(src("lang/pl.json"));
+  assert.deepEqual([en["AIIMG.SceneMap.GenMode"], en["AIIMG.GenUi.When"]], ["View", "When"]);
+  assert.deepEqual([pl["AIIMG.SceneMap.GenMode"], pl["AIIMG.GenUi.When"]], ["Widok", "Kiedy"]);
+  assert.equal(pl["AIIMG.SceneMap.GenMode"], pl["AIIMG.Sketch.Mode"], "the sketch window's word for its view row");
+  assert.deepEqual(P.SCENE_VIEWS.map((v) => pl[`AIIMG.SceneMap.View.${v}`]), ["Z góry, płasko", "Z góry, perspektywa centralna", "Teatr umysłu"]);
+  for (const v of P.SCENE_VIEWS) for (const k of [`AIIMG.SceneMap.View.${v}`, `AIIMG.SceneMap.ViewHint.${v}`]) { assert.ok(en[k], `en ${k}`); assert.ok(pl[k], `pl ${k}`); }
+  for (const k of ["square", "landscape", "portrait"]) assert.ok(en[`AIIMG.SceneMap.Shape.${k}`] && pl[`AIIMG.SceneMap.Shape.${k}`]);
 });
 
 console.log(`test-scene-gen: ${passed} passed`);

@@ -12,6 +12,7 @@ import { toImage, planFrame, PAINT_MAX_EDGE } from "./sketch-frame.mjs";
 import { GRID_SQUARE, pxToSquares, canonicalLayout, viewClass, seeThrough } from "./sketch-layout.mjs";
 import { bbox, shapePoly, stackDepths, ellipsePoints, polyInside, openingRuns, centroid, inPoly, pointSeg, segsCross, edgeDist } from "./agent/geometry.mjs";
 import { layoutLabels, LINE_H } from "./sketch-labels.mjs";
+import { TOP_DOWN_VIEW, perspCameraText, PERSP_FLAT_PARTS } from "./view-words.mjs";
 import { perspCamera, topOnly, prismFaces, wallBand, wallSteps, stepInFront, wallHeight, objectHeight, standHeight, terrainModel, rampZ, DOOR_HEIGHT, WINDOW_SPAN } from "./sketch-persp.mjs";
 
 export const SKETCH_TYPE_KEY = "moinens-ai-gen.sketch-map";
@@ -937,7 +938,7 @@ export const SKETCH_PROMPT = [
   "The image is a schematic floor plan, drawn like an architect's plan in plain greys, of a top-down battle map for a tabletop role-playing game.",
   "Paint it as a finished, detailed, realistic battle map, keeping the layout exactly:",
   "every wall, door, window and object stays at the same place, size and angle, and the framing stays the same (do not zoom, crop, shift, rotate or mirror anything).",
-  "VIEW (unless the notes at the end ask for CENTRAL PERSPECTIVE): strict orthographic view from directly above (90 degrees, like a satellite photo or a roof plan) for EVERYTHING: you see only the top of each thing, never its front or sides, no perspective, no isometric or three-quarter view, no horizon, no visible heights or wall faces.",
+  `VIEW (unless the notes at the end ask for CENTRAL PERSPECTIVE): ${TOP_DOWN_VIEW}.`,
   "A fireplace or forge is its hearth and fire pit seen from above against the wall; a well is a stone ring around a dark round hole (a roof over it is seen as roof surface from above); stairs are parallel treads seen from above; a crane, bridge or gantry is its beams and rails seen from above; vehicles, machines, robots, mechs and statues show only their roofs, heads and shoulders from above, lying flat in their shape, never standing upright facing the viewer; trees are crowns seen from above; nothing tall is ever laid down flat to show its length or its front, in any style: a lamp post, street light, pole, post, column or sign (drawn as a small ring with a dark dot in its middle) is only its small round top seen from straight above (the lamp head or cap, its glow around it), its pole hidden straight below it, never a pole lying on the ground or its shadow drawn as a pole; washing machines, dryers, stoves, fridges, cabinets and other appliances (drawn with a dark strip along their back edge, and lines between the units of a row) show only their flat tops and lids, the strip being their back edge with its controls and each unit its own top, never their front doors, round glass portholes, dials or drawers.",
   "Legend (the plan's marks are only geometry: never paint their grey tones, outlines or line style):",
   "an outlined grey band is a WALL: paint a real, solid wall of that thickness (or a little thicker) along the whole band, built of a material that fits the place (dressed or rough stone, timber, wattle and daub, plaster over brick, concrete, steel plating, rock), with visible texture, a lit top surface and crisp edges; never flat black or flat grey lines;",
@@ -1156,15 +1157,12 @@ export function openingsText(layout) {
  */
 export function perspectiveText(view) {
   if (view?.mode !== "perspective") return "";
-  const pc = (v) => Math.round((Number(v) || 0) * 100);
-  return ["VIEW: CENTRAL PERSPECTIVE (this replaces the strict top-down rule above): one camera high above the point",
-    `${pc(view.cx)}% across and ${pc(view.cy)}% down the map, looking straight down, like a photo of a model taken from above.`,
+  return ["VIEW: CENTRAL PERSPECTIVE (this replaces the strict top-down rule above):", perspCameraText(view),
     "The plan is already drawn in this perspective: every wall band and every object's outline is where its TOP is seen, and the",
     "plain mid-grey four-sided faces between a thing's footprint and its top are its visible SIDES: the inner faces of walls (paint",
     "the wall's material on them, with the door leaves and window panes drawn in them) and the sides of furniture, machines and",
     "buildings, leaning outward from that point, more the farther from it and the taller the thing. Paint exactly these leaning",
-    "sides and tops; every footprint, where the sides meet the floor, stays exactly in place; things near the centre show almost",
-    "only their tops; floors, roads, water and rugs stay flat; trees show their crowns only."].join(" ");
+    "sides and tops; every footprint, where the sides meet the floor, stays exactly in place;", PERSP_FLAT_PARTS].join(" ");
 }
 
 /** The terrain note of the {description} (sketch-persp.mjs terrainModel): what the banks and ramps on the plan are, or "". */

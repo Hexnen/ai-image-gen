@@ -13,7 +13,7 @@ import { batchApplyHandler } from "../batch/external.mjs";
 import { getBatch, isActive, listBatches, TERMINAL } from "../batch/record.mjs";
 import { holdsRetry } from "../batch/outcome.mjs";
 import { saveImageBlobEx, slug, tombstoneFile, fileBytes, uploadOrThrow, ensureDir } from "../save-image.mjs";
-import { statsPatch } from "../optimize.mjs";
+import { statsPatch, BIG_QUALITY } from "../optimize.mjs";
 import { updateCall, logFreeRun } from "../call-log.mjs";
 import { redact } from "../redact.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
@@ -666,7 +666,8 @@ export async function stitchJob(t, { onProgress, opts: over, name = "" } = {}) {
   const r = await rpc("stitch", {
     url: fileUrl(st.src), plan: slim, urls: st.paths.map(fileUrl),
     // `o.stitch` (map variants): their own stitch options (stretch, lockGlobal, alignNorm…; upscale-worker stitch)
-    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: 0.92, pad: stitchPad(st, jobPad), ...(o.stitch ?? {}) }
+    // encoded once in the worker (no PNG in between) at the big-file quality (optimize.mjs BIG_QUALITY), whatever its size
+    opts: { lock: o.lock, align: o.align, hard: !!o.hard, format: "image/webp", quality: BIG_QUALITY, pad: stitchPad(st, jobPad), ...(o.stitch ?? {}) }
   }, { onProgress });
   const { path } = await saveImageBlobEx(r.blob, { dir: upscaleDir(t), name: name || resultName(st.src, st.scale, st.jobId), passthrough: true });
   await updateState(t, (s) => (s?.jobId === st.jobId ? { ...s, result: path, stitched: { ms: r.ms.total, w: r.width, h: r.height, bytes: r.blob.size } } : undefined));

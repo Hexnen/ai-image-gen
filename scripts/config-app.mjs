@@ -1,8 +1,8 @@
 import { MODULE_ID } from "./constants.mjs";
-import { MAX_EDGES, FORMATS, OPTIMIZER_ID, optimizeEnabled, optimizerApi, outputOptsFromConfig, fmtBytes } from "./optimize.mjs";
+import { MAX_EDGES, FORMATS, OPTIMIZER_ID, optimizeEnabled, optimizerApi, outputOptsFromConfig, fmtBytes, qualityInfo } from "./optimize.mjs";
 import { safeMessage } from "./redact.mjs";
 import { detectImageTypes, virtualGroups, hiddenTabsOf } from "./image-types.mjs";
-import { getConfig, setConfig, resetConfig, isConfigured, sizePresetsFor, fitConfig, clampCount, depthEnv } from "./config-store.mjs";
+import { getConfig, setConfig, resetConfig, isConfigured, sizePresetsFor, fitConfig, clampCount, depthEnv, defaultQuality } from "./config-store.mjs";
 import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT } from "./depth-settings.mjs";
 import * as providers from "./providers/index.mjs";
 import { getUsage } from "./limits.mjs";
@@ -44,6 +44,14 @@ const MAX_RUNS = 10;
 /** Gemini sizes only one model family has (0.5K: Nano Banana 2; 8K: Nano Banana 3): listed only for a model that has them. */
 const EDGE_SIZES = ["0.5K", "8K"];
 const filePicker = () => foundry.applications.apps.FilePicker.implementation;
+
+/** The Output tab's quality line: what the type's quality does (auto: its default and the big-file quality; own: one value). */
+function qualityNote(cfg) {
+  const i = qualityInfo(cfg);
+  if (!i.auto) return game.i18n.format("AIIMG.Config.OutQualityOwn", { pct: i.pct });
+  return i.bigPct ? game.i18n.format("AIIMG.Config.OutQualityAutoBig", { pct: i.pct, big: i.bigPct, edge: i.bigEdge })
+    : game.i18n.format("AIIMG.Config.OutQualityAutoOne", { pct: i.pct });
+}
 /** W6-G: editor tabs (Obraz / Głębia), in tab order. */
 const TABS = [
   { id: "image", icon: "fa-solid fa-image", label: "AIIMG.Tabs.Image" },
@@ -638,6 +646,8 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
       // JPEG has no alpha: unavailable while the transparent background is on
       outFormats: FORMATS.map((v) => ({ id: v, selected: v === cfg.outFormat, label: v.toUpperCase(), disabled: v === "jpeg" && !!cfg.transparent })),
       outQualityPct: Math.round((cfg.outQuality ?? 0.85) * 100),
+      outQualityAuto: cfg.outQualityAuto !== false,
+      outQualityNote: qualityNote(cfg),
       outOn: optimizeEnabled(),
       outVia: optimizerApi() ? game.i18n.format("AIIMG.Config.OutViaLmo", { v: game.modules.get(OPTIMIZER_ID)?.version ?? "" }) : game.i18n.localize("AIIMG.Config.OutViaBuiltin"),
       refs: refInfo?.rows ?? [],
@@ -696,7 +706,11 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     d.outFormat = fd.outFormat ?? d.outFormat;
     d.refPurpose = fd.refPurpose ?? d.refPurpose;
     if (fd.refMaxEdge !== undefined && fd.refMaxEdge !== "") d.refMaxEdge = Number(fd.refMaxEdge);
-    if (fd.outQualityPct !== undefined && fd.outQualityPct !== "") d.outQuality = Number(fd.outQualityPct) / 100;
+    // quality: "Auto" = the type's default (raised for big files when saved, optimize.mjs saveQuality); else the slider
+    const qaEl = form.querySelector("input[name=outQualityAuto]");
+    if (qaEl) d.outQualityAuto = qaEl.checked;
+    if (d.outQualityAuto !== false) d.outQuality = defaultQuality(this.selectedKey);
+    else if (fd.outQualityPct !== undefined && fd.outQualityPct !== "") d.outQuality = Number(fd.outQualityPct) / 100;
     // W6-G: the depth tab's fields are named depth.<path>; a field not in the form keeps the draft's value
     d.depth = depthFromForm(fd, d.depth, depthEnv());
     // Upscale tab: fields named upscale.<key>; checkboxes are read from the form (unchecked = absent in the data)
@@ -919,7 +933,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     for (const n of ["size", "width", "height"]) {
       el.querySelectorAll(`[name=${n}]`).forEach((f) => f.addEventListener(n === "size" ? "change" : "input", () => { this.sizeNote = null; el.querySelector("[data-role=sizeNote]")?.remove(); }));
     }
-    for (const n of ["quality", "imageSize", "thinkingLevel", "width", "height", "outMaxEdge", "outFormat", "outQualityPct"]) {
+    for (const n of ["quality", "imageSize", "thinkingLevel", "width", "height", "outMaxEdge", "outFormat", "outQualityPct", "outQualityAuto"]) {
       el.querySelectorAll(`[name=${n}]`).forEach((f) =>
         f.addEventListener(f.tagName === "SELECT" || f.type === "radio" ? "change" : "input", () => this.#onDraftInput()));
     }
@@ -1096,8 +1110,13 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     const q = el.querySelector("input[name=outQualityPct]");
     const val = el.querySelector("[data-role=outQualityVal]");
+    if (q && this.draft.outQualityAuto !== false) q.value = String(Math.round(this.draft.outQuality * 100));
     if (val && q) val.textContent = `${q.value}%`;
-    if (q && game.user.isGM) q.disabled = this.draft.outFormat === "png";
+    const qa = el.querySelector("input[name=outQualityAuto]");
+    if (q && game.user.isGM) q.disabled = this.draft.outFormat === "png" || this.draft.outQualityAuto !== false;
+    if (qa && game.user.isGM) qa.disabled = this.draft.outFormat === "png";
+    const note = el.querySelector("[data-role=outQualityNote]");
+    if (note) { note.textContent = qualityNote(this.draft); note.hidden = this.draft.outFormat === "png"; }
   }
 
   /** Remember (for this draft only) that the model change turned the transparent background off. */

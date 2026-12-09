@@ -126,12 +126,12 @@ export async function composeFigure({ doc, figure, background, figRGBA = null, w
   }
   const c = new OffscreenCanvas(w, h);
   c.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
-  const blob = await c.convertToBlob({ type: "image/png" });
   // a new file next to the original (or in ai-image-gen/_cutout), never over the figure's files
   const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const { dir } = cutoutTarget(f.original, tag);
   const stem = f.original.split(/[?#]/)[0].split("/").pop().replace(/\.[^.]+$/, "");
-  const { path } = await saveImageBlobEx(blob, { dir, name: compositeName(stem, tag), exactName: true, optimize: { ...outputOptsFromConfig(getConfig(typeKey)), ...(clear ? { alpha: true } : {}) } });
+  // the canvas goes to the saver as it is (fix 2026-12-09: no PNG in between, the saver encodes it once)
+  const { path } = await saveImageBlobEx(c, { dir, name: compositeName(stem, tag), exactName: true, optimize: { ...outputOptsFromConfig(getConfig(typeKey)), ...(clear ? { alpha: true } : {}) } });
   // the composite depth: background = one flat plane, the figure its own masked map with a feathered edge
   let depthPath = "", D = null, Dw = 0, Dh = 0;
   let fd = depth;
