@@ -82,8 +82,11 @@ await test("aigen statuses: portrait / token / depth / parallax", () => {
   assert.equal(tokenState({ img: "a/p.webp", tokenImg: "" }).state, "missing");
   assert.deepEqual(depthState({ enabled: false, img: "a/p.webp" }), { state: "n-a", detail: "off" });
   assert.equal(depthState({ enabled: true, img: "a/p.webp", map: null }).state, "missing");
-  assert.equal(depthState({ enabled: true, img: "a/p.webp", map: { t: 100 }, imageAt: 50 }).state, "ready");
-  assert.deepEqual(depthState({ enabled: true, img: "a/p.webp", map: { t: 100 }, imageAt: 500 }), { state: "stale", detail: "older" });
+  assert.equal(depthState({ enabled: true, img: "a/p.webp", map: {}, imageAt: 50, mapAt: 100 }).state, "ready");
+  assert.deepEqual(depthState({ enabled: true, img: "a/p.webp", map: {}, imageAt: 500, mapAt: 100 }), { state: "stale", detail: "older" });
+  assert.equal(depthState({ enabled: true, img: "a/p.webp", map: {}, imageAt: 500 }).state, "ready", "an unknown time never makes stale");
+  assert.deepEqual(parallaxState({ enabled: true, img: "a/p.webp", tokenImg: "a/t.webp", map: {}, imageAt: 500, mapAt: 100 }), { state: "stale", detail: "older" });
+  assert.deepEqual(parallaxState({ enabled: false, img: "a/p.webp", tokenImg: "a/p.webp" }), { state: "n-a", detail: "off" });
   assert.deepEqual(parallaxState({ enabled: true, img: "a/p.webp", tokenImg: "a/p.webp" }), { state: "n-a", detail: "same" });
   assert.equal(parallaxState({ enabled: true, img: "a/p.webp", tokenImg: "a/t.webp", map: null }).state, "missing");
 });

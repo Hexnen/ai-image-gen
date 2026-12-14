@@ -2,7 +2,8 @@
 // (the token's own map). Statuses are the pure rules of aigen-status.mjs fed from the actor, the batch records, the Now
 // jobs and the shared depth index. Plans price exactly what the generate dialog would (tiers.mjs + estimateInfo, the
 // one price the limits check); runs go through the existing flows only (prepareBatch + submitBatch = runBatch / generateCandidates + the pick
-// preview / runDepth with its download question), never around them.
+// preview / runDepth with its download question), never around them. The character sheet goes along by the generate
+// dialog's rule (charref sheetForRun: in use and not switched off for the type), and the price counts it.
 import { MODULE_ID } from "../constants.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
@@ -15,13 +16,14 @@ import { configKeyFor, resolveTargets, FIELD } from "../history-core.mjs";
 import { historyOf } from "../history.mjs";
 import { listBatches } from "../batch/record.mjs";
 import { listNowJobs } from "../workshop/registry.mjs";
-import { depthIndex } from "../depth/depth-index.mjs";
+import { depthIndex, encodeDataPath } from "../depth/depth-index.mjs";
 import { tokenDepthImage } from "../parallax/token-frame-core.mjs";
 import { slotActivity, portraitState, tokenState, depthState, parallaxState, realImage, withinApproved } from "./aigen-status.mjs";
 import { tierOf, optionsOf } from "./recipes.mjs";
 import { descriptionOf, saveDescription } from "./descriptions.mjs";
 import { locf as L } from "../ui-kit/util.mjs";
 import { depthOnFor } from "../depth-settings.mjs";
+import { sheetForRun, loadSheet } from "../charref/charref-flow.mjs";
 import { depthPriceInfo } from "../depth/price.mjs";
 import { fmtUsd } from "../image-cost.mjs";
 
@@ -32,6 +34,26 @@ const tokenDepthSrc = (a) => tokenDepthImage(a?.prototypeToken, MODULE_ID);
 const typeKeyOf = (a) => { try { return resolveTypeKey(a) || ""; } catch { return ""; } };
 // one rule with the pipeline (depth-settings.mjs depthOnFor): the Depth tab, or the Pipeline tab's Depth step (actor types)
 const depthOn = (key) => { try { return depthOnFor(getConfig(key), { actor: true }); } catch { return false; } };
+
+/**
+ * When the Data file `key` (decoded: depthIndex.keyOf) was last written, by the server's clock: HEAD's Last-Modified in
+ * ms. 0 = unknown (a URL, a data: source, a missing file, no header): that is never "older".
+ */
+export async function fileTime(key) {
+  if (!key || /^[a-z][a-z0-9+.-]*:/i.test(key)) return 0;
+  try {
+    const res = await fetch(foundry.utils.getRoute(encodeDataPath(key)), { method: "HEAD", cache: "no-store" });
+    const t = res.ok ? Date.parse(res.headers.get("last-modified") ?? "") : NaN;
+    return Number.isFinite(t) ? t : 0;
+  } catch { return 0; }
+}
+
+/** When the picture and its map were written (both by the server's clock), for "the map is older than its picture". */
+async function writeTimes(path, map) {
+  if (!map) return {};
+  const [imageAt, mapAt] = await Promise.all([fileTime(depthIndex.keyOf(path)), fileTime(map.depth)]);
+  return { imageAt, mapAt };
+}
 
 /** detail code -> the short cell word. */
 const detailText = (d) => (d ? (game.i18n.has(`AIIMG.Ready.Detail.${d}`) ? L(`AIIMG.Ready.Detail.${d}`) : d) : "");
@@ -102,11 +124,12 @@ function imageColumn({ key: column, order, target, icon }) {
         : portraitState({ img: actor.img, activity: act });
       return withText(s, s.state === "stale" ? "AIIMG.Ready.Tip.tokenOld" : s.detail === "same" ? "AIIMG.Ready.Tip.tokenSame" : "");
     },
+    previews: (actor) => [target === "token" ? tokenSrc(actor) : actor.img].filter(realImage),
     open: (actor) => import("../generate-dialog.mjs").then((m) => m.GenerateDialog.open(actor, { target })),
     plan(actor, recipe, ctx = {}) {
       const key = keyFor(actor);
       if (!key) return [];
-      const p = priceOne(actor, key, recipe, column, extra);
+      const p = priceOne(actor, key, recipe, column, extra + (sheetForRun(actor, key) ? 1 : 0));
       const description = String(ctx.description?.(actor) ?? descriptionOf(actor.uuid)).trim();
       const spec = {
         column, actorUuid: actor.uuid, actorName: actor.name, count: 1, mode: p.mode, tier: p.tier, deps,
@@ -136,9 +159,17 @@ function imageColumn({ key: column, order, target, icon }) {
           if (!description) throw new Error(L("AIIMG.Ready.Block.description"));
           saveDescription(doc.uuid, description);   // the dialog opens with it next time
           const targets = resolveTargets(s.params.target, { uuid: doc.uuid, documentName: "Actor" });
-          const extraRefs = target === "token" ? [await portraitRef(doc)] : [];
+          const sheetSrc = sheetForRun(doc, key);
+          const sheetRef = sheetSrc ? await loadSheet(sheetSrc) : null;
+          let extraRefs = target === "token" ? [await portraitRef(doc)] : [];
+          // with a sheet the prompt names each image's role (current-ref subjectPrompt) and calls the further ones style
+          // only: the token's portrait then goes first, as the subject
+          let subjectRef = null;
+          if (sheetRef && extraRefs.length) { [subjectRef] = extraRefs; extraRefs = []; }
+          const refs = { extraRefs, subjectRef, sheetRef };
+          const sentRefs = extraRefs.length + (subjectRef ? 1 : 0) + (sheetRef ? 1 : 0);
           if (s.mode === "batch") {
-            const b = await prepareBatch(doc, description, { count: 1, overrides, typeKey: key, targets, extraRefs });
+            const b = await prepareBatch(doc, description, { count: 1, overrides, typeKey: key, targets, ...refs });
             const gk = `${b.provider}|${b.model}`;
             const g = groups.get(gk) ?? { provider: b.provider, model: b.model, items: [], ids: [] };
             g.items.push(...b.items); g.ids.push(s.id);
@@ -147,12 +178,12 @@ function imageColumn({ key: column, order, target, icon }) {
           }
           if (s.params.pick === "first") {
             // a walk-away plan: the first version is used at once (history keeps the previous picture; undo stays)
-            await runFast(doc, description, { overrides, typeKey: key, targets, extraRefs });
+            await runFast(doc, description, { overrides, typeKey: key, targets, ...refs });
             ok.push(s.id);
             continue;
           }
           // owner decision B: Teraz always previews (Use / Discard / Again next to the current image)
-          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs, targets });
+          const res = await generateCandidates(doc, description, { count: 1, overrides, typeKey: key, targets, ...refs });
           if (!res.candidates.length) throw new Error(res.failed?.[0]?.error ?? "no image");
           // p4fix R-20: a plan waits for this pick, maybe for hours: the paid versions go to disk now (not applied), so a
           // reload or a closed preview loses nothing; the plan reopens them from disk for free. Use reuses the saved file.
@@ -165,8 +196,8 @@ function imageColumn({ key: column, order, target, icon }) {
           const runCfg = effectiveConfig(key, overrides);
           const app = PickApp.open({
             document: doc, candidates: res.candidates, meta: res.meta, source: "memory", targets,
-            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key, extraRefs, targets }),
-            regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, extraRefs: extraRefs.length, mode: "fast", cfg: runCfg, typeKey: key }).cost })
+            regenerate: () => generateCandidates(doc, description, { count: 1, overrides, typeKey: key, targets, ...refs }),
+            regenerateInfo: () => ({ count: 1, cost: estimateTotalInfo(doc, { count: 1, extraRefs: sentRefs, mode: "fast", cfg: runCfg, typeKey: key }).cost })
           });
           // p4fix R-15: the plan waits on this window: it comes on top of the board (which may be in front)
           frontSoon(app);
@@ -222,13 +253,20 @@ function depthColumn({ key: column, order, icon, ofToken }) {
       const enabled = depthOn(key);
       const p = pathOf(actor);
       const map = enabled && realImage(p) ? await depthIndex.lookup(p).catch(() => null) : null;
+      const times = await writeTimes(p, map);
       if (ofToken) {
-        const s = parallaxState({ enabled, img: actor.img, tokenImg: p, map });
-        return withText(s, s.detail === "off" ? "AIIMG.Ready.Tip.depthOff" : s.detail === "same" ? "AIIMG.Ready.Tip.parallaxSame" : "AIIMG.Ready.Tip.parallax");
+        const s = parallaxState({ enabled, img: actor.img, tokenImg: p, map, ...times });
+        return withText(s, s.detail === "off" ? "AIIMG.Ready.Tip.depthOff" : s.detail === "same" ? "AIIMG.Ready.Tip.parallaxSame"
+          : s.state === "stale" ? "AIIMG.Ready.Tip.parallaxOld" : "AIIMG.Ready.Tip.parallax");
       }
-      const hist = historyOf(actor, "portrait");
-      const s = depthState({ enabled, img: p, map, imageAt: hist[0]?.next && hist[0].next === p ? hist[0].at : 0 });
+      const s = depthState({ enabled, img: p, map, ...times });
       return withText(s, s.detail === "off" ? "AIIMG.Ready.Tip.depthOff" : s.state === "stale" ? "AIIMG.Ready.Tip.depthOld" : "");
+    },
+    async previews(actor) {
+      const p = pathOf(actor);
+      if (!realImage(p) || (ofToken && p === actor.img)) return [];
+      const map = await depthIndex.lookup(p).catch(() => null);
+      return map?.depth ? [map.depth] : [];
     },
     async open(actor) {
       const key = typeKeyOf(actor);

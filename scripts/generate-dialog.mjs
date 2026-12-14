@@ -8,7 +8,8 @@ import {
   loadRefs, subjectOf, sheetSendEdge
 } from "./generate-flow.mjs";
 import { pickCurrentImage, SUBJECT_PURPOSE } from "./current-ref.mjs";
-import { sheetFor } from "./charref/charref-flow.mjs";
+import { sheetFor, loadSheet } from "./charref/charref-flow.mjs";
+import { loadPrefs, savePrefs, typePrefs, saveTypePrefs, sheetWanted } from "./dialog-prefs.mjs";
 import { sourceTag } from "./cost-learning.mjs";
 import { ImageConfigApp } from "./config-app.mjs";
 import { PickApp } from "./pick-app.mjs";
@@ -46,20 +47,6 @@ export { describeError };
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
-const PREFS_KEY = `${MODULE_ID}.dialogPrefs`;
-const loadPrefs = () => {
-  try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; }
-};
-const savePrefs = (p) => {
-  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...loadPrefs(), ...p })); } catch { /* storage unavailable */ }
-};
-/** UX phase 2: what was used last time for one image type (tier, timing, versions, a custom model). */
-const typePrefs = (key) => loadPrefs().byType?.[key] ?? {};
-const saveTypePrefs = (key, p) => {
-  if (!key) return;
-  const all = loadPrefs().byType ?? {};
-  savePrefs({ byType: { ...all, [key]: { ...(all[key] ?? {}), ...p } } });
-};
 /** UX F15: the last description per document (client storage: no document write, nothing for players to see). */
 const DESC_KEY = `${MODULE_ID}.descriptions`;
 const loadDescs = () => {
@@ -258,7 +245,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     /** The current image sent as the subject: off until chosen, then remembered per image type (dev/current-ref-notes.md). */
     this.useCurrent = !!typePrefs(key).currentRef;
     /** The character sheet (Karta postaci) as the subject reference: ON when the actor has one, unless switched off for this type. */
-    this.useSheet = typePrefs(key).sheetRef !== false;
+    this.useSheet = sheetWanted(key);
   }
 
   /** The actor's character sheet in use ("" = none, or "use in generation" off in its window). */
@@ -958,14 +945,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         }
       }
       // the character sheet: read once at the click too
-      let sheetRef = null;
-      if (sheetSrc) {
-        try { [sheetRef] = await loadRefs([sheetSrc], signal); }
-        catch (e) {
-          if (e?.name === "AbortError") throw e;
-          throw Object.assign(new Error(game.i18n.format("AIIMG.Gen.Sheet.LoadFailed", { error: e?.message ?? String(e) })), { code: "sheet-ref" });
-        }
-      }
+      const sheetRef = sheetSrc ? await loadSheet(sheetSrc, signal) : null;
       if (mode === "fast") {
         // Owner decision B: nothing is applied unseen. One version opens as a preview next to the current image
         // (Use / Discard / Again); more versions open the picker. "Use" keeps the old image in the history.

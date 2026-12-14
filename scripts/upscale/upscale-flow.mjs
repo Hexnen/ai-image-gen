@@ -248,7 +248,7 @@ export const steppeProblemText = (r) => (r?.ok ? "" : L(`AIIMG.Steppe.Why.${r?.r
  * Przygotowanie okna: wymiary obrazu (worker), plan kafli, koszt, ewentualny zapisany stan do wznowienia.
  * `opts` = opcje tego biegu (domyślnie z zakładki Upscale typu).
  */
-export async function prepareUpscale(target, { opts, mode = "fast", provider = "", source = "", whole = false, extra = null } = {}) {
+export async function prepareUpscale(target, { opts, mode = "fast", provider = "", source = "", whole = false, extra = null, sweep = true } = {}) {
   const t = target;
   const current = sourceOf(t);
   if (!current) throw new Error(L(t.kind === "scene" ? "AIIMG.Upscale.ErrNoBackground" : "AIIMG.Upscale.ErrNoImage"));
@@ -264,7 +264,7 @@ export async function prepareUpscale(target, { opts, mode = "fast", provider = "
   const plan = planUpscale({ srcW: dims.w, srcH: dims.h, R, opts: o, engine: [STEPPE, RUNWARE].includes(cfg.provider) ? cfg.provider : "", whole });
   const prompt = promptOf(cfg, o);
   const resumable = !!state && sameJob(state, { src, plan, cfg, opts: o, field: t.field, prompt });
-  sweepTiles(t);   // D192: tiles of finished jobs of this target (in the background, once per folder per page load)
+  if (sweep) sweepTiles(t);   // D192: tiles of finished jobs of this target (in the background, once per folder per page load); `sweep` false = only pricing
   // Steppe: can this browser run it (the window says why not; the pipeline skips the step)
   const steppe = cfg.provider === STEPPE ? await steppeReady() : null;
   return { target: t, src, current, srcW: dims.w, srcH: dims.h, alpha: !!dims.alpha, up, cfg, plan, opts: o, prompt, perTile: perTileEstimate(cfg, o, mode), state, resumable, steppe, extra };

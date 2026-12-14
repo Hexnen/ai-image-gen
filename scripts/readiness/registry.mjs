@@ -25,6 +25,7 @@
 //   open      (actor, {focus}) => void   opens the owning editor at that slot (generate dialog, TH workshop, ...)
 //   plan?     (actor, recipe, ctx) => JobSpec[]   what this column would make for the actor under the recipe; [] = nothing
 //             to do (already as the recipe wants). See plan.mjs for the JobSpec shape (the dependency runner's input).
+//   previews? (actor) => [paths]   the pictures of this cell, for the character's tree (thumbnails)
 //   estimate? (jobSpecs) => {cost, low?, source?}   price of the given specs again (e.g. after the mode changed); default:
 //             the sum of the specs' own `est`
 //   run?      (jobSpecs, ctx) => {ok:string[], failed:{id, error, code?}[], picks?:string[]}   submits the specs through
@@ -83,7 +84,7 @@ export function cleanEntry(e = {}) {
     label: typeof e.label === "function" ? e.label : str(e.label, 80) || key,
     short: typeof e.short === "function" ? e.short : str(e.short, 40) || null,
     icon: str(e.icon, 80), manual: !!e.manual, deps: Object.freeze(deps),
-    applies: fn(e.applies), status: e.status, open: e.open,
+    applies: fn(e.applies), status: e.status, open: e.open, previews: fn(e.previews),
     plan: e.manual ? null : fn(e.plan), estimate: fn(e.estimate), run: e.manual ? null : fn(e.run),
     recipe: Object.freeze(recipe)
   });

@@ -9,6 +9,7 @@ import { getConfig, fitConfig, renderPrompt } from "../config-store.mjs";
 import { getKey } from "../settings.mjs";
 import { executeGeneration, estimateInfo, assertCanApply, loadRefs, maxRefsFor } from "../generate-flow.mjs";
 import { purposeOverride } from "../ref-convert.mjs";
+import { sheetWanted } from "../dialog-prefs.mjs";
 import { saveImageBlobEx, slug, sniffMime } from "../save-image.mjs";
 import { outputOptsFromConfig, statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
@@ -35,6 +36,18 @@ export function sheetFor(doc) {
   if (doc?.documentName !== "Actor") return "";
   const s = charRefState(doc);
   return s.use && s.path ? s.path : "";
+}
+
+/** The sheet a run of image type `typeKey` sends: the one in use, unless the GM switched it off for that type. */
+export const sheetForRun = (doc, typeKey) => (sheetWanted(typeKey) ? sheetFor(doc) : "");
+
+/** The sheet's file as the run's reference; a sheet that cannot be read stops the run before anything is sent. */
+export async function loadSheet(path, signal) {
+  try { return (await loadRefs([path], signal))[0]; }
+  catch (e) {
+    if (e?.name === "AbortError") throw e;
+    throw Object.assign(new Error(game.i18n.format("AIIMG.Gen.Sheet.LoadFailed", { error: e?.message ?? String(e) })), { code: "sheet-ref" });
+  }
 }
 
 /** The type key of the actor's sheets (its portrait type). */

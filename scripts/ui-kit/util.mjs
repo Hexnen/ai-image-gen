@@ -21,6 +21,26 @@ export const hintTip = (text, cls = "") => (text ? ` <i class="fa-regular fa-cir
  */
 export const rerender = (app) => app?.render?.();
 
+/**
+ * Keep the focused field across a re-render that replaces `content`: call before replacing, then call the returned
+ * function. Matched by data-focus; a text field keeps its caret, selection and scroll.
+ */
+export function keepFocus(content) {
+  const f = content.ownerDocument.activeElement;
+  const key = content.contains(f) ? (f.dataset.focus ?? null) : null;
+  if (!key) return () => {};
+  const at = typeof f.selectionStart === "number" ? { start: f.selectionStart, end: f.selectionEnd, dir: f.selectionDirection, top: f.scrollTop } : null;
+  return () => {
+    const el = [...content.querySelectorAll("[data-focus]")].find((x) => x.dataset.focus === key);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (at && typeof el.setSelectionRange === "function") {
+      el.setSelectionRange(at.start, at.end, at.dir);
+      el.scrollTop = at.top;
+    }
+  };
+}
+
 const i18n = () => globalThis.game?.i18n ?? null;
 const fill = (text, data = {}) => String(text).replace(/\{(\w+)\}/g, (m, k) => (k in data ? String(data[k]) : m));
 

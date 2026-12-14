@@ -576,8 +576,8 @@ export const defaultTargets = (document) => resolveTargets("portrait", { uuid: d
  * Fast dla jednej wersji bez podglądu: generuj, zapisz plik i podmień obraz dokumentu (z historią). The dialog no longer
  * uses this (owner decision B: Teraz always previews); kept for callers that apply directly. @returns {Promise<string>}
  */
-export async function runFast(document, description, { signal, extraRefs = [], extraRefPurposes = [], onSaved, overrides, typeKey, targets } = {}) {
-  const res = await generateCandidates(document, description, { count: 1, extraRefs, extraRefPurposes, signal, overrides, typeKey, targets });
+export async function runFast(document, description, { signal, extraRefs = [], extraRefPurposes = [], subjectRef = null, sheetRef = null, onSaved, overrides, typeKey, targets } = {}) {
+  const res = await generateCandidates(document, description, { count: 1, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, overrides, typeKey, targets });
   const cand = res.candidates[0];
   try {
     const path = await commitCandidate(document, cand, res.meta, { targets });

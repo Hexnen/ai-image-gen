@@ -39,6 +39,7 @@
 .aiimg-rd .aiimg-rd-colhead button { all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; width: 100%; padding: 2px 4px; border-radius: 5px; text-align: center; line-height: 1.15; }
 .aiimg-rd .aiimg-rd-colhead button:hover { background: var(--rd-soft); }
 .aiimg-rd .aiimg-rd-colhead button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 1px; }
+.aiimg-rd-colhead.is-others > span { display: flex; flex-direction: column; align-items: center; gap: 3px; }
 .aiimg-rd-colhead.is-manual > span { display: flex; flex-direction: column; align-items: center; gap: 3px; opacity: .8; font-style: italic; }
 .aiimg-rd-colhead i { opacity: .75; }
 .aiimg-rd-rowhead { position: sticky; left: 0; z-index: 1; background: var(--rd-bg); text-align: left; font-weight: 400; padding: 5px 8px 5px 10px; border-bottom: 1px solid color-mix(in srgb, var(--rd-line) 60%, transparent); border-right: 1px solid var(--rd-line); max-width: 260px; }
@@ -54,15 +55,94 @@
 .aiimg-rd-rrecipe { font-size: var(--font-size-11, 11px); opacity: .72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiimg-rd-desc { display: flex; gap: 4px; margin-top: 5px; }
 .aiimg-rd-desc input { flex: 1 1 auto; min-width: 0; height: 26px; font-size: var(--font-size-12, 12px); border-color: var(--rd-warn); }
-.aiimg-rd-cell { padding: 3px; border-bottom: 1px solid color-mix(in srgb, var(--rd-line) 60%, transparent); text-align: center; vertical-align: middle; }
-.aiimg-rd-cellin { display: flex; align-items: center; gap: 3px; justify-content: center; min-height: 30px; padding: 2px 4px; border-radius: 6px; border: 1px solid transparent; }
+/* bottom-aligned: the state pills of a row stay on one line, with the pictures above them */
+.aiimg-rd-cell { padding: 3px; border-bottom: 1px solid color-mix(in srgb, var(--rd-line) 60%, transparent); text-align: center; vertical-align: bottom; }
+.aiimg-rd-cellin { display: flex; flex-direction: column; align-items: center; gap: 3px; justify-content: flex-end; min-height: 30px; padding: 2px 4px; border-radius: 6px; border: 1px solid transparent; }
 .aiimg-rd-cell.is-selected .aiimg-rd-cellin { border-color: var(--rd-accent); background: color-mix(in srgb, var(--rd-accent) 12%, transparent); }
 .aiimg-rd-cellsel { flex: 0 0 auto; margin: 0; }
+.aiimg-rd-pick { display: flex; align-items: center; justify-content: center; gap: 3px; min-height: 24px; }
+/* the cell's pictures (the tree's thumbnail button): one 48 px; several 23 px in a block of four a row */
+.aiimg-rd-thumbs { display: flex; justify-content: center; align-items: center; }
+.aiimg-rd .aiimg-rd-thumbs .aiimg-tn-thumb { width: 48px; height: 48px; min-height: 48px; }
+.aiimg-rd .aiimg-rd-cell[data-col="strip"] .aiimg-rd-thumbs .aiimg-tn-thumb { width: 96px; }
+.aiimg-rd-thumbs.is-many { display: grid; grid-template-columns: repeat(4, 23px); gap: 2px; }
+.aiimg-rd .aiimg-rd-thumbs.is-many .aiimg-tn-thumb { width: 23px; height: 23px; min-height: 23px; border-radius: 3px; }
 .aiimg-rd .aiimg-rd-open { all: unset; box-sizing: border-box; cursor: pointer; min-width: 0; max-width: 100%; padding: 2px; border-radius: 999px; }
 .aiimg-rd .aiimg-rd-open:hover .aiimg-kit-pill-text { text-decoration: underline; text-underline-offset: 2px; }
 .aiimg-rd .aiimg-rd-open:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 1px; }
 /* bugfix L-8: "not used" reads quieter by weight and the muted dashed edge, not by fading the text below 4.5:1 */
 .aiimg-rd-cell[data-state="n-a"] .aiimg-kit-pill { font-weight: 400; font-style: italic; }
+
+/* ---- list filter: search + only with gaps ---- */
+.aiimg-rd-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; flex: 1 0 100%; }
+.aiimg-rd .aiimg-rd-filter input[type=search] { flex: 0 1 260px; width: 260px; height: 28px; }
+.aiimg-rd-filter label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-size-12, 12px); cursor: pointer; }
+.aiimg-rd-filter input[type=checkbox] { margin: 0; }
+.aiimg-rd-table tr[hidden], .aiimg-rd-nomatch[hidden], .aiimg-rd-hiddensel[hidden] { display: none; }
+.aiimg-rd .aiimg-rd-face { all: unset; flex: 0 0 32px; width: 32px; height: 32px; cursor: pointer; }
+
+/* ---- one character's tree: each picture indented under the one it is made from ---- */
+.aiimg-tree-head { justify-content: flex-start; }
+.aiimg-tree-head .aiimg-rd-recipe { margin-left: auto; }
+.aiimg-tree-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.aiimg-tree-who img { width: 40px; height: 40px; flex: 0 0 40px; border: 0; border-radius: 6px; object-fit: cover; object-position: 50% 15%; }
+.aiimg-tree-who h2 { margin: 0; padding: 0; border: 0; font-size: var(--font-size-18, 18px); line-height: 1.2; text-wrap: balance; }
+.aiimg-tree-who p { margin: 0; font-size: var(--font-size-12, 12px); opacity: .85; font-variant-numeric: tabular-nums; }
+.aiimg-tree { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 8px 14px 12px; }
+.aiimg-tree ul { list-style: none; margin: 0; padding: 0; }
+.aiimg-tree li { margin: 0; position: relative; }
+.aiimg-tree ul ul { margin-left: 16px; padding-left: 16px; }
+/* the branch lines: an elbow to each row, a trunk down to the next sibling */
+.aiimg-tree ul ul > li::before { content: ""; position: absolute; left: -16px; top: 0; width: 14px; height: 18px; border-left: 1px solid var(--rd-line); border-bottom: 1px solid var(--rd-line); }
+.aiimg-tree ul ul > li:not(:last-child)::after { content: ""; position: absolute; left: -16px; top: 18px; bottom: 0; border-left: 1px solid var(--rd-line); }
+/* one line a row, so the whole character is seen at once */
+.aiimg-tn-row { display: grid; grid-template-columns: 72px minmax(11em, 1fr) 13em 21em; gap: 2px 10px; align-items: center; padding: 1px 6px; border-radius: 8px; border: 1px solid transparent; }
+.aiimg-tn-row:hover { background: var(--rd-soft); }
+.aiimg-tn-row.is-next { border-color: var(--rd-accent); background: color-mix(in srgb, var(--rd-accent) 10%, transparent); }
+.aiimg-rd .aiimg-tn-thumb { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-height: 30px; flex: 0 0 auto; margin: 0; padding: 0; overflow: hidden; border-radius: 6px; border: 1px solid var(--rd-line); background: var(--rd-soft); }
+.aiimg-rd button.aiimg-tn-thumb { cursor: zoom-in; }
+.aiimg-rd button.aiimg-tn-thumb:hover { border-color: currentColor; }
+.aiimg-rd .aiimg-tn-thumb:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 1px; }
+/* the first column: a picture is shown large; a node without one keeps the small dashed icon, so the two never look alike */
+.aiimg-tn-thumbs { display: flex; justify-content: center; align-items: center; }
+.aiimg-rd .aiimg-tn-thumbs .aiimg-tn-thumb:not(.is-empty) { width: 72px; height: 72px; min-height: 72px; margin: 2px 0; }
+.aiimg-tree ul ul > li:has(> .aiimg-tn-row.has-pic)::before { height: 40px; }
+.aiimg-tn-thumb img, .aiimg-tn-thumb video { width: 100%; height: 100%; object-fit: contain; border: 0; border-radius: 0; }
+.aiimg-rd .aiimg-tn-thumb.is-empty { border-style: dashed; background: transparent; font-size: 14px; }
+.aiimg-tn-thumb.is-empty i { opacity: .55; }
+.aiimg-tn-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 0 100%; margin: 2px 0; }
+.aiimg-rd .aiimg-tn-strip .aiimg-tn-thumb { width: 44px; height: 44px; min-height: 44px; border-radius: 4px; }
+.aiimg-tn-more { font-size: var(--font-size-11, 11px); font-weight: 700; opacity: .8; }
+.aiimg-tn-main { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+.aiimg-tn-title { margin: 0; padding: 0; border: 0; font-size: var(--font-size-14, 14px); font-weight: 700; line-height: 20px; overflow-wrap: anywhere; }
+.aiimg-tn-note { margin: 0; max-width: 70ch; font-size: var(--font-size-12, 12px); line-height: 1.3; opacity: .8; }
+.aiimg-tn-note.is-wait, .aiimg-tn-note.is-warn, .aiimg-tn-note.is-error { opacity: 1; }
+.aiimg-tn-note.is-warn i { color: var(--rd-warn); }
+.aiimg-tn-note.is-error { color: var(--rd-error); }
+.aiimg-rd .aiimg-tn-mini { width: 18px; height: 18px; border: 0; border-radius: 3px; object-fit: cover; vertical-align: middle; }
+.aiimg-tn-desc { display: flex; flex: 1 0 100%; align-items: flex-start; gap: 6px; margin: 2px 0; }
+.aiimg-rd .aiimg-tn-desc textarea { flex: 1 1 auto; min-width: 0; min-height: 30px; height: 30px; resize: vertical; font-size: var(--font-size-13, 13px); }
+.aiimg-tn-state { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.aiimg-tn-price { font-size: var(--font-size-12, 12px); font-variant-numeric: tabular-nums; }
+.aiimg-tn-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.aiimg-rd .aiimg-tn-btn { flex: 0 0 auto; width: auto; height: auto; min-height: 26px; margin: 0; padding: 2px 8px; display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-size-12, 12px); line-height: 1.2; }
+.aiimg-rd .aiimg-tn-btn.is-primary:not(:disabled) { border-color: var(--rd-accent); background: color-mix(in srgb, var(--rd-accent) 22%, transparent); font-weight: 700; }
+.aiimg-rd .aiimg-tn-row.is-next .aiimg-tn-btn.is-primary:not(:disabled) { background: var(--aiimg-fill); border-color: var(--aiimg-fill); color: #fff; }
+.aiimg-rd .aiimg-tn-btn:disabled { opacity: .5; }
+.aiimg-tn-row.is-muted .aiimg-tn-title { font-weight: 500; font-style: italic; }
+.aiimg-tree-token { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--rd-line); background: var(--rd-soft); }
+.aiimg-tree-token p { margin: 0; max-width: 75ch; font-size: var(--font-size-12, 12px); }
+
+/* the table's "other pictures" cell: what is missing, then what is there */
+.aiimg-rd .aiimg-rd-others .aiimg-rd-open { display: flex; flex-direction: column; align-items: center; height: auto; gap: 2px; white-space: normal; text-align: center; }
+.aiimg-rd-others small { max-width: 18ch; font-size: var(--font-size-11, 11px); line-height: 1.25; opacity: .8; }
+
+/* ---- the enlarged picture under the pointer (on <body>: above every window, never takes the pointer) ---- */
+.aiimg-rd-zoom { position: fixed; z-index: 10000; pointer-events: none; box-sizing: border-box; padding: 6px; display: flex; flex-direction: column; align-items: center; border-radius: 8px; background: #14131b; color: #f1f0f5; box-shadow: 0 10px 32px rgba(0, 0, 0, .65), 0 2px 6px rgba(0, 0, 0, .5); animation: aiimg-rd-zoom-in .12s cubic-bezier(.22, 1, .36, 1); }
+.aiimg-rd-zoom img, .aiimg-rd-zoom video { display: block; max-width: none; margin: 0; border: 0; border-radius: 4px; object-fit: contain; }
+.aiimg-rd-zoom p { width: 0; min-width: 100%; margin: 4px 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: var(--font-size-12, 12px); line-height: 16px; }
+@keyframes aiimg-rd-zoom-in { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .aiimg-rd-zoom { animation: none; } }
 
 /* ---- plan ---- */
 .aiimg-rd-plan { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 12px; }

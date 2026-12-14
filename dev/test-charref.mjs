@@ -356,7 +356,8 @@ await test("UI source: menu entry, window, config tab fields, generate dialog ro
   assert.match(app, /for \(const k of \["prompt", "template", "aspect", "sendSize"\]\) if \(fd\[`charRef\.\$\{k\}`\] !== undefined\)/);
   const d = read("scripts/generate-dialog.mjs");
   assert.equal((d.match(/subjectRef, sheetRef, overrides/g) ?? []).length, 3, "Teraz, Again, Batch");
-  assert.match(d, /this\.useSheet = typePrefs\(key\)\.sheetRef !== false;/, "on when a sheet exists");
+  assert.match(d, /this\.useSheet = sheetWanted\(key\);/, "on when a sheet exists");
+  assert.match(read("scripts/dialog-prefs.mjs"), /sheetWanted = \(key\) => typePrefs\(key\)\.sheetRef !== false;/, "one rule for the dialog and the board");
   assert.match(read("templates/generate.hbs"), /name="useSheet"/);
   const used = new Set();
   for (const f of ["templates/charref.hbs", "scripts/charref/charref-app.mjs", "templates/config.hbs"]) {

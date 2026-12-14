@@ -18,6 +18,15 @@ export function collapseRows(items = []) {
   return [...rows.values()];
 }
 
+/** A name or a search text folded for matching: lower case, no accents (Polish ł too). */
+export const foldText = (s) => String(s ?? "").toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\u0142/g, "l").trim();
+
+/** Does the name match the search (every word of it, in any order)? An empty search matches everything. */
+export function matchesName(name, query) {
+  const n = foldText(name);
+  return foldText(query).split(/\s+/).every((w) => n.includes(w));
+}
+
 /** Rows sorted for the board: by name, case- and accent-insensitive in the client language. */
 export function sortRows(rows, lang = "en") {
   let coll;

@@ -2,12 +2,14 @@
 //   api.readiness  {version, STATES, register(entry), unregister(key), list(), changed(), status(actor, key?)}
 //   api.recipes    {version, store(), list(), get(id), forActor(actor), save(recipe), remove(id), setDefault(type, id),
 //                   saveCustom(recipe), open({id}), name(recipe), wants, tierOf, optionsOf, CUSTOM_ID}
-//   api.openReadiness({source, folder, scenes})
+//   api.openReadiness({source, folder, scenes, actor})   actor = uuid: that character's genealogy tree
+//   portrait menu "charTree": the same tree, from the AI button on the actor sheet's portrait
 //   api.plans      {version, list(), get(id), approve(planId, jobId), retry(planId, jobId), skip(planId, jobId), cancel(planId),
 //                   remove(planId)}  (part 2, I-5: the board's chained plans; plan-engine.mjs)
 // GM only (module.mjs attaches it for the GM); the recipes world setting is registered on every client.
 import { MODULE_ID } from "../constants.mjs";
 import { settingGet } from "../sync/settings.mjs";
+import { resolveTypeKey } from "../image-types.mjs";
 import { createRegistry, cellStatus, STATES, READINESS_VERSION } from "./registry.mjs";
 import {
   RECIPE_SETTING, normalizeStore, getRecipe, recipeFor, upsertRecipe, removeRecipe, setDefault, mergeCustom, wants, tierOf, optionsOf, CUSTOM_ID
@@ -66,8 +68,23 @@ function recipeOp(name, args, fn) {
   return worldOp(RECIPE_SETTING, name, args, { local: () => { here = true; return write(fn); } }).then((s) => (here ? s : normalizeStore(s)));
 }
 
+/** The AI button on a portrait opens this character's tree (world actors with an image type; a token's actor = its base). */
+function registerTreeEntry() {
+  const baseOf = (doc) => (doc?.documentName === "Actor" && !doc.pack ? game.actors.get(doc.id ?? "") ?? null : null);
+  import("../portrait-menu.mjs").then(({ registerPortraitAction }) => registerPortraitAction({
+    id: "charTree", order: 5, icon: "fa-solid fa-sitemap", label: "AIIMG.PortraitMenu.Tree",
+    visible: (doc) => !!game.user?.isGM && !!baseOf(doc) && !!resolveTypeKey(baseOf(doc)),
+    run: (doc) => import("./board-app.mjs").then((m) => m.ReadinessApp.open({
+      actor: baseOf(doc).uuid,
+      // an unlinked token's sheet: the tree is the base actor's, and says what the token itself shows
+      token: doc.isToken ? { name: doc.token?.name ?? doc.name, img: doc.img, src: doc.token?.texture?.src ?? "" } : null
+    }))
+  })).catch((e) => console.warn(`${MODULE_ID} | character tree entry`, e));
+}
+
 export function buildReadinessApi() {
   registerAigenColumns(readinessRegistry);
+  registerTreeEntry();
   const reg = readinessRegistry;
   return {
     readiness: Object.freeze({

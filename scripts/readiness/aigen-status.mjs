@@ -1,6 +1,7 @@
 // UX phase 4 (I-3): ai-gen's cell statuses as pure rules (node tests: dev/test-readiness.mjs). The Foundry side that
 // gathers the inputs (actor fields, batch records, Now jobs, the depth index) is aigen-columns.mjs.
 import { samePath, normPath } from "../history-core.mjs";
+import { isStale } from "./registry.mjs";
 
 /** A real picture (not empty, not Foundry's default SVG icons / mystery man). */
 export const realImage = (p) => !!normPath(p) && !/^icons\/svg\//.test(normPath(p)) && !/\.svg$/i.test(normPath(p));
@@ -76,22 +77,22 @@ export function tokenState({ img, tokenImg, activity, portraitHistory = [] }) {
 
 /**
  * A depth map of an image: n-a when depth is off for the type, missing without the picture or without a map, ready with
- * one; stale when the map is older than the last time this very file was written (`imageAt`, ms; 0 = unknown).
+ * one; stale when the picture's file was written after the map's file. `imageAt` / `mapAt` = the two files' write times
+ * by the server's clock (aigen-columns.mjs fileTime, ms; 0 = unknown: never stale).
  */
-export function depthState({ enabled, img, map, imageAt = 0 }) {
+export function depthState({ enabled, img, map, imageAt = 0, mapAt = 0 }) {
   if (!enabled) return { state: "n-a", detail: "off" };
   if (!realImage(img) || !map) return { state: "missing" };
-  const t = Number(map.t) || 0;
-  if (t > 0 && imageAt > 0 && imageAt > t) return { state: "stale", detail: "older" };
-  return { state: "ready" };
+  return isStale(mapAt, imageAt) ? { state: "stale", detail: "older" } : { state: "ready" };
 }
 
-/** The token's own depth map (token parallax): n-a when the token shows the portrait (the portrait's map serves it). */
-export function parallaxState({ enabled, img, tokenImg, map }) {
-  if (!enabled) return { state: "n-a", detail: "off" };
-  if (realImage(tokenImg) && realImage(img) && samePath(img, tokenImg)) return { state: "n-a", detail: "same" };
-  if (!realImage(tokenImg) || !map) return { state: "missing" };
-  return { state: "ready" };
+/**
+ * The token's own depth map: n-a when the token shows the portrait (the portrait's map serves it), else the portrait
+ * map's rule for the picture the token's map belongs to (`tokenImg`: a Tokenizer-framed token's unframed picture).
+ */
+export function parallaxState({ enabled, img, tokenImg, map, imageAt, mapAt }) {
+  if (enabled && realImage(tokenImg) && realImage(img) && samePath(img, tokenImg)) return { state: "n-a", detail: "same" };
+  return depthState({ enabled, img: tokenImg, map, imageAt, mapAt });
 }
 
 /** The board / plan approved `approved` for a paid map: its real price may differ by rounding only (p4fix R-18). */
