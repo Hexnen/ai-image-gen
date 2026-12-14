@@ -9,6 +9,8 @@ import { hasPicture } from "../scene/theatre.mjs";
 import { sceneShapes, fitShape, sceneSizeArgs, SCENE_DESCRIPTION_FLAG, SCENE_TYPE_MODEL } from "../scene/scene-gen-plan.mjs";
 import { registerImageType } from "../image-types.mjs";
 import { registerBatchApply } from "../batch/external.mjs";
+import { listBatches, TERMINAL } from "../batch/record.mjs";
+import { holdsRetry } from "../batch/outcome.mjs";
 import { getConfig } from "../config-store.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { saveImageBlobEx, slugWith, typeDirFor, dropUsedRaw, isTombBlob, keepRawFiles } from "../save-image.mjs";
@@ -103,7 +105,7 @@ export function previewSplash(scene, id) {
 export function estimateSplash(scene, o = {}) {
   const typeKey = S.SPLASH_TYPE_KEY;
   const cfg = getConfig(typeKey);
-  const sizeArgs = sceneSizeArgs(o.provider ?? cfg.provider, { mode: "totm", shape: o.shape || S.SPLASH_SHAPE });
+  const sizeArgs = sceneSizeArgs(o.provider ?? cfg.provider, { mode: "totm", shape: o.shape || S.SPLASH_SHAPE, ...(o.tier ? { tier: o.tier } : {}) });
   const description = S.splashDescription(o.description, o.style, scene.name);
   const template = S.splashTemplate(cfg.promptTemplate, o.reference);
   const prompt = { description, ...(template ? { promptTemplate: template } : {}) };
@@ -112,16 +114,20 @@ export function estimateSplash(scene, o = {}) {
   return { ...e, typeKey, sizeArgs, prompt, modelArgs: model };
 }
 
+/** What the "new splash" window starts from: the default style, the scene's saved description, 16:9, the map if it has one. */
+export function splashDefaults(scene) {
+  return { style: defaultStyle(), description: String(scene.flags?.[MODULE_ID]?.[SCENE_DESCRIPTION_FLAG] ?? ""), shape: S.SPLASH_SHAPE, reference: hasPicture(scene) };
+}
+
 /** The "new splash" window. -> the answers or null. */
 async function ask(scene) {
   const { DialogV2 } = foundry.applications.api;
   const [{ runChoiceRows, runIn, wireRunChoice }, { shapeOptionsHtml, priceLine }, { hintTip }] = await Promise.all([
     import("../run-choice-ui.mjs"), import("../scene/scene-gen.mjs"), import("../ui-kit/util.mjs")]);
-  const map = hasPicture(scene);
-  const style0 = defaultStyle();
-  const words0 = String(scene.flags?.[MODULE_ID]?.[SCENE_DESCRIPTION_FLAG] ?? "");
+  const start = splashDefaults(scene);
+  const { style: style0, description: words0, reference: map } = start;
   const optsIn = (f) => {
-    if (!f) return { style: style0, description: words0, shape: S.SPLASH_SHAPE, reference: map };
+    if (!f) return start;
     const r = runIn(f);
     return { style: f.style.value, description: f.description.value.trim(), shape: f.shape.value, reference: map && f.reference.checked,
       ...(r.provider ? { provider: r.provider } : {}), ...(r.model ? { model: r.model } : {}), ...(r.thinkingLevel ? { thinkingLevel: r.thinkingLevel } : {}), run: r.mode };
@@ -179,18 +185,23 @@ export async function newSplash(scene) {
   return a ? runSplash(scene, a) : null;
 }
 
-/** One run from the window's answers. Now: the picker, then the scene's list. Batch: added when the result arrives. */
-export async function runSplash(scene, a) {
+/**
+ * One run from the window's answers. Now: the picker, then the scene's list. Batch: added when the result arrives.
+ * `pick: false` (api.splash): no picker, the one picture goes straight to the list. `onError`: told why nothing was added.
+ */
+export async function runSplash(scene, a, { pick = true, onError = null } = {}) {
   if (!game.user?.isGM || !scene) return null;
+  const failed = (err) => { onError?.(err); return fail(err); };
+  const refuse = (text) => { onError?.(new Error(text)); ui.notifications.warn(text); return null; };
   const api = game.modules.get(MODULE_ID)?.api;
   const reference = a.reference && hasPicture(scene) ? mapLevelOf(scene).background.src : "";
   const refs = reference ? { refs: [reference] } : {};
   const batch = a.run === "batch";
   let e;
   try { e = estimateSplash(scene, { ...a, reference: !!reference }); }
-  catch (err) { return fail(err); }
-  if (!e.hasKey && !splashTestHooks.generate && !splashTestHooks.submit) { ui.notifications.warn(F("AIIMG.SceneMap.GenNoKey", { provider: e.providerLabel })); return null; }
-  if (batch && !e.canBatch) { ui.notifications.warn(F(batchOffKey(e.noBatchReason, "list"), { model: esc(e.modelLabel), provider: esc(e.providerLabel) })); return null; }
+  catch (err) { return failed(err); }
+  if (!e.hasKey && !splashTestHooks.generate && !splashTestHooks.submit) return refuse(F("AIIMG.SceneMap.GenNoKey", { provider: e.providerLabel }));
+  if (batch && !e.canBatch) return refuse(F(batchOffKey(e.noBatchReason, "list"), { model: esc(e.modelLabel), provider: esc(e.providerLabel) }));
   const { description, promptTemplate } = e.prompt;
   const tpl = promptTemplate ? { promptTemplate } : {};
   const { imageSize, ...size } = e.sizeArgs;
@@ -206,24 +217,70 @@ export async function runSplash(scene, a) {
       const record = await submit({ ...common, apply: SPLASH_APPLY_ID, items: [{ id: `${jobId}-0`, description, name: scene.name, ...size, ...refs, saveTo: { ...saveTo, name: `${slugWith(scene.name, "-raw", "splash")}-${jobId}` }, payload }] });
       ui.notifications.info(F("AIIMG.Splash.BatchSent", { name: esc(scene.name) }));
       return { mode: "batch", batch: record };
-    } catch (err) { return fail(err); }
+    } catch (err) { return failed(err); }
   }
   let res;
   try {
     const generate = splashTestHooks.generate ?? api.generateImage;
-    res = await generate({ ...common, description, name: scene.name, count: 1, pick: true, ...size, ...refs, saveTo,
+    res = await generate({ ...common, description, name: scene.name, count: 1, pick, ...size, ...refs, saveTo,
       title: F("AIIMG.Splash.NewTitle", { name: scene.name }), resume: { apply: SPLASH_APPLY_ID, payload, saveTo } });
-  } catch (err) { return err?.cancelled ? null : fail(err); }
-  if (!res?.path) return null;
+  } catch (err) {
+    if (err?.cancelled) { onError?.(err); return null; }
+    return failed(err);
+  }
+  if (!res?.path) { onError?.(new Error("No picture came back.")); return null; }
   try {
     const item = await addSplash(scene, { path: res.path, style, job: jobId });
     await res.settle?.();
     return item;
   } catch (err) {
     await res.release?.();   // the picture waits in Pracownia: accepting it adds it
-    return fail(err);
+    return failed(err);
   }
 }
+
+/* ---------- api.splash (macros, other modules; GM) ---------- */
+
+/** The window's starting answers with the caller's over them (`tier` = Gemini size "1K"/"2K"/"4K"; without it: automatic). */
+const answers = (scene, o = {}) => {
+  const d = { ...splashDefaults(scene), run: "now", ...o };
+  return { ...d, reference: d.reference && hasPicture(scene) };
+};
+
+/**
+ * The scene's splash pictures sent in a Batch and not on its list yet: "waiting" (at the provider) or "unsaved" (paid, its save
+ * failed: "retry" in the batches window). A caller that would pay again looks here first.
+ */
+function pendingSplash(scene) {
+  const listed = new Set(S.splashRecord(scene).items.map((i) => i.id));
+  return listBatches().flatMap((rec) => {
+    const done = TERMINAL.includes(rec.status);
+    if (done && !holdsRetry(rec)) return [];
+    return (rec.items ?? []).filter((i) => i.meta?.apply === SPLASH_APPLY_ID && i.meta.payload?.sceneUuid === scene.uuid && !listed.has(i.meta.payload.jobId))
+      .map((i) => ({ batch: rec.id, job: i.meta.payload.jobId, style: i.meta.payload.styleId ?? "", status: done ? "unsaved" : "waiting", created: rec.createdAt }));
+  });
+}
+
+export const splashApi = Object.freeze({
+  version: 1,
+  styles: () => S.SPLASH_STYLES.map((s) => ({ id: s.id, name: L(S.styleNameKey(s.id)) })),
+  /** Can the scene's map go along as the model's guide? */
+  hasMap: (scene) => hasPicture(scene),
+  list: (scene) => S.splashRecord(scene).items,
+  pending: pendingSplash,
+  /** Price and settings of one run, nothing sent: api.estimateGeneration's fields. */
+  estimate: (scene, o) => estimateSplash(scene, answers(scene, o)),
+  /**
+   * PAID: one splash picture for the scene, no window: the "new splash" window's own run (runSplash). Asks nothing, so the
+   * caller confirms first (and looks at list / pending). -> {item, error}: `run: "now"` (default) = the added list entry;
+   * `run: "batch"` = the batch record (the picture is added later, by whichever GM page collects it). Or why there is none.
+   */
+  async generate(scene, o) {
+    let error = null;
+    const item = await runSplash(scene, answers(scene, o), { pick: false, onError: (e) => { error = e; } });
+    return { item: item?.mode === "batch" ? item.batch : item, error };
+  }
+});
 
 /* ---------- batch and recovered pictures ---------- */
 

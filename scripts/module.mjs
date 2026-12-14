@@ -31,7 +31,7 @@ import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { registerSceneDrop } from "./scene/scene-drop.mjs";
 import { registerSceneTiles } from "./scene/scene-tile.mjs";
 import { registerTheatre } from "./scene/theatre.mjs";
-import { registerSplashEntry, registerSplashJobs } from "./splash/splash.mjs";
+import { registerSplashEntry, registerSplashJobs, splashApi } from "./splash/splash.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
 import { registerSceneGen } from "./scene/scene-gen-entry.mjs";
 import { registerNowPicks } from "./batch/now-entry.mjs";
@@ -133,6 +133,8 @@ Hooks.once("ready", async () => {
         list: () => import("./workshop/pracownia-app.mjs").then((m) => m.PracowniaApp.collectRows())
       },
       generate: (document) => GenerateDialog.open(document),
+      // 2026-12-15: a scene's splash pictures without the window (splash/splash.mjs splashApi)
+      splash: splashApi,
       // UX phase 4 (I-3/I-4): readiness registry (other modules register their asset columns), recipes, the board
       ...buildReadinessApi(),
       openPick: (batchId) => openPickForBatch(batchId),

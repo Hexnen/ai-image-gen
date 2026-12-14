@@ -118,4 +118,66 @@ test("lang: every Splash key in EN and PL", () => {
   }
 });
 
+// api.splash: the window's own run without the picker (Foundry globals faked; the provider is a hook: nothing is sent)
+const notes = [], written = [], asked = [], sent = [];
+globalThis.ui = { notifications: { info: (m) => notes.push(m), warn: (m) => notes.push(m), error: (m) => notes.push(m) } };
+globalThis.foundry = { utils: { randomID: () => "job1", escapeHTML: (s) => String(s) }, data: { fields: new Proxy({}, { get: () => class {} }) } };
+globalThis.game = {
+  user: { isGM: true }, i18n: { localize: (k) => k, format: (k) => k },
+  settings: { get: (mod, k) => (k === S.SPLASH_STYLE_SETTING ? "painted" : {}), settings: new Map() },
+  modules: { get: () => ({ api: { estimateGeneration: (a) => { asked.push(a); return { hasKey: true, canBatch: true, perImage: 0.06 }; } } }) }
+};
+const { splashApi, splashTestHooks } = await import("../scripts/splash/splash.mjs");
+const live = { uuid: "Scene.x", name: "Bunker", flags: { [MODULE_ID]: { sceneDescription: "Wet concrete" } },
+  levels: { contents: [] }, initialLevel: { id: "l", background: { src: "w/map.webp" }, flags: {} },
+  async update(ch) { written.push(ch); this.flags[MODULE_ID].splash = ch[`flags.${MODULE_ID}.splash`]; } };
+splashTestHooks.sketch = async () => "w/sketch.webp";
+
+const nano = { style: "noir", provider: "gemini", model: "gemini-nano-banana-3", thinkingLevel: "medium", tier: "2K", shape: "16:9" };
+splashTestHooks.generate = async (o) => { sent.push(o); return { path: "w/new.webp", settle: async () => sent.push("settled") }; };
+const ok = await splashApi.generate(live, nano);
+test("api.splash: the window's run, no picker: model, size, thinking, map, saved to the scene's list", () => {
+  assert.equal(ok.error, null);
+  assert.deepEqual([ok.item.path, ok.item.sketch, ok.item.style], ["w/new.webp", "w/sketch.webp", "noir"]);
+  const o = sent[0];
+  assert.deepEqual([o.pick, o.count, o.provider, o.model, o.thinkingLevel, o.imageSize], [false, 1, "gemini", "gemini-nano-banana-3", "medium", "2K"]);
+  assert.ok(Math.abs(o.aspectRatio - 16 / 9) < 1e-9);
+  assert.deepEqual(o.refs, ["w/map.webp"]);
+  assert.match(o.description, /^Wet concrete\. Art style: a noir/);
+  assert.ok(o.promptTemplate === undefined || o.promptTemplate.endsWith(MAP_REFERENCE_SENTENCE));
+  assert.equal(o.resume.payload.sceneUuid, "Scene.x");
+  assert.equal(sent[1], "settled");
+  assert.equal(written.length, 1);
+  assert.deepEqual([asked.at(-1).imageSize, asked.at(-1).refsCount], ["2K", 1]);
+});
+splashTestHooks.generate = async () => { throw new Error("provider down"); };
+const bad = await splashApi.generate(live, nano);
+test("api.splash: a failed run answers with the reason and writes nothing", () => {
+  assert.equal(bad.item, null);
+  assert.equal(bad.error.message, "provider down");
+  assert.equal(written.length, 1);
+});
+
+splashTestHooks.submit = async (o) => { sent.push(o); return { id: "b1" }; };
+const batched = await splashApi.generate(live, { ...nano, run: "batch" });
+test("api.splash: Batch goes through the window's batch path with the same choices; nothing is written yet", () => {
+  assert.deepEqual([batched.error, batched.item.id], [null, "b1"]);
+  const o = sent.at(-1), it = o.items[0];
+  assert.deepEqual([o.apply, o.model, o.thinkingLevel, o.imageSize], [`${MODULE_ID}.splash`, "gemini-nano-banana-3", "medium", "2K"]);
+  assert.deepEqual([it.refs, it.payload.sceneUuid, it.payload.styleId], [["w/map.webp"], "Scene.x", "noir"]);
+  assert.equal(asked.at(-1).mode, "batch");
+  assert.equal(written.length, 1);
+});
+{
+  const rec = (id, status, job, more = {}) => ({ id, status, createdAt: 1, items: [{ id: `${job}-0`, meta: { apply: `${MODULE_ID}.splash`, payload: { jobId: job, sceneUuid: "Scene.x", styleId: "noir" } } }], ...more });
+  const slots = [rec("a", "pending", "j-wait"), rec("b", "done", "j-done"), rec("c", "pending", live.flags[MODULE_ID].splash.items[0].id)];
+  const get = game.settings.get;
+  game.settings.get = (mod, k) => (/^batch\.\d+$/.test(k) ? slots[Number(k.split(".")[1])] ?? {} : get(mod, k));
+  const waiting = splashApi.pending(live);
+  game.settings.get = get;
+  test("api.splash: pending lists a scene's batches still out, not finished or already listed ones", () => {
+    assert.deepEqual(waiting.map((p) => [p.batch, p.job, p.style, p.status]), [["a", "j-wait", "noir", "waiting"]]);
+  });
+}
+
 console.log(`${passed} passed`);
