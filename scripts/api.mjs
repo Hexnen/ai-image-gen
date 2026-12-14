@@ -12,7 +12,7 @@ import * as providers from "./providers/index.mjs";
 import { executeGeneration, estimateInfo, templateChars, loadRefs, normalizeRef, maxRefsFor, MAX_VERSIONS, sendableRefs } from "./generate-flow.mjs";
 import { submitBatch } from "./batch/index.mjs";
 import { batchApplyHandler } from "./batch/external.mjs";
-import { saveImageBlobEx, saveRawImageEx, slug } from "./save-image.mjs";
+import { saveImageBlobEx, saveRawImageEx, slug, typeDirFor } from "./save-image.mjs";
 import { outputOptsFromConfig, recordedOutput, statsPatch } from "./optimize.mjs";
 import { updateCall } from "./call-log.mjs";
 import { redact } from "./redact.mjs";
