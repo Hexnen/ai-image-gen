@@ -1,7 +1,9 @@
 <section class="aiimg-pick-body">
+  {{#if subject}}<p class="aiimg-pick-subject">{{subject}}</p>{{/if}}
   {{#if parkedNote}}<p class="aiimg-warn aiimg-pick-parked"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{parkedNote}}</p>{{/if}}
-  <p class="aiimg-pick-hint">{{hint}}</p>
-  <div class="aiimg-pick-grid{{#if preview}} aiimg-pick-preview{{/if}}">
+  <p class="aiimg-pick-hint{{#if subject}} is-action{{/if}}">{{hint}}</p>
+  {{#if note}}<p class="aiimg-pick-hint">{{note}}</p>{{/if}}
+  <div class="aiimg-pick-grid{{#if wide}} aiimg-pick-preview{{/if}}">
     {{#each current}}
     <figure class="aiimg-pick-card aiimg-pick-current">
       {{#if src}}
@@ -19,6 +21,7 @@
       <button type="button" class="aiimg-pick-thumb" data-action="zoom" data-uid="{{uid}}" aria-label="{{localize 'AIIMG.Pick.Zoom'}} #{{index}}" data-tooltip="AIIMG.Pick.Zoom" data-tooltip-direction="UP">
         <img src="{{src}}" alt="#{{index}}">
       </button>
+      {{#if ../candidateTag}}<span class="aiimg-current-tag aiimg-pick-newtag">{{../candidateTag}}</span>{{/if}}
       <figcaption>
         <span>#{{index}}{{#if cost}} · {{cost}}{{/if}}{{#if size}} · <small class="aiimg-size" data-role="size" data-uid="{{uid}}" data-tooltip="AIIMG.Pick.SizeTip">{{size}}</small>{{/if}}</span>
         <button type="button" class="primary" data-action="use" data-uid="{{uid}}" {{#if ../busy}}disabled{{/if}}>
@@ -31,9 +34,9 @@
 
   {{#if error}}<p class="aiimg-error"><i class="fa-solid fa-circle-xmark"></i> {{error}}</p>{{/if}}
   {{#if regenLimit}}<p class="aiimg-error aiimg-pick-limit" role="status"><i class="fa-solid fa-sack-dollar"></i> {{regenLimit}} <button type="button" class="aiimg-kit-link" data-action="openLimits"><i class="fa-solid fa-sliders"></i> {{localize "AIIMG.Gen.OpenLimits"}}</button></p>{{/if}}
-  {{#unless memory}}
+  {{#if diskNote}}
   <p class="notes"><i class="fa-solid fa-circle-info"></i> {{localize "AIIMG.Pick.DiskNote"}} <code>{{folder}}</code></p>
-  {{/unless}}
+  {{/if}}
 
   <footer class="aiimg-footer aiimg-pick-footer">
     {{#if memory}}{{#unless preview}}

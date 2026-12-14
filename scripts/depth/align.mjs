@@ -33,8 +33,12 @@ export const MEASURE_LONG = 512;
  *  maxFold: share of the work grid where the warp folds (Jacobian ≤ 0.1); above it the field is dropped (global fit only).
  *  edgeHit / edgeHitPx: without a reference, the share of the map's silhouette lying within edgeHitPx (at MEASURE_LONG)
  *    of a strong picture edge. WEAK: a correct map scores 0.64-0.95 on painted pictures, so only gross shifts warn.
+ *  minIoU / maxScale / maxShift (2026-12-14, the "pokój" scene map): when a warp is allowed at all. Registration is made
+ *    for ONE figure; on a top-down map the two "figures" share almost nothing (IoU 0.26) and the fit stretched the map by
+ *    24% and cut off its bottom. Below minIoU nothing is registered; a global fit beyond maxScale (|k - 1|) or maxShift
+ *    (|d|) is not a re-drawn figure; and the edge distance must never get worse (see acceptWarp).
  */
-export const ALIGN_LIMITS = Object.freeze({ okIoU: 0.97, okEdge: 0.005, goodIoU: 0.95, goodEdge: 0.008, maxFold: 0.005, edgeHit: 0.5, edgeHitPx: 3, minSide: 32 });
+export const ALIGN_LIMITS = Object.freeze({ okIoU: 0.97, okEdge: 0.005, goodIoU: 0.95, goodEdge: 0.008, maxFold: 0.005, edgeHit: 0.5, edgeHitPx: 3, minSide: 32, minIoU: 0.5, maxScale: 0.15, maxShift: 0.08 });
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
@@ -372,6 +376,16 @@ export function measure(D, w, h, { ref = null, L = null } = {}) {
 const passes = (r, iouMin, edgeMax) => r.iou >= iouMin && r.edge <= edgeMax;
 
 /**
+ * May a measured warp replace the map? Null = yes, else the reason it may not: "implausible" (the global fit A is no
+ * small re-draw correction), "noGain" (score not better), "worseEdges" (more overlap bought with outlines further off).
+ */
+export function acceptWarp(before, after, A, limits = ALIGN_LIMITS) {
+  if (Math.max(Math.abs(A.kx - 1), Math.abs(A.ky - 1)) > limits.maxScale || Math.max(Math.abs(A.dx), Math.abs(A.dy)) > limits.maxShift) return "implausible";
+  if (score(after) <= score(before)) return "noGain";
+  return after.edge > before.edge ? "worseEdges" : null;
+}
+
+/**
  * Check and (when needed and possible) align a generative map D (w×h, 0..1, near = bright, BEFORE post-processing).
  * @param {{mask?:Float32Array|null, depth?:Float32Array|null}|null} ref  full-size reference (see the header)
  * @param {Float32Array|null} L  picture luminance (full size), only used without a reference
@@ -393,6 +407,9 @@ export function alignDepth(D, w, h, { ref = null, L = null, limits = ALIGN_LIMIT
   }
   if (passes(before, limits.okIoU, limits.okEdge)) return done({ D, status: "ok", warped: false, before, after: null });
 
+  // no figure in common with the reference (a map, or another picture): nothing to register, the map stays as it is
+  if (before.iou < limits.minIoU) return done({ D, status: "warn", warped: false, before, after: null, reason: "noCommonFigure" });
+
   // registration at the work size
   const k = fitLong(w, h, Math.min(WORK_LONG, Math.max(w, h)));
   const Dm = resample(D, w, h, k.w, k.h);
@@ -409,10 +426,14 @@ export function alignDepth(D, w, h, { ref = null, L = null, limits = ALIGN_LIMIT
   const Dw = warpFull(D, w, h, A, ux, uy, k.w, k.h);
   const afterG = measure(Dg, w, h, { ref });
   const afterW = measure(Dw, w, h, { ref });
-  const useField = field.fold <= limits.maxFold && score(afterW) >= score(afterG);
+  // the better of the two that may be used: the field warp (unless it folds), else the global fit alone
+  const fieldOk = field.fold <= limits.maxFold && !acceptWarp(before, afterW, A, limits);
+  const useField = fieldOk && (score(afterW) >= score(afterG) || !!acceptWarp(before, afterG, A, limits));
   const after = useField ? afterW : afterG;
   const global = { kx: A.kx, ky: A.ky, dx: A.dx, dy: A.dy };
-  if (score(after) <= score(before)) return done({ D, status: "warn", warped: false, before, after, global, field, reason: "noGain" });
+  const refused = useField ? null : acceptWarp(before, afterG, A, limits);
+  // refused: `after` stays null, so every text reports the numbers of the map that is actually saved
+  if (refused) return done({ D, status: "warn", warped: false, before, after: null, global, field, reason: refused });
   const out = useField ? Dw : Dg;
   // `warp` (2026-12-09): the same warp for another layer of this picture (NB3's normals, run.mjs): warpFull(X, w, h, ...warp.args)
   const warp = { args: useField ? [A, ux, uy, k.w, k.h] : [A] };

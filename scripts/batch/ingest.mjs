@@ -8,6 +8,7 @@ import { statsPatch } from "../optimize.mjs";
 import { claimLease, releaseLease, markIngested, patchBatch, holdsLease, checkLease, leasePageId } from "./record.mjs";
 import { applyBatchItem, finishPatch } from "./apply.mjs";
 import { role, confirmRole } from "../sync/lib.mjs";
+import { mergeResults } from "../workshop/result-pictures.mjs";
 
 /**
  * Stage 5 (2026-12-01, sync-primitives.md §14) FENCE before each result is saved / applied: this page still holds the batch's ingest
@@ -51,6 +52,7 @@ export function stateOf(rec) {
     // file saved at `saved` (its apply failed, the next attempt reuses the file and saves nothing, so it had no stats to log)
     savedStats: { ...(ing.savedStats ?? {}) },
     nextTry: { ...(ing.nextTry ?? {}) },
+    results: { ...(ing.results ?? {}) },     // 2026-12-14: item id -> the file made of its result (Pracownia's thumbnail)
     costs: { ...(ing.costs ?? {}) },         // D161: item id -> cost of every settled item (the end of the batch books the missing ones)
     applying: ing.applying ?? null,         // D160: {id, page, path}: the apply intent written right before the side effect
     // 2026-12-09 (a paid scene whose save failed twice, then worked, left no trace: the reason was only a console.warn on the
@@ -76,6 +78,7 @@ export function resultOf(st) {
 const persist = (rec, st) =>
   markIngested(rec.id, st.done, st.cost, st.failed, st.candidates, {
     attempts: st.attempts, saved: st.saved, nextTry: st.nextTry, costs: st.costs, ...(st.applying ? { applying: st.applying } : {}),
+    ...(Object.keys(st.results).length ? { results: st.results } : {}),
     ...(Object.keys(st.savedStats).length ? { savedStats: st.savedStats } : {}),
     ...(Object.keys(st.saveErrors).length ? { saveErrors: st.saveErrors } : {}), ...(Object.keys(st.seen).length ? { seen: st.seen } : {})
   });
@@ -120,8 +123,10 @@ export const retryableOf = (failed) => (failed ?? []).filter((f) => f?.retry);
  * (before, the log row and the cost were written even then: a thawed tab booked the cost of a result its sibling also booked).
  * `saveFailed`: obraz JEST u dostawcy, zawiódł tylko zapis/podpięcie -> wpis z `retry: true` (W6-K), nie strata.
  */
-async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidate, parked = false, stats, saveFailed = false, reason }) {
+async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, result, candidate, parked = false, stats, saveFailed = false, reason }) {
   st.done.add(id);
+  const made = ok ? result ?? path : undefined;
+  if (made) st.results[id] = made;
   if (st.applying?.id === id) st.applying = null;
   if (Number(cost) > 0) st.costs[id] = Number(cost);
   if (!ok) {
@@ -147,7 +152,7 @@ async function settle(rec, st, id, { ok, error, cost = 0, tokens, path, candidat
   // key (finishBatch); a page that books it again writes the same key. Before D161 the cost was added to this page's share here
   // and was lost in that gap (P20: 0.04 of 0.05 in 4 of 4 runs).
   await bookItemCosts(rec.id, { [id]: cost }).catch((e) => console.warn(`moinens-ai-gen | batch ${rec.id}: cost of ${id} not booked yet (booked at the end)`, e));
-  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats), seenAt, saveTries });
+  await logBatchResult(rec, id, { ok, error, cost, tokens, ...statsPatch(stats), seenAt, saveTries, resultPath: made });
   return marked;
 }
 
@@ -175,7 +180,7 @@ async function handleRow(rec, st, item, row) {
     return false;
   }
   if (st.applying?.id === id) st.applying = null;   // the side effect failed: no intent stays behind (the item is retried)
-  if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
+  if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, result: r.result, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) {
     st.saved[id] = r.path;
     if (r.stats) st.savedStats[id] = { bytesBefore: r.stats.bytesBefore ?? null, bytesAfter: r.stats.bytesAfter ?? null, via: r.stats.via ?? null };
@@ -242,6 +247,8 @@ export async function finishBatch(cur, st, { terminalStatus = "done", error, ext
   // W6-K: ile opłaconych obrazów czeka na ponowienie zapisu (+ gdzie je pobrać ponownie: `extra.remote`)
   const retryable = retryableOf(r.failed).length;
   patch.retryable = retryable || undefined;
+  const results = mergeResults(cur.results, st.results);
+  if (results.length) patch.results = results;
   // 2026-12-09: the failed save attempts stay on the finished record (the batches window, the notification)
   patch.saveErrors = Object.keys(st.saveErrors).length ? st.saveErrors : undefined;
   if (retryable && extra) Object.assign(patch, extra);

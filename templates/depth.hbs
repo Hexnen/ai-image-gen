@@ -7,19 +7,43 @@
     </div>
   </div>
 
-  <div class="aiimg-depthrun-row">
-    <label for="aiimg-depthrun-engine">{{localize "AIIMG.Depth.EngineLabel"}}</label>
-    <select id="aiimg-depthrun-engine" name="engine" {{#if busy}}disabled{{/if}}>
-      {{#each engines}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
-    </select>
-    {{#if generative}}<em class="aiimg-tag aiimg-exp">{{localize "AIIMG.Depth.Experimental"}}</em>{{/if}}
+  <div class="aiimg-tabs" role="tablist">
+    {{#each passes.tabs}}<button type="button" class="aiimg-tab" role="tab" data-action="passTab" data-pass="{{id}}" aria-selected="{{#if selected}}true{{else}}false{{/if}}"><i class="{{icon}}" inert></i> {{label}}{{#if badge}} <span class="aiimg-pass-badge">{{badge}}</span>{{/if}}</button>{{/each}}
   </div>
-  <p class="hint" data-tooltip-text="{{setLine}}">{{plainLine}}</p>
-  {{#if generative}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.GenWarn"}}</p>{{/if}}
+  {{#if passes.depthTab}}
+  <section class="aiimg-pass" role="tabpanel" data-pass-panel="depth">
+    <p class="aiimg-pass-what">{{localize "AIIMG.Pass.Depth.What"}}</p>
+    <p class="aiimg-pass-use">{{localize "AIIMG.Pass.Depth.Use"}}</p>
+    <label class="aiimg-pass-on"><input type="checkbox" name="doDepth" {{#if passes.depthOn}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Pass.Depth.On"}}</label>
+    <p class="aiimg-pass-cost">{{passes.depthCost}}</p>
+    <div class="aiimg-pass-opts" {{#unless passes.depthOn}}hidden{{/unless}}>
+      <div class="aiimg-depthrun-row">
+        <label for="aiimg-depthrun-engine">{{localize "AIIMG.Depth.EngineLabel"}}</label>
+        <select id="aiimg-depthrun-engine" name="engine" {{#if busy}}disabled{{/if}}>
+          {{#each engines}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+        </select>
+        {{#if generative}}<em class="aiimg-tag aiimg-exp">{{localize "AIIMG.Depth.Experimental"}}</em>{{/if}}
+      </div>
+      <p class="hint" data-tooltip-text="{{setLine}}">{{plainLine}}</p>
+      {{#if generative}}<p class="aiimg-warn"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.GenWarn"}}</p>
+      <label class="aiimg-pass-on"><input type="checkbox" name="align" {{#if alignOn}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Pass.Depth.Align"}}</label>{{/if}}
+    </div>
+  </section>
+  {{else}}
+  <section class="aiimg-pass" role="tabpanel" data-pass-panel="normals">
+    <p class="aiimg-pass-what">{{localize "AIIMG.Pass.Normals.What"}}</p>
+    <p class="aiimg-pass-use">{{localize "AIIMG.Pass.Normals.Use"}}</p>
+    <label class="aiimg-pass-on"><input type="checkbox" name="doNormals" {{#if passes.normalsOn}}checked{{/if}} {{#if busy}}disabled{{/if}}> {{localize "AIIMG.Pass.Normals.On"}}</label>
+    <p class="aiimg-pass-cost">{{passes.normalsCost}}</p>
+    <p class="aiimg-pass-target">{{passes.target}}</p>
+    {{#if passes.normalsOn}}<p class="hint">{{passes.normalsModel}}</p>{{/if}}
+  </section>
+  {{/if}}
+  <p class="aiimg-pass-total" role="status">{{passes.summary}}</p>
 
   <div class="aiimg-depthrun-row">
-    <button type="button" class="primary" data-action="run" {{#if busy}}disabled{{/if}} {{#unless path}}disabled{{/unless}}>
-      <i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}fa-layer-group{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.Run"}}
+    <button type="button" class="primary" data-action="run" {{#if busy}}disabled{{/if}} {{#unless passes.canRun}}disabled{{/unless}}>
+      <i class="fa-solid {{#if busy}}fa-spinner fa-spin{{else}}fa-play{{/if}}" aria-hidden="true"></i> {{localize "AIIMG.Pass.Run"}}
     </button>
     <span class="aiimg-depthrun-status" data-role="status" role="status" aria-live="polite">{{statusText}}</span>
   </div>
@@ -33,6 +57,7 @@
     <button type="button" data-action="retrySave"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> {{localize "AIIMG.DepthRun.RetrySave"}}</button>
   </div>
   {{/if}}
+  {{#if passes.done}}<p class="hint"><i class="fa-solid fa-check" aria-hidden="true"></i> {{localize "AIIMG.Pass.Normals.Saved"}} <code>{{passes.done}}</code></p>{{/if}}
   {{#if realign}}
   <div class="aiimg-depthrun-realign">
     <p>{{localize "AIIMG.DepthRun.RealignText"}}</p>

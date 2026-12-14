@@ -120,3 +120,12 @@ Allen (Node, real files read-only, uploads redirected to a scratch folder): from
 0.985 / 10.6 px (`aligned`, identical to the proof above); from the saved map only: 0.945 / 16.0 px → 0.988 / 7.0 px
 (p95 96 → 13 px). ~1.3-2 s in Node at 1024×1536.
 Not verified live in Foundry (button, window render, index write, parallax refresh): the lane was taken.
+
+## When a warp is refused (2026-12-14, the "pokój" scene map)
+
+A 3072x3072 top-down room map was stretched 24% vertically, shifted 12% and lost its bottom 22%: reference = a local
+Depth Anything run, IoU 0.262 → 0.563 but edge 8.8% → 10.5%, and the score (IoU − 10 × edge) still rose. Now:
+`minIoU` 0.5 (no figure in common = nothing is registered, reason `noCommonFigure`), `maxScale` 0.15 / `maxShift` 0.08
+(global fit, reason `implausible`; Allen needed 0.022 / 0.007), and the edge distance must not get worse (`worseEdges`).
+A refused warp saves the model's map unchanged with the usual warning and the map's own numbers (`after` = null).
+The three limits rest on one good case (Allen) and one bad one (pokój).

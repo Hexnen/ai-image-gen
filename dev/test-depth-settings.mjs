@@ -57,7 +57,7 @@ test("v1 saves normalise to the current schema with generative defaults; generat
   assert.equal(n.model, "da2-small");
   assert.equal(n.precision, "q4f16");
   assert.equal(n.post.gamma, 0.75);
-  assert.deepEqual(Object.keys(n.gen).sort(), ["code", "imageSize", "maxLong", "model", "normals", "prompt", "provider", "quality", "styleRef", "thinkingLevel"]);
+  assert.deepEqual(Object.keys(n.gen).sort(), ["align", "code", "imageSize", "maxLong", "model", "normals", "prompt", "provider", "quality", "styleRef", "thinkingLevel"]);
   assert.deepEqual([n.gen.code, n.gen.normals], ["metric", true], "v7 defaults (read by Nano Banana 3 only)");
   assert.equal(n.gen.provider, "openai");
   const g = normalizeDepth({ engine: "generative", model: "da2-small", gen: { provider: "gemini", model: "gemini-3.1-flash-image", prompt: "  depth please  " } });

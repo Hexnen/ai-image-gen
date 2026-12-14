@@ -7,6 +7,7 @@
 // The window (pracownia-app.mjs) only filters, groups and renders what comes out of here.
 import { outcomeOf, timingOf, describeItem, groupItems, reasonOf } from "../batch/outcome.mjs";
 import { spentOf } from "../log-logic.mjs";
+import { batchResultPaths, keptPath } from "./result-pictures.mjs";
 
 export const HOUR = 3_600_000;
 /** The four views over one list (filter chips). */
@@ -193,13 +194,13 @@ export function batchRows(records, h = {}, now = Date.now()) {
         spent: settled ? booked : 0,
         charge,
         at,
-        timing: { ...timing, mode: "batch", provider: rec.provider, model: rec.model },
+        timing: { ...timing, mode: rec.nowHold ? "now" : "batch", provider: rec.provider, model: rec.model },
         count: groups.length === 1 ? (failedItems.length || b.items.length) : 1,
         act,
         // action states always; failures until the GM has seen them (same rule as the badge: batch/outcome.mjs)
         attention: o.action || (["error", "partial", "refused"].includes(state) && h.seen?.[rec.id] !== o.state &&
           now - (rec.completedAt ?? rec.createdAt ?? 0) <= 7 * 24 * HOUR),
-        ref: { batchId: rec.id, itemId: ids[0] ?? "", itemIds: ids }
+        ref: { batchId: rec.id, itemId: ids[0] ?? "", itemIds: ids, paths: batchResultPaths(rec, ids) }
       }));
     }
   }
@@ -312,6 +313,7 @@ export function logRows(entries, o = {}) {
       attention: false,
       // held: estimates the limits keep for cancelled / timed-out requests the provider may still bill (not spend)
       ref: { logIds: r.entries.map((e) => e.id).filter(Boolean), blocked, kind: r.kind,
+        paths: [...new Set(r.entries.map((e) => keptPath(e.resultPath)).filter(Boolean))],
         // bugfix H-01: "Ponów" reopens the run's own slot (token / both) and placed token
         typeKey: r.typeKey, target: r.entries.find((e) => e.target)?.target ?? "", tokenUuid: r.entries.find((e) => e.tokenUuid)?.tokenUuid ?? "",
         held: r.entries.reduce((s, e) => s + (!spentOf(e) && e.costKind === "estimated" && e.status !== "blocked" && e.kind !== "limit-blocked" ? Number(e.cost) || 0 : 0), 0) }
@@ -344,6 +346,8 @@ export function sourceRows(sourceId, raw) {
       at: r.at, count: r.count, timing: { mode: str(r.mode, 20) || "now", startedAt: num(r.at) },
       act: r.actionLabel ? "source" : null, attention: !!r.attention || ["error", "refused", "retry"].includes(state),
       ref: { sourceId, rowId: String(r.id), actionLabel: str(r.actionLabel, 80), primary: !!r.primary,
+        // `thumb`: the picture this row made (Pracownia shows it)
+        paths: keptPath(r.thumb) ? [str(r.thumb, 500)] : [],
         ...(r.fold && str(r.fold.uuid, 300) ? { fold: { uuid: str(r.fold.uuid, 300), since: num(r.fold.since) ?? 0,
           ...(str(r.fold.batchId, 80) ? { batchId: str(r.fold.batchId, 80) } : {}) } } : {}) }
     }));

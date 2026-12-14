@@ -34,7 +34,8 @@ export function registerSketch(api) {
     registerBatchApply(SKETCH_APPLY_ID, (a) => flow().then((m) => m.applySketchBatchItem(a)), {
       describe: (item) => ({ name: game.scenes?.get?.(item?.meta?.payload?.sceneId)?.name ?? item?.meta?.name ?? "?", kind: game.i18n.localize("AIIMG.Sketch.Title") }),
       open: ({ item }) => { const scene = game.scenes?.get?.(item?.meta?.payload?.sceneId); if (scene) import("./sketch-app.mjs").then((m) => m.openSketch({ scene })); else ui.notifications.warn(game.i18n.localize("AIIMG.Sketch.Err.sceneGone")); },
-      openLabel: game.i18n.localize("AIIMG.Sketch.OpenWindow")
+      openLabel: game.i18n.localize("AIIMG.Sketch.OpenWindow"),
+      context: (item) => flow().then((m) => m.sketchPickContext(item))
     });
   } catch (e) { console.error("moinens-ai-gen | sketch batch handler", e); }
   api.sketch = {

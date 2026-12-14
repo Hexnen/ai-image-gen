@@ -11,6 +11,7 @@ import * as providers from "../providers/index.mjs";
 import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
 import { submitBatch } from "../batch/index.mjs";
 import { saveImageBlobEx, slug } from "../save-image.mjs";
+import { releaseHeld } from "../batch/now-hold.mjs";
 import { itemDescription } from "../batch/secrets.mjs";
 import { outputOptsFromConfig, statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
@@ -182,6 +183,8 @@ const metaFor = (job) => ({
 export async function generateTileVariants(job, { count = 1, signal } = {}) {
   const doc = { name: `AI Tile: ${job.sceneName}`, uuid: job.sceneUuid, documentName: "Scene", type: "tile" };
   const res = await (tileTestHooks.execute ?? executeGeneration)({
+    // on disk as it arrives (batch/now-hold.mjs): accepted after a reload, it is pasted on this scene as a batch result is
+    resume: { tile: tileGeometry(job) },
     doc, description: job.description ?? "", key: TILE_TYPE_KEY, cfg: job.cfg, prompt: job.prompt, meta: metaFor(job),
     count, extraRefs: [], signal, runKind: "fast", caller: "ai-tile",
     editImage: job.sendBlob, mask: job.maskBlob ?? undefined
@@ -190,8 +193,12 @@ export async function generateTileVariants(job, { count = 1, signal } = {}) {
   const failed = [...res.failed];
   for (const c of res.candidates) {
     try {
-      out.push({ index: c.index, blob: c.blob, cost: c.cost, logId: c.logId, ...(await processCandidate(job, c.blob)) });
+      const made = { index: c.index, blob: c.blob, cost: c.cost, logId: c.logId, ...(c.held ? { held: c.held } : {}), ...(await processCandidate(job, c.blob)) };
+      // the file that waits is the tile as it would be pasted, not the model's whole picture
+      if (c.held) await c.held.hold.replace(c.held.id, made.tile, tileSaveOpts(job.cfg), { logId: c.logId });
+      out.push(made);
     } catch (e) {
+      await releaseHeld([c]);   // paid for: listed in Pracownia
       failed.push({ index: c.index, error: `Could not process the image: ${e.message}` });
     }
   }
@@ -277,7 +284,7 @@ export async function acceptVariant(job, cand) {
   const scene = game.scenes.get(job.sceneId);
   // the tile canvas goes to the saver as it is (fix 2026-12-09: no PNG in between, the saver encodes it once)
   const { path, stats } = await saveImageBlobEx(cand.tile, { dir: tileDir(scene), name: `ai-tile-${slug(job.description || "tile", "tile").slice(0, 32)}`, optimize: tileSaveOpts(job.cfg) });
-  if (cand.logId) await updateCall(cand.logId, statsPatch(stats)).catch(() => {});
+  if (cand.logId) await updateCall(cand.logId, { ...statsPatch(stats), resultPath: path }).catch(() => {});
   const tile = await createTile(scene, cand.rect ?? job.tileRect, path, {
     key: `${job.id}-${cand.index}`, prompt: String(job.description ?? "").slice(0, 500), provider: job.cfg.provider, model: job.cfg.model
   });
@@ -285,6 +292,9 @@ export async function acceptVariant(job, cand) {
 }
 
 // ---------- Batch ----------
+
+/** What a record keeps to cut and paste a result later (a batch, or a "Now" picture that waited on disk). */
+const tileGeometry = (job) => packGeometry({ sceneId: job.sceneId, bbox: job.tileRect, region: job.plan.region, ratio: job.plan.ratio, points: job.points, feather: job.geom.feather, mask: packMask(job.mask, job.tileRect) });
 
 /**
  * Wyślij zadanie jako batch (jak Batch w oknie generacji): ten sam jeden obraz z obrysem, bez zmniejszania. Maska odręczna
@@ -294,7 +304,7 @@ export async function acceptVariant(job, cand) {
 export async function submitTileBatch(job, { count = 1 } = {}) {
   if (!providers.supportsBatchFor(job.cfg.provider, job.cfg.model)) throw new Error(game.i18n.localize("AIIMG.Tile.ErrNoBatch"));
   const prompt = buildJobPrompt(job, job.description);
-  const geometry = packGeometry({ sceneId: job.sceneId, bbox: job.tileRect, region: job.plan.region, ratio: job.plan.ratio, points: job.points, feather: job.geom.feather, mask: packMask(job.mask, job.tileRect) });
+  const geometry = tileGeometry(job);
   const refs = [job.sendBlob];
   const meta = metaFor(job);
   const items = Array.from({ length: count }, (_, i) => ({

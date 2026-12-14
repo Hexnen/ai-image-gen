@@ -4,7 +4,7 @@ import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig } from "../config-store.mjs";
 import { UPSCALE_TYPE_KEY } from "../upscale/upscale-core.mjs";
 import { sceneModeOf, sceneTypeKey } from "../scene/scene-mode.mjs";
-import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth, submitSceneDepthBatch, applySceneDepthBatchItem, SCENE_DEPTH_APPLY_ID } from "../scene/scene-map.mjs";
+import { depthStatusText, sceneMapOf, sceneDepth, relinkDepth, submitSceneDepthBatch, applySceneDepthBatchItem, SCENE_DEPTH_APPLY_ID, sceneDepthPickContext } from "../scene/scene-map.mjs";
 import { registerBatchApply } from "../batch/external.mjs";
 
 const openApp = (o) => import("./depth-app.mjs").then((m) => m.DepthApp.open(o));
@@ -29,7 +29,7 @@ export async function runDepthAsked({ path, typeKey = "", document = null, depth
     // (`subject` given: its own row, e.g. the automatic token depth: target "token", caller "autoTokenDepth")
     // 2026-12-09: a document's token picture is target "token" (a cut-out token's map spans its object's own relief, run.mjs)
     subject: subject ?? (document ? { uuid: document.uuid, name: document.name, target: document.documentName === "Scene" ? "scene" : isTokenPicture(path, document) ? "token" : undefined } : null),
-    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level, view: view === "top" ? "top" : "",
+    maxSide: Math.max(0, Math.round(Number(maxSide) || 0)), tiles: !!tiles, level: !!level, view: /^(top|indoor|outdoor|top:indoor|top:outdoor)$/.test(view) ? view : "",
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),
       ...(typeof onProgress === "function" ? { progress: onProgress } : {}),
@@ -48,7 +48,8 @@ export function registerDepth() {
     // 2026-12-09: a scene map's depth through the Batch API: results arrive at any later start (register every time)
     try {
       registerBatchApply(SCENE_DEPTH_APPLY_ID, (a) => applySceneDepthBatchItem(a), {
-        describe: (item) => ({ name: item?.meta?.name ?? "?", kind: game.i18n.localize("AIIMG.SceneMap.Depth") })
+        describe: (item) => ({ name: item?.meta?.name ?? "?", kind: game.i18n.localize(item?.meta?.payload?.normals ? "AIIMG.Batches.Kind.normals" : "AIIMG.Batches.Kind.depth") }),
+        context: (item) => sceneDepthPickContext(item)
       });
     } catch (e) { console.error("moinens-ai-gen | scene depth batch handler", e); }
     api.depth = {

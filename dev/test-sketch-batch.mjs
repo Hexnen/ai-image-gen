@@ -535,7 +535,7 @@ await test("pick: two versions wait in the candidates folder (no handler yet); t
   const pa = src("scripts/pick-app.mjs");
   assert.match(pa, /if \(disk && !\(await this\.#stillAwaiting\(\)\)\) return;/, "claimed first (two GMs cannot both apply)");
   assert.match(pa, /if \(disk\) await this\.#finishBatch\(\{ status: "done", picked: path, parked: undefined \}\);/);
-  assert.match(pa, /if \(first\?\.meta\?\.apply\) \{[\s\S]*commit: \(c\) => applyPickedExternal\(getBatch\(batchId\) \?\? rec, c\)/);
+  assert.match(pa, /if \(first\?\.meta\?\.apply\) \{[\s\S]*commit: \(c\) => applyPickedExternal\(getBatch\(batchId\) \?\? rec, c[,)]/);
 });
 
 await test("other modules' batches are unchanged: no pick = the handler at once; a handler's {park} parks; finishPatch waits for a pick", async () => {

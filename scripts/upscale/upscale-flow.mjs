@@ -439,7 +439,8 @@ export async function runTiles(t, { signal, onProgress, onStage, noDownload = fa
     try {
       res = await (upscaleTestHooks.execute ?? executeGeneration)({
         doc: tileDoc(t, tile, jobKind(st)), description: "", key: st.typeKey || t.typeKey, cfg, prompt, meta: metaFor(t, tile, jobKind(st)), count: 1,
-        extraRefs: context ? [context] : [], signal, runKind: "fast", caller: jobKind(st), editImage: send
+        extraRefs: context ? [context] : [], signal, runKind: "fast", caller: jobKind(st), editImage: send,
+        resume: false   // the tile is written to the job's folder right below
       });
     } catch (e) {
       if (e?.name === "AbortError" || signal?.aborted) return;
@@ -451,7 +452,7 @@ export async function runTiles(t, { signal, onProgress, onStage, noDownload = fa
     const c = res.candidates[0];
     try {
       const { path, stats } = await saveImageBlobEx(c.blob, { dir: st.dir, name: tile.name, passthrough: true, exactName: true, ifExists: "reuse" });
-      if (c.logId) await updateCall(c.logId, statsPatch(stats)).catch(() => {});
+      if (c.logId) await updateCall(c.logId, { ...statsPatch(stats), resultPath: path }).catch(() => {});
       await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.done, { path, cost: res.cost })));
     } catch (e) {
       await updateState(t, onJob(st.jobId, (s) => withTile(s, idx, TILE_STATUS.failed, { error: redact(`Could not save the tile: ${e?.message ?? e}`, 300), cost: res.cost })));
@@ -566,7 +567,8 @@ async function runRunwareTiles(t, st, plan, todo, cfg, { signal, onProgress, con
       res = await runwareTask({
         tool: "upscale", model: cfg.model, image: send, factor, size: { w, h },
         estimate: estimateTask("upscale", { model: cfg.model, w, h, factor }).usd,
-        signal, caller: "upscale", docName: tileDoc(t, tile).name, docUuid: t.doc?.uuid, typeKey: st.typeKey || t.typeKey
+        signal, caller: "upscale", docName: tileDoc(t, tile).name, docUuid: t.doc?.uuid, typeKey: st.typeKey || t.typeKey,
+        resume: false
       });
     } catch (e) {
       if (e?.name === "AbortError" || signal?.aborted) return;

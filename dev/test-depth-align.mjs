@@ -113,6 +113,30 @@ await test("a map of ANOTHER figure is warned about, never rejected: D returned,
   assert.match(AL.alignSummary(r), /IoU 0\.\d{3}, edge \d+\.\d px/);
 });
 
+await test("a top-down MAP with no figure in common with the reference is left untouched (the \"pokoj\" case)", () => {
+  const blocks = (w, h, at) => { const D = new Float32Array(w * h).fill(0.1); for (const [x0, y0, x1, y1] of at) for (let y = Math.round(y0 * h); y < y1 * h; y++) for (let x = Math.round(x0 * w); x < x1 * w; x++) D[y * w + x] = 0.9; return D; };
+  const gen = blocks(W, H, [[0.05, 0.05, 0.4, 0.3], [0.6, 0.05, 0.95, 0.25], [0.05, 0.75, 0.3, 0.95]]);
+  const ref = blocks(W, H, [[0.3, 0.35, 0.75, 0.7]]);
+  const r = AL.alignDepth(gen, W, H, { ref: { depth: ref } });
+  assert.equal(r.D, gen);
+  assert.equal(r.warped, false); assert.equal(r.status, "warn"); assert.equal(r.reason, "noCommonFigure"); assert.equal(r.after, null);
+});
+
+await test("a warp is refused when it stretches / shifts too far or moves the outlines further off (pokoj's recorded numbers)", () => {
+  const id = { kx: 1, ky: 1, dx: 0, dy: 0 };
+  const before = { iou: 0.262, edge: 0.0882 }, after = { iou: 0.563, edge: 0.1055 };
+  assert.equal(AL.acceptWarp(before, after, { kx: 1.1525, ky: 0.805, dx: 0.0025, dy: -0.1225 }), "implausible");
+  assert.equal(AL.acceptWarp(before, after, id), "worseEdges");
+  assert.equal(AL.acceptWarp(before, { iou: 0.27, edge: 0.0882 * 1.2 }, id), "noGain");
+  assert.equal(AL.acceptWarp({ iou: 0.939, edge: 0.013 }, { iou: 0.985, edge: 0.007 }, { kx: 0.979, ky: 0.978, dx: -0.007, dy: -0.007 }), null);
+});
+
+await test("a map scaled far beyond a re-draw is not stretched onto the reference", () => {
+  const D = figure(W, H, { s: 1.35 });
+  const r = AL.alignDepth(D, W, H, { ref: { depth: REF } });
+  assert.equal(r.warped, false, AL.alignSummary(r)); assert.equal(r.D, D); assert.equal(r.status, "warn");
+});
+
 await test("no reference: edge check only (warns on a gross shift, never warps); tiny or flat picture = unchecked", () => {
   const L = REF; // the 'picture' is the figure itself: its edges are the silhouette
   const ok = AL.alignDepth(figure(W, H), W, H, { L });
@@ -165,7 +189,7 @@ function harness({ cand, refMap = null, key = "worlds/x/hero.webp" }) {
   };
   return { deps, uploads, remembered, key, get paid() { return paid; } };
 }
-const genDepth = () => normalizeDepth({ engine: "generative" });
+const genDepth = () => normalizeDepth({ engine: "generative", gen: { align: true } });
 const meta = (h, r) => JSON.parse(new TextDecoder().decode(h.uploads.get(r.metaPath)));
 
 await test("runDepth: a shifted generative map is aligned against the browser map of the same image (mock provider)", async () => {
@@ -220,6 +244,14 @@ await test("alignGenerative: a cached local model is used as the reference when 
   // not cached: no download for a check, falls to the edge check
   const c = await alignGenerative({ D, img, key: "worlds/x/hero.webp", mask: null, plan, E: { ...E, isCached: async () => false }, io, load: null, decode: null });
   assert.equal(c.info.reference, "none"); assert.equal(runs, 1);
+});
+
+await test("runDepth: a generative map is NOT aligned unless the tick says so (default off)", async () => {
+  assert.equal(normalizeDepth({ engine: "generative" }).gen.align, false);
+  const h = harness({ cand: figure(W, H, { dx: 0.05, s: 1.06 }), refMap: REF });
+  const r = await runDepth({ path: h.key, depth: normalizeDepth({ engine: "generative" }), ui: { confirmPaid: async () => true }, deps: h.deps });
+  assert.equal(r.align, undefined);
+  assert.ok(!r.notes.some((n) => n.startsWith("align")), r.notes.join());
 });
 
 await test("runDepth: the browser engine is never aligned", async () => {

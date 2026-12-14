@@ -6,7 +6,9 @@ import { MODULE_ID } from "../constants.mjs";
 import { listBatches, getBatch, checkBatches, pollState, retryBatchSave, retryableItems } from "../batch/index.mjs";
 import { itemHelpers, openerFor, reasonFor } from "../batch-ui.mjs";
 import { markBatchesSeen, attention } from "../batch-notify.mjs";
-import { canUndoBatch, undoBatch, openHistoryFor, hasHistory } from "../history.mjs";
+import { canUndoBatch, undoBatch, openHistoryFor, hasHistory, historyOf, itemTargets } from "../history.mjs";
+import { createHoverPreview } from "../readiness/hover-preview.mjs";
+import { fileOfStem } from "./result-pictures.mjs";
 import { outcomeOf } from "../batch/outcome.mjs";
 import { openPickForBatch } from "../pick-app.mjs";
 import { readLog } from "../call-log.mjs";
@@ -27,6 +29,10 @@ import { scope } from "../sync/scope.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const P = "AIIMG.Pracownia";
+/** How many of a row's result pictures are shown; the rest is "+N". */
+const SHOTS = 3;
+/** A stored picture path as a browser address. */
+const urlOf = (p) => (/^https?:/i.test(p) ? p : foundry.utils.getRoute(p));
 /** Polish-safe plural: `${key}.one|few|many|other` with {n}. */
 const plural = (key, n, en) => {
   let form = "other";
@@ -92,6 +98,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       view: PracowniaApp.#onView,
       row: PracowniaApp.#onRow,
       more: PracowniaApp.#onMore,
+      zoomShot: (event, target) => new foundry.applications.apps.ImagePopout({ src: target.dataset.src, window: { title: target.dataset.title } }).render({ force: true }),
       openDoc: async (event, target) => { const d = await fromUuid(target.dataset.uuid).catch(() => null); d?.sheet?.render(true); },
       checkAll: PracowniaApp.#onCheckAll,
       openBatches: () => import("../batch-app.mjs").then((m) => m.BatchesApp.open()),
@@ -115,6 +122,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #openDetails = new Set();
   #focusKey = null;
   _preRender(context, options) {
+    this.#preview?.hide();
     const el = this.element;
     const q = el?.querySelector?.('input[name="q"]');
     this.#qFocus = q && document.activeElement === q ? { start: q.selectionStart, end: q.selectionEnd } : null;
@@ -135,6 +143,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (view && VIEWS.includes(view)) this.#instance.view = view;
     else if (!this.#instance.rendered) this.#instance.view = null;   // pick the view that needs the GM
     this.#instance.focusId = focus;
+    this.#instance.#folders.clear();
     this.#instance.#fitNext = true;
     this.#instance.lookPending = true;   // R-04: opening the window is a real look (marked after it is drawn)
     if (this.#instance.minimized) this.#instance.maximize?.();
@@ -153,6 +162,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #timer = null;
   #tick = null;
   #hooks = scope();   // C6: this window's hooks, dropped together on close
+  #preview = null;    // the enlarged picture under the pointer (readiness/hover-preview.mjs)
+  #folders = new Map();   // dir -> Promise of its files (older batch results, found by name)
 
   /**
    * R-10: the title carries the SAME number as the toolbar badge (batch outcomes that wait for the GM or that they have
@@ -202,6 +213,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
+    this.#preview = createHoverPreview(this.element);
     for (const h of ["aiImageGen.batchUpdate", "aiImageGen.logUpdate", "moinensAiGen.jobsUpdate", "moinens-talking-heads.genProgress"]) {
       this.#hooks.on(h, this.#later);
     }
@@ -227,6 +239,13 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   _onRender(context, options) {
     super._onRender?.(context, options);
+    // a picture that is gone, or was emptied after use (a 1x1 file: "Keep the raw model file" off), is no preview
+    for (const img of this.element.querySelectorAll(".aiimg-prac-shot img")) {
+      const drop = () => img.closest(".aiimg-prac-shot")?.remove();
+      const check = () => { if (img.naturalWidth <= 1) drop(); };
+      if (img.complete && img.src) check();
+      else { img.addEventListener("load", check, { once: true }); img.addEventListener("error", drop, { once: true }); }
+    }
     fitHeight(this, { scrollers: [".aiimg-prac-list"], min: 300, growOnly: !this.#fitNext, force: options.isFirstRender });
     this.#fitNext = false;
     const q = this.element.querySelector('input[name="q"]');
@@ -258,6 +277,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onClose(options) {
     super._onClose?.(options);
     this.#hooks.dispose();
+    this.#preview?.dispose();
+    this.#preview = null;
     clearInterval(this.#tick);
     clearTimeout(this.#timer);
     clearTimeout(this.#lookTimer);
@@ -307,6 +328,8 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const groups = groupRows(rows, view, { query: this.query });
     const now = Date.now();
     const dec = moneyDecimals(rows.map((r) => r.cost ?? 0));
+    const shots = await this.#shotsOf(groups.flatMap((g) => g.rows));
+    const hasShots = shots.size > 0;
     const kindLabel = (kind, caller) => {
       if (!kind) return caller ? game.modules.get(caller)?.title ?? caller : tx(`${P}.Kind.other`, "Other");
       return tx(`${P}.Kind.${kind}`, kind);
@@ -322,7 +345,7 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       uuid: g.uuid,
       cost: g.cost && g.rows.length > 1 ? fmtMoney(g.cost, dec) : "",   // one row: its own cost says it
       costEst: g.costEstimated,
-      rows: g.rows.map((r) => this.#rowContext(r, { now, dec, callerTitle }))
+      rows: g.rows.map((r) => ({ ...this.#rowContext(r, { now, dec, callerTitle }), hasShots, ...PracowniaApp.#shotContext(shots.get(r.id), [g.name, r.what].filter(Boolean).join(" · ")) }))
     }));
     const wallet = (() => { try { return moneyMeterHTML(liveWallet(0), { compact: true, limitAction: "openLimits" }); } catch (e) { console.warn(`${MODULE_ID} | wallet`, e); return ""; } })();
     const hist = historySummary(rows, { entries: rows.logEntries ?? undefined, from: historyFrom(now), now });
@@ -342,6 +365,63 @@ export class PracowniaApp extends HandlebarsApplicationMixin(ApplicationV2) {
       pollLine: anyBatch && last ? tx(`${P}.Checked`, "checked {last}{next}", { last: clock(last), next: next > now ? tx(`${P}.NextCheck`, " · next ~{time}", { time: clock(next) }) : "" }) : "",
       history: tx(`${P}.HistorySummary`, "{runs} in {days} days · {cost}", { runs: plural(`${P}.Runs`, hist.runs, { one: "{n} run", other: "{n} runs" }), days: HISTORY_DAYS, cost: fmtMoney(hist.cost, moneyDecimals([hist.cost])) }),
       historyTip: tx(`${P}.HistoryTip`, "Spent on images from {from}: the call log's total for the same days, without builder (text) calls. Estimates, limit blocks and cancelled work are not spend. The meter at the top is the limits' own counter (today / this month, added at each purchase), so it can differ from this sum by a few cents.", { from: new Date(historyFrom(now)).toLocaleDateString(game.i18n?.lang || [], { day: "numeric", month: "long" }) })
+    };
+  }
+
+  /**
+   * Row id -> the result pictures of the rows on screen. What the record / log knows (ref.paths); for work made before
+   * results were recorded: a document's history entries of that batch, or the file under a module item's `saveTo`.
+   */
+  async #shotsOf(rows) {
+    const out = new Map();
+    let records = null;
+    for (const r of rows) {
+      let paths = r.ref.paths ?? [];
+      if (!paths.length && r.source === "batch") {
+        records ??= new Map(listBatches().map((x) => [x.id, x]));
+        try { paths = await this.#olderShots(records.get(r.ref.batchId), r.ref.itemIds ?? []); }
+        catch (e) { console.warn(`${MODULE_ID} | Pracownia: looking for a result picture`, e); paths = []; }
+      }
+      if (paths.length) out.set(r.id, paths);
+    }
+    return out;
+  }
+
+  async #olderShots(rec, itemIds) {
+    if (rec?.status !== "done" || rec.discarded) return [];
+    const ids = new Set(itemIds);
+    const failed = new Set((rec.failed ?? []).map((f) => f?.id));
+    const out = new Set();
+    for (const item of rec.items ?? []) {
+      if (!ids.has(item.id) || failed.has(item.id) || item.meta?.tile) continue;
+      if (!item.meta?.apply) {
+        for (const t of itemTargets(item.target)) {
+          const d = docOf(t.uuid);
+          if (d) for (const e of historyOf(d, t.slot)) if (e.ref === rec.id && e.next) out.add(e.next);
+        }
+        continue;
+      }
+      const to = item.meta.saveTo;
+      if (!to?.dir || !to.name) continue;
+      let files = this.#folders.get(to.dir);
+      if (!files) {
+        files = Promise.resolve().then(() => foundry.applications.apps.FilePicker.implementation.browse("data", to.dir)).then((x) => x?.files ?? [], () => []);
+        this.#folders.set(to.dir, files);
+      }
+      const hit = fileOfStem(await files, to.name);
+      if (hit) out.add(hit);
+    }
+    return [...out];
+  }
+
+  static #shotContext(paths, title) {
+    if (!paths?.length) return { shots: [], moreShots: "" };
+    return {
+      shots: paths.slice(0, SHOTS).map((p, i) => {
+        const what = paths.length > 1 ? `${title} #${i + 1}` : title;
+        return { src: urlOf(p), title: what, label: tx(`${P}.Shot`, "Enlarge the result: {what}", { what }) };
+      }),
+      moreShots: paths.length > SHOTS ? `+${paths.length - SHOTS}` : ""
     };
   }
 

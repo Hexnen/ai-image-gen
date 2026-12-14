@@ -540,7 +540,9 @@ const RUNNERS = {
       set(run, s, { detail: L("AIIMG.Pipe.Retrying") });
       r = await go();
     }
-    const saved = await C.saveCutout(doc, r, { talkingHeads: false });   // the bust comes last, with the depth map
+    let saved;
+    try { saved = await C.saveCutout(doc, r, { talkingHeads: false }); }   // the bust comes last, with the depth map
+    catch (e) { (await import("../batch/now-hold.mjs")).releaseHeld([r]); throw e; }
     Object.assign(run.ctx, { A: alphaFloat(r.rgba, r.w * r.h), rgba: r.rgba, w: r.w, h: r.h, cutoutPath: saved.path, portrait: r.src, cutoutHistory: C.cutoutOf(doc)?.history ?? [], cutMethod: r.method });
     s.cost = r.cost ?? 0;
     const base = L(r.method === "openai" || r.method === "runware" ? "AIIMG.Pipe.Note.cutoutPaid" : "AIIMG.Pipe.Note.cutoutFree");

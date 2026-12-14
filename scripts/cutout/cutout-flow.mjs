@@ -2,12 +2,13 @@
 // background-removal model), save it as
 // a WebP with alpha (D195; lossless PNG only when the browser cannot encode WebP), remember it on the document, and (setting "talkingHeads") make it the Talking Heads bust picture
 // with the portrait's depth map. UI: cutout-app.mjs; pure parts: cutout-core.mjs; settings: tab "Wycinanie" (cfg.cutout).
-import { MODULE_ID } from "../constants.mjs";
+import { MODULE_ID, CUTOUT_APPLY_ID } from "../constants.mjs";
 import { getConfig, fitConfig } from "../config-store.mjs";
 import { getKey } from "../settings.mjs";
 import * as providers from "../providers/index.mjs";
 import { executeGeneration, estimateInfo } from "../generate-flow.mjs";
-import { saveImageBlobEx } from "../save-image.mjs";
+import { saveImageBlobEx, typeDirFor, slug, dropUsedRaw } from "../save-image.mjs";
+import { settleHeld, releaseHeld } from "../batch/now-hold.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { encodePng } from "../depth/post.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
@@ -21,6 +22,7 @@ import { RUNWARE, CUTOUT_SEND_EDGE, sendSize, estimateTask } from "../runware/ru
 import { runwareTask, fitForSend } from "../runware/runware-client.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
 import { logFreeRun, freeStatusOf } from "../call-log.mjs";
+import { updateCall } from "../call-log.mjs";
 
 /** Cutout methods that run in this browser for free (ToonOut; the key-colour / alpha cut of keycut-flow.mjs). */
 export const FREE_CUTOUT_METHODS = ["toonout", "chroma", "alpha"];
@@ -125,7 +127,14 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
   const t0 = performance.now();
   const img = await loadPicture(src);
   const w = img.naturalWidth, h = img.naturalHeight;
-  let A, aw = w, ah = h, cost = 0, own = null;
+  let A, aw = w, ah = h, cost = 0, own = null, logId = "";   // logId: the paid OpenAI call's log row
+  let held = null;   // the paid picture on disk (batch/now-hold.mjs)
+  // what "Use" does in Pracownia when the page went away first (applyCutoutPick)
+  const resume = (model) => ({
+    apply: CUTOUT_APPLY_ID,
+    payload: { uuid: doc.uuid, actorUuid: doc.documentName === "Actor" ? doc.uuid : undefined, src, method: m, model, keepPixels: s.keepPixels, talkingHeads: s.talkingHeads },
+    saveTo: { dir: typeDirFor(typeKey, MODULE_ID), name: `${slug(doc.name, "portrait")}-cutout-raw` }
+  });
   if (m === "toonout") {
     let r;
     try { r = await toonoutMask(img, { onStage, onProgress, signal, noDownload, input: () => inputOffPage(img) }); }
@@ -152,14 +161,13 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     const r = await runwareTask({
       tool: "cutout", model: s.runwareModel, image: fit.blob, size: { w: fit.w, h: fit.h },
       estimate: estimateTask("cutout", { model: s.runwareModel, w: fit.w, h: fit.h }).usd,
-      signal, caller: "cutout", docName: `${doc.name ?? "portrait"} cutout`, docUuid: doc.uuid, typeKey, img: src
+      signal, caller: "cutout", docName: `${doc.name ?? "portrait"} cutout`, docUuid: doc.uuid, typeKey, img: src, resume: resume(s.runwareModel)
     });
     cost = r.cost;
+    held = r.held ?? null;
     onStage?.("mask");
-    const back = await createImageBitmap(r.blob);
-    const got = pixelsOf(back, w, h);   // the result stretched back onto the portrait's frame
-    back.close?.();
-    A = alphaOf(got, w * h);
+    try { A = alphaOf(await onFrame(r.blob, w, h), w * h); }
+    catch (e) { await releaseHeld([{ held }]); throw e; }
   } else {
     if (!hasOpenaiKey()) throw problemError("noKey");
     onStage?.("send");
@@ -167,27 +175,63 @@ export async function runCutout(doc, { method, settings, signal, onStage, onProg
     const blob = await (await fetch(img.src)).blob();
     const res = await executeGeneration({
       doc, description: "", key: typeKey, cfg, prompt: s.prompt, count: 1, extraRefs: [], signal, runKind: "fast", caller: "cutout",
-      editImage: blob,
+      editImage: blob, resume: resume(s.model),
       meta: { system: game.system.id, docType: `${doc.documentName}-cutout`, name: `${doc.name ?? "portrait"} cutout`, typeKey, cutout: true }
     });
     const c = res.candidates?.[0];
     if (!c) throw new Error(res.failed?.[0]?.error ?? L("AIIMG.Cutout.Problem.noResult"));
     cost = res.cost ?? c.cost ?? 0;
+    logId = c.logId ?? "";
+    held = c.held ?? null;
     onStage?.("mask");
-    const back = await createImageBitmap(c.blob);
-    const got = pixelsOf(back, w, h);   // the result stretched back onto the portrait's frame
-    back.close?.();
-    A = alphaOf(got, w * h);
-    if (!s.keepPixels) own = got;
+    try {
+      const got = await onFrame(c.blob, w, h);
+      A = alphaOf(got, w * h);
+      if (!s.keepPixels) own = got;
+    } catch (e) { await releaseHeld([{ held }]); throw e; }
   }
   // a free ToonOut run that gave no usable result is logged as failed (paid methods logged their call already)
   const failFree = (e) => { if (m === "toonout") logFreeCutout(doc, { method: m, model: "toonout", w, h }, { status: "error", error: e.message, ms: performance.now() - t0 }); return e; };
-  if (!A) throw failFree(Object.assign(problemError("noResult"), { cost }));
-  onStage?.("clean");
-  // the soft edge's old background colour is cleaned from the portrait's own pixels; a repainted OpenAI picture is kept as sent
-  const fin = await finishOffPage({ img, rgba: own, w, h, A, aw, ah, clean: !own });
-  if (fin.problem) throw failFree(Object.assign(problemError(fin.problem), { cost }));
-  return { rgba: fin.rgba, w, h, method: m, cost, src, model: m === "openai" ? s.model : m === RUNWARE ? s.runwareModel : "toonout", ms: performance.now() - t0 };
+  let fin;
+  try {
+    if (!A) throw failFree(Object.assign(problemError("noResult"), { cost }));
+    onStage?.("clean");
+    // the soft edge's old background colour is cleaned from the portrait's own pixels; a repainted OpenAI picture is kept as sent
+    fin = await finishOffPage({ img, rgba: own, w, h, A, aw, ah, clean: !own });
+    if (fin.problem) throw failFree(Object.assign(problemError(fin.problem), { cost }));
+  } catch (e) { await releaseHeld([{ held }]); throw e; }
+  return { rgba: fin.rgba, w, h, method: m, cost, logId, src, model: m === "openai" ? s.model : m === RUNWARE ? s.runwareModel : "toonout", ms: performance.now() - t0, ...(held ? { held } : {}) };
+}
+
+/** A model's answer stretched back onto the portrait's frame (w x h). -> RGBA */
+async function onFrame(blob, w, h) {
+  const back = await createImageBitmap(blob);
+  const got = pixelsOf(back, w, h);
+  back.close?.();
+  return got;
+}
+
+/**
+ * The GM accepted, in Pracownia, a paid cutout that waited on disk (registerBatchApply CUTOUT_APPLY_ID): the same
+ * cut and save as the window's "Save", from the model's picture at `path`.
+ */
+export async function applyCutoutPick({ path, payload } = {}) {
+  const p = payload ?? {};
+  const doc = await fromUuid(p.uuid);
+  if (!doc) throw Object.assign(new Error(`Document not found: ${p.uuid}`), { permanent: true });
+  const img = await loadPicture(p.src);
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const res = await fetch(foundry.utils.getRoute(path), { cache: "no-store" });
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  const got = await onFrame(await res.blob(), w, h);
+  const A = alphaOf(got, w * h);
+  if (!A) throw problemError("noResult");
+  const own = p.method === "openai" && !p.keepPixels ? got : null;
+  const fin = await finishOffPage({ img, rgba: own, w, h, A, aw: w, ah: h, clean: !own });
+  if (fin.problem) throw problemError(fin.problem);
+  const out = await saveCutout(doc, { rgba: fin.rgba, w, h, method: p.method, model: p.model, cost: 0, src: p.src }, { talkingHeads: p.talkingHeads });
+  await dropUsedRaw(path);   // "Keep the raw model file" off
+  return { path: out.path };
 }
 
 // 2026-12-02 (owner: the cutout chokes the PC and Foundry): the CPU end of a cutout runs in a worker. Its arrays (hundreds of
@@ -307,8 +351,10 @@ export async function saveCutout(doc, r, { talkingHeads } = {}) {
   const tag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const { dir, name } = cutoutTarget(r.src, tag);
   const { path } = await saveImageBlobEx(await cutoutFile(r), { dir, name, passthrough: true, exactName: true });
+  await settleHeld([r]);   // the paid picture is used
   // 2026-12-06: a free cutout (ToonOut, key colour, alpha) is logged once its result is saved (paid methods logged their call)
   if (FREE_CUTOUT_METHODS.includes(r.method)) logFreeCutout(doc, r);
+  if (r.logId) await updateCall(r.logId, { resultPath: path });
   const prev = cutoutOf(doc);
   const history = [prev?.path, ...(prev?.history ?? [])].filter((p) => p && p !== path).slice(0, 5);
   await doc.setFlag(MODULE_ID, CUTOUT_FLAG, { path, src: r.src, method: r.method, model: r.model ?? "", cost: r.cost ?? 0, at: Date.now(), history });

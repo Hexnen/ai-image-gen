@@ -25,6 +25,11 @@ const CORNERS = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1
 export const PATH_RADIUS = 10 / 255;
 /** A colour farther than this from the path is no depth colour (anti-aliased blends, texture leaks): filled from neighbours. */
 export const OFF_PATH = 0.28;
+/**
+ * A pixel whose brightest channel is below this is ink (a drawn outline, a frame), not "0 m from the camera": the model
+ * copies a picture's linework into its depth picture, and decoded as depth it became thin ridges (2026-12-14). No depth.
+ */
+export const INK_MAX = 64;
 /** w at or above this is the sky (beyond ~100 m): the farthest finite depth. */
 export const SKY_W = 0.992;
 /** Mean saturation above this = a rainbow (metric) depth picture; a grey map is ~0. */
@@ -123,7 +128,7 @@ export function decodeMetricDepth(rgba, w, h, { channels = 4 } = {}) {
     let z = memo.get(key);
     if (z === undefined) {
       const p = projectColour([rgba[j] / 255, rgba[j + 1] / 255, rgba[j + 2] / 255]);
-      z = p.dist > OFF_PATH ? NaN : p.w >= SKY_W ? Infinity : metresOf(p.w);
+      z = Math.max(rgba[j], rgba[j + 1], rgba[j + 2]) < INK_MAX || p.dist > OFF_PATH ? NaN : p.w >= SKY_W ? Infinity : metresOf(p.w);
       memo.set(key, z);
     }
     if (Number.isNaN(z)) offPath++;

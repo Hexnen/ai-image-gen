@@ -10,6 +10,10 @@ export const PROVIDER_IDS = ["openai", "gemini", "openrouter"];
 export const SKETCH_APPLY_ID = `${MODULE_ID}.sketch`;
 /** Batch results of "Generuj scenę" (registerBatchApply id: scene-gen-entry.mjs registers, scene-gen.mjs sends). */
 export const SCENE_GEN_APPLY_ID = `${MODULE_ID}.scene-gen`;
+/** Paid "Now" pictures waiting on disk (batch/now-hold.mjs): the handlers that accept one later. */
+export const NOW_APPLY_ID = `${MODULE_ID}.now-by-hand`;
+export const CUTOUT_APPLY_ID = `${MODULE_ID}.cutout`;
+export const CHARREF_APPLY_ID = `${MODULE_ID}.charref`;
 // Hidden flags of the one-time copy from OLD_MODULE_ID (migrate-id.mjs): per GM browser (client) and per world.
 export const MIGRATED_CLIENT = "migratedFromAiImageGen";
 export const MIGRATED_WORLD = "migratedFromAiImageGenWorld";

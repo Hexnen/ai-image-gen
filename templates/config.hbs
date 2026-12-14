@@ -437,6 +437,12 @@
               <p class="hint" id="aiimg-dgnorm-hint">{{localize "AIIMG.Depth.GenNormalsHint"}}</p>
             </div>
             {{/if}}
+            <div class="aiimg-field">
+              <label class="aiimg-check">
+                <input type="checkbox" name="depth.gen.align" {{#if depth.gen.align}}checked{{/if}} {{#unless isGM}}disabled{{/unless}}>
+                <span>{{localize "AIIMG.Pass.Depth.Align"}}</span>
+              </label>
+            </div>
             {{#if depth.gen.estimate}}<p class="hint">{{depth.gen.estimate}}</p>{{/if}}
             <p class="hint">{{localize "AIIMG.Depth.GenConfirmHint"}}</p>
             {{/if}}

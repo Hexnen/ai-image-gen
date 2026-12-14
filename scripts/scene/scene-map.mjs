@@ -26,7 +26,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { isVideoPath } from "../upscale/upscale-core.mjs";
-import { sceneModeOf, sceneTypeKey, levelsFloor } from "./scene-mode.mjs";
+import { sceneModeOf, scenePlaceOf, normalizeScenePlace, sceneTypeKey, levelsFloor } from "./scene-mode.mjs";
 import { depthIndex } from "../depth/depth-index.mjs";
 import { depthOnFor, withRunChoice, normalizeDepth } from "../depth-settings.mjs";
 import { fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
@@ -72,7 +72,7 @@ export async function sceneDepth({ scene, levelId = "", engine = "", gen = null,
   // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
   // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows). Only on a map:
   // a theatre-of-the-mind picture keeps its real perspective depth (levelsFloor)
-  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, engine, gen, recover, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode), view: viewOf(mode) });
+  const r = await runDepthAsked({ path: map.src, typeKey: sceneTypeKey(mode), document: scene, engine, gen, recover, signal, onStatus, onProgress, noDownload, maxSide: MAP_DEPTH_MAX_SIDE, tiles: true, mask: false, level: levelsFloor(mode), view: viewOf(mode, scenePlaceOf(scene)) });
   delete r.raw; delete r.depth; delete r.maskA;
   Object.assign(r, { src: map.src, levelId: map.levelId, mode });
   try { Hooks.callAll(SCENE_DEPTH_HOOK, { scene, levelId: map.levelId, src: map.src, depth: r.depthPath, rev: r.rev, format: r.format, why, mode }); }
@@ -80,8 +80,8 @@ export async function sceneDepth({ scene, levelId = "", engine = "", gen = null,
   return r;
 }
 
-/** v7: the perception prompts' scene line of a scene's map: "top" (a top-down battle map) unless theatre of the mind. */
-export const viewOf = (mode) => (levelsFloor(mode) ? "top" : "");
+/** v7: what the depth prompts are told about a scene's picture: "top" (seen from above) unless theatre of the mind, and the GM's indoor / outdoor. */
+export const viewOf = (mode, place = "") => [levelsFloor(mode) ? "top" : "", normalizeScenePlace(place)].filter(Boolean).join(":");
 
 /**
  * 2026-12-09: the depth settings of one scene-map run: the scene type's, with the GM's choice (`engine`, `gen`), never a mask.
@@ -98,7 +98,7 @@ export function sceneRunDepth(scene, { engine = "", gen = null } = {}) {
  * map by applySceneDepthBatchItem. The CALLER shows the cost and gets the GM's yes first.
  * @returns {Promise<object>} the batch record
  */
-export async function submitSceneDepthBatch({ scene, levelId = "", gen = null } = {}) {
+export async function submitSceneDepthBatch({ scene, levelId = "", gen = null, run = "" } = {}) {
   if (!game.user?.isGM) throw new Error("Only a GM can add depth.");
   const map = await sceneMapOf(scene, levelId);
   if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
@@ -106,16 +106,61 @@ export async function submitSceneDepthBatch({ scene, levelId = "", gen = null } 
     import("../depth/gen-batch.mjs"), import("../depth/post.mjs"), import("../depth/candidates.mjs")
   ]);
   const depth = sceneRunDepth(scene, { engine: "generative", gen });
-  const run = Date.now().toString(36);
+  run ||= Date.now().toString(36);
   return submitGenerativeDepthBatch({
     depth, apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene), caller: "sceneDepth", maxSide: MAP_DEPTH_MAX_SIDE,
-    view: viewOf(sceneModeOf(scene)), normals: true,
+    view: viewOf(sceneModeOf(scene), scenePlaceOf(scene)), normals: true,
     items: [{
       id: `sd-${run}`, path: map.src, name: scene.name ?? "",
       saveTo: { dir: DEPTH_CANDIDATE_DIR, name: `${depthPathsFor(depthIndex.keyOf(map.src)).stem}.${run}` },
-      payload: { sceneUuid: scene.uuid, levelId: map.levelId ?? "", src: map.src }
+      payload: { kind: "depth", sceneUuid: scene.uuid, levelId: map.levelId ?? "", src: map.src, ...(depth.gen.align ? { align: true } : {}) }
     }]
   });
+}
+
+/**
+ * 2026-12-14: only the surface normals of a scene map through the Batch API: ONE line. `depthPath` = the existing map they are
+ * for (attachNormalsTo); without it they pair by name with a depth batch of the same `run` (a depth model that draws no
+ * normals). `gen` = the normals model's {model, imageSize, thinkingLevel}. The CALLER shows the cost and gets the GM's yes.
+ */
+export async function submitSceneNormalsBatch({ scene, levelId = "", gen = null, depthPath = "", run = "", maxSide = 0 } = {}) {
+  if (!game.user?.isGM) throw new Error("Only a GM can add depth.");
+  const map = await sceneMapOf(scene, levelId);
+  if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
+  const [{ submitGenerativeDepthBatch }, { depthPathsFor }, { DEPTH_CANDIDATE_DIR }, { normalsDepthOf }] = await Promise.all([
+    import("../depth/gen-batch.mjs"), import("../depth/post.mjs"), import("../depth/candidates.mjs"), import("../depth/generative.mjs")
+  ]);
+  run ||= Date.now().toString(36);
+  return submitGenerativeDepthBatch({
+    depth: normalsDepthOf(sceneRunDepth(scene), gen), apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene), caller: "sceneDepth",
+    // no bigger than the map they are for
+    maxSide: maxSide > 0 ? Math.min(maxSide, MAP_DEPTH_MAX_SIDE) : MAP_DEPTH_MAX_SIDE, view: viewOf(sceneModeOf(scene), scenePlaceOf(scene)), normalsOnly: true,
+    items: [{
+      id: `sd-${run}`, path: map.src, name: scene.name ?? "",
+      saveTo: { dir: DEPTH_CANDIDATE_DIR, name: `${depthPathsFor(depthIndex.keyOf(map.src)).stem}.${run}` },
+      payload: { kind: "depth", sceneUuid: scene.uuid, levelId: map.levelId ?? "", src: map.src, ...(depthPath ? { depthPath } : {}) }
+    }]
+  });
+}
+
+/**
+ * 2026-12-14: only the surface normals of a scene map, now, attached to its active depth map (run.mjs runNormals: the map is
+ * checked before the paid question). `gen` = the normals model's {model, imageSize, thinkingLevel}.
+ */
+export async function sceneNormals({ scene, levelId = "", gen = null, signal = null, onStatus = null } = {}) {
+  if (!game.user?.isGM) throw new Error("Only a GM can add depth.");
+  const map = await sceneMapOf(scene, levelId);
+  if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
+  const [{ runNormals }, { normalsDepthOf }] = await Promise.all([import("../depth/run.mjs"), import("../depth/generative.mjs")]);
+  const r = await runNormals({
+    path: map.src, depth: normalsDepthOf(sceneRunDepth(scene), gen), typeKey: sceneTypeKey(scene), signal,
+    maxSide: MAP_DEPTH_MAX_SIDE, view: viewOf(sceneModeOf(scene), scenePlaceOf(scene)),
+    ui: {
+      ...(typeof onStatus === "function" ? { status: onStatus } : {}),
+      confirmPaid: (est) => import("../depth/depth-app.mjs").then((m) => m.confirmPaid(est))
+    }
+  });
+  return { ...r, src: map.src, levelId: map.levelId };
 }
 
 /**
@@ -127,8 +172,12 @@ export async function applySceneDepthBatchItem({ path, payload, batch = {}, pick
   // v7: the NB3 normals line: joined to its map when that map is saved already, else the map's own line finds it by name
   if (payload?.normals === true) {
     const { attachNormals } = await import("../depth/run.mjs");
-    const r = await attachNormals({ path: payload.src, normalsPath: path });
+    const own = typeof payload.depthPath === "string" && payload.depthPath ? payload.depthPath : null;
+    const r = await attachNormals({ path: payload.src, normalsPath: path, depthPath: own });
     if (!r.attached && r.why === "save") throw new Error(`Normals not saved: ${r.error ?? "?"}`);
+    // normals made on their own have no depth line that would pick the picture up: a map that cannot take them is a failure
+    if (!r.attached && own) throw Object.assign(new Error(`[module] ${F(`AIIMG.DepthRun.Err.${{ noMap: "normalsNoMap", warp: "normalsWarp" }[r.why] ?? "normalsNoSidecar"}`, {})}`), { permanent: true });
+    if (own) ui.notifications?.info(F("AIIMG.SceneMap.NormalsDone", { name: payload.sceneUuid ? (await fromUuid(payload.sceneUuid).catch(() => null))?.name ?? "" : "" }));
     return null;
   }
   const scene = payload?.sceneUuid ? await fromUuid(payload.sceneUuid).catch(() => null) : null;
@@ -137,9 +186,34 @@ export async function applySceneDepthBatchItem({ path, payload, batch = {}, pick
   if (payload.src && map.src !== payload.src && !picked) return { park: "changed" };
   const { getModel } = await import("../providers/models.mjs");
   const model = batch.model ? `${getModel(batch.provider, batch.model)?.label ?? batch.model} (${batch.provider})` : undefined;
-  await sceneDepth({ scene, levelId: map.levelId, src: payload.src || map.src, recover: { candidatePath: path, ...(model ? { model } : {}) }, noDownload: true, why: "batch" });
+  await sceneDepth({ scene, levelId: map.levelId, src: payload.src || map.src, gen: { align: payload.align === true }, recover: { candidatePath: path, ...(model ? { model } : {}) }, noDownload: true, why: "batch" });
   ui.notifications?.info(F("AIIMG.SceneMap.DepthBatchDone", { name: scene.name ?? "" }));
   return null;
+}
+
+/**
+ * What the pick window says about a waiting depth / normals picture of a scene map (registerBatchUi `context`,
+ * depth/entry.mjs). The words follow applySceneDepthBatchItem: a picked map is saved for the picture it was made from.
+ */
+export async function sceneDepthPickContext(item) {
+  const p = item?.meta?.payload ?? {};
+  const scene = p.sceneUuid ? await fromUuid(p.sceneUuid).catch(() => null) : null;
+  const normals = p.normals === true;
+  const K = "AIIMG.SceneMap.Pick";
+  const head = `${K}.${normals ? "NormalsSubject" : "DepthSubject"}`;
+  if (!scene) return { subject: F(head, { name: item?.meta?.name ?? "?" }), use: L(`${K}.SceneGone`), pictures: p.src ? [{ label: L(`${K}.MadeFrom`), path: p.src }] : [] };
+  const map = await sceneMapOf(scene, p.levelId ?? "");
+  const level = (scene.levels?.size ?? 0) > 1 ? scene.levels.get(map.levelId)?.name ?? "" : "";
+  const same = map.src === p.src;
+  return {
+    subject: F(head, { name: scene.name ?? "" }) + (level ? ` · ${F(`${K}.Level`, { level })}` : ""),
+    candidate: L(`${K}.${normals ? "NewNormals" : "NewDepth"}`),
+    use: L(`${K}.${normals ? "UseNormals" : same ? "UseSame" : "UseOld"}`),
+    parked: same ? "" : L(`${K}.Parked`),
+    note: L(`${K}.${normals ? "NoteNormals" : "NoteDepth"}`),
+    pictures: same ? [{ label: L(`${K}.MadeFromNow`), path: p.src }]
+      : [{ label: L(`${K}.MadeFrom`), path: p.src }, { label: L(`${K}.Now`), path: isMapPicture(map.src) ? map.src : "" }]
+  };
 }
 
 /**

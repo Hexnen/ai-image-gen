@@ -31,6 +31,7 @@ import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { registerSceneDrop } from "./scene/scene-drop.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
 import { registerSceneGen } from "./scene/scene-gen-entry.mjs";
+import { registerNowPicks } from "./batch/now-entry.mjs";
 import { SCENE_TYPE_MODEL } from "./scene/scene-gen-plan.mjs";
 import { registerVariants } from "./variant/variant-entry.mjs";
 import { registerFlatten } from "./flatten/flatten-entry.mjs";
@@ -231,6 +232,7 @@ Hooks.once("ready", async () => {
   }
   registerSketch(api);   // 2026-12-08 "Map from sketch": its image type + api.sketch (GM; sketch/sketch-entry.mjs)
   registerSceneGen();      // 2026-12-09 "Generuj scenę" through the Batch API: its batch handler (GM; scene/scene-gen-entry.mjs)
+  registerNowPicks();      // paid "Now" pictures that waited on disk: what "Use" does for them (GM; batch/now-entry.mjs)
   registerVariants(api);   // 2026-12-08 map variants: one image type per variant + api.variants (GM; variant/variant-entry.mjs)
   attachHistoryApi(api);   // 2026-12-08 map history: api.history (jump, sketch versions, AI tiles; GM; maphistory/map-history-entry.mjs)
   // 2026-11-30 character pipeline: api.characterFlow / api.pipeline, Pracownia rows, B3 listener (GM)

@@ -28,15 +28,19 @@ export const batchApplyHandler = (id) => handlers.get(id) ?? null;
  *  - describe(item) -> {name?, kind?}            what the item is for people ("Miny", "Mina: uśmiech")
  *  - open({batch, item}) -> void                 open the place that can act on it (e.g. the module's workshop)
  *  - openLabel: string                           button text / tooltip for `open` (already localized)
+ *  - context(item) -> (Promise of) {subject?, pictures?:[{label, path}], candidate?, use?, parked?, note?}  what the
+ *    pick window shows beside a waiting version: what it belongs to, the picture it was made from and the one shown now,
+ *    what "Use this" will do (all texts localized)
  * Without them the window shows the actor/document name from `payload.actorUuid` or `target.uuid` and opens its sheet.
  */
 const uis = new Map();
-export function registerBatchUi(id, { describe, open, openLabel } = {}) {
+export function registerBatchUi(id, { describe, open, openLabel, context } = {}) {
   if (!APPLY_ID_RE.test(String(id ?? ""))) throw new Error(`registerBatchUi: bad id "${id}".`);
   uis.set(id, {
     describe: typeof describe === "function" ? describe : null,
     open: typeof open === "function" ? open : null,
-    openLabel: typeof openLabel === "string" ? openLabel : ""
+    openLabel: typeof openLabel === "string" ? openLabel : "",
+    context: typeof context === "function" ? context : null
   });
   return () => uis.delete(id);
 }

@@ -592,6 +592,10 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-pick-none { display: flex; align-items: center; justify-content: center; line-height: 1.2; font-size: var(--font-size-12); cursor: default; }
 .aiimg-pick-preview { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 .aiimg-pick-parked { margin: 0 0 8px; }
+/* 2026-12-14: a module's waiting version: what it belongs to, what "Use this" does, a tag on the new picture */
+.aiimg-pick-subject { margin: 0 0 6px; font-size: var(--font-size-16, 16px); font-weight: 700; }
+.aiimg-pick-hint.is-action { font-size: var(--font-size-13, 13px); opacity: 1; }
+.aiimg-pick-newtag { align-self: center; text-align: center; font-size: var(--font-size-12); }
 .aiimg-history .window-content { padding: 10px 14px; overflow: auto; }
 .aiimg-history-slot + .aiimg-history-slot { margin-top: 10px; }
 .aiimg-history-slot h4 { margin: 0 0 6px; border-bottom: 1px solid var(--color-border-dark-4, #333); }
@@ -963,3 +967,19 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .aiimg-hint-tip:is(:hover, :focus-visible) { opacity: 1; }
 .aiimg-compact p.hint:empty { display: none; }
 .aiimg-compact .form-group.stacked > textarea { min-height: 0; }
+
+/* 2026-12-14: the two generations of a depth run (depth window, scene run window): a tab each */
+.aiimg-passes .aiimg-tabs, .aiimg-depthrun .aiimg-tabs { flex: 0 0 auto; overflow: visible; margin: 0; }
+.aiimg-pass { display: flex; flex-direction: column; gap: 6px; }
+.aiimg-pass[hidden], .aiimg-pass-opts[hidden], .aiimg-passes .form-group[hidden] { display: none; }
+.aiimg-pass-opts { display: flex; flex-direction: column; gap: 6px; }
+.aiimg-depthrun .aiimg-pass-opts .aiimg-depthrun-row select { flex: 1 1 200px; width: auto; }
+.aiimg-pass p, .aiimg-pass-total { margin: 0; }
+.aiimg-pass-use { opacity: .75; font-size: var(--font-size-12, 12px); }
+.aiimg-pass-on { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+.aiimg-pass-on input { margin: 0; }
+.aiimg-pass-cost { font-variant-numeric: tabular-nums; }
+.aiimg-pass-target:empty { display: none; }
+.aiimg-pass-badge { font-size: var(--font-size-11, 11px); font-weight: 600; padding: 0 6px; border-radius: 8px; background: var(--aiimg-fill, rgba(127, 127, 127, .3)); color: #fff; font-variant-numeric: tabular-nums; }
+.aiimg-pass-badge[hidden] { display: none; }
+.aiimg-pass-total { padding-top: 6px; border-top: 1px solid var(--color-border-dark-4, #444); font-weight: 600; }

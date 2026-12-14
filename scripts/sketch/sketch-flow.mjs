@@ -327,16 +327,42 @@ const modelOf = (o) => ({ ...(o.provider ? { provider: o.provider } : {}), ...(o
 export async function paintFromSketch(scene, o = {}) {
   if (runMode(o.mode) === "batch") return submitSketchBatch(scene, o);
   const p = await preparePaint(scene, o);
+  // the raw is on disk when the provider answers; accepting it after a reload paints as this run would (applySketchBatchItem)
+  const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
+  const resume = {
+    apply: SKETCH_APPLY_ID, payload: await paintPayload(scene, p, o, jobId), secret: { style: styleRecord(p.style) },
+    saveTo: { dir: p.dir, name: `${slugWith(scene.name, "-raw", "scene")}-${jobId}` }
+  };
   const gen = sketchTestHooks.generate ?? game.modules.get(MODULE_ID).api.generateImage;
   const res = await gen({
     typeKey: SKETCH_TYPE_KEY, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic, ...modelOf(o), ...PAINT_SIZE,
     aspectRatio: p.layout.rect.w / p.layout.rect.h, count: p.count, pick: true, output: { passthrough: true, raw: true },
-    saveTo: { dir: p.dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal
+    saveTo: { dir: p.dir, name: slugWith(scene.name, "-raw", "scene") }, caller: MODULE_ID, title: game.i18n.localize("AIIMG.Sketch.Title"), signal: o.signal, resume
   });
   if (!res?.path) throw err("noResult", "No picture came back.");
   // "Keep the raw model file" off: res.path is the raw in memory (a blob: URL), released once the map is saved (or failed)
-  try { return { ...(await finishPaint(scene, p, res.path, o)), cost: res.cost ?? 0 }; }
-  finally { if (isMemoryPath(res.path)) dropUsedRaw(res.path); }
+  let painted = false;
+  try {
+    const out = { ...(await finishPaint(scene, p, res.path, o)), cost: res.cost ?? 0 };
+    painted = true;
+    await res.settle?.();
+    return out;
+  } finally {
+    if (!painted) await res.release?.();   // the raw waits in Pracownia: accepting it paints the map
+    if (isMemoryPath(res.path)) dropUsedRaw(res.path);
+  }
+}
+
+/** What applying a painting later needs (no secrets: the art style's text travels as `secret`). */
+async function paintPayload(scene, p, o, jobId) {
+  return {
+    sceneId: scene.id, levelId: p.target.levelId, jobId, outW: p.frame.outW, outH: p.frame.outH,
+    // what the picture was painted over: a sketch or map changed since makes the result wait for the GM's pick
+    sig: layoutSig(p.layout), map: (await U()).sourceOf(p.target), view: p.view, styleId: p.style?.id ?? "",
+    placeholders: PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove", objectWalls: o.objectWalls !== false,
+    // the type's saved-file limit at sending: the map is drawn and saved at the size the window showed (finishPaint)
+    outMaxEdge: outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)).maxEdge
+  };
 }
 
 /**
@@ -350,14 +376,7 @@ export async function submitSketchBatch(scene, o = {}) {
   const p = await preparePaint(scene, { ...o, mode: "batch" });
   const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
   const stem = slugWith(scene.name, "-raw", "scene");
-  const payload = {
-    sceneId: scene.id, levelId: p.target.levelId, jobId, outW: p.frame.outW, outH: p.frame.outH,
-    // what the picture was painted over: a sketch or map changed since makes the result wait for the GM's pick
-    sig: layoutSig(p.layout), map: (await U()).sourceOf(p.target), view: p.view, styleId: p.style?.id ?? "",
-    placeholders: PLACEHOLDER_MODES.includes(o.placeholders) ? o.placeholders : "remove", objectWalls: o.objectWalls !== false,
-    // the type's saved-file limit at sending: the map is drawn and saved at the size the window showed (finishPaint)
-    outMaxEdge: outputOptsFromConfig(getConfig(SKETCH_TYPE_KEY)).maxEdge
-  };
+  const payload = await paintPayload(scene, p, o, jobId);
   const items = Array.from({ length: p.count }, (_, i) => ({
     id: `${jobId}-${i}`, description: p.description, name: `${scene.name} (sketch)`, editImage: p.schematic,
     aspectRatio: p.layout.rect.w / p.layout.rect.h, saveTo: { dir: p.dir, name: `${stem}-${jobId}-${i}` }, payload,
@@ -366,6 +385,31 @@ export async function submitSketchBatch(scene, o = {}) {
   const submit = sketchTestHooks.submit ?? game.modules.get(MODULE_ID).api.submitImageBatch;
   const batch = await submit({ typeKey: SKETCH_TYPE_KEY, apply: SKETCH_APPLY_ID, items, pick: p.count > 1, caller: MODULE_ID, ...modelOf(o), ...PAINT_SIZE });
   return { mode: "batch", batch, count: p.count };
+}
+
+/**
+ * What the pick window says about a waiting painting (registerBatchUi `context`, sketch-entry.mjs): the map it was painted
+ * over, the one on the scene now, and what "Use this" does (applySketchBatchItem with `picked`).
+ */
+export async function sketchPickContext(item) {
+  const p = item?.meta?.payload ?? {};
+  const K = "AIIMG.Sketch.Pick";
+  const say = (k, data) => (data ? game.i18n.format(`${K}.${k}`, data) : game.i18n.localize(`${K}.${k}`));
+  const scene = game.scenes?.get?.(p.sceneId);
+  if (!scene) return { subject: say("Subject", { name: item?.meta?.name ?? "?" }), use: say("SceneGone"), pictures: p.map ? [{ label: say("MadeFrom"), path: p.map }] : [] };
+  const Uf = await U();
+  const target = Uf.targetFor(scene, { levelId: p.levelId });
+  const now = Uf.sourceOf(target) || "";
+  const changed = layoutSig(await layoutOf(scene, { levelId: target.levelId })) !== p.sig || now !== (p.map ?? "");
+  const same = !!now && now === p.map;
+  return {
+    subject: say("Subject", { name: scene.name ?? "" }),
+    candidate: say("New"),
+    use: `${say(changed ? "UseChanged" : "Use")}${p.objectWalls === false ? "" : ` ${say("Walls")}`}`,
+    parked: changed ? say("Parked") : "",
+    pictures: same ? [{ label: say("MadeFromNow"), path: now }]
+      : [{ label: say("MadeFrom"), path: p.map ?? "" }, { label: say("Now"), path: now }]
+  };
 }
 
 /**

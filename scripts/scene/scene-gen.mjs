@@ -308,19 +308,34 @@ export async function runSceneGen(a) {
     ui.notifications.info(F("AIIMG.SceneMap.GenBatchSent", { name: esc(a.name) }));
     return { mode: "batch", batch: rec };
   }
+  // the picture is on disk when the provider answers; accepting it after a reload does what this run would (applyJob below)
+  const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
+  const resume = {
+    apply: SCENE_GEN_APPLY_ID,
+    payload: { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId, ...(paintView ? { view: paintView } : {}), maxEdge: e.maxEdge },
+    saveTo: { dir: typeDir(e.typeKey), name: `${slugWith(a.name, "-raw", "scene")}-${jobId}` }
+  };
   let res;
   try {
     const gen = sceneGenTestHooks.generate ?? api.generateImage;
     res = await gen({
       typeKey: e.typeKey, description, name: a.name, count: 1, pick: true, ...size, ...(imageSize ? { imageSize } : {}), ...modelOf(a), ...tpl,
-      caller: MODULE_ID, title: L("AIIMG.SceneMap.Generate")
+      caller: MODULE_ID, title: L("AIIMG.SceneMap.Generate"), resume
     });
   } catch (err) {
     if (!err?.cancelled) { console.error(`${MODULE_ID} | generate scene`, err); ui.notifications.error(F("AIIMG.SceneMap.GenFailed", { error: esc(err?.message ?? err) })); }
     return null;
   }
   if (!res?.path) return null;
-  return createGeneratedScene({ src: res.path, name: a.name, squares: a.squares, mode, style: styleId, paintView });
+  let scene = null;
+  try { scene = await createGeneratedScene({ src: res.path, name: a.name, squares: a.squares, mode, style: styleId, paintView, jobId }); }
+  catch (err) {
+    console.error(`${MODULE_ID} | generate scene: creating the scene`, err);
+    ui.notifications.error(F("AIIMG.SceneMap.GenFailed", { error: esc(err?.message ?? err) }));
+  }
+  if (scene) await res.settle?.();
+  else await res.release?.();   // the picture waits in Pracownia: accepting it creates the scene
+  return scene;
 }
 
 /** The scene a batch job made, or null. */

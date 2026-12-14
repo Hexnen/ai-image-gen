@@ -32,7 +32,7 @@
       </div>
       {{#if reason}}
       <div class="aiimg-batch-reason">
-        <p class="aiimg-error"><i class="fa-solid fa-circle-exclamation"></i> {{reason}}{{#if failedNote}} ({{failedNote}}){{/if}}</p>
+        <p class="aiimg-error"><i class="fa-solid fa-circle-exclamation"></i> {{reasonLine}}</p>
         {{#if reasonRaw}}<details><summary>{{localize "AIIMG.Batches.Details"}}</summary><code>{{reasonRaw}}</code></details>{{/if}}
       </div>
       {{/if}}

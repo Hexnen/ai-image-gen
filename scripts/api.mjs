@@ -13,6 +13,7 @@ import { executeGeneration, estimateInfo, templateChars, loadRefs, normalizeRef,
 import { submitBatch } from "./batch/index.mjs";
 import { batchApplyHandler } from "./batch/external.mjs";
 import { saveImageBlobEx, saveRawImageEx, slug, typeDirFor } from "./save-image.mjs";
+import { settleHeld, releaseHeld } from "./batch/now-hold.mjs";
 import { outputOptsFromConfig, recordedOutput, statsPatch } from "./optimize.mjs";
 import { updateCall } from "./call-log.mjs";
 import { redact } from "./redact.mjs";
@@ -181,13 +182,25 @@ export async function generateImage(o = {}) {
   const owner = slug(virtual?.owner || caller, "module");
   const meta = { system: owner, docType: typeKey, name: name || "image", typeKey, description: String(description).trim() };
   const doc = { name: name || typeKey, type: typeKey, documentName: "", uuid: undefined };
-  const run = (n) => executeGeneration({ doc, description: String(description), key: typeKey, cfg, prompt, meta, count: n, extraRefs: extra, signal, runKind: "fast", caller, editImage });
+  // everything that could throw is done BEFORE the paid call
+  const dir = saveTo?.dir ?? typeDirFor(typeKey, owner);
+  const outOpts = { ...outputOptsFromConfig(cfg), ...callerOutput(output) };
+  // every paid picture is on disk as soon as it arrives (batch/now-hold.mjs); `o.resume` = what "Use" does in Pracownia when
+  // the page went away first (without it: the file is saved to `saveTo` for the GM to apply by hand)
+  const resume = o.resume ?? { saveTo: { dir, name: saveTo?.name ?? slug(name || "image") } };
+  const run = (n) => executeGeneration({ doc, description: String(description), key: typeKey, cfg, prompt, meta, count: n, extraRefs: extra, signal, runKind: "fast", caller, editImage, resume });
 
   const res = await run(count);
   let cost = res.cost;
-
-  const dir = saveTo?.dir ?? typeDirFor(typeKey, owner);
-  const outOpts = { ...outputOptsFromConfig(cfg), ...callerOutput(output) };
+  const persistent = (path) => !!path && !/^(blob|data):/i.test(path);
+  // A caller that gave `resume` applies the result itself: it gets `settle()` (done) and `release()` (it failed: the picture
+  // stays listed in Pracownia). Otherwise a saved file ends the hold here.
+  const finish = async (result, cands) => {
+    if (o.resume) return { ...result, settle: () => settleHeld(cands, { used: result.paths }), release: () => releaseHeld(cands) };
+    await settleHeld(cands.filter((c) => persistent(c.path)), { used: result.paths });
+    await releaseHeld(cands.filter((c) => !persistent(c.path)));
+    return result;
+  };
   // `output.raw` (2026-12-09): the file is the provider's raw picture the caller turns into its own result (the sketch painting):
   // saveRawImageEx (world setting "Keep the raw model file" off = held in memory, a blob: URL, nothing uploaded). In the picker
   // only the chosen version (its first commit) is that raw; other versions the GM asks to keep are saved as files.
@@ -201,7 +214,7 @@ export async function generateImage(o = {}) {
     });
     cand.saved = stats;
     cand.path = path;
-    if (cand.logId) await updateCall(cand.logId, statsPatch(stats));
+    if (cand.logId) await updateCall(cand.logId, { ...statsPatch(stats), ...(/^(blob|data):/i.test(path) ? {} : { resultPath: path }) });
     return path;
   };
   const summary = (paths, picked, cands, extraFailed = []) => ({
@@ -224,12 +237,14 @@ export async function generateImage(o = {}) {
       }
     }
     if (!paths.length) {
+      await releaseHeld(res.candidates);
       const e = new Error(failedSaves[0]?.error ?? "Could not save the generated images.");
       e.candidates = res.candidates; // paid for: the caller can still try to save them itself
       e.cost = cost;
       throw e;
     }
-    return summary(paths, false, saved, failedSaves);
+    await releaseHeld(res.candidates.filter((c) => !saved.includes(c)));
+    return finish(summary(paths, false, saved, failedSaves), saved);
   }
 
   return new Promise((resolve, reject) => {
@@ -240,6 +255,7 @@ export async function generateImage(o = {}) {
       source: "memory",
       outOpts,
       commit,
+      keepChosen: true,
       title: o.title,
       regenerate: async () => {
         const more = await run(count);
@@ -253,7 +269,7 @@ export async function generateImage(o = {}) {
         count,
         cost: estimateInfo(cfg, (cfg.refs?.length ?? 0) + extra.length + (editImage ? 1 : 0), "sync", { promptChars: prompt.length }).display * count
       }),
-      onPicked: ({ path, others, candidate }) => resolve({ ...summary([path, ...others], true, [candidate]), path }),
+      onPicked: ({ path, others, candidate }) => finish({ ...summary([path, ...others], true, [candidate]), path }, [candidate]).then(resolve, reject),
       onCancel: () => reject(cancelled())
     });
   });

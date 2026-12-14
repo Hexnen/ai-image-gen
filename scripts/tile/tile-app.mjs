@@ -3,7 +3,9 @@
 import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
 import { safeMessage } from "../redact.mjs";
 import { reasonSentence } from "../reason-text.mjs";
-import { patchBatch, getBatch, claimPick, releasePick } from "../batch/record.mjs";
+import { getBatch, claimPick, releasePick } from "../batch/record.mjs";
+import { settleHeld, releaseHeld, finishPickRecord, isHeld } from "../batch/now-hold.mjs";
+import { keepRawFiles } from "../save-image.mjs";
 import { drawShape } from "./tile-draw.mjs";
 import {
   prepareJob, tileOptions, saveTileOptions, estimateJob, readinessFor, generateTileVariants, acceptVariant,
@@ -536,6 +538,8 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.hooks.dispose();
     this.preview?.destroy();
     this.preview = null;
+    // gone without a decision: the paid versions are listed in Pracownia
+    if (!this.decided) releaseHeld(this.cands);
   }
 
   async close(options = {}) {
@@ -546,6 +550,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
         content: `<p>${F("AIIMG.Tile.DiscardBody", { n: this.cands.length })}</p>`, rejectClose: false
       });
       if (!ok) return this;
+      settleHeld(this.cands);   // the GM discarded them
     }
     return super.close(options);
   }
@@ -600,6 +605,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try {
       if (this.job) {
         ({ tile } = await acceptVariant(this.job, this.active));
+        settleHeld(this.cands);
         ui.notifications.info(F("AIIMG.Tile.PastedHidden", { id: tile?.id ?? "" }));
       } else {
         const { rec, geom } = this.batch;
@@ -615,7 +621,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
           ui.notifications.warn(F("AIIMG.Pick.KeepFailed", { folder: candidateDir(rec.id) }));
         }
         tile = await createTile(scene, geom.tileRect, path, { key: `${rec.id}-pick`, batchId: rec.id, prompt: itemDescription(rec.id, rec.items?.[0]).slice(0, 500), provider: rec.provider, model: rec.model });
-        await patchBatch(rec.id, { candidates: undefined, pickClaim: undefined, status: "done", picked: path }, { onlyStatus: "awaiting-pick" });
+        await finishPickRecord(rec.id, { candidates: undefined, pickClaim: undefined, status: "done", picked: path });
         ui.notifications.info(F("AIIMG.Tile.PastedHidden", { id: tile?.id ?? "" }));
       }
       this.decided = true;
@@ -667,9 +673,9 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
         this.decided = true;
         return this.close({ force: true });
       }
-      await patchBatch(id, { candidates: undefined, pickClaim: undefined, status: "done", picked: null, discarded: true }, { onlyStatus: "awaiting-pick" });
-      const { discardedDiskNote } = await import("../pick-app.mjs");
-      discardedDiskNote(candidateDir(this.batch.rec.id));
+      const emptied = !!getBatch(id)?.nowHold && !keepRawFiles();
+      await finishPickRecord(id, { candidates: undefined, pickClaim: undefined, status: "done", picked: null, discarded: true });
+      if (!emptied) (await import("../pick-app.mjs")).discardedDiskNote(candidateDir(id));
     }
     this.decided = true;
     return this.close({ force: true });
@@ -696,6 +702,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
 /** Batch z kilkoma wariantami kafelka czeka na wybór: okno przeglądu (podgląd, gdy scena jest na płótnie). */
 export async function openTileBatchPick(rec) {
+  if (isHeld(rec)) { ui.notifications.warn(L("AIIMG.Hold.StillOpen")); return null; }
   const geom = geomFromMeta(rec.items[0].meta.tile);
   const scene = game.scenes.get(geom.sceneId);
   if (!scene) { ui.notifications.error(L("AIIMG.Tile.ErrSceneGone")); return null; }

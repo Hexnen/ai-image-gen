@@ -950,7 +950,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         // Owner decision B: nothing is applied unseen. One version opens as a preview next to the current image
         // (Use / Discard / Again); more versions open the picker. "Use" keeps the old image in the history.
         const description = this.description;
-        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, sheetRef, overrides, signal, typeKey, targets });
+        const res = await generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, sheetRef, overrides, signal, typeKey, targets, pipeline });
         if (res.failed.length) {
           const d = describeError({ message: res.failed[0].error });
           ui.notifications.warn(game.i18n.format("AIIMG.Gen.SomeFailed", { failed: res.failed.length, total: count, error: esc(reasonSentence(d.title)) }));
@@ -960,7 +960,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
         const runCfg = effectiveConfig(typeKey, overrides);
         PickApp.open({
           document: this.doc, candidates: res.candidates, meta: res.meta, source: "memory", targets, pipeline,
-          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, sheetRef, overrides, typeKey, targets }),
+          regenerate: () => generateCandidates(this.doc, description, { count, extraRefs: refs, extraRefPurposes, subjectRef, sheetRef, overrides, typeKey, targets, pipeline }),
           regenerateInfo: () => ({ count, cost: estimateTotalInfo(this.doc, { count, extraRefs: refs.length + (subjectRef ? 1 : 0) + (sheetRef ? 1 : 0), mode: "fast", cfg: runCfg, typeKey }).cost })
         });
       } else {

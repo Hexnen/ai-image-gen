@@ -89,3 +89,22 @@ export function currentCards(targets, valueOf) {
   }
   return out;
 }
+
+/**
+ * 2026-12-14: the pick window's context of a module's item (registerBatchUi `context`), cleaned: texts and the pictures
+ * that exist. One card per path (the same source and current map = one card, with the first label).
+ * @returns {{subject:string, candidate:string, use:string, parked:string, note:string, pictures:{slot:string, label:string, path:string}[]}|null}
+ */
+export function pickContextOf(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const text = (v) => (typeof v === "string" ? v.trim() : "");
+  const seen = new Set();
+  const pictures = [];
+  for (const p of Array.isArray(raw.pictures) ? raw.pictures : []) {
+    const path = text(p?.path);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    pictures.push({ slot: `ctx${pictures.length}`, label: text(p.label), path });
+  }
+  return { subject: text(raw.subject), candidate: text(raw.candidate), use: text(raw.use), parked: text(raw.parked), note: text(raw.note), pictures };
+}

@@ -113,7 +113,7 @@ async function world({ maps = [], cands = [], active = {}, browserMap = true } =
   };
   return { deps, uploads, remembered, tombs, loads, active, sizes };
 }
-const depth = normalizeDepth({ engine: "generative" });
+const depth = normalizeDepth({ engine: "generative", gen: { align: true } });
 const BIG = 900_000;
 
 // ---------- the rule (pure) ----------

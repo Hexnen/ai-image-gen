@@ -112,14 +112,22 @@ export const GEN_CODES = Object.freeze(["metric", "grey"]);
  * Industrial Yard). The colour scale must stay exactly as it is: depth/nb3.mjs decodes this path.
  */
 export const NB3_DEPTH_PROMPT = "[TASK: MONOCULAR_METRIC_DEPTH] Produce a pixel-aligned metric depth map registered 1:1 to this image, using a continuous rainbow color gradient for true distance in meters: black at 0m, dark red at 0.38m, red at 0.80m, orange at 1.28m, yellow at 1.83m, yellow-green at 2.47m, green at 3.23m, aquamarine at 4.14m, cyan at 5.28m, sky blue at 6.73m, blue at 8.71m, violet at 11.6m, magenta at 16.5m, pink at 27.4m, pale pink at 50m, and white at infinity.";
-/** v7: the depth prompt's scene line for a top-down battle map (the pilot's camera 10 m above the ground, made general). */
-export const NB3_DEPTH_TOP = "This image is a painted top-down battle map seen from directly above by an orthographic camera 10 meters above the ground. The flat ground (asphalt, concrete, dirt, grass, floors, painted lines) is everywhere 10m away: a uniform blue-violet at 10m, with no perspective gradient from top to bottom. Every raised object is closer to the camera by its height: building roofs (3-8m tall buildings) are 2-7m away, vehicles and shipping containers (2.6m tall) are about 7.4m away, trees and machinery by their height, crates, furniture, pallets and barrels (0.5-1.5m tall) are 8.5-9.5m away. Sharp silhouettes at every roof and object edge, flat planar roofs, zero textures, original colors, or shadows. You will not consider the painting as a flat surface, estimate the depth of the scene represented in the painting.";
+/**
+ * v7: the depth prompt's lines for a top view. 2026-12-14 (owner: "the prompt cannot say 'this map' and assume what is on
+ * it; the heights are oddly specific"): only what the camera and the colours mean, nothing about the picture's content.
+ */
+export const NB3_DEPTH_TOP = "The view is straight down: an orthographic camera only a little higher than the tallest thing in the scene. The ground or floor is the farthest surface, the same distance everywhere with no gradient across the picture, and everything above it is nearer by its real height, judged from what the picture shows. Paint only depth colour, one smooth colour per surface: no outlines, contour lines, ink strokes or dark edges (an edge is just where two depth colours meet), no textures, original colors or shadows. Do not treat the picture as a flat surface: estimate the depth of the scene it represents.";
+/** 2026-12-14: the top view's lines when the GM said where the place is (NB3_DEPTH_TOP with that one difference each). */
+export const NB3_DEPTH_TOP_INDOOR = `${NB3_DEPTH_TOP} The place is indoors, seen with the ceiling removed: the floor is the farthest surface, walls are the tallest things, and whatever stands or lies on the floor stays clearly distinct from it by its height.`;
+export const NB3_DEPTH_TOP_OUTDOOR = `${NB3_DEPTH_TOP.replace("The ground or floor is the farthest surface, the same distance everywhere with no gradient across the picture, and everything above it is nearer by its real height", "The ground follows its real relief (flat where it is flat; slopes, hills, hollows and water at their own height), with no gradient that comes only from the position in the picture, and everything standing on it is nearer by its real height")} The place is outdoors under an open sky.`;
+/** 2026-12-14: one sentence about the place, for every other depth prompt (a picture not seen from above, the grey prompt). */
+export const DEPTH_PLACE_LINE = Object.freeze({ indoor: "The place is indoors.", outdoor: "The place is outdoors; open sky is the farthest thing." });
 /** v7: the depth prompt's closing line for any other picture. */
-export const NB3_DEPTH_ANY = "Sharp silhouettes at every object edge, zero textures, original colors, or shadows. You will not consider the picture as a flat surface, estimate the depth of the scene represented in it.";
+export const NB3_DEPTH_ANY = "Sharp silhouettes at every object edge. Paint only depth colour: no outlines, contour lines, ink strokes or dark edges (an edge is just where two depth colours meet), no textures, original colors or shadows. Do not treat the picture as a flat surface: estimate the depth of the scene it represents.";
 /** v7: NB3 surface normals prompt (the pilot's wording; the encoding must stay: depth/nb3.mjs NORMALS_ENCODING). */
 export const NB3_NORMALS_PROMPT = "[TASK: SURFACE_NORMAL_ESTIMATION] Generate a camera-space 3D surface normal map aligned 1:1 with every pixel of this image (+x right, +y up, +z toward viewer; R = (1 - nx)/2 * 255, G = (1 + ny)/2 * 255, B = (1 + nz)/2 * 255): camera-facing (+Z) is light blue (128, 128, 255), left-facing (-X) is pinkish red (255, 128, 128), right-facing (+X) is teal (0, 128, 128), upward-facing (+Y) is light green (128, 255, 128), downward-facing (-Y) is purple (128, 0, 128), tilted up+camera is pale cyan (128, 218, 218), tilted down+camera is indigo-violet (128, 37, 218), tilted left+camera is orchid pink (218, 128, 218), and tilted right+camera is medium blue (37, 128, 218). Preserve flat planes, smooth curved surfaces, thin structures, and sharp orientation boundaries while stripping away all lighting, shadows, and textures.";
-/** v7: the normals prompt's scene line for a top-down battle map (the pilot's). */
-export const NB3_NORMALS_TOP = "This image is a painted top-down battle map seen from directly above, so the flat ground and flat roofs face the camera (light blue); estimate the 3D shape of the scene represented in the painting (pitched and corrugated roofs, container ribs, crates, machinery, any visible side walls), not the flat canvas, and ignore painted markings, stains and cracks.";
+/** v7: the normals prompt's line for a top view (2026-12-14: no assumptions about the content). */
+export const NB3_NORMALS_TOP = "The view is straight down, so the ground or floor and other level surfaces face the camera (light blue). Estimate the 3D shape of the scene the picture represents, including any visible sides, not the flat canvas, and ignore painted markings, stains and drawn outlines.";
 /** v7: the normals prompt's closing line for any other picture. */
 export const NB3_NORMALS_ANY = "Estimate the 3D shape of the scene represented in the picture, not the flat canvas, and ignore painted markings, stains and cracks.";
 /** Put before the prompt when a style example is sent as the second image (owner's wording). */
@@ -220,7 +228,7 @@ export function depthDefaults({ webgpu = true } = {}) {
     // v6: imageSize / thinkingLevel are read by Gemini models only (auto tier from the source's size, minimal thinking)
     gen: { provider: "openai", model: "gpt-image-2.5-sunburst", quality: "low", imageSize: GEN_IMAGE_SIZE_AUTO, thinkingLevel: "minimal", prompt: GEN_PROMPT_DEFAULT, maxLong: 1280, styleRef: "",
       // v7: Nano Banana 3 only (models.mjs `perception`): its metric-depth task and the surface normals (a second call)
-      code: "metric", normals: true },
+      code: "metric", normals: true, align: false },
     // engine "runware": the AIR id of its depth model ("" = Runware's default depth model, runware-core.mjs fitRunwareModel)
     runware: { model: "" },
     parallax: { strength: 0.5, sway: 0.3, light: true, rim: true, dust: false }
@@ -336,7 +344,9 @@ export function normalizeDepth(raw, env = {}, typeDefaults = null) {
       maxLong: num(g.maxLong, RANGES.genMaxLong, d.gen.maxLong),
       styleRef: cleanStylePath(g.styleRef),
       code: pick(g.code, GEN_CODES, d.gen.code),
-      normals: bool(g.normals, d.gen.normals)
+      normals: bool(g.normals, d.gen.normals),
+      // 2026-12-14 (owner): warping a generated map onto the picture is legacy and off unless ticked (depth/align.mjs)
+      align: bool(g.align, d.gen.align)
     },
     runware: { model: rwModel },
     parallax: {
@@ -362,6 +372,9 @@ export function withRunChoice(raw, { engine = "", gen = null, mask = null } = {}
   if (engine) d = { ...d, engine };
   if (gen && typeof gen === "object") {
     const own = Object.fromEntries(RUN_GEN_KEYS.filter((k) => typeof gen[k] === "string" && gen[k]).map((k) => [k, gen[k]]));
+    // 2026-12-14: does this run draw the surface normals too (the run windows' own tick)
+    if (typeof gen.normals === "boolean") own.normals = gen.normals;
+    if (typeof gen.align === "boolean") own.align = gen.align;
     if (Object.keys(own).length) d = { ...d, gen: { ...(d.gen ?? {}), ...own } };
   }
   if (mask === false) d = { ...d, mask: { ...(d.mask ?? {}), enabled: false } };

@@ -30,7 +30,7 @@ const now = () => performance.now();
 async function runwareDepthCall({ model, img, estimate, name, typeKey }) {
   const [{ runwareTask, fitForSend }, { DEPTH_SEND_EDGE }] = await Promise.all([import("../runware/runware-client.mjs"), import("../runware/runware-core.mjs")]);
   const fit = await fitForSend(img.blob, DEPTH_SEND_EDGE);
-  return runwareTask({ tool: "depth", model, image: fit.blob, size: { w: fit.w, h: fit.h }, estimate, caller: "depth", docName: `${name} (depth)`, typeKey });
+  return runwareTask({ tool: "depth", model, image: fit.blob, size: { w: fit.w, h: fit.h }, estimate, caller: "depth", docName: `${name} (depth)`, typeKey, resume: false });   // kept at once: deps.keep
 }
 
 /** 2026-12-06: the call log's writer for free runs, loaded on first use (call-log.mjs logFreeRun). */
@@ -443,7 +443,9 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const gdeps = deps.genDeps ?? (await (async () => {
       const F = await import("../generate-flow.mjs");
       const { estimateSettings } = await import("../ref-convert.mjs");
-      return { estimate: (cfg, refCount = 1, o) => F.estimateInfo(cfg, refCount, "sync", o), execute: (args) => F.executeGeneration(args), prices: estimateSettings(), runware: runwareDepthCall };
+      const { updateCall } = await import("../call-log.mjs");
+      return { estimate: (cfg, refCount = 1, o) => F.estimateInfo(cfg, refCount, "sync", o), execute: (args) => F.executeGeneration({ ...args, resume: false }), prices: estimateSettings(), runware: runwareDepthCall,
+        note: (logId, resultPath) => updateCall(logId, { resultPath }) };
     })());
     // W6-M: optional style-example depth map (path in the Depth settings), loaded before the estimate so its size is costed
     let style = null;
@@ -521,7 +523,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
 
     // 2026-11-29: an image model re-draws the figure, so a generative map is checked against the picture and warped onto
     // its figure when it is off (align.mjs). Never rejected (owner): a map still off is saved with a warning + numbers.
-    if (paidRun) {
+    // 2026-12-14 (owner: "stop aligning by yourself"): only when the run's tick says so (legacy, off by default)
+    if (paidRun && depth.gen?.align === true) {
       status("align");
       t0 = now();
       const r = await alignGenerative({ D, img, key, mask: A, plan, E, io, load, decode, deps });
@@ -542,7 +545,8 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
     const fmt = depth.output.format === "png-rg16" ? "png-rg16" : "png16";
     // 2026-12-06: `level` (a scene map: its sloping floor taken away) and the relief check: a map with no relief (one value,
     // or only a smooth slope) is never saved, so it never becomes the image's map (a paid one keeps `recover`)
-    const post = { ...depth.post, check: true, ...(level ? { level: true } : {}), ...(cutout ? { objectRange: true } : {}) };
+    // 2026-12-14 (owner: walls waved): never a map an image model drew: it is straight from above, the floor fit invents a tilt
+    const post = { ...depth.post, check: true, ...(level && engine !== "generative" ? { level: true } : {}), ...(cutout ? { objectRange: true } : {}) };
     const p = await (E.postDepth ?? postAndEncode)({ D, w: img.w, h: img.h, mask: A, rgba: depth.post.guided ? img.rgba : null, post, modelSize, fmt, maskChannel: !!depth.output.maskChannel }, { onWait: waitModel, onGo: () => status("post") });
     t.postMs = p.postMs;
     res.postSteps = p.steps;
@@ -570,8 +574,9 @@ export async function runDepth({ path, depth, typeKey = "", ui = {}, signal = nu
       if (n.path) { normals = { ...normalsMeta(n, paid.normals.candidatePath), size: [img.w, img.h] }; res.normalsPath = n.path; }
       else { res.normalsError = n.error; res.notes.push("normalsFailed"); }
     }
-    // 2026-12-09: a batch result (recover) warped without normals: its normals line may come later (attachNormals)
-    const warpFile = alignWarp && !normals && recover && res.candidatePath ? await keepWarp(io, res.depthPath, alignWarp, img.w, img.h) : null;
+    // 2026-12-09: a warped paid map keeps its warp: normals that come later (a batch's normals line, a normals-only run,
+    // 2026-12-14) get the very same geometry from it (attachNormals)
+    const warpFile = alignWarp && res.candidatePath ? await keepWarp(io, res.depthPath, alignWarp, img.w, img.h) : null;
     const meta = {
       v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
       size: [img.w, img.h], ...(res.sourceSize ? { sourceSize: res.sourceSize } : {}), ...(res.tiles ? { tiles: res.tiles } : {}), near: "bright",
@@ -815,8 +820,8 @@ export async function realignDepth({ path, depthPath = null, depth = {}, ui = {}
     if (c.record) { normals = c.record; res.normalsPath = c.record.path; }
     else { res.normalsError = c.error; res.notes.push("normalsFailed"); }
   }
-  // 2026-12-09: no normals (yet): the warp is kept for normals that come later (attachNormals: a batch's normals line)
-  const warpFile = !normals && (candidatePath ?? meta.candidate) ? await keepWarp(io, res.depthPath, al.warp, img.w, img.h) : null;
+  // 2026-12-09: the warp is kept for normals that come later (attachNormals: a batch's normals line, a normals-only run)
+  const warpFile = candidatePath ?? meta.candidate ? await keepWarp(io, res.depthPath, al.warp, img.w, img.h) : null;
   const side = {
     ...meta, v: 2, module: MODULE_ID, source: key, depth: res.depthPath, run: paths.run, rev: runAt, createdAt: new Date(runAt).toISOString(),
     size: [img.w, img.h], near: "bright",
@@ -990,9 +995,11 @@ export async function sweepDepthCandidates({ keys = null, deps = {} } = {}) {
  * a warped version without one (made before 2026-12-09) gets NO normals (never misaligned ones), and the normals picture is kept.
  * @returns {Promise<{attached:boolean, why:string, normalsPath?:string, error?:string, versions:object[]}>}
  *   versions: [{depth, normalsPath} | {depth, why, error?}] oldest first; why "has" = it had normals already
+ * 2026-12-14: `depthPath` = the normals were made ON THEIR OWN for that existing map (attachNormalsTo), not as a run's pair.
  */
-export async function attachNormals({ path, normalsPath, deps = {} }) {
+export async function attachNormals({ path, normalsPath, depthPath = null, deps = {} }) {
   if (!game.user.isGM) throw new Error("Only a GM can add depth.");
+  if (depthPath) return attachNormalsTo({ path, normalsPath, depthPath, deps });
   const io = deps.io ?? foundryIO;
   const index = deps.index ?? depthIndex;
   const load = deps.loadImage ?? loadImage;
@@ -1096,4 +1103,140 @@ export function sweepDepthCandidatesOnce() {
   if (!globalThis.game?.user?.isGM || candidatesSwept) return candidatesSwept;
   candidatesSwept = sweepDepthCandidates();
   return candidatesSwept;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 2026-12-14: the surface normals on their own, for a depth map that exists (the run windows' "Normals" tab). They go to the
+// image's active map (or the map the batch was sent for), whatever engine made it; a map warped onto its picture gives them
+// the same warps (its own and, for an "Align to picture" version, those of the versions before it). Whether that can be done
+// is known BEFORE the paid call (normalsTarget).
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * The map normals made on their own would be attached to. `why` when there is none: "noMap" (no depth map yet), "noSidecar"
+ * (the map has no description file to record them in), "warp" (the map was warped onto its picture and kept no warp).
+ * @returns {Promise<{ok:boolean, why:string, key?:string, depthPath?:string, metaPath?:string, meta?:object, size?:number[], warps?:any[][], hasNormals?:boolean}>}
+ */
+export async function normalsTarget({ path, depthPath = null, deps = {} }) {
+  const index = deps.index ?? depthIndex;
+  const readJson = deps.readJson ?? fetchJson;
+  const key = index.keyOf(path);
+  const info = key ? await index.lookup(key).catch(() => null) : null;
+  const target = normalizeImagePath(depthPath ?? info?.depth ?? "");
+  if (!key || !target) return { ok: false, why: "noMap" };
+  const no = (why) => ({ ok: false, why, key, depthPath: target });
+  if (!/_depth\.png$/i.test(target) || (!depthPath && info && !info.sidecar)) return no("noSidecar");
+  const AL = deps.align ?? (await import("./align.mjs"));
+  const sized = (m) => Array.isArray(m?.size) && m.size.length === 2 && m.size.every((v) => v > 0);
+  let meta = null;
+  const warps = [], seen = new Set();
+  for (let cur = target; cur && !seen.has(cur);) {
+    seen.add(cur);
+    let m = null;
+    try { m = await readJson(sidecarPathOf(cur)); } catch { m = null; }
+    if (!m || typeof m !== "object" || !sized(m)) return no(meta ? "warp" : "noSidecar");
+    meta ??= m;
+    if (m.align?.warped) {
+      try { warps.unshift(AL.warpArgsOf(await readJson(m.align.warpFile), m.size[0], m.size[1])); }
+      catch { return no("warp"); }
+    }
+    cur = typeof m.realign?.of === "string" ? normalizeImagePath(m.realign.of) : "";
+  }
+  return { ok: true, why: "", key, depthPath: target, metaPath: sidecarPathOf(target), meta, size: meta.size, warps, hasNormals: !!normalsRecordOf(meta) };
+}
+
+/**
+ * Write the normals picture (`normalsPath`, or `blob`) next to the map normalsTarget names, record it in its sidecar, bump the
+ * index revision when that map is the image's active one. Normals the map had are replaced (under a new file name: a saved file
+ * is never overwritten). Same result shape as attachNormals.
+ */
+export async function attachNormalsTo({ path, depthPath = null, normalsPath = null, blob = null, deps = {} }) {
+  if (!game.user.isGM) throw new Error("Only a GM can add depth.");
+  const io = deps.io ?? foundryIO;
+  const index = deps.index ?? depthIndex;
+  const load = deps.loadImage ?? loadImage;
+  const decode = deps.decode ?? decodeBlob;
+  const t = await normalsTarget({ path, depthPath, deps });
+  if (!t.ok) return { attached: false, why: t.why, versions: [] };
+  const had = normalsRecordOf(t.meta);
+  // the same picture applied again (a retried batch result): nothing to do
+  if (had && normalsPath && t.meta.normals.candidate === normalsPath) return { attached: true, why: "has", normalsPath: had.path, versions: [{ depth: t.depthPath, normalsPath: had.path, why: "has" }] };
+  const fail = (error) => ({ attached: false, why: "save", error, versions: [{ depth: t.depthPath, why: "save", error }] });
+  try { blob ??= (await load(normalsPath)).blob; } catch (e) { return fail(String(e?.message ?? e)); }
+  const AL = deps.align ?? (await import("./align.mjs"));
+  const warp = t.warps.length ? { args: [], AL: { warpFull: (F, w, h) => t.warps.reduce((X, a) => AL.warpFull(X, w, h, ...a), F) } } : null;
+  const listed = new Set(await io.list(t.depthPath.slice(0, t.depthPath.lastIndexOf("/"))));
+  const stem = t.depthPath.replace(/_depth\.png$/i, "_normals");
+  let file = `${stem}.png`;
+  for (let n = 2; listed.has(file) || file === had?.path; n++) file = `${stem}-${n}.png`;
+  const [w, h] = t.size;
+  const n = await saveNormals({ io, decode, blob, paths: { normals: file }, w, h, warp });
+  if (!n.path) return fail(n.error);
+  const record = { ...normalsMeta(n, normalsPath), size: [w, h] };
+  try { await uploadWithRetry(io, t.metaPath, new TextEncoder().encode(JSON.stringify({ ...t.meta, normals: record }, null, 2)), "application/json", { delays: [] }); }
+  catch (e) { return fail(`sidecar: ${e?.message ?? e}`); }
+  const info = await index.lookup(t.key).catch(() => null);
+  if (info?.depth && normalizeImagePath(info.depth) === t.depthPath) {
+    try { await index.remember(t.key, { depth: info.depth, format: info.format, mask: info.mask, sidecar: true, rev: (deps.now ?? Date.now)() }); }
+    catch (e) { console.warn(`${MODULE_ID} | depth index not updated`, e); }
+    try { globalThis.Hooks?.callAll?.("moinensAiGen.depthSaved", { key: t.key, depth: t.depthPath, format: info.format, normals: n.path }); } catch { /* no hooks (tests) */ }
+  }
+  if (normalsPath && typeof io.tombstone === "function") {
+    try { await io.tombstone(normalsPath); } catch (e) { console.warn(`${MODULE_ID} | depth: emptying ${normalsPath}`, e); }
+  }
+  return { attached: true, why: "", normalsPath: n.path, versions: [{ depth: t.depthPath, normalsPath: n.path }] };
+}
+
+/** The error code of a normalsTarget `why` (lang AIIMG.DepthRun.Err.*). */
+export const NORMALS_WHY_CODE = Object.freeze({ noMap: "normalsNoMap", noSidecar: "normalsNoSidecar", warp: "normalsWarp" });
+
+/**
+ * A normals-only run: the map is checked first (no paid call for one that cannot take them), then ONE call (the GM's yes:
+ * ui.confirmPaid), the picture kept, then attached. `depth` = generative.mjs normalsDepthOf's settings. `recover`
+ * ({candidatePath, depthPath}) attaches a picture already paid for. A failure after the call carries `e.recover`.
+ * `deps` (tests): {loadImage, decode, generative, genDeps, io, index, readJson, align, now}.
+ * @returns {Promise<{normalsOnly:true, key, depthPath, normalsPath, cost:number, model:string, w:number, h:number}>}
+ */
+export async function runNormals({ path, depth, typeKey = "", ui = {}, signal = null, recover = null, maxSide = 0, view = "", deps = {} }) {
+  if (!game.user.isGM) throw new Error("Only a GM can add depth.");
+  const io = deps.io ?? foundryIO;
+  const index = deps.index ?? depthIndex;
+  const load = deps.loadImage ?? loadImage;
+  const status = (c) => ui.status?.(c);
+  const key = index.keyOf(path);
+  if (!key) throw new Error("No image path.");
+  status("read");
+  const target = await normalsTarget({ path: key, depthPath: recover?.depthPath ?? null, deps });
+  if (!target.ok) throw Object.assign(new Error(`Normals cannot be added: ${target.why}.`), { code: NORMALS_WHY_CODE[target.why] });
+  let normalsPath = recover?.candidatePath ?? null, blob = recover?.blob ?? null, cost = 0, model = "";
+  const [w, h] = target.size;
+  if (!normalsPath && !blob) {
+    // read no bigger than the map they are for: they are saved at its size (passes.mjs normalsSource prices the same)
+    const side = Math.min(maxSide > 0 ? maxSide : Infinity, Math.max(w, h));
+    const img = await load(key, { maxSide: side });
+    const G = deps.generative ?? (await import("./generative.mjs"));
+    const gdeps = deps.genDeps ?? (await (async () => {
+      const F = await import("../generate-flow.mjs");
+      const { estimateSettings } = await import("../ref-convert.mjs");
+      return { estimate: (cfg, refCount = 1, o) => F.estimateInfo(cfg, refCount, "sync", o), execute: (args) => F.executeGeneration({ ...args, resume: false }), prices: estimateSettings() };
+    })());
+    const runId = (deps.now ?? Date.now)().toString(36);
+    status("generate");
+    const r = await G.runGenerativeNormals({ depth, typeKey, name: depthPathsFor(key).base, img, view }, {
+      ...gdeps, signal,
+      confirm: (est) => (ui.confirmPaid ? ui.confirmPaid(est) : Promise.resolve(false)),
+      keepNormals: async (b) => uploadWithRetry(io, `${NORMALS_CANDIDATE_DIR}/${depthPathsFor(key).stem}.${runId}.${MIME_EXT[b.type] ?? "png"}`, new Uint8Array(await b.arrayBuffer()), b.type || "image/png")
+    });
+    normalsPath = r.candidatePath; blob = r.blob; cost = r.cost;
+    model = `${r.estimate.modelLabel} (${r.estimate.provider})`;
+  }
+  status("save");
+  const a = await attachNormalsTo({ path: key, depthPath: target.depthPath, normalsPath, blob, deps });
+  if (!a.attached) {
+    throw Object.assign(new Error(a.error ?? `Normals not saved: ${a.why}.`), {
+      code: NORMALS_WHY_CODE[a.why] ?? "normalsSave", recover: { normalsOnly: true, candidatePath: normalsPath, blob, cost, depthPath: target.depthPath }
+    });
+  }
+  status("done");
+  return { normalsOnly: true, key, depthPath: target.depthPath, normalsPath: a.normalsPath, cost, model, w, h };
 }

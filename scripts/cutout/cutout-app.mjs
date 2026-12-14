@@ -3,6 +3,7 @@
 // actions), Cut out, then Save (writes the PNG, remembers it, and makes it the Talking Heads bust picture when that is
 // ticked). GM only. Logic: cutout-flow.mjs; settings: the type's tab "Wycinanie".
 import { MODULE_ID } from "../constants.mjs";
+import { settleHeld, releaseHeld } from "../batch/now-hold.mjs";
 import { redact } from "../redact.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "../limits.mjs";
 import { moneyMeterHTML } from "../ui-kit/meter.mjs";
@@ -56,6 +57,8 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.s = settingsFor(this.typeKey);          // this run's choices (start: the type's tab)
     this.toTH = this.s.talkingHeads;
     this.result = null;                            // runCutout result
+    this.held = [];                                // paid results of this window still waiting on disk (now-hold.mjs)
+    this.gone = false;
     this.preview = "";                             // object URL of the result
     this.busy = "";                                // "" | "run" | "save"
     this.stage = "";
@@ -171,7 +174,9 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
         onProgress: (p) => { this.progress = p; const now = performance.now(); if (now - lastPaint > 250) { lastPaint = now; this.#paintStatus(); } }
       });
       if (this.preview) URL.revokeObjectURL(this.preview);
+      if (r.held) this.held.push(r);
       this.result = r;
+      if (this.gone) releaseHeld(this.held);
       this.preview = await previewUrl(r);
     } catch (e) {
       if (e?.name !== "AbortError") {
@@ -214,6 +219,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.render();
     try {
       this.saved = await saveCutout(this.doc, this.result, { talkingHeads: this.toTH });
+      settleHeld(this.held.splice(0));   // the GM chose this run over the earlier ones
       ui.notifications.info(F(this.saved.th?.applied ? "AIIMG.Cutout.SavedTH" : "AIIMG.Cutout.Saved", { file: fileName(this.saved.path) }));
     } catch (e) {
       console.error(`${MODULE_ID} | cutout save`, e);
@@ -225,6 +231,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   static #onDiscard() {
+    settleHeld(this.held.splice(0));
     if (this.preview) URL.revokeObjectURL(this.preview);
     this.result = null; this.preview = ""; this.saved = null; this.error = "";
     this.render();
@@ -237,6 +244,8 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _onClose(options) {
     this.abort?.abort();
+    this.gone = true;
+    releaseHeld(this.held);   // closed without saving or discarding: the paid pictures are listed in Pracownia
     if (this.preview) URL.revokeObjectURL(this.preview);
     return super._onClose?.(options);
   }

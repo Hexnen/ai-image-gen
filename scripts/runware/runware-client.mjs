@@ -94,6 +94,8 @@ export function _setRunwareDeps(d) { depsOverride = d; }
  * @param {{w:number,h:number}} [o.size]  sent size (log)
  * @param {AbortSignal} [o.signal]   cancel (before sending: nothing billed; after: the estimate is kept, as for other providers)
  * @param {string} [o.caller]  [o.docName]  [o.docUuid]  [o.typeKey]  [o.img]  for the log and Pracownia
+ * @param {object|false} [o.resume]  the picture is written to disk as it arrives (batch/now-hold.mjs; the result carries
+ *   `held` for the caller to settle or release); false = the caller writes it at once itself
  * @returns {Promise<{blob:Blob, cost:number, costKind:"actual"|"estimated", ms:number, logId?:string, uuid:string}>}
  */
 export async function runwareTask(o) {
@@ -123,7 +125,15 @@ export async function runwareTask(o) {
   const endJob = d.startJob?.({ uuid: o.docUuid, name: o.docName, img: o.img, typeKey: o.typeKey, caller: o.caller ?? "", count: 1, estimate: est, cancel: () => ctl.abort() }) ?? (() => {});
   const t0 = d.now();
   let sent = false;
+  let hold = null;
   try {
+    // loaded before the paid call: nothing may stand between its answer and the file
+    if (o.resume !== false) {
+      try {
+        const { startHold } = await import("../batch/now-hold.mjs");
+        hold = startHold({ provider: RUNWARE, model, meta: { typeKey: o.typeKey, name: o.docName || String(o.tool) }, resume: o.resume });
+      } catch (e) { console.warn("moinens-ai-gen | runware: the picture will not be held on disk", e); }
+    }
     const image = await blobToDataUri(o.image);
     const task = buildTask(o.tool, { model, image, factor: o.factor });
     const post = async (body) => {
@@ -174,9 +184,11 @@ export async function runwareTask(o) {
     const costKind = r.cost == null ? "estimated" : "actual";
     const cost = r.cost == null ? est : r.cost;
     const ms = d.now() - t0;
+    const held = await hold?.add({ blob, cost });
     const entry = await d.logCall({ ...base, status: "ok", durationMs: ms, cost, costKind });
+    if (held && entry?.id) hold.note(held.id, { logId: entry.id });
     try { await d.recordCost(cost); } catch (e) { console.warn("moinens-ai-gen | runware: could not record cost", cost, e); }
-    return { blob, cost, costKind, ms, logId: entry?.id, uuid: r.uuid };
+    return { blob, cost, costKind, ms, logId: entry?.id, uuid: r.uuid, ...(held ? { held } : {}) };
   } catch (e) {
     const cancelled = e?.name === "AbortError";
     // never sent: nothing billed, no log row; sent and cancelled / timed out: the estimate is kept (as executeGeneration)

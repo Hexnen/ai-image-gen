@@ -368,7 +368,10 @@ await test("Now: the picker call gets the type, the styled words, the wanted siz
     assert.deepEqual([c.width, c.height, c.imageSize, c.provider, c.model, c.thinkingLevel, c.pick, c.count], [2400, 2400, "auto", "gemini", "gemini-nano-banana-3", "high", true, 1]);
     assert.match(c.description, /^a ruined chapel\. ART STYLE[^]*Hand-painted digital battle-map art/);
     assert.deepEqual([sc.grid.size, sc.width / sc.grid.size], [171, 24]);
-    assert.deepEqual(sc.flags[MODULE_ID], { sceneMode: "map", [STYLE_FLAG]: "painted", sketchView: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } });
+    // the run's job id (2026-12-14): a picture that waited on disk and is accepted again never makes a second scene
+    const { sceneGenJob, ...flags } = sc.flags[MODULE_ID];
+    assert.ok(sceneGenJob);
+    assert.deepEqual(flags, { sceneMode: "map", [STYLE_FLAG]: "painted", sketchView: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } });
     // a style: the template's look words left out (the style alone decides the look), the camera kept
     assert.ok(c.promptTemplate && !c.promptTemplate.includes(U.MAP_LOOK) && c.promptTemplate.includes(U.MAP_VIEW_FLAT), c.promptTemplate);
     assert.equal(viewed, v0 + 1, "Now shows the new scene");
@@ -437,6 +440,7 @@ await test("Batch (OpenAI 2.5) ingested on a fresh page: the registered handler 
   const map = sc.levels[0].background.src;
   assert.match(map, /barn-map/);
   assert.ok(disk.has(map), "the map saved as a file of its own (the type's format and limit), next to the raw picture");
+  assert.deepEqual(done.results, [{ id: rec.items[0].id, path: map }], "the record keeps the map as the item's result (Pracownia's thumbnail), not the raw");
   // 2026-12-09: the batch log row reports the map's own save (bytes / via / format), not the raw passthrough save; raw size apart
   const { readLog, flushLog } = await import("../scripts/call-log.mjs");
   await flushLog();
@@ -766,7 +770,7 @@ await test("depth run window: Cancel and X run nothing (DialogV2's `callback() ?
     assert.match(content, /name="engine"/);
     if (press === "x") return null;
     const b = buttons.find((x) => x.action === press);
-    const elements = { engine: { value: "browser" }, model: { value: "" }, quality: { value: "" }, size: { value: "" }, thinking: { value: "" }, run: { value: "fast" } };
+    const elements = { engine: { value: "browser" }, model: { value: "" }, quality: { value: "" }, size: { value: "" }, thinking: { value: "" }, run: { value: "fast" }, doDepth: { checked: true }, doNormals: { checked: false } };
     return (await b.callback?.({}, { form: { elements } }, null)) ?? b.action;
   };
   foundry.applications.api = { ...api0, DialogV2: FakeDialog };

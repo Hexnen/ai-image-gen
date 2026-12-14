@@ -5,7 +5,7 @@ import { resolveTypeKey } from "./image-types.mjs";
 import { getConfig, isConfigured, renderPrompt, fitConfig, DEFAULT_CONFIG } from "./config-store.mjs";
 import * as providers from "./providers/index.mjs";
 import { reserveBudget, recordCost } from "./limits.mjs";
-import { saveImageBlobEx } from "./save-image.mjs";
+import { saveImageBlobEx, testsDirFor, slug } from "./save-image.mjs";
 import { submitBatch } from "./batch/index.mjs";
 import { estimateSyncCost, estimateBatchCost } from "./batch/cost.mjs";
 import { lookupLearned, learnedPrice } from "./cost-learning.mjs";
@@ -18,6 +18,7 @@ import { resolveTargets, isTokenKey, targetOfList } from "./history-core.mjs";
 import { subjectPrompt, SUBJECT_PURPOSE } from "./current-ref.mjs";
 import { sendEdge } from "./charref/charref-core.mjs";
 import { withKeyPrompt, withAlphaPrompt } from "./keycut/keycut-core.mjs";
+import { startHold, settleHeld, releaseHeld } from "./batch/now-hold.mjs";
 
 /** Localized text (English fallback when Foundry's i18n is not there, e.g. in Node tests). */
 const tr = (key, data, fallback) => {
@@ -355,12 +356,15 @@ function failure(e, startMs, estShare) {
  * @returns {Promise<{candidates:{index:number, blob:Blob, cost:number, logId?:string}[],
  *   failed:{index:number, error:string}[], cost:number, meta:object, prompt:string, key:string}>}
  */
-export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], subjectRef = null, sheetRef = null, signal, overrides, typeKey, targets } = {}) {
+export async function generateCandidates(document, description, { count = 1, extraRefs = [], extraRefPurposes = [], subjectRef = null, sheetRef = null, signal, overrides, typeKey, targets, pipeline } = {}) {
   assertCanApply(document); // zanim cokolwiek zapłacimy
   const { key, cfg, prompt, meta } = describe(document, description, overrides, typeKey, { extraCount: extraRefs.length, subjectRef, sheetRef });
   // bugfix H-01: the log remembers the slot (and placed token), so "Ponów" on a failed run opens at the same target
   const logExtra = targets ? targetOfList(targets) : null;
-  return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, runKind: "fast", logExtra });
+  // what "Use" does later, if the page goes away before the GM chose (batch/now-hold.mjs)
+  const [main, ...also] = targets ?? defaultTargets(document);
+  const resume = { target: { ...main, ...(also.length ? { also } : {}) }, ...(pipeline ? { pipeline: { row: pipeline.row, typeKey: pipeline.typeKey } } : {}) };
+  return executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, runKind: "fast", logExtra, resume });
 }
 
 /** Wspólny rdzeń generacji (dokument albo próba z szuflady testu): limity, wywołanie providera, log, koszt. */
@@ -370,8 +374,11 @@ export async function generateCandidates(document, description, { count = 1, ext
  * oddać przezroczyste tło, o które nikt nie prosił).
  * W7-A: `editImage` (Blob) = obraz do edycji, wysyłany jako PIERWSZY i bez zmniejszania (ref-convert by go zmniejszył,
  * a OpenAI wymaga maski o wymiarach tego obrazu); `mask` (Blob PNG) idzie tylko do OpenAI images/edits.
+ * `resume`: every paid picture is written to disk as it arrives (batch/now-hold.mjs); each candidate carries `held`, which
+ * the caller settles once its own result is safe (settleHeld) or releases (releaseHeld). `resume` = what accepting it
+ * later does (now-hold.mjs startHold); false = the caller writes each picture to disk at once itself.
  */
-export async function executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes = [], subjectRef = null, sheetRef = null, signal, runKind, caller, editImage, mask, logExtra }) {
+export async function executeGeneration({ doc: document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes = [], subjectRef = null, sheetRef = null, signal, runKind, caller, editImage, mask, logExtra, resume }) {
   const ts = new Date().toISOString();
   let refsTotal = (cfg.refs?.length ?? 0) + extraRefs.length + (editImage ? 1 : 0) + (subjectRef ? 1 : 0) + (sheetRef ? 1 : 0);
   const base = logBase(document, description, key, cfg, prompt, runKind, refsTotal);
@@ -406,7 +413,9 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   const endJob = startNowJob({ uuid: document?.uuid, name: document?.name, img: document?.img ?? document?.texture?.src,
     typeKey: key, caller: caller ?? "", count, estimate: est, cancel: () => ctl.abort() });
   try {
-    return await runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal: ctl.signal, ts, base, est, apiKey, editImage, mask });
+    const hold = startHold({ provider: cfg.provider, model: cfg.model, meta: { ...meta, typeKey: meta?.typeKey ?? key }, resume });
+    try { return await runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal: ctl.signal, ts, base, est, apiKey, editImage, mask, hold }); }
+    catch (e) { await hold?.release(); throw e; }   // no window will come: whatever was paid for is listed in Pracownia
   } finally {
     signal?.removeEventListener?.("abort", onAbort);
     release();
@@ -414,7 +423,7 @@ export async function executeGeneration({ doc: document, description, key, cfg, 
   }
 }
 
-async function runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, ts, base, est, apiKey, editImage, mask }) {
+async function runGeneration({ document, description, key, cfg, prompt, meta, count, extraRefs, extraRefPurposes, subjectRef, sheetRef, signal, ts, base, est, apiKey, editImage, mask, hold }) {
   const cancelledEarly = () => Object.assign(new Error("Cancelled."), { name: "AbortError", aiimgLogged: true });
   if (signal?.aborted) throw cancelledEarly(); // nic jeszcze nie poszło do API: koszt 0, bez wpisu w logu
   const normalizedExtra = [];
@@ -447,8 +456,10 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
     try {
       const r = await providers.generate({ ...common, n: count });
       const blobs = r.blobs ?? [r.blob];
-      blobs.forEach((blob) => results.push({
-        ok: true, blob, cost: r.cost / blobs.length, costKind: r.costEstimated ? "estimated" : "actual",
+      // FIRST the disk: nothing may stand between a paid answer and its file
+      const held = await Promise.all(blobs.map((blob) => hold?.add({ blob, cost: r.cost / blobs.length, transparent: !!cfg.transparent })));
+      blobs.forEach((blob, i) => results.push({
+        ok: true, blob, held: held[i], cost: r.cost / blobs.length, costKind: r.costEstimated ? "estimated" : "actual",
         raw: r.raw, route: r.route, durationMs: performance.now() - t0
       }));
       for (let i = blobs.length; i < count; i++) results.push({ ok: false, error: "The API returned fewer images than requested.", cost: 0, costKind: "actual" });
@@ -462,8 +473,10 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
       const s = performance.now();
       try {
         const r = await providers.generate(common);
+        // FIRST the disk (as each answer arrives, the other requests may still run for a while)
+        const held = await hold?.add({ blob: r.blob, cost: r.cost, transparent: !!cfg.transparent });
         return {
-          ok: true, blob: r.blob, cost: r.cost, costKind: r.costEstimated ? "estimated" : "actual",
+          ok: true, blob: r.blob, held, cost: r.cost, costKind: r.costEstimated ? "estimated" : "actual",
           raw: r.raw, route: r.route, durationMs: performance.now() - s
         };
       } catch (e) {
@@ -488,7 +501,8 @@ async function runGeneration({ document, description, key, cfg, prompt, meta, co
         // W6-D: szacunek (refs + wyjście jednego obrazu) obok prawdziwych tokenów; przy OpenAI n>1 refs są w całym żądaniu
         estTokens
       });
-      candidates.push({ index: i, blob: r.blob, cost: r.cost, logId: entry?.id, ...(cfg.transparent ? { transparent: true } : {}) });
+      if (r.held && entry?.id) r.held.hold.note(r.held.id, { logId: entry.id });
+      candidates.push({ index: i, blob: r.blob, cost: r.cost, logId: entry?.id, ...(cfg.transparent ? { transparent: true } : {}), ...(r.held ? { held: r.held } : {}) });
     } else {
       // R-12: a request the GM cancelled is "cancelled" in the log (not a failure to fix); its kept estimate is not spend
       await logCall({ ...vbase, status: r.cancelled ? "cancelled" : "error", durationMs: r.durationMs ?? performance.now() - t0, cost: r.cost ?? 0, costKind: r.costKind ?? "actual", error: r.error });
@@ -544,7 +558,9 @@ export async function generateTest(draft, key, { description = "", name = "", ty
   const doc = testDoc({ name, type });
   const prompt = buildPrompt(doc, description, cfg);
   const meta = { system: key?.split(".")[0] ?? "core", docType: "test", name: name || "test", typeKey: key, description: description.trim() };
-  return executeGeneration({ doc, description, key, cfg, prompt, meta, count, extraRefs: [], signal, runKind: "test" });
+  // a test result waits in the drawer for "Save as example": held on disk until then
+  const resume = { saveTo: { dir: testsDirFor(key), name: slug(name || "test") } };
+  return executeGeneration({ doc, description, key, cfg, prompt, meta, count, extraRefs: [], signal, runKind: "test", resume });
 }
 
 /**
@@ -563,7 +579,7 @@ export async function commitCandidate(document, candidate, meta, { apply = true,
     path = r.path;
     candidate.saved = r.stats;
     candidate.savedPath = path;
-    if (candidate.logId) await updateCall(candidate.logId, statsPatch(r.stats));
+    if (candidate.logId) await updateCall(candidate.logId, { ...statsPatch(r.stats), resultPath: path });
   }
   if (apply) candidate.applied = await applyTargets(targets ?? defaultTargets(document), path, { source, ...frameOf(meta) });
   return path;
@@ -581,6 +597,7 @@ export async function runFast(document, description, { signal, extraRefs = [], e
   const cand = res.candidates[0];
   try {
     const path = await commitCandidate(document, cand, res.meta, { targets });
+    settleHeld([cand]);
     onSaved?.(cand.saved, cand.applied);
     return path;
   } catch (e) {
@@ -590,7 +607,7 @@ export async function runFast(document, description, { signal, extraRefs = [], e
       const { PickApp } = await import("./pick-app.mjs"); // dynamicznie: pick-app importuje ten plik
       PickApp.open({ document, candidates: [cand], meta: res.meta, source: "memory", targets });
       e.message += ` ${tr("AIIMG.Err.KeptInPicker", null, "The generated image was kept in the picker window: save it from there.")}`;
-    } catch { /* okno niedostępne: zostaje oryginalny błąd */ }
+    } catch { releaseHeld([cand]); /* no window: the picture waits in Pracownia; the original error stays */ }
     throw e;
   }
 }

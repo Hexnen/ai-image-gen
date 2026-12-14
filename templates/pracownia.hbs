@@ -36,8 +36,18 @@
       </header>
       <ol class="aiimg-prac-rows">
         {{#each rows}}
-        <li class="aiimg-prac-row" data-row="{{id}}" data-tone="{{tone}}"{{#if batch}} data-batch="{{batch}}"{{/if}}>
+        <li class="aiimg-prac-row{{#if hasShots}} has-shots{{/if}}" data-row="{{id}}" data-tone="{{tone}}"{{#if batch}} data-batch="{{batch}}"{{/if}}>
           <span class="aiimg-prac-pill">{{{pill}}}</span>
+          {{#if hasShots}}
+          <span class="aiimg-prac-shots">
+            {{#each shots}}
+            <button type="button" class="aiimg-tn-thumb aiimg-prac-shot" data-action="zoomShot" data-act="shot{{@index}}" data-src="{{src}}" data-title="{{title}}" aria-label="{{label}}">
+              <img src="{{src}}" alt="" loading="lazy">
+            </button>
+            {{/each}}
+            {{#if moreShots}}<span class="aiimg-tn-more">{{moreShots}}</span>{{/if}}
+          </span>
+          {{/if}}
           <span class="aiimg-prac-what">
             <span class="aiimg-prac-title">{{what}}</span>
             <span class="aiimg-prac-meta">{{meta}}{{#if since}} · <span class="aiimg-prac-elapsed" data-since="{{since}}">{{sinceText}}</span>{{/if}}</span>

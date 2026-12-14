@@ -3,14 +3,15 @@
 // + the main prompt from the type's settings. The result is saved under ai-image-gen/_charref/<system>/<actor>/ and
 // kept in the actor's flag (versions); the generate dialog can then send it as the subject reference.
 // Pure rules: charref-core.mjs. Decisions (provisional): dev/charref-notes.md.
-import { MODULE_ID, DATA_ROOT } from "../constants.mjs";
+import { MODULE_ID, DATA_ROOT, CHARREF_APPLY_ID } from "../constants.mjs";
+import { settleHeld, releaseHeld } from "../batch/now-hold.mjs";
 import { resolveTypeKey } from "../image-types.mjs";
 import { getConfig, fitConfig, renderPrompt } from "../config-store.mjs";
 import { getKey } from "../settings.mjs";
 import { executeGeneration, estimateInfo, assertCanApply, loadRefs, maxRefsFor } from "../generate-flow.mjs";
 import { purposeOverride } from "../ref-convert.mjs";
 import { sheetWanted } from "../dialog-prefs.mjs";
-import { saveImageBlobEx, slug, sniffMime } from "../save-image.mjs";
+import { saveImageBlobEx, slug, sniffMime, dropUsedRaw } from "../save-image.mjs";
 import { outputOptsFromConfig, statsPatch } from "../optimize.mjs";
 import { updateCall } from "../call-log.mjs";
 import { currentImageProblem } from "../current-ref.mjs";
@@ -120,7 +121,10 @@ export async function runCharRef(actor, { signal } = {}) {
     system: game.system.id, docType: "Actor-charref", name: `${actor.name ?? "character"} sheet`, typeKey: d.key,
     description: d.charRef.prompt.slice(0, 200), charRef: true
   };
+  const dir = charRefDir(DATA_ROOT, game.system.id, actor, slug);
   const res = await executeGeneration({
+    // "Use" in Pracownia, when the page went away before the sheet was saved (applyCharRefPick)
+    resume: { apply: CHARREF_APPLY_ID, payload: { actorUuid: actor.uuid, model: d.cfg.model }, saveTo: { dir, name: `${slug(actor.name, "character")}-sheet-raw` } },
     doc: actor, description: state.notes, key: d.key, cfg, prompt: d.prompt, meta, count: 1,
     subjectRef: lead ? blobs[0] : null,
     extraRefs: lead ? blobs.slice(1) : blobs,
@@ -128,11 +132,31 @@ export async function runCharRef(actor, { signal } = {}) {
     signal, runKind: "fast"
   });
   const cand = res.candidates[0];
+  try {
+    const path = await keepSheet(actor, cand.blob, { cfg, cost: cand.cost, model: d.cfg.model, logId: cand.logId });
+    await settleHeld([cand]);
+    return { path, cost: cand.cost, prompt: d.prompt };
+  } catch (e) { await releaseHeld([cand]); throw e; }
+}
+
+/** Save a generated sheet and make it the actor's version in use. -> path */
+async function keepSheet(actor, blob, { cfg, cost, model, logId }) {
   const dir = charRefDir(DATA_ROOT, game.system.id, actor, slug);
-  const { path, stats } = await saveImageBlobEx(cand.blob, { dir, name: `${slug(actor.name, "character")}-sheet`, optimize: { ...outputOptsFromConfig(cfg), maxEdge: 0, alpha: false } });
-  if (cand.logId) await updateCall(cand.logId, statsPatch(stats)).catch(() => {});
-  await saveCharRefState(actor, addVersion(charRefState(actor), { path, at: Date.now(), cost: cand.cost, model: d.cfg.model }));
-  return { path, cost: cand.cost, prompt: d.prompt };
+  const { path, stats } = await saveImageBlobEx(blob, { dir, name: `${slug(actor.name, "character")}-sheet`, optimize: { ...outputOptsFromConfig(cfg), maxEdge: 0, alpha: false } });
+  if (logId) await updateCall(logId, { ...statsPatch(stats), resultPath: path }).catch(() => {});
+  await saveCharRefState(actor, addVersion(charRefState(actor), { path, at: Date.now(), cost, model }));
+  return path;
+}
+
+/** The GM accepted, in Pracownia, a sheet that waited on disk (registerBatchApply CHARREF_APPLY_ID). */
+export async function applyCharRefPick({ path, payload, cost } = {}) {
+  const actor = await fromUuid(payload?.actorUuid);
+  if (!actor) throw Object.assign(new Error(`Document not found: ${payload?.actorUuid}`), { permanent: true });
+  const res = await fetch(foundry.utils.getRoute(path), { cache: "no-store" });
+  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
+  const made = await keepSheet(actor, await res.blob(), { cfg: sheetConfig(charRefTypeKey(actor)).cfg, cost, model: payload.model });
+  await dropUsedRaw(path);   // "Keep the raw model file" off
+  return { path: made };
 }
 
 const IMG_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" };

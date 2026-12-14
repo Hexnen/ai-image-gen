@@ -56,8 +56,9 @@ export function genNormalsLine(depth, cfg, depthLine, { view = "" } = {}) {
   if (!BATCH_ID_RE.test(id)) throw new Error(`Depth batch: bad item id "${id}".`);
   return {
     ...depthLine, id, prompt: genNormalsPrompt(view), refs: undefined,
-    meta: { ...depthLine.meta, name: `${depthLine.meta.name} (normals)`, description: "normal map", saveTo: { dir: NORMALS_CANDIDATE_DIR, name: to.name },
-      payload: { ...(depthLine.meta.payload ?? {}), normals: true } }
+    // `kind` names the row in the batches window (batch/outcome.mjs describeItem): the same name as the depth's, another kind
+    meta: { ...depthLine.meta, description: "normal map", saveTo: { dir: NORMALS_CANDIDATE_DIR, name: to.name },
+      payload: { ...(depthLine.meta.payload ?? {}), ...(depthLine.meta.payload?.kind ? { kind: "normals" } : {}), normals: true } }
   };
 }
 
@@ -92,7 +93,7 @@ const defaultDeps = async () => {
  * @returns {Promise<object>} the batch record ({id, status:"pending", estimatedCost, ...})
  *   Errors carry `code`: "noHandler", "noBatch" (model / provider without a Batch API), "styleRef", "source".
  */
-export async function submitGenerativeDepthBatch({ depth, apply, items = [], typeKey = "", caller = "depth", maxSide = 0, view = "", normals = false } = {}, deps = null) {
+export async function submitGenerativeDepthBatch({ depth, apply, items = [], typeKey = "", caller = "depth", maxSide = 0, view = "", normals = false, normalsOnly = false } = {}, deps = null) {
   const d = deps ?? (await defaultDeps());
   if (!apply || !d.hasHandler(apply)) throw Object.assign(new Error(`No batch handler "${apply}" is registered (registerBatchApply).`), { code: "noHandler" });
   if (!items.length) throw new Error("Depth batch: no items.");
@@ -114,8 +115,8 @@ export async function submitGenerativeDepthBatch({ depth, apply, items = [], typ
     try { src = await d.loadImage(it.path, maxSide > 0 ? { maxSide } : undefined); }
     catch (e) { throw Object.assign(new Error(`Source ${it.path}: ${e?.message ?? e}`), { code: "source", path: it.path }); }
     if (!(src?.w > 0 && src?.h > 0) || !src.blob) throw Object.assign(new Error(`Source ${it.path} could not be read.`), { code: "source", path: it.path });
-    // v7: NB3's metric task takes no style example
-    if (perceptionOf(depth, genDepthConfig(depth, { width: src.w, height: src.h })).metric) stylePath = "";
+    // v7: NB3's metric task takes no style example (a normals-only batch sends none either)
+    if (normalsOnly || perceptionOf(depth, genDepthConfig(depth, { width: src.w, height: src.h })).metric) stylePath = "";
     const style = stylePath ? await loadStyle(stylePath) : null;
     const { cfg, line } = genBatchLine(depth, { width: src.w, height: src.h }, {
       id: it.id, style: !!style, typeKey, apply, caller, name: it.name, saveTo: it.saveTo, payload: it.payload, view
@@ -136,9 +137,11 @@ export async function submitGenerativeDepthBatch({ depth, apply, items = [], typ
     line.refs = styleRef ? [srcRef, styleRef] : [srcRef];
     if (style) line.meta.styleRef = stylePath;
     // the normals line goes first: when the results come in request order, the map's own line then finds its normals by name
-    const nl = normals ? genNormalsLine(depth, cfg, line, { view }) : null;
+    const nl = normals || normalsOnly ? genNormalsLine(depth, cfg, line, { view }) : null;
     if (nl) out.push({ ...nl, refs: [srcRef] });
-    out.push(line);
+    // 2026-12-14: only the normals (scene-map.mjs submitSceneNormalsBatch): the depth line is never sent
+    if (!normalsOnly) out.push(line);
+    else if (!nl) throw Object.assign(new Error(`${cfg.model} does not draw surface normals.`), { code: "normalsModel" });
   }
   return d.submitBatch({ provider: cfg0.provider, model: cfg0.model, items: out });
 }

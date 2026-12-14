@@ -134,7 +134,7 @@ export function genContext(dp) {
   return {
     perception: perc.metric,
     codes: GEN_CODES.map((id) => ({ id, label: L(`AIIMG.Depth.GenCode_${id}`), selected: id === g.code })),
-    normals: !!g.normals,
+    normals: !!g.normals, align: !!g.align,
     providers: provList.map((p) => ({ ...p, selected: p.id === provider })),
     models: genModelsFor(provider).map((m) => ({ id: m.id, label: m.label ?? m.id, selected: m.id === cfg?.model })),
     qualities: provider === "openai" ? (model?.qualities ?? ALL_QUALITIES).map((q) => ({ id: q, selected: q === cfg?.quality, label: game.i18n.has(`AIIMG.Quality.${q}`) ? L(`AIIMG.Quality.${q}`) : q })) : null,

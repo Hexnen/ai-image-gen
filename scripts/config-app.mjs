@@ -7,6 +7,7 @@ import { maskByKey, depthFromForm, GEN_PROMPT_DEFAULT } from "./depth-settings.m
 import * as providers from "./providers/index.mjs";
 import { getUsage } from "./limits.mjs";
 import { saveRefFile, saveTestExampleEx } from "./save-image.mjs";
+import { settleHeld } from "./batch/now-hold.mjs";
 import { getKey } from "./settings.mjs";
 import { thinkingOptions } from "./model-choice.mjs";
 import { buildTestPrompt, fitTestConfig, estimateTest, estimateTestInfo, generateTest, estimateInfo } from "./generate-flow.mjs";
@@ -1413,13 +1414,16 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const t0 = performance.now();
     try {
       const res = await generateTest(draft, key, { ...input, count });
-      const items = res.candidates.map((c) => ({ blob: c.blob, cost: c.cost, url: URL.createObjectURL(c.blob) }));
+      const items = res.candidates.map((c) => ({ blob: c.blob, cost: c.cost, held: c.held, url: URL.createObjectURL(c.blob) }));
       // F23: the paid results always go to the type they were made for, even when the window was closed or another
       // type was opened while the call ran; they wait there until the page is reloaded.
       const run = { id: foundry.utils.randomID(), ...input, prompt: res.prompt, cost: res.cost, durationMs: performance.now() - t0, items };
       const kept = this.#runsOf(key);
       kept.runs.unshift(run);
-      for (const old of kept.runs.splice(MAX_RUNS)) for (const it of old.items) URL.revokeObjectURL(it.url);
+      for (const old of kept.runs.splice(MAX_RUNS)) {
+        for (const it of old.items) URL.revokeObjectURL(it.url);
+        settleHeld(old.items);   // the oldest try leaves the drawer: a deliberate end, as before
+      }
       kept.shown = run.id;
       if (this.rendered && this.selectedKey === key) this.test.shown = run.id;
       else if (items.length) {
@@ -1440,6 +1444,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!item) return;
     try {
       const { path, stats } = await saveTestExampleEx(item.blob, this.selectedKey, this.test.name || "test", outputOptsFromConfig(this.#testConfig(), "test"));
+      settleHeld([item]);
       const size = stats?.changed ? ` (${fmtBytes(stats.bytesBefore)} → ${fmtBytes(stats.bytesAfter)})` : "";
       ui.notifications.info(game.i18n.format("AIIMG.Test.Saved", { path: esc(path) }) + size);
     } catch (e) {

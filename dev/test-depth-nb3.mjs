@@ -295,7 +295,7 @@ await test("run window choice: image model -> its own fields only; browser / Run
 await test("wiring: scene button opens the run window; sceneDepth passes the choice; batch handler + api v5; Depth tab offers auto + thinking", () => {
   const btn = read("scripts/scene/scene-buttons.mjs");
   assert.match(btn, /chooseAndRunSceneDepth\(s\)/);
-  assert.match(btn, /SM\.sceneDepth\(\{\s*scene, levelId, engine, gen, signal/);
+  assert.match(btn, /\(normalsOnly \? SM\.sceneNormals : SM\.sceneDepth\)\(\{\s*scene, levelId, engine, gen, signal/);
   const sm = read("scripts/scene/scene-map.mjs");
   assert.match(sm, /apply: SCENE_DEPTH_APPLY_ID[^\n]*maxSide: MAP_DEPTH_MAX_SIDE/);
   assert.match(sm, /recover: \{ candidatePath: path/);

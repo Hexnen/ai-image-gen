@@ -25,6 +25,7 @@ import { locf as L } from "../ui-kit/util.mjs";
 import { depthOnFor } from "../depth-settings.mjs";
 import { sheetForRun, loadSheet } from "../charref/charref-flow.mjs";
 import { depthPriceInfo } from "../depth/price.mjs";
+import { settleHeld } from "../batch/now-hold.mjs";
 import { fmtUsd } from "../image-cost.mjs";
 
 const tokenSrc = (a) => String(a?.prototypeToken?.texture?.src ?? "");
@@ -192,6 +193,8 @@ function imageColumn({ key: column, order, target, icon }) {
             try { c.savedPath = await commitCandidate(doc, c, res.meta, { apply: false }); paths.push(c.savedPath); }
             catch (e) { console.warn(`${MODULE_ID} | plan: keeping a version on disk failed`, e); }
           }
+          // all on disk under the plan's own pick: the temporary copies are not needed
+          if (paths.length === res.candidates.length) settleHeld(res.candidates);
           if (paths.length) pickInfo[s.id] = { paths, cost: res.candidates.reduce((a, c) => a + (Number(c.cost) || 0), 0) };
           const runCfg = effectiveConfig(key, overrides);
           const app = PickApp.open({

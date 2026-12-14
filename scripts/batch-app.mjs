@@ -3,6 +3,7 @@ import { PROVIDERS } from "./providers/index.mjs";
 import { openPickForBatch } from "./pick-app.mjs";
 import { listBatches, getBatch, removeBatch, isActive, checkBatches, cancelBatch, abandonBatch, retryBatchSave, retryableItems, pollState } from "./batch/index.mjs";
 import { outcomeOf, timingOf, shortDuration } from "./batch/outcome.mjs";
+import { isHeld } from "./batch/now-hold.mjs";
 import { itemHelpers, groups, callerTitle, openerFor, recordReason, reasonFor } from "./batch-ui.mjs";
 import { markBatchesSeen } from "./batch-notify.mjs";
 import { safeMessage } from "./redact.mjs";
@@ -93,7 +94,7 @@ export class BatchesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async _prepareContext() {
     const now = Date.now();
     const h = itemHelpers();
-    const batches = listBatches().map((rec) => {
+    const batches = listBatches().filter((rec) => !isHeld(rec)).map((rec) => {
       const cost = rec.cost ?? rec.ingest?.cost;
       const o = outcomeOf(rec, now);
       const tm = timingOf(rec, now);

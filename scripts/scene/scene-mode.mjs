@@ -29,6 +29,18 @@ export function sceneTypeKey(sceneOrMode) {
   return mode === "totm" ? TOTM_TYPE_KEY : UPSCALE_TYPE_KEY;
 }
 
+/**
+ * 2026-12-14 (owner: "indoors i outdoors w promptach, do wyboru przez usera"): where the pictured place is, the GM's choice
+ * ("" = not said). Only the depth prompts read it (depth/generative.mjs genPrompt, through the run's `view`).
+ */
+export const SCENE_PLACES = Object.freeze(["", "indoor", "outdoor"]);
+export const SCENE_PLACE_FLAG = "scenePlace";
+export const normalizeScenePlace = (p) => (SCENE_PLACES.includes(p) ? p : "");
+export function scenePlaceOf(scene) {
+  const f = scene?.flags?.[MODULE_ID]?.[SCENE_PLACE_FLAG] ?? (typeof scene?.getFlag === "function" ? scene.getFlag(MODULE_ID, SCENE_PLACE_FLAG) : undefined);
+  return normalizeScenePlace(f);
+}
+
 /** The scene's flags recording the mode (for create / update data). */
 export const sceneModeFlags = (mode) => ({ [MODULE_ID]: { [SCENE_MODE_FLAG]: normalizeSceneMode(mode) } });
 

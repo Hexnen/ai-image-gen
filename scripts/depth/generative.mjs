@@ -12,7 +12,7 @@ import { MODELS, getModel, fitSizeFor, fitOpenAIQuality, fitGeminiSize, fitGemin
 import { planRef, openaiInputTokens, rulesFor, outputFamily, outputTokens, estimateRequest, DEFAULTS as EST } from "../image-cost.mjs";
 import {
   GEN_PROMPT_DEFAULT, GEN_STYLE_PREFIX, GEN_GEMINI_FRAME, GEN_IMAGE_SIZE_AUTO, depthDefaults,
-  NB3_DEPTH_PROMPT, NB3_DEPTH_TOP, NB3_DEPTH_ANY, NB3_NORMALS_PROMPT, NB3_NORMALS_TOP, NB3_NORMALS_ANY
+  NB3_DEPTH_PROMPT, NB3_DEPTH_TOP, NB3_DEPTH_TOP_INDOOR, NB3_DEPTH_TOP_OUTDOOR, DEPTH_PLACE_LINE, NB3_DEPTH_ANY, NB3_NORMALS_PROMPT, NB3_NORMALS_TOP, NB3_NORMALS_ANY
 } from "../depth-settings.mjs";
 import { pictureToDepth } from "./nb3.mjs";
 import { pictureEmpty } from "./relief.mjs";
@@ -170,17 +170,28 @@ const geminiLike = (provider, model) => provider === "gemini" || (provider === "
  * 2026-12-09: `cfg` = the run's genDepthConfig; for a Gemini model GEN_GEMINI_FRAME follows the depth prompt (also after a
  * GM's own prompt: it is about the picture's frame, not the map's look). OpenAI prompts are unchanged.
  */
+/** A run's `view` ("top", "indoor", "outdoor" or "top:indoor" …) -> {top, place}. */
+export function viewParts(view) {
+  const parts = String(view ?? "").split(":");
+  return { top: parts.includes("top"), place: parts.find((p) => p === "indoor" || p === "outdoor") ?? "" };
+}
 export function genPrompt(depth, { style = false, cfg = null, view = "" } = {}) {
   // v7: NB3's metric depth task: its own fixed prompt (the colour scale is the decoder's), no style prefix, no grey prompt;
   // `view` "top" = a top-down battle map (the scene map), else any picture
-  if (perceptionOf(depth, cfg).metric) return `${NB3_DEPTH_PROMPT} ${view === "top" ? NB3_DEPTH_TOP : NB3_DEPTH_ANY}`;
+  const { top, place } = viewParts(view);
+  if (perceptionOf(depth, cfg).metric) {
+    const topLine = place === "indoor" ? NB3_DEPTH_TOP_INDOOR : place === "outdoor" ? NB3_DEPTH_TOP_OUTDOOR : NB3_DEPTH_TOP;
+    const line = top ? topLine : place ? `${NB3_DEPTH_ANY} ${DEPTH_PLACE_LINE[place]}` : NB3_DEPTH_ANY;
+    return `${NB3_DEPTH_PROMPT} ${line}`;
+  }
   let p = String(depth?.gen?.prompt ?? "").trim() || GEN_PROMPT_DEFAULT;
+  if (place) p = `${p}\n\n${DEPTH_PLACE_LINE[place]}`;
   if (geminiLike(cfg?.provider, cfg?.model)) p = `${p}\n\n${GEN_GEMINI_FRAME}`;
   return style ? `${GEN_STYLE_PREFIX}\n\n${p}` : p;
 }
 
 /** v7: the prompt of NB3's surface-normals call (`view` as genPrompt's). */
-export const genNormalsPrompt = (view = "") => `${NB3_NORMALS_PROMPT} ${view === "top" ? NB3_NORMALS_TOP : NB3_NORMALS_ANY}`;
+export const genNormalsPrompt = (view = "") => `${NB3_NORMALS_PROMPT} ${viewParts(view).top ? NB3_NORMALS_TOP : NB3_NORMALS_ANY}`;
 
 /**
  * v7: the paid calls of ONE depth map, in order: the depth picture, then (NB3 with normals) the surface normals of the same source.
@@ -200,13 +211,15 @@ export function genCalls(depth, cfg, { style = false, view = "" } = {}) {
  */
 export function genCallsEstimate(estimate, cfg, calls, mode = "sync") {
   let display = 0, limit = 0, source = "table", n = 0, unknown = false;
+  const parts = [];
   calls.forEach((c, i) => {
     const r = estimate(cfg, c.refs, mode, { promptChars: c.prompt.length });
+    parts.push({ kind: c.kind, usd: Number.isFinite(r?.display) ? r.display : null });
     if (!Number.isFinite(r?.display)) unknown = true;
     display += r?.display ?? 0; limit += r?.limit ?? r?.display ?? 0;
     if (i === 0) { source = r?.source ?? "table"; n = r?.n ?? 0; }
   });
-  return { display: unknown ? null : display, limit: unknown ? null : limit, source, n, calls: calls.length };
+  return { display: unknown ? null : display, limit: unknown ? null : limit, source, n, calls: calls.length, parts };
 }
 
 /**
@@ -283,7 +296,7 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
     estimate.source = info?.source ?? "table";
     estimate.samples = info?.n ?? 0;
     if (perc.metric) estimate.metric = true;
-    if (perc.normals) { estimate.normals = true; estimate.calls = calls.length; }
+    if (perc.normals) { estimate.normals = true; estimate.calls = calls.length; estimate.parts = info?.parts; }
   }
   // ALWAYS ask: a paid call never starts without the GM's yes for this exact estimate
   const ok = await deps.confirm(estimate);
@@ -310,6 +323,8 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
     try { candidatePath = (await deps.keep(cand.blob)) ?? null; }
     catch (e) { keepError = String(e?.message ?? e); }
   }
+  // the call log learns which picture the call made (Pracownia's thumbnail)
+  if (candidatePath && cand.logId && deps.note) { try { await deps.note(cand.logId, candidatePath); } catch { /* log only */ } }
   const recover = { blob: cand.blob, candidatePath, keepError, cost, estimate };
   const fail = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { recover });
   if (deps.signal?.aborted) throw fail(cancelled());
@@ -352,4 +367,55 @@ export async function runGenerativeDepth({ depth, typeKey = "", name = "image", 
   let r;
   try { r = pictureToDepth(pic.rgba, pic.w, pic.h, img.w, img.h); } catch (e) { throw fail(e); }
   return { D: r.D, code: r.code, metric: r.info, cost, estimate, returned: { w: pic.w, h: pic.h }, ms, blob: cand.blob, candidatePath, keepError, normals };
+}
+
+// ---------------------------------------------------------------- the surface normals on their own (2026-12-14)
+// Depth and normals are two generations the GM picks separately (passes.mjs). A normals run alone is the same second call
+// runGenerativeDepth makes, on a model with `perception`; run.mjs runNormals attaches its picture to an existing depth map.
+
+/** The image models that draw surface normals: [{provider, id, label}]. */
+export const normalsModels = () => (MODELS.gemini ?? []).filter((m) => m.perception === true).map((m) => ({ provider: "gemini", id: m.id, label: m.label ?? m.id }));
+
+/**
+ * The settings of a normals call made from `depth`: its own image model when that one draws normals (with its tier and
+ * thinking), else the first model that does; `own` = this run's choice ({model, imageSize, thinkingLevel}) over it.
+ */
+export function normalsDepthOf(depth, own = null) {
+  const g = depth?.gen ?? {};
+  const base = supportsPerception(g.provider, g.model) ? { provider: g.provider, model: g.model, imageSize: g.imageSize, thinkingLevel: g.thinkingLevel }
+    : { provider: "gemini", model: normalsModels()[0]?.id, imageSize: GEN_IMAGE_SIZE_AUTO, thinkingLevel: depthDefaults().gen.thinkingLevel };
+  const pick = Object.fromEntries(["model", "imageSize", "thinkingLevel"].filter((k) => own?.[k]).map((k) => [k, own[k]]));
+  return { ...depth, engine: "generative", gen: { ...g, ...base, ...pick, normals: true } };
+}
+
+/**
+ * Run ONE normals call: estimate (`normalsOnly`), the GM's yes (deps.confirm), deps.execute, the picture kept
+ * (deps.keepNormals) before anything else. `depth` = normalsDepthOf's result. Errors after the call carry nothing to pay twice:
+ * the picture is returned as soon as it exists.
+ * @returns {Promise<{blob:Blob, candidatePath:string|null, cost:number, estimate:object}>}
+ */
+export async function runGenerativeNormals({ depth, typeKey = "", name = "image", img, view = "" }, deps) {
+  if (!img?.blob || !(img.w > 0) || !(img.h > 0)) throw new Error("No source image.");
+  if (deps.signal?.aborted) throw cancelled();
+  const cfg = genDepthConfig(depth, { width: img.w, height: img.h });
+  if (!supportsPerception(cfg.provider, cfg.model)) throw Object.assign(new Error(`${cfg.model} does not draw surface normals.`), { code: "normalsModel" });
+  const call = { kind: "normals", prompt: genNormalsPrompt(view), refs: 1 };
+  const info = genCallsEstimate((c, n, _mode, o) => deps.estimate(c, n, o), cfg, [call]);
+  const estimate = { ...genEstimate(cfg, { width: img.w, height: img.h }, info.display, deps.prices), source: info.source, samples: info.n, normalsOnly: true };
+  if ((await deps.confirm(estimate)) !== true) throw cancelled();
+  if (deps.signal?.aborted) throw cancelled();
+  const res = await deps.execute({
+    doc: { name: `${name} (normals)`, type: "depth", documentName: "", uuid: undefined },
+    description: "normal map", key: typeKey || "depth.generative", cfg: { ...cfg, png: true }, prompt: call.prompt,
+    meta: { system: "depth", docType: "depth", name, typeKey, normals: true },
+    count: 1, extraRefs: [img.blob], extraRefPurposes: [GEN_REF_PURPOSE], runKind: "fast", caller: "depth"
+  });
+  const cand = res?.candidates?.[0];
+  if (!cand?.blob) throw new Error("The image model returned no normals picture.");
+  let candidatePath = null;
+  if (deps.keepNormals) {
+    try { candidatePath = (await deps.keepNormals(cand.blob)) ?? null; }
+    catch (e) { console.warn("moinens-ai-gen | depth: normals picture not kept", e); }
+  }
+  return { blob: cand.blob, candidatePath, cost: res.cost ?? cand.cost ?? 0, estimate };
 }

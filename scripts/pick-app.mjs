@@ -3,12 +3,15 @@ import { commitCandidate, defaultTargets } from "./generate-flow.mjs";
 import { applyTargets, notifyApplied, itemTargets, fieldValue, candidateUsers, frameOf } from "./history.mjs";
 import { getBatch, patchBatch, claimPick, releasePick } from "./batch/record.mjs";
 import { keepPicked, candidateDir, applyPickedExternal } from "./batch/apply.mjs";
+import { settleHeld, releaseHeld, finishPickRecord, isHeld } from "./batch/now-hold.mjs";
+import { keepRawFiles } from "./save-image.mjs";
+import { updateCall } from "./call-log.mjs";
 import { batchUi } from "./batch/external.mjs";
 import { inFolder } from "./history-core.mjs";
 import { safeMessage } from "./redact.mjs";
 import { getConfig } from "./config-store.mjs";
 import { optimizeForSave, optimizeEnabled, outputOptsFor, fmtBytes } from "./optimize.mjs";
-import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, discardNoteKey, closePromptOf } from "./pick-logic.mjs";
+import { regenEstimate, paidOf, money, closeButtons, isPreview, currentCards, discardNoteKey, closePromptOf, pickContextOf } from "./pick-logic.mjs";
 import { moneyDecimals } from "./gen-rules.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
 import { fmtSafe as t } from "./ui-kit/util.mjs";
@@ -60,13 +63,18 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
    * @param {{uuid:string, field:string, slot:string}[]} [p.targets]  UX phase 1: where "Use" writes (portrait and/or
    *   token); default the document's own image. The current image of each slot is shown first (F30).
    * @param {string} [p.parked]  why a batch result waits here instead of applying by itself ("changed")
+   * @param {boolean} [p.keepChosen]  handoff: the caller applies the chosen version itself and then settles its hold
    */
-  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline }) {
+  static open({ document, candidates, meta, source = "memory", batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline, contextOf, keepChosen }) {
     const id = `${MODULE_ID}-pick-${batchId ?? foundry.utils.randomID()}`;
     const existing = foundry.applications.instances.get(id);
     if (existing) { existing.bringToFront?.(); return existing; }
-    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline });
-    app.render({ force: true });
+    const app = new this({ id, document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline, contextOf, keepChosen });
+    // a window that cannot be drawn must not hide the paid versions: they are listed in Pracownia
+    Promise.resolve(app.render({ force: true })).catch((e) => {
+      console.error(`${MODULE_ID} | pick window`, e);
+      releaseHeld(candidates);
+    });
     return app;
   }
 
@@ -80,9 +88,16 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #closed = false;
   #hooks = scope();   // C6: this window's hooks, dropped together on close
   #focused = false;
+  /** The version "Use" was clicked on (kept with `picked`: whose file that is). */
+  #pickedId;
+  /** The context of the last render (`contextOf`), for the zoom of its pictures. */
+  #ctx = null;
 
-  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline, ...options }) {
+  constructor({ document, candidates, meta, source, batchId, regenerate, regenerateInfo, commit, onPicked, onCancel, outOpts, title, targets, parked, pipeline, contextOf, keepChosen, ...options }) {
     super(options);
+    this.keepChosen = !!keepChosen;
+    /** 2026-12-14: a module's item (no target document): () => its context (pick-logic pickContextOf), asked at each render. */
+    this.contextOf = contextOf ?? null;
     /** 2026-11-30: the character pipeline of this run ({row, approved, typeKey}) or null (a batch pick: the type's own switches). */
     this.pipeline = pipeline ?? null;
     this.parked = parked ?? "";
@@ -112,7 +127,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   get paid() { return paidOf(this.cands); }
 
   #add(list) {
-    if (this.#closed) return; // closed while a regeneration was running: no object URLs nobody can release
+    // closed while a regeneration was running: no object URLs nobody can release; the paid versions are listed in Pracownia
+    if (this.#closed) return void releaseHeld(list);
     for (const c of list) {
       const index = ++this.#nextIndex;
       const src = c.blob ? URL.createObjectURL(c.blob) : foundry.utils.getRoute(c.path);
@@ -133,6 +149,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** F30: the image(s) the choice would replace, one card per slot (portrait / token), not selectable. */
   #currentCards() {
+    if (this.#ctx) return this.#ctx.pictures.map((c) => ({ ...c, src: foundry.utils.getRoute(c.path) }));
     const docs = new Map();
     const valueOf = (tg) => {
       const d = docs.get(tg.uuid) ?? foundry.utils.fromUuidSync?.(tg.uuid) ?? null;
@@ -148,11 +165,20 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const preview = this.preview;
     // R-14: the version cards and the buttons share one number of decimals
     const dec = moneyDecimals([...this.cands.map((c) => c.cost), this.regen.cost, this.paid]);
+    if (this.contextOf) {
+      try { this.#ctx = pickContextOf(await this.contextOf()); }
+      catch (e) { console.warn(`${MODULE_ID} | pick: the item's context`, e); this.#ctx = null; }
+    }
+    const ctx = this.#ctx;
     return {
+      wide: preview || !!ctx?.pictures.length,
+      subject: ctx?.subject ?? "",
+      candidateTag: ctx?.candidate ?? "",
+      note: ctx?.note ?? "",
       preview,
       current: this.#currentCards(),
-      parkedNote: this.parked ? t("AIIMG.Pick.ParkedNote") : "",
-      hint: t(this.commitFn ? "AIIMG.Pick.HintHandoff" : preview ? "AIIMG.Pick.HintPreview" : "AIIMG.Pick.Hint"),
+      parkedNote: this.parked ? ctx?.parked || t("AIIMG.Pick.ParkedNote") : "",
+      hint: ctx?.use || t(this.commitFn ? "AIIMG.Pick.HintHandoff" : preview ? "AIIMG.Pick.HintPreview" : "AIIMG.Pick.Hint"),
       discardLabel: t(preview ? "AIIMG.Pick.Discard" : "AIIMG.Pick.DiscardAll"),
       cands: this.cands.map((c) => ({
         uid: c.uid, index: c.index, src: c.src,
@@ -168,12 +194,20 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       keep: this.#keep,
       busy: this.#busy,
       error: this.#error,
-      folder: this.#folder()
+      folder: this.#folder(),
+      // the note is about the candidates folder: not said of versions that lie elsewhere (a parked module item)
+      diskNote: this.source !== "memory" && this.#inCandidates() && !(this.#heldDisk() && !keepRawFiles())
     };
   }
 
+  /** A window on a "Now" picture that waited on disk (now-hold.mjs). */
+  #heldDisk() { return this.source !== "memory" && !!this.batchId && !!getBatch(this.batchId)?.nowHold; }
+
   /** The partia's candidates folder ("" outside a partia). */
   #folder() { return this.batchId ? candidateDir(this.batchId) : ""; }
+
+  /** The versions on screen lie in the candidates folder (versions without a partia: as before). */
+  #inCandidates() { const dir = this.#folder(); return !dir || this.cands.some((c) => !c.path || inFolder(c.path, dir)); }
 
   static #againLabel({ cost }, dec) {
     return cost > 0 ? t("AIIMG.Pick.AgainCost", { cost: money(cost, dec) }) : t("AIIMG.Pick.Again");
@@ -210,6 +244,10 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   _onFirstRender(context, options) {
     super._onFirstRender?.(context, options);
     // the "current" cards follow edits made elsewhere (another apply, an undo, the GM's own change)
+    if (this.contextOf) {
+      const re = () => { if (!this.#busy) this.render(); };
+      for (const h of ["updateScene", "updateLevel", "updateActor", "updateItem"]) this.#hooks.on(h, re);
+    }
     if (this.targets.length) {
       const uuids = new Set(this.targets.map((x) => x.uuid));
       const re = (doc) => { if (uuids.has(doc?.uuid) && !this.#busy) this.render(); };
@@ -233,6 +271,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     super._onClose?.(options);
     this.#hooks.dispose();
     this.#closed = true;
+    if (!this.#decided) releaseHeld(this.cands);
     for (const c of this.cands) if (c.blob) URL.revokeObjectURL(c.src);
   }
 
@@ -266,6 +305,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       this.#decided = true;
     }
+    if (prompt.mode !== "none") settleHeld(this.cands);   // saved, or deliberately discarded
     // Only now (after the user confirmed discarding) the caller that asked for the image hears "cancelled".
     if (this.commitFn && !this.#resolved) { this.#resolved = true; this.onCancel?.(); }
     return super.close(options);
@@ -296,7 +336,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const mine = new Set(this.cands.map((c) => c.path).filter(Boolean));
     const unseen = (fresh?.candidates ?? []).filter((c) => c?.path && !mine.has(c.path));
     const extra = unseen.length ? { recovered: [...(fresh.recovered ?? []), ...unseen.map((c) => ({ id: c.id, path: c.path }))] } : {};
-    await patchBatch(this.batchId, { candidates: undefined, pickClaim: undefined, ...extra, ...patch }, { onlyStatus: "awaiting-pick" });
+    const whose = patch.picked && this.#pickedId ? { pickedId: this.#pickedId } : {};
+    await finishPickRecord(this.batchId, { candidates: undefined, pickClaim: undefined, ...extra, ...whose, ...patch });
   }
 
   static async #onUse(event, target) {
@@ -304,6 +345,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const chosen = this.cands.find((c) => c.uid === target.dataset.uid);
     if (!chosen) return;
     this.#busy = true;
+    this.#pickedId = chosen.id;
     this.#error = "";
     await this.render();
     try {
@@ -314,6 +356,8 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
         const path = await this.commitFn(chosen);
         const others = this.#keep && !disk ? await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false }) : [];
         if (disk) await this.#finishBatch({ status: "done", picked: path, parked: undefined });
+        // the caller applies the chosen one itself and settles it then; the others are decided now
+        settleHeld(this.cands.filter((c) => !this.keepChosen || c !== chosen), { used: [path] });
         this.#decided = true;
         this.#resolved = true;
         this.onPicked?.({ path, others, candidate: chosen });
@@ -324,18 +368,22 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
         await commitCandidate(this.doc, chosen, this.meta, { apply: true, targets: this.targets, source: this.preview ? "fast" : "pick" });
         applied = chosen.applied;
         if (this.#keep) await this.#saveCandidates(this.cands.filter((c) => c !== chosen), { apply: false });
+        settleHeld(this.cands);
       } else {
         if (!(await this.#stillAwaiting())) return;
         // bugfix H-04: the picked version is copied out of the candidates folder (the GM may delete that folder) into the
         // image type's folder; only if the copy fails is the candidate itself used (and the GM told to keep the folder)
         let path = chosen.path;
-        if (inFolder(path, `${DATA_ROOT}/_candidates`)) try { path = await keepPicked(chosen.path, this.meta ?? {}); }
+        // a held "Now" picture is the provider's own bytes: saved with the run's output settings, as "Use" would have
+        const how = this.meta?.held ? { optimize: { ...outputOptsFor(this.meta, getConfig), ...(chosen.transparent || this.meta.transparent ? { alpha: true } : {}) } } : {};
+        if (inFolder(path, `${DATA_ROOT}/_candidates`)) try { path = await keepPicked(chosen.path, { ...(this.meta ?? {}), ...how }); }
         catch (e) {
           console.warn(`${MODULE_ID} | pick: copying the chosen version out of the candidates folder failed`, e);
           ui.notifications.warn(t("AIIMG.Pick.KeepFailed", { folder: this.#folder() }));
         }
         // UX phase 1: the old image goes to history; the notification offers "Cofnij"
         applied = await applyTargets(this.targets, path, { source: "pick", ref: this.batchId, ...frameOf(this.meta) });
+        if (chosen.logId) await updateCall(chosen.logId, { resultPath: path }).catch(() => {});
         await this.#finishBatch({ status: "done", picked: path, parked: undefined });
       }
       this.#decided = true;
@@ -393,20 +441,23 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const ok = await DialogV2.confirm({
       window: { title: tn("AIIMG.Pick.DiscardTitle", this.cands.length), icon: "fa-solid fa-trash" },
       content: `<p>${tn(paid > 0 ? "AIIMG.Pick.DiscardBodyCost" : "AIIMG.Pick.DiscardBody", this.cands.length, { cost: money(paid) })}</p>`
-        + `<p class="notes">${t(discardNoteKey({ source: this.source, cands: this.cands }))}</p>`,
+        + `<p class="notes">${t(this.#heldDisk() && !keepRawFiles() ? "AIIMG.Hold.DiscardNote" : discardNoteKey({ source: this.source, cands: this.cands }))}</p>`,
       yes: { label: t(this.cands.length === 1 ? "AIIMG.Pick.Discard" : "AIIMG.Pick.DiscardAll"), icon: "fa-solid fa-trash", default: false },
       no: { label: t("AIIMG.Pick.KeepChoosing"), icon: "fa-solid fa-arrow-left", default: true },
       rejectClose: false
     });
     if (ok !== true) return;
     if (this.source === "disk") {
+      const emptied = this.#heldDisk() && !keepRawFiles();
       if (!(await this.#stillAwaiting())) return;
       await this.#finishBatch({ status: "done", picked: null, discarded: true });
       // a plan's kept versions (no batch record): they stay in the image type's folder (p4fix R-20)
-      if (this.batchId) discardedDiskNote(this.#folder());
-      else ui.notifications.info(t("AIIMG.Pick.DiscardedKept"));
+      // a parked module item's file is under its own folder, not the candidates one: name where it really is
+      if (this.batchId && !emptied) discardedDiskNote(this.#inCandidates() ? this.#folder() : String(this.cands[0].path).split("/").slice(0, -1).join("/"));
+      else if (!emptied) ui.notifications.info(t("AIIMG.Pick.DiscardedKept"));
     }
     this.#decided = true;
+    settleHeld(this.cands);
     return this.close({ force: true }); // close() tells the handoff caller "cancelled" (once)
   }
 
@@ -458,11 +509,33 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 }
 
+/**
+ * A module's item whose handler says nothing more (registerBatchUi without `context`): what it is for, the picture it was
+ * made from (payload.src) or the actor's picture now, and where "Use this" sends the version.
+ */
+async function genericPickContext(item, d, name) {
+  const what = [d?.kind, name].filter(Boolean).join(": ");
+  const p = item.meta?.payload ?? {};
+  const actor = p.actorUuid ? await fromUuid(p.actorUuid).catch(() => null) : null;
+  return {
+    subject: what,
+    use: what ? t("AIIMG.Pick.ModuleUse", { what }) : "",
+    pictures: [
+      ...(typeof p.src === "string" && p.src ? [{ label: t("AIIMG.Pick.MadeFrom"), path: p.src }] : []),
+      ...(actor?.img ? [{ label: t("AIIMG.Pick.ActorNow", { name: actor.name }), path: actor.img }] : [])
+    ]
+  };
+}
+
 /** Otwórz okno wyboru dla rekordu batcha w stanie "awaiting-pick". */
 export async function openPickForBatch(batchId) {
   const rec = getBatch(batchId);
   if (!rec?.candidates?.length) {
     ui.notifications.warn(t("AIIMG.Pick.NothingToPick"));
+    return null;
+  }
+  if (isHeld(rec)) {
+    ui.notifications.warn(t("AIIMG.Hold.StillOpen"));
     return null;
   }
   const first = rec.items?.[0];
@@ -473,14 +546,20 @@ export async function openPickForBatch(batchId) {
   }
   // 2026-12-09: another module's items (api.submitImageBatch, e.g. the sketch painting): its handler applies the chosen one
   if (first?.meta?.apply) {
+    // the item the waiting version belongs to (a partia of depth + normals lists the normals item first)
+    const item = rec.items.find((i) => i.id === rec.candidates[0].id) ?? first;
+    const ui = batchUi(item.meta.apply);
     let d = null;
-    try { d = batchUi(first.meta.apply)?.describe?.({ id: first.id, meta: first.meta }) ?? null; } catch { /* its own describe failed */ }
-    const name = d?.name || first.meta?.name || "";
+    try { d = ui?.describe?.({ id: item.id, meta: item.meta }) ?? null; } catch { /* its own describe failed */ }
+    const name = d?.name || item.meta?.name || "";
+    let made = "";   // the file the handler made of the picked version (Pracownia shows that one)
     return PickApp.open({
-      document: null, source: "disk", batchId, parked: rec.parked, meta: { name, typeKey: first.meta?.typeKey },
+      document: null, source: "disk", batchId, parked: rec.parked, meta: { name, typeKey: item.meta?.typeKey },
       title: d?.kind ? `${d.kind}: ${name}` : undefined,
       candidates: rec.candidates.map((c) => ({ id: c.id, path: c.path, cost: c.cost })),
-      commit: (c) => applyPickedExternal(getBatch(batchId) ?? rec, c)
+      commit: (c) => applyPickedExternal(getBatch(batchId) ?? rec, c, (p) => { made = p; }),
+      onPicked: () => { if (made) patchBatch(batchId, { picked: made }, { onlyStatus: "done" }).catch((e) => console.warn(`${MODULE_ID} | pick: noting the made file`, e)); },
+      contextOf: () => (ui?.context ? ui.context({ id: item.id, meta: item.meta }) : genericPickContext(item, d, name))
     });
   }
   const doc = await fromUuid(first?.target?.uuid);
@@ -492,8 +571,10 @@ export async function openPickForBatch(batchId) {
     document: doc, source: "disk", batchId, targets: itemTargets(first.target), parked: rec.parked,
     // bugfix H-04: where the picked version is copied (the image type's folder, as a 1-version partia saves)
     meta: { system: first.meta?.system, docType: first.meta?.docType, name: first.meta?.name, typeKey: first.meta?.typeKey,
-      ...frameOf(first.meta) },
-    candidates: rec.candidates.map((c) => ({ path: c.path, cost: c.cost }))
+      ...frameOf(first.meta), ...(rec.nowHold ? { held: true, output: first.meta?.output, keyBg: first.meta?.keyBg, transparent: first.meta?.transparent } : {}) },
+    // a held run's character pipeline: its paid steps wait for a click again (the approval was for that session)
+    pipeline: rec.pipeline ? { ...rec.pipeline, approved: {} } : undefined,
+    candidates: rec.candidates.map((c) => ({ id: c.id, path: c.path, cost: c.cost, logId: rec.items.find((i) => i.id === c.id)?.meta?.logId }))
   });
 }
 

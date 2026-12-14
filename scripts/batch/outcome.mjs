@@ -43,6 +43,10 @@ export function deadlineOf(rec) {
   return { at: local, kind: "local" };
 }
 
+let heldCheck = () => false;
+/** batch/now-hold.mjs says which records are still in their own window (this file stays pure). */
+export const setHeldCheck = (fn) => { heldCheck = fn; };
+
 /**
  * @returns {{state:"pick"|"retry"|"expiring"|"active"|"done"|"partial"|"error"|"cancelled"|null, action:boolean,
  *   retryable:number, failed:number, deadline:{at:number,kind:string}|null}}
@@ -50,6 +54,7 @@ export function deadlineOf(rec) {
 export function outcomeOf(rec, now = Date.now()) {
   const none = { state: null, action: false, retryable: 0, failed: 0, deadline: null };
   if (!rec?.id) return none;
+  if (rec.heldBy && heldCheck(rec)) return none;   // a "Now" picture still in its own window (now-hold.mjs)
   const retryable = retryableOf(rec).length;
   const failed = rec.failed?.length ?? 0;
   const out = (state) => ({ state, action: ACTION_STATES.has(state), retryable, failed, deadline: deadlineOf(rec) });
@@ -164,10 +169,14 @@ export function describeItem(item, h = {}) {
   const p = meta.payload && typeof meta.payload === "object" ? meta.payload : null;
   const uuid = String(p?.actorUuid ?? item?.target?.uuid ?? "");
   const resolved = uuid && h.nameOf ? String(h.nameOf(uuid) ?? "") : "";
-  if (p?.kind) {
+  // 2026-12-14: a depth batch's two lines are told apart by kind (records sent before carry it only in payload.normals /
+  // the description, their normals line's name with a " (normals)" suffix)
+  const pass = p?.normals === true ? "normals" : meta.description === "depth map" ? "depth" : "";
+  const kindId = p?.kind ?? pass;
+  if (kindId) {
     return {
-      name: resolved || String(meta.name ?? item?.id ?? ""),
-      kind: h.kindLabel ? String(h.kindLabel(String(p.kind), p.key, item) ?? "") : [p.kind, p.key].filter(Boolean).join(": "),
+      name: resolved || String(meta.name ?? item?.id ?? "").replace(pass === "normals" ? / \(normals\)$/ : /(?!)/, ""),
+      kind: h.kindLabel ? String(h.kindLabel(String(kindId), p?.key, item) ?? "") : [kindId, p?.key].filter(Boolean).join(": "),
       uuid, caller: String(meta.caller ?? "")
     };
   }

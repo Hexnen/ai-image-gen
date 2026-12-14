@@ -32,6 +32,7 @@ export const LOG_FIELDS = [
   "target", "tokenUuid",      // bugfix H-01: the slot a Teraz run was for (portrait / token / both) and its placed token
   "ingestMs", "saveTries",    // 2026-12-09 batch result: time from the result's arrival to its save (retries), failed save attempts before it
   "savedFormat", "rawBytes",  // 2026-12-09 batch result: the saved file's format; a handler's re-save (scene map): the raw file's size
+  "resultPath",               // 2026-12-14: the picture the call made, once saved (Pracownia's thumbnail)
   LOCAL_FLAG                  // decision 27: prompt/description kept only in the calling GM's browser (never in the file)
 ];
 
@@ -433,7 +434,7 @@ export function findSubmitEntry(batchId, itemId) {
 }
 
 /** Wpis „batch-result" dla jednego itemu (sukces albo błąd; `status` nadpisuje, np. "cancelled"). */
-export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, savedFormat, rawBytes, seenAt, saveTries } = {}) {
+export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0, tokens = null, bytesBefore, bytesAfter, optimizedVia, savedFormat, rawBytes, seenAt, saveTries, resultPath } = {}) {
   // 2026-12-09: the submit rows (and a result row) another GM page wrote are read first
   if (isGM()) { await initLog(); await refreshFromFiles(); }
   // wznowiony ingest / ponowne czytanie pliku błędów nie dubluje wpisów
@@ -466,6 +467,7 @@ export async function logBatchResult(rec, itemId, { ok, status, error, cost = 0,
     docName: item?.meta?.name ?? sub?.docName,
     typeKey: item?.meta?.typeKey ?? sub?.typeKey,
     batchId: rec.id, itemId,
+    resultPath: ok ? resultPath : undefined,
     error
   });
 }

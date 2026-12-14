@@ -9,6 +9,7 @@ import { logBatchResult, logCall } from "../call-log.mjs";
 import { statsPatch } from "../optimize.mjs";
 import { getBatch, patchBatch, TERMINAL, batchLease, claimLive, RETRY_LEASE_MS } from "./record.mjs";
 import { applyBatchItem } from "./apply.mjs";
+import { mergeResults } from "../workshop/result-pictures.mjs";
 import { openaiRetryRows, deleteOpenAIFiles } from "./openai.mjs";
 import { geminiRetryRows } from "./gemini.mjs";
 
@@ -71,7 +72,7 @@ async function retryLocked(batchId, rec, key, apply) {
     }
     const want = new Map(retryableItems(cur).map((f) => [f.id, f]));
     const byId = new Map(cur.items.map((i) => [i.id, i]));
-    const saved = [], failed = [], gone = [], paths = {};
+    const saved = [], failed = [], gone = [], paths = {}, made = {};
     const candidates = [];   // bughunt r4: only the versions THIS retry recovered; merged with the fresh record below
     let goneWhy = "";
     try {
@@ -89,6 +90,7 @@ async function retryLocked(batchId, rec, key, apply) {
         if (!r.ok) { failed.push({ id: row.id, error: r.error, reason: r.reason, path: r.path, final: !!r.permanent }); continue; }
         saved.push(row.id);
         paths[row.id] = r.path;
+        if (r.result) made[row.id] = r.result;
         if (r.candidate && apply) candidates.push({ id: row.id, path: r.path, cost: f.cost ?? row.cost ?? 0, ...(r.parked ? { parked: true } : {}) });
         await logRecovered(cur, row, f, r);
       }
@@ -116,6 +118,7 @@ async function retryLocked(batchId, rec, key, apply) {
       applied: (fresh.applied ?? 0) + (apply && !cur.pick ? saved.length : 0),
       retryable: retryable || undefined,
       retrying: undefined,
+      ...(saved.length ? { results: mergeResults(fresh.results, Object.fromEntries(saved.map((id) => [id, made[id] ?? paths[id]]))) } : {}),
       lastRetry: { at: Date.now(), saved: saved.length, failed: failed.length },
     };
     // bughunt r4: the candidates come from the FRESH record (a pick may have finished during the download). A pick partia
@@ -153,7 +156,7 @@ async function retryLocked(batchId, rec, key, apply) {
 
 /** Wpis w logu: pierwszy batch-result (z prawdziwym kosztem), jeśli go nie ma; inaczej "batch-retry" z kosztem 0. */
 async function logRecovered(rec, row, f, r) {
-  const first = await logBatchResult(rec, row.id, { ok: true, cost: f.cost ?? row.cost ?? 0, tokens: row.tokens, ...statsPatch(r.stats) });
+  const first = await logBatchResult(rec, row.id, { ok: true, cost: f.cost ?? row.cost ?? 0, tokens: row.tokens, ...statsPatch(r.stats), resultPath: r.result ?? r.path });
   if (first) return;
   const item = rec.items?.find((i) => i.id === row.id);
   await logCall({

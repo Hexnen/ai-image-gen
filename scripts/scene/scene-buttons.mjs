@@ -1,4 +1,4 @@
-// 2026-12-04 (owner): four buttons at the bottom of the Scenes sidebar tab (SceneDirectory's footer, under the scene list),
+// 2026-12-04 (owner): buttons at the bottom of the Scenes sidebar tab (SceneDirectory's footer, under the scene list),
 // GM only: "Generuj scenę" (scene-gen.mjs), "Upscale" (the Upscale window, upscale/), "Generuj głębię" (scene-map.mjs
 // sceneDepth, the Scene map type's Depth settings) and "Kafelek AI" (tile/tile-app.mjs startAiTile, the left toolbar's own
 // start). Nothing of those flows is copied here: the buttons only pick the scene and call them.
@@ -7,7 +7,7 @@
 // own message AIIMG.Tile.ErrScene). Footer buttons of Foundry and of other modules are left as they are (ours go in their
 // own row, added again after every render of the footer).
 import { MODULE_ID } from "../constants.mjs";
-import { SCENE_MODES, SCENE_MODE_FLAG, sceneModeOf } from "./scene-mode.mjs";
+import { SCENE_MODES, SCENE_MODE_FLAG, SCENE_PLACES, SCENE_PLACE_FLAG, sceneModeOf, scenePlaceOf } from "./scene-mode.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const ROW = "aiimg-scene-tools";
@@ -35,7 +35,7 @@ export async function pickScene(title) {
  * The map is attached by Map Parallax (hook moinensAiGen.sceneDepthSaved).
  * 2026-12-09: `engine` / `gen` = the GM's choice in the run window (scene-depth-run.mjs; "" / null = the type's settings).
  */
-export async function sceneDepthWithProgress(scene, { levelId = "", engine = "", gen = null } = {}) {
+export async function sceneDepthWithProgress(scene, { levelId = "", engine = "", gen = null, normalsOnly = false } = {}) {
   const SM = await import("./scene-map.mjs");
   const { DialogV2 } = foundry.applications.api;
   const ctl = new AbortController();
@@ -58,13 +58,16 @@ export async function sceneDepthWithProgress(scene, { levelId = "", engine = "",
   };
   const t0 = performance.now();
   try {
-    const r = await SM.sceneDepth({
+    // 2026-12-14 `normalsOnly`: the surface normals of the map's existing depth (`gen` = the normals model's choice)
+    const r = await (normalsOnly ? SM.sceneNormals : SM.sceneDepth)({
       scene, levelId, engine, gen, signal: ctl.signal,
       onStatus: (c, d) => set(SM.depthStatusText(c, d), c === "tile" && d?.tiles ? d.tile / d.tiles : c === "done" ? 1 : null),
       onProgress: (p) => { if (p?.total) set(F("AIIMG.DepthRun.Downloading", { file: p.file ?? "", done: `${Math.round(p.loaded / 1048576)} MB`, total: `${Math.round(p.total / 1048576)} MB` }), p.loaded / p.total); }
     });
     finished = true;
-    ui.notifications.info(F("AIIMG.SceneMap.DepthDoneIn", { name: esc(scene.name), s: ((performance.now() - t0) / 1000).toFixed(1) }));
+    ui.notifications.info(F(normalsOnly ? "AIIMG.SceneMap.NormalsDone" : "AIIMG.SceneMap.DepthDoneIn", { name: esc(scene.name), s: ((performance.now() - t0) / 1000).toFixed(1) }));
+    // the depth is saved, the normals are not: said (they can be run on their own)
+    if (r?.normalsError) ui.notifications.warn(L("AIIMG.DepthRun.Note.normalsFailed"));
     return r;
   } catch (e) {
     finished = true;
@@ -81,8 +84,27 @@ export async function sceneDepthWithProgress(scene, { levelId = "", engine = "",
   }
 }
 
+/** 2026-12-14 (owner): one "Generuj scenę" button; the two ways to make the picture are picked in a small window. */
+const GENERATE_WAYS = [
+  { id: "new", icon: "fa-solid fa-map", label: "AIIMG.SceneMap.WayNew", hint: "AIIMG.SceneMap.WayNewHint", run: () => import("./scene-gen.mjs").then((m) => m.generateScene()) },
+  // 2026-12-08: paint the viewed scene's sketch (walls, doors, lights, labelled shapes) into its map (sketch/sketch-app.mjs)
+  { id: "sketch", icon: "fa-solid fa-pen-ruler", label: "AIIMG.Sketch.Button", hint: "AIIMG.SceneMap.WaySketchHint", run: () => import("../sketch/sketch-app.mjs").then((m) => m.openSketch()) }
+];
+
+/** Ask which way, then run it (closed: nothing). */
+async function chooseGenerate() {
+  const { DialogV2 } = foundry.applications.api;
+  const viewed = globalThis.canvas?.scene?.name ?? L("AIIMG.SceneMap.WayNoScene");
+  const id = await DialogV2.wait({
+    window: { title: L("AIIMG.SceneMap.Generate"), icon: "fa-solid fa-map" }, position: { width: 440 }, rejectClose: false,
+    content: GENERATE_WAYS.map((w) => `<p><b><i class="${w.icon}" inert></i> ${esc(L(w.label))}</b><br>${esc(F(w.hint, { scene: viewed }))}</p>`).join(""),
+    buttons: GENERATE_WAYS.map((w, i) => ({ action: w.id, label: L(w.label), icon: w.icon, default: i === 0 }))
+  }).catch(() => null);
+  return GENERATE_WAYS.find((w) => w.id === id)?.run() ?? null;
+}
+
 const BUTTONS = [
-  { id: "generate", icon: "fa-solid fa-map", label: "AIIMG.SceneMap.Generate", run: () => import("./scene-gen.mjs").then((m) => m.generateScene()) },
+  { id: "generate", icon: "fa-solid fa-map", label: "AIIMG.SceneMap.Generate", run: chooseGenerate },
   { id: "upscale", icon: "fa-solid fa-up-right-and-down-left-from-center", label: "AIIMG.Upscale.Title", run: async () => {
     const s = await pickScene(L("AIIMG.Upscale.Title"));
     if (s) await import("../upscale/upscale-app.mjs").then((m) => m.UpscaleApp.open({ doc: s }));
@@ -102,9 +124,7 @@ const BUTTONS = [
   { id: "history", icon: "fa-solid fa-clock-rotate-left", label: "AIIMG.MapHistory.Button", run: async () => {
     const s = await pickScene(L("AIIMG.MapHistory.Title"));
     if (s) await import("../maphistory/map-history-app.mjs").then((m) => m.MapHistoryApp.open({ scene: s }));
-  } },
-  // 2026-12-08: paint the viewed scene's sketch (walls, doors, lights, labelled shapes) into its map (sketch/sketch-app.mjs)
-  { id: "sketch", icon: "fa-solid fa-pen-ruler", label: "AIIMG.Sketch.Button", run: () => import("../sketch/sketch-app.mjs").then((m) => m.openSketch()) }
+  } }
 ];
 
 /** renderSceneDirectory: our row at the end of the footer (once per render; GM only). */
@@ -151,6 +171,11 @@ function addModeField(app, element) {
   const group = fields.createFormGroup({ label: L("AIIMG.SceneMap.GenMode"), hint: L("AIIMG.SceneMap.ModeHintScene"), input });
   group.classList.add("aiimg-scene-mode");
   tab.append(group);
+  const placeInput = fields.createSelectInput({
+    name: `flags.${MODULE_ID}.${SCENE_PLACE_FLAG}`, value: scenePlaceOf(doc), blank: false,
+    options: SCENE_PLACES.map((p) => ({ value: p, label: L(`AIIMG.SceneMap.Place.${p || "any"}`) }))
+  });
+  tab.append(fields.createFormGroup({ label: L("AIIMG.SceneMap.PlaceLabel"), hint: L("AIIMG.SceneMap.PlaceHint"), input: placeInput }));
 }
 
 let registered = false;

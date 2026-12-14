@@ -3,8 +3,10 @@
 import { MODULE_ID } from "../constants.mjs";
 import { getConfig } from "../config-store.mjs";
 import { normalizeDepth, fmtMB, ENGINES } from "../depth-settings.mjs";
-import { runwareDepthConfig } from "./generative.mjs";
-import { runDepth, isTokenPicture, previewUrl, realignDepth, activeGenerativeMap, sweepDepthCandidatesOnce } from "./run.mjs";
+import { runwareDepthConfig, normalsDepthOf } from "./generative.mjs";
+import { runDepth, runNormals, normalsTarget, isTokenPicture, previewUrl, realignDepth, activeGenerativeMap, sweepDepthCandidatesOnce } from "./run.mjs";
+import { planPasses, drawsNormals, normalsByDefault, passCostText, passBadge, passSummary, normalsTargetText, normalsSource, pictureSize } from "./passes.mjs";
+import { estimateSettings } from "../ref-convert.mjs";
 import { normalizeImagePath } from "./depth-index.mjs";
 import { fitHeight } from "../fit-window.mjs";
 
@@ -45,6 +47,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       pick: DepthApp.#onPick,
       run: DepthApp.#onRun,
       view: DepthApp.#onView,
+      passTab: DepthApp.#onPassTab,
       parallax: DepthApp.#onParallax,
       retrySave: DepthApp.#onRetrySave,
       realign: DepthApp.#onRealign
@@ -90,6 +93,16 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       changed" text of "Align to picture" */
   #genMap = null;
   realignMsg = "";
+  /** 2026-12-14: the two generations of a run: the open tab, the ticks (normals null = as the depth model draws them) */
+  passTab = "depth";
+  passDepth = true;
+  passNormals = null;
+  /** the legacy alignment tick (null = as the type says, off by default) */
+  passAlign = null;
+  /** the normals file of this window's last normals-only run, the map they can go to and the picture's size (cached) */
+  normalsDone = "";
+  #target = null;
+  #size = null;
   #urls = [];
   #abort = null;
   /** bughunt r3: this window started a run (so its close may free the models it loaded) */
@@ -107,8 +120,31 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.error = "";
     this.recover = null;
     this.#genMap = null;
+    this.#target = null;
     this.realignMsg = "";
+    this.normalsDone = "";
     this.view = "after";
+  }
+
+  /** The picture's size (the price of an image model follows it); a 2:3 portrait until a picture is picked. */
+  async #pictureSize() {
+    const path = this.path;
+    if (!path) return { width: 1024, height: 1536 };
+    if (this.#size?.path !== path) this.#size = { path, size: await pictureSize(path) };
+    return this.#size.size;
+  }
+
+  /** The two ticks, their prices and the map normals alone would go to. */
+  async #passes() {
+    const depth = { ...this.settings(), engine: this.engine };
+    const src = await this.#pictureSize();
+    const depthOn = this.passDepth;
+    const normalsOn = this.passNormals ?? normalsByDefault(depth, src);
+    const key = this.key;
+    if (key && this.#target?.key !== key) this.#target = { key, value: await normalsTarget({ path: key }).catch(() => ({ ok: false, why: "noMap" })) };
+    const target = key ? this.#target.value : { ok: false, why: "noMap" };
+    const plan = planPasses({ depth, src, depthOn, normalsOn, normalsSrc: normalsSource(src, target, depthOn), prices: estimateSettings() });
+    return { depth, src, depthOn, normalsOn, target, plan };
   }
 
   /** Normalised key of the current path. */
@@ -152,14 +188,29 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       ...(other ? [{ id: "compare", label: L("AIIMG.DepthRun.Compare"), active: this.view === "compare" }] : [])
     ] : [];
     const t = r?.timings ?? {};
+    const P = await this.#passes();
+    const to = normalsTargetText(P.target, { depthOn: P.depthOn });
+    const ng = normalsDepthOf(P.depth).gen;
+    const passTab = (id, icon, e) => ({ id, icon, label: L(`AIIMG.Pass.${id === "depth" ? "Depth" : "Normals"}.Tab`), selected: this.passTab === id, badge: passBadge(e, usd) });
+    const passes = {
+      tabs: [passTab("depth", "fa-solid fa-mountain", P.plan.depth), passTab("normals", "fa-solid fa-compass", P.plan.normals)],
+      depthTab: this.passTab === "depth", depthOn: P.depthOn, normalsOn: P.normalsOn,
+      depthCost: passCostText(P.plan.depth, usd), normalsCost: passCostText(P.plan.normals, usd),
+      normalsModel: P.depthOn && drawsNormals(P.depth, P.src) ? L("AIIMG.Pass.Normals.Same")
+        : F("AIIMG.Pass.Normals.OwnModel", { model: P.plan.normals?.modelLabel ?? ng.model, tier: ng.imageSize === "auto" ? L("AIIMG.Pass.Auto") : ng.imageSize, thinking: L(`AIIMG.Thinking.${ng.thinkingLevel}`) }),
+      target: P.normalsOn || !P.depthOn ? to.text : "",
+      summary: passSummary(P.plan, usd), done: this.normalsDone,
+      canRun: !!this.path && (P.depthOn || P.normalsOn) && !(P.normalsOn && !P.depthOn && to.blocked)
+    };
     const timings = r ? [
       ["Read", t.readMs], ["Load", t.loadMs], ["Infer", t.inferMs], ["Generate", t.generateMs], ["MaskLoad", t.maskLoadMs], ["MaskInfer", t.maskInferMs],
       ["Align", t.alignMs], ["Post", t.postMs], ["Encode", t.encodeMs], ["Upload", t.uploadMs]
     ].filter(([, v]) => v != null).map(([k, v]) => ({ label: L(`AIIMG.DepthRun.T.${k}`), value: ms(v) })) : [];
     return {
-      path: this.path, src, busy: this.busy, error: this.error, statusText: this.statusText,
+      path: this.path, src, busy: this.busy, error: this.error, statusText: this.statusText, passes,
       engines: ENGINES.map((id) => ({ id, label: L(`AIIMG.Depth.Engine.${id}`), selected: this.engine === id })),
       generative: this.engine === "generative",
+      alignOn: this.passAlign ?? !!P?.depth?.gen?.align,
       setLine: this.engine === "generative"
         ? F("AIIMG.DepthRun.SetGen", { provider: d.gen.provider, model: d.gen.model, quality: d.gen.provider === "gemini" ? `${d.gen.imageSize}, ${L(`AIIMG.Thinking.${d.gen.thinkingLevel}`)}` : d.gen.quality })
           + (d.gen.styleRef ? ` · ${F("AIIMG.DepthRun.SetGenStyle", { file: d.gen.styleRef.split("/").pop() })}` : "")
@@ -199,6 +250,9 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // W6-R: no path / engine change while a run is busy (the controls are disabled too)
     el.querySelector("input[name=path]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.path; return; } const v = ev.target.value.trim(); if (v !== this.path) { this.#clear(); this.path = v; this.render(); } });
     el.querySelector("select[name=engine]")?.addEventListener("change", (ev) => { if (this.busy) { ev.target.value = this.engine; return; } this.engine = engineOf(ev.target.value); this.view = "after"; this.render(); });
+    el.querySelector("input[name=doDepth]")?.addEventListener("change", (ev) => { this.passDepth = ev.target.checked; this.render(); });
+    el.querySelector("input[name=doNormals]")?.addEventListener("change", (ev) => { this.passNormals = ev.target.checked; this.render(); });
+    el.querySelector("input[name=align]")?.addEventListener("change", (ev) => { this.passAlign = ev.target.checked; });
   }
 
   #setStatus(text) {
@@ -223,6 +277,8 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     });
     return fp.browse();
   }
+
+  static #onPassTab(ev, target) { this.passTab = target.dataset.pass; return this.render(); }
 
   static #onView(ev, target) { this.view = target.dataset.view; return this.render(); }
 
@@ -258,6 +314,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       });
       import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks()).catch(() => {});
       this.#genMap = null;
+      this.#target = null;
       const text = (r.notes ?? []).map((n) => F(`AIIMG.DepthRun.Note.${n}`, { ...(r.align ?? {}) })).join(" ");
       if (key !== this.key) return;
       if (!r.realign?.saved) { this.realignMsg = text; return; }
@@ -284,18 +341,36 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
   /** W6-R: save the kept paid picture again (no new paid call). */
   static async #onRetrySave() { if (this.recover && this.recover.key === this.key) return this.#run(this.recover); }
 
+  /** A normals-only run of this window (or of a kept paid normals picture: `recover`). */
+  async #runNormals(settings, signal, recover) {
+    const r = await runNormals({
+      path: this.path, depth: normalsDepthOf(settings), typeKey: this.typeKey, signal, recover,
+      ui: { status: (code) => this.#setStatus(F(`AIIMG.DepthRun.S.${code}`, { model: "", device: "", dtype: "" })), confirmPaid: (est) => confirmPaid(est) }
+    });
+    this.#target = null;
+    this.normalsDone = r.normalsPath;
+    ui.notifications.info(F("AIIMG.DepthRun.NormalsSaved", { path: esc(r.normalsPath) }));
+  }
+
   async #run(recover) {
     if (this.busy || !this.path) return;
     this.busy = true;
     this.error = "";
+    this.normalsDone = "";
     const ac = new AbortController();
     this.#abort = ac;
     await this.render();
     const engine = recover ? "generative" : this.engine;
     const key = this.key;
-    const depth = { ...this.settings(), engine };
     this.#ranModels = true;
     try {
+      // 2026-12-14: what was ticked: the depth, the normals, or both (in one run when the depth model draws them, else after it)
+      const P = recover ? null : await this.#passes();
+      const depth = { ...this.settings(), engine };
+      if (P) depth.gen = { ...depth.gen, normals: P.plan.together };
+      if (this.passAlign !== null) depth.gen = { ...depth.gen, align: this.passAlign };
+      if (recover?.normalsOnly) { await this.#runNormals(depth, ac.signal, recover); this.recover = null; return; }
+      if (P && !P.depthOn) { if (P.normalsOn) await this.#runNormals(P.depth, ac.signal, null); return; }
       const r = await runDepth({
         path: this.path, depth, typeKey: this.typeKey, signal: ac.signal, recover,
         // 2026-12-09: a token's picture (any actor's prototype token, a token of the scene) is a token run (run.mjs cut-out rule)
@@ -310,9 +385,18 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
       });
       import("../parallax/entry.mjs").then((m) => m.forgetDepthChecks()).catch(() => {});
       this.#genMap = null;
+      this.#target = null;
       this.realignMsg = "";
       ui.notifications.info(F("AIIMG.DepthRun.Saved", { path: esc(r.depthPath) }));
       if (recover) this.recover = null;
+      // normals the depth model draws no picture of: a run of their own, on the map just saved
+      if (P?.normalsOn && !P.plan.together && !ac.signal.aborted && this.key === key) {
+        try { await this.#runNormals(P.depth, ac.signal, null); }
+        catch (e) {
+          if (e?.recover) this.recover = { ...e.recover, key };
+          if (!e?.cancelled) { console.error(`${MODULE_ID} | normals failed`, e); this.error = depthErrorText(e, { has: (k) => game.i18n.has(k), localize: L }); }
+        }
+      }
       // W6-R: shown only for the image and engine it was made for (closed window / other image: dropped, map is saved)
       if (ac.signal.aborted || !resultMatches(r, { key: this.key, engine })) return;
       r.url = await previewUrl(r.depth, r.w, r.h);
@@ -390,6 +474,8 @@ export async function confirmPaid(est) {
       rejectClose: false, modal: true
     });
   }
+  // 2026-12-14: each call of a map that makes two, by name, with its own price
+  const parts = est.normals && Array.isArray(est.parts) ? est.parts.filter((p) => p.usd != null).map((p) => F(`AIIMG.DepthRun.PaidPart.${p.kind}`, { usd: usd(p.usd) })) : [];
   const lines = [
     F("AIIMG.DepthRun.PaidModel", { model: est.modelLabel, provider: est.provider, quality: est.provider === "gemini" ? est.imageSize : est.quality }),
     F("AIIMG.DepthRun.PaidSize", { w: est.size.width, h: est.size.height, rw: est.ref.width, rh: est.ref.height }),
@@ -399,13 +485,15 @@ export async function confirmPaid(est) {
     // v7 (NB3 dense perception): the metric task and the second (normals) call, both in the price
     est.metric ? L("AIIMG.DepthRun.PaidMetric") : "",
     est.normals ? L("AIIMG.DepthRun.PaidNormals") : "",
+    ...parts,
+    est.normalsOnly ? L("AIIMG.DepthRun.PaidNormalsOnly") : "",
     est.styleRef ? F("AIIMG.DepthRun.PaidStyle", { w: est.styleRef.width, h: est.styleRef.height, file: String(est.stylePath ?? "").split("/").pop() }) : "",
     est.outTokens != null ? F("AIIMG.DepthRun.PaidTokens", { out: est.outTokens, ref: est.refTokens ?? "?", usd: usd(est.tokensUSD) }) : "",
     F("AIIMG.DepthRun.PaidCost", { usd: usd(est.usd), source: L(est.source === "learned" ? "AIIMG.DepthRun.SrcLearned" : "AIIMG.DepthRun.SrcTable") })
   ].filter(Boolean);
   return DialogV2.confirm({
-    window: { title: L("AIIMG.DepthRun.PaidTitle") },
-    content: `<p class="aiimg-warn">${esc(L("AIIMG.DepthRun.PaidExperimental"))}</p><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul><p>${esc(L("AIIMG.DepthRun.PaidAsk"))}</p>`,
+    window: { title: L(est.normalsOnly ? "AIIMG.DepthRun.PaidTitleNormals" : "AIIMG.DepthRun.PaidTitle") },
+    content: `${est.normalsOnly ? "" : `<p class="aiimg-warn">${esc(L("AIIMG.DepthRun.PaidExperimental"))}</p>`}<ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul><p>${esc(L(est.normals ? "AIIMG.DepthRun.PaidAskTwo" : "AIIMG.DepthRun.PaidAsk"))}</p>`,
     rejectClose: false, modal: true
   });
 }

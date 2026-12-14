@@ -19,13 +19,13 @@ export const candidateDir = (batchId) => `${DATA_ROOT}/_candidates/${batchId}`;
  * `dir`), and the documents point at the copy. The candidate stays where it was (nothing is moved or deleted).
  * @returns {Promise<string>} the new path
  */
-export async function keepPicked(path, { system, docType, name, dir } = {}) {
+export async function keepPicked(path, { system, docType, name, dir, optimize } = {}) {
   const url = globalThis.foundry?.utils?.getRoute ? foundry.utils.getRoute(path) : path;
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${path}`);
   const blob = await res.blob();
   const stem = String(path).split("/").pop().replace(/\.[a-z0-9]+$/i, "").replace(/-[a-z0-9]{8,12}$/i, "");
-  const r = await saveImageBlobEx(blob, { system, docType, name: name || stem || "image", dir, passthrough: true });
+  const r = await saveImageBlobEx(blob, { system, docType, name: name || stem || "image", dir, ...(optimize ? { optimize } : { passthrough: true }) });
   return r.path;
 }
 
@@ -108,7 +108,7 @@ export async function applyBatchItem(item, blob, rec, savedPath, info = {}) {
  * changed since the batch was sent: the result waits for a pick like a document batch's (`parked`).
  */
 async function applyExternal(item, blob, rec, savedPath, info) {
-  let path = savedPath, stats = null, called = false;
+  let path = savedPath, stats = null, called = false, made = "";
   try {
     if (!path) {
       const to = item.meta.saveTo ?? {};
@@ -129,11 +129,13 @@ async function applyExternal(item, blob, rec, savedPath, info) {
     // save's `stats`; the log row reports it, the raw passthrough save's size kept apart (rawBytes)
     if (out?.stats && typeof out.stats === "object") stats = handlerSaveStats(out, stats);
     if (out?.park) return { ok: true, path, candidate: true, parked: true, stats };
+    // 2026-12-14: the handler's own file (a scene map, a painting) is the result Pracownia shows, not the raw one
+    made = typeof out?.path === "string" ? out.path : "";
   } catch (e) {
     const own = called ? moduleErrorText(e) : "";
     return { ok: false, error: own || String(e?.message ?? e), path, stats, permanent: !!e?.permanent, ...(e?.reason ? { reason: e.reason } : {}) };
   }
-  return { ok: true, path, stats };
+  return { ok: true, path, stats, ...(made && made !== path ? { result: made } : {}) };
 }
 
 /**
@@ -170,9 +172,10 @@ const externalArgs = (item, rec, path, cost, extra = {}) => ({
  * The GM picked a version of another module's partia waiting for a pick (pick-app.mjs, the pick already claimed): the
  * file leaves the candidates folder for the item's `saveTo` folder (bugfix H-04; the candidate itself when the copy fails),
  * then the module's handler gets it with `picked: true` (apply it, the GM chose it). `cand` = {id, path, cost}.
+ * @param {(path:string) => void} [onMade]  told the file the handler made of it, when it returns one
  * @returns {Promise<string>} the path handed to the handler
  */
-export async function applyPickedExternal(rec, cand) {
+export async function applyPickedExternal(rec, cand, onMade) {
   const item = rec?.items?.find((i) => i.id === cand?.id) ?? rec?.items?.[0];
   if (!item?.meta?.apply) throw new Error("Not a module's batch item.");
   const handler = batchApplyHandler(item.meta.apply);
@@ -182,7 +185,8 @@ export async function applyPickedExternal(rec, cand) {
     try { path = await keepPicked(cand.path, { dir: item.meta.saveTo?.dir || undefined, name: item.meta.saveTo?.name || item.meta.name }); }
     catch (e) { console.warn("moinens-ai-gen | pick: copying the chosen version out of the candidates folder failed", e); }
   }
-  await handler(externalArgs(item, rec, path, cand.cost, { picked: true }));
+  const out = await handler(externalArgs(item, rec, path, cand.cost, { picked: true }));
+  if (typeof out?.path === "string" && out.path) onMade?.(out.path);
   return path;
 }
 

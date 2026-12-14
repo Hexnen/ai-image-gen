@@ -64,7 +64,7 @@ const CAND = `${DEPTH_CANDIDATE_DIR}/${STEM}.${RUNID}.png`, NCAND = `${NORMALS_C
 const OFF = figure(W, H, { dx: 0.05, dy: -0.02, s: 1.06 });        // the paid picture: off the picture's figure
 const browserMap = (t) => depthPathsFor(KEY, { engine: "browser", run: t.toString(36) });
 const tmp = mkdtempSync(pathMod.join(os.tmpdir(), "aigen-normals-late-"));
-const depth = normalizeDepth({ engine: "generative" });
+const depth = normalizeDepth({ engine: "generative", gen: { align: true } });
 
 /**
  * A stubbed world. `refs`: browser maps on disk at the start ({t, D}); `normalsFirst`: the normals picture is kept before the
@@ -124,7 +124,7 @@ function world({ refs = [], normalsFirst = false } = {}) {
     now: () => (clock += 60_000)
   };
   const sidecarOf = (depthPath) => json.get(RUN.sidecarPathOf(depthPath));
-  return { deps, uploads, json, tombs, remembered, loads, addRef, addNormals, sidecarOf, decodePngBytes, get active() { return active; } };
+  return { deps, blobs, uploads, json, tombs, remembered, loads, addRef, addNormals, sidecarOf, decodePngBytes, get active() { return active; } };
 }
 /** The depth line applied (batch handler -> runDepth recover from the kept picture). */
 const applyDepth = (w) => RUN.runDepth({ path: KEY, depth, recover: { candidatePath: CAND }, noDownload: true, deps: w.deps });
@@ -148,7 +148,7 @@ await test("warpRecord / warpArgsOf: affine + field round-trip bit for bit; anot
   assert.equal(affine.length, 1);
 });
 
-await test("normals line first (noMap), then the depth line: found by name, warped like the map; no warp file is kept", async () => {
+await test("normals line first (noMap), then the depth line: found by name, warped like the map; the warp is kept too", async () => {
   const w = world({ refs: [{ t: 1000, D: figure(W, H) }] });
   assert.equal((await attach(w)).why, "noMap", "nothing saved before the map");
   assert.equal(w.uploads.size, 0);
@@ -158,8 +158,8 @@ await test("normals line first (noMap), then the depth line: found by name, warp
   assert.ok(normalsBytes(w, r.depthPath));
   const m = w.sidecarOf(r.depthPath);
   assert.equal(m.normals.warped, true);
-  assert.equal(m.align.warpFile, undefined, "normals saved with the map: no warp file needed");
-  assert.ok(![...w.uploads.keys()].some((p) => p.endsWith("_warp.json")));
+  // 2026-12-14: kept even so: the normals can be made again on their own (normals-only run) and need the same warp
+  assert.equal(m.align.warpFile, RUN.warpPathOf(r.depthPath));
 });
 
 await test("depth line first (warped at generation), normals later: the SAME bytes as the other order; warp kept; index bumped; picture emptied", async () => {
@@ -252,6 +252,90 @@ await test("an unwarped map (already lined up): attached exactly as before (no w
   const plain = await N3.normalsPng(normalsOn(OFF), W, H, W, H);
   same(normalsBytes(w, r.depthPath), plain.bytes, "no warp: the picture at the map's size");
   assert.equal(w.sidecarOf(r.depthPath).normals.warped, undefined);
+});
+
+// ---------- 2026-12-14: normals on their own (run windows' Normals tab) ----------
+const G = await import("../scripts/depth/generative.mjs");
+const paid = (w, { yes = true } = {}) => {
+  const seen = { asks: [], calls: [] };
+  const genDeps = {
+    estimate: () => ({ display: 0.05, limit: 0.06, source: "table", n: 0 }),
+    execute: async (a) => { seen.calls.push(a); const b = new Blob([new Uint8Array([9])], { type: "image/png" }); w.blobs.set(b, { rgba: normalsOn(OFF), w: W, h: H }); return { candidates: [{ blob: b, cost: 0.05 }], cost: 0.05 }; }
+  };
+  return { seen, run: (o = {}) => RUN.runNormals({ path: KEY, depth: G.normalsDepthOf(depth), ui: { confirmPaid: async (est) => { seen.asks.push(est); return yes; } }, deps: { ...w.deps, genDeps }, ...o }) };
+};
+
+await test("normals only, no depth map: refused before the question and before any paid call", async () => {
+  const w = world();
+  const p = paid(w);
+  await assert.rejects(p.run(), (e) => e.code === "normalsNoMap");
+  assert.deepEqual([p.seen.asks.length, p.seen.calls.length, w.uploads.size], [0, 0, 0]);
+});
+
+await test("normals only on a warped map: one question, one call, the map's own warp (the same bytes as a paired run); again = replaced under a new name", async () => {
+  const ref = [{ t: 1000, D: figure(W, H) }];
+  const w = world({ refs: ref });
+  const r = await applyDepth(w);
+  const t = await RUN.normalsTarget({ path: KEY, deps: w.deps });
+  assert.deepEqual([t.ok, t.depthPath, t.warps.length, t.hasNormals], [true, r.depthPath, 1, false]);
+  const p = paid(w);
+  const rev0 = w.remembered.length;
+  const n = await p.run();
+  assert.equal(p.seen.asks.length, 1);
+  assert.deepEqual([p.seen.asks[0].normalsOnly, p.seen.asks[0].usd], [true, 0.05]);
+  assert.equal(p.seen.calls.length, 1, "only the normals call: no depth call");
+  assert.equal(p.seen.calls[0].meta.normals, true);
+  assert.equal(n.depthPath, r.depthPath, "no new depth map");
+  const paired = world({ refs: ref, normalsFirst: true });
+  const r2 = await applyDepth(paired);
+  same(w.uploads.get(n.normalsPath), normalsBytes(paired, r2.depthPath), "warped like a paired run");
+  assert.equal(w.sidecarOf(r.depthPath).normals.path, n.normalsPath);
+  assert.equal(w.remembered.length, rev0 + 1, "active map: new index revision");
+  assert.equal((await RUN.normalsTarget({ path: KEY, deps: w.deps })).hasNormals, true);
+  const again = await paid(w).run();
+  assert.notEqual(again.normalsPath, n.normalsPath, "a saved file is never overwritten");
+  assert.equal(w.sidecarOf(r.depthPath).normals.path, again.normalsPath);
+});
+
+await test("normals only declined: nothing sent, nothing written", async () => {
+  const w = world({ refs: [{ t: 1000, D: figure(W, H) }] });
+  await applyDepth(w);
+  const before = w.uploads.size;
+  const p = paid(w, { yes: false });
+  await assert.rejects(p.run(), (e) => e.cancelled === true);
+  assert.deepEqual([p.seen.calls.length, w.uploads.size], [0, before]);
+});
+
+await test("normals only on a map with no normals picture of its run (a browser-engine map): attached as they are", async () => {
+  const w = world();
+  w.addRef(1000, figure(W, H));
+  const map = browserMap(1000).depth;
+  w.json.get(browserMap(1000).meta).size = [W, H];
+  await w.deps.index.remember(KEY, { depth: map, format: "png16", mask: null, sidecar: true, rev: 1 });
+  const n = await paid(w).run();
+  assert.equal(n.depthPath, map);
+  const plain = await N3.normalsPng(normalsOn(OFF), W, H, W, H);
+  same(w.uploads.get(n.normalsPath), plain.bytes, "no warp");
+});
+
+await test("normals only for a warped map that kept no warp: refused before the paid call", async () => {
+  const w = world({ refs: [{ t: 1000, D: figure(W, H) }] });
+  const r = await applyDepth(w);
+  delete w.json.get(RUN.sidecarPathOf(r.depthPath)).align.warpFile;
+  const p = paid(w);
+  await assert.rejects(p.run(), (e) => e.code === "normalsWarp");
+  assert.equal(p.seen.asks.length + p.seen.calls.length, 0);
+});
+
+await test("a normals-only batch result (payload.depthPath): goes to that map; applied twice changes nothing", async () => {
+  const w = world({ refs: [{ t: 1000, D: figure(W, H) }] });
+  const r = await applyDepth(w);
+  w.addNormals();
+  const a = await RUN.attachNormals({ path: KEY, normalsPath: NCAND, depthPath: r.depthPath, deps: w.deps });
+  assert.equal(a.attached, true, JSON.stringify(a));
+  assert.ok(w.tombs.includes(NCAND));
+  const b = await RUN.attachNormals({ path: KEY, normalsPath: NCAND, depthPath: r.depthPath, deps: w.deps });
+  assert.deepEqual([b.attached, b.why, b.normalsPath], [true, "has", a.normalsPath]);
 });
 
 rmSync(tmp, { recursive: true, force: true });

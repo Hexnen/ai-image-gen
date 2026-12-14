@@ -79,6 +79,13 @@ await test("decodeMetricDepth: off-path pixels NaN, sky Infinity, colours memois
   assert.throws(() => N.fillDepthHoles(new Float32Array([NaN, Infinity]), 2, 1), (e) => e.code === "emptyReply");
 });
 
+await test("ink (drawn outlines, a black frame) is no depth, not 0 m: it takes the neighbouring surface", () => {
+  const r = N.decodeMetricDepth(rgbaOf([midOf(5), [0, 0, 0], [0.16, 0.01, 0.02], midOf(0)]), 4, 1);
+  assert.ok(Number.isNaN(r.Z[1]) && Number.isNaN(r.Z[2]));
+  assert.ok(Number.isFinite(r.Z[3]), "dark red (close to the camera) is still a depth");
+  assert.equal(r.offPath, 2);
+});
+
 await test("the pilot crop (48x48 of the real NB3 reply) decodes to the pilot's numpy metres; off-path cut matches its path distance", () => {
   const ref = JSON.parse(readFileSync(fixture("pilot-crop-reference.json"), "utf8"));
   const d = readPng(fixture("pilot-depth-crop.png"));
@@ -232,6 +239,13 @@ await test("NB3 metric: PNG, its own prompt (view line), no style example; norma
   assert.equal(top[0].prompt, `${S.NB3_DEPTH_PROMPT} ${S.NB3_DEPTH_TOP}`);
   assert.equal(top[1].prompt, `${S.NB3_NORMALS_PROMPT} ${S.NB3_NORMALS_TOP}`);
   assert.match(S.NB3_DEPTH_PROMPT, /MONOCULAR_METRIC_DEPTH/);
+  // 2026-12-14: indoor / outdoor, the GM's choice; no line assumes what is in the picture
+  assert.equal(G.genCalls(d, cfg, { view: "top:indoor" })[0].prompt, `${S.NB3_DEPTH_PROMPT} ${S.NB3_DEPTH_TOP_INDOOR}`);
+  assert.equal(G.genCalls(d, cfg, { view: "top:outdoor" })[0].prompt, `${S.NB3_DEPTH_PROMPT} ${S.NB3_DEPTH_TOP_OUTDOOR}`);
+  assert.equal(G.genCalls(d, cfg, { view: "top:indoor" })[1].prompt, `${S.NB3_NORMALS_PROMPT} ${S.NB3_NORMALS_TOP}`);
+  assert.equal(G.genCalls(d, cfg, { view: "indoor" })[0].prompt, `${S.NB3_DEPTH_PROMPT} ${S.NB3_DEPTH_ANY} ${S.DEPTH_PLACE_LINE.indoor}`);
+  assert.ok(S.NB3_DEPTH_TOP_OUTDOOR.includes("real relief") && !S.NB3_DEPTH_TOP_OUTDOOR.includes("the same distance everywhere"));
+  for (const line of [S.NB3_DEPTH_TOP, S.NB3_DEPTH_TOP_INDOOR, S.NB3_DEPTH_TOP_OUTDOOR, S.NB3_NORMALS_TOP]) assert.ok(!/battle map|roof|vehicle|container|crate|furniture|barrel|\d+(\.\d+)?\s?m\b/i.test(line), line);
   assert.equal(G.genCalls(d, cfg)[0].prompt, `${S.NB3_DEPTH_PROMPT} ${S.NB3_DEPTH_ANY}`);
   // grey + no normals = the pre-v7 request (dev/test-depth-nb3.mjs pins it)
   const g = nb3({ code: "grey", normals: false });
@@ -365,7 +379,7 @@ await test("Save again (recover) of NB3's metric picture: saved as metric, norma
 await test("wiring: api v6 + depthMaps.normalsOf; scene map passes view; Depth tab offers code + normals (NB3 only); lang en/pl; attribution", () => {
   assert.match(read("scripts/depth/entry.mjs"), /version: 6,/);
   assert.match(read("scripts/parallax/entry.mjs"), /normalsOf: \(depthPath\) => import\("\.\.\/depth\/run\.mjs"\)\.then\(\(m\) => m\.normalsOfMap\(depthPath\)\)/);
-  assert.match(read("scripts/scene/scene-map.mjs"), /view: viewOf\(mode\)/);
+  assert.match(read("scripts/scene/scene-map.mjs"), /view: viewOf\(mode, scenePlaceOf\(scene\)\)/);
   const tpl = read("templates/config.hbs");
   assert.match(tpl, /\{\{#if depth\.gen\.perception\}\}[\s\S]*name="depth\.gen\.code"[\s\S]*name="depth\.gen\.normals"/);
   for (const lang of ["en", "pl"]) {
