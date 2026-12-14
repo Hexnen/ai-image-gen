@@ -8,7 +8,7 @@ import { getConfig } from "../config-store.mjs";
 import { saveImageBlobEx, slug, slugWith, rawStays, dropUsedRaw, isEmptiedFile, isMemoryPath, keepRawFiles } from "../save-image.mjs";
 import { outputOptsFromConfig } from "../optimize.mjs";
 import { alphaOf, clearShare } from "../cutout/cutout-core.mjs";
-import { sceneModeOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
+import { sceneModeOf, mapLevelOf, SCENE_MODE_FLAG } from "../scene/scene-mode.mjs";
 import { restoreDecision, buriedBy, readChain, settleHistory } from "../scene/map-chain.mjs";
 import { layoutFile, layoutFingerprint } from "../maphistory/map-history-core.mjs";
 import { readLayout, layoutEmpty, labelList, roomList, viewClass, sceneFrame, specToData, objectWallsData, onLevel, normalizeView, SKETCH_FLAG, OBJECT_WALL_FLAG, VIEW_FLAG } from "./sketch-layout.mjs";
@@ -61,8 +61,8 @@ export const descriptionParts = (layout, gm = "") => ({
 /** The painter's {description} field (descriptionParts), with the art style first (none: unchanged). */
 export const paintDescription = (layout, gm = "", style = null) => withStyle(sketchDescription(descriptionParts(layout, gm)), style);
 
-/** The level the sketch belongs to (the viewed one of the viewed scene, else the first: the same rule as upscale). */
-async function targetOf(scene) { return (await U()).targetFor(scene); }
+/** The level the sketch belongs to (the map's: the viewed map level, else the initial one; never a theatre picture). */
+async function targetOf(scene) { return (await U()).targetFor(scene, { levelId: mapLevelOf(scene)?.id }); }
 
 /** The scene's layout: its documents on the level + the placeholders an earlier painting put away. */
 export async function layoutOf(scene, { levelId } = {}) {

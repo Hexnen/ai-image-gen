@@ -19,9 +19,14 @@
 // sketch window's lean / centre rows, theatre of the mind; a map's view recorded as the sketch's VIEW_FLAG), the template's look
 // words yield to an art style and its camera sentence to the view (scenePrompt), and a Batch run records the size the caption
 // promised (the type's limit at sending), applied with it when the result arrives.
+// 2026-12-14: the same window makes a theatre picture of an EXISTING scene (generateTheatre, the tile's "Teatr" list): locked
+// to theatre of the mind, filled from the scene (name, style, description), 16:9, the scene's map sent as the model's guide;
+// the result is a new level of that scene (theatre.mjs addTheatrePicture), Now or Batch.
 import { MODULE_ID, SCENE_GEN_APPLY_ID } from "../constants.mjs";
-import { normalizeSceneMode, sceneTypeKey } from "./scene-mode.mjs";
-import { SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, SCENE_VIEWS, viewChoice, sceneShapes, fitShape, shapeKind, sceneSizeArgs, savedSize, gridSizeFor, sceneData, scenePrompt } from "./scene-gen-plan.mjs";
+import { normalizeSceneMode, sceneTypeKey, mapLevelOf } from "./scene-mode.mjs";
+import { pictureName, levelOfJob } from "./theatre-core.mjs";
+import { addTheatrePicture, pictureDepth, hasPicture } from "./theatre.mjs";
+import { SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, SCENE_VIEWS, viewChoice, sceneShapes, fitShape, shapeKind, sceneSizeArgs, savedSize, gridSizeFor, sceneData, scenePrompt, SCENE_DESCRIPTION_FLAG } from "./scene-gen-plan.mjs";
 import { esc, hintTip, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 import { fmtUsd } from "../ref-convert.mjs";
 import { getConfig } from "../config-store.mjs";
@@ -31,7 +36,7 @@ import { batchOffKey, sizeTierChoices, SIZE_AUTO, parseModelChoice } from "../mo
 import { runChoiceRows, runIn, wireRunChoice } from "../run-choice-ui.mjs";
 import { normalizeView } from "../sketch/sketch-layout.mjs";
 import { perspRowsHtml, perspIn } from "../sketch/sketch-view-ui.mjs";
-import { pickStyle, styleList } from "../sketch/sketch-styles.mjs";
+import { pickStyle, styleList, STYLE_FLAG } from "../sketch/sketch-styles.mjs";
 import { openStyleEditor, styleOptionsHtml, savedStyles } from "../sketch/sketch-styles-app.mjs";
 
 export { SCENE_SHAPES, SCENE_VIEWS, SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, gridSizeFor, sceneData } from "./scene-gen-plan.mjs";
@@ -67,9 +72,9 @@ export function estimateScene(o = {}) {
   const cfg = getConfig(typeKey);
   const out = outputOptsFromConfig(cfg);
   const sizeArgs = sceneSizeArgs(o.provider ?? cfg.provider, { mode, shape: o.shape, squares: o.squares, maxEdge: out.maxEdge, tier: o.tier });
-  const prompt = scenePrompt({ template: cfg.promptTemplate, description: o.description, style: o.style ?? null, mode, view: o.view });
+  const prompt = scenePrompt({ template: cfg.promptTemplate, description: o.description, style: o.style ?? null, mode, view: o.view, reference: !!o.reference });
   const api = game.modules.get(MODULE_ID)?.api;
-  const e = api.estimateGeneration({ typeKey, count: 1, mode: o.run === "batch" ? "batch" : "sync", ...sizeArgs, ...modelOf(o), ...prompt });
+  const e = api.estimateGeneration({ typeKey, count: 1, mode: o.run === "batch" ? "batch" : "sync", ...(o.reference ? { refsCount: 1 } : {}), ...sizeArgs, ...modelOf(o), ...prompt });
   const s = savedSize(e.width, e.height, out.maxEdge, optimizeEnabled());
   return { ...e, typeKey, sizeArgs, prompt, maxEdge: out.maxEdge, saved: { ...s, pxPerSquare: mode === "map" ? gridSizeFor(s.width, o.squares) : 0 } };
 }
@@ -91,7 +96,7 @@ const settingsText = (mode) => F("AIIMG.SceneMap.Settings", { type: L(mode === "
 const sizeText = (e) => (e ? `${esc(L(e.saved.pxPerSquare ? "AIIMG.Sketch.SavedMap" : "AIIMG.SceneMap.GenSaved"))} · ${e.saved.width}×${e.saved.height} px`
   + (e.saved.pxPerSquare ? ` · ${e.saved.pxPerSquare} px / ${esc(L("AIIMG.Sketch.Square"))}` : "") : "");
 /** The shape options: each aspect the model takes, by its kind ("Portrait 9:16"); `sel` selected. */
-const shapeOptionsHtml = (list, sel) => list.map((a) => `<option value="${a}"${a === sel ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.Shape.${shapeKind(a)}`))} ${a}</option>`).join("");
+export const shapeOptionsHtml = (list, sel) => list.map((a) => `<option value="${a}"${a === sel ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.Shape.${shapeKind(a)}`))} ${a}</option>`).join("");
 /**
  * Theatre of the mind's Size row (2026-12-09): the Gemini tiers of `pick` ({provider, model}) up to the type's saved-file limit,
  * "auto" first (the type's budget, as before); null = no row (a map, or a model without tiers). Shared list: model-choice.mjs.
@@ -99,25 +104,31 @@ const shapeOptionsHtml = (list, sel) => list.map((a) => `<option value="${a}"${a
 const tierChoices = (pick, current) => sizeTierChoices(pick?.provider, pick?.model, current || SIZE_AUTO,
   { autoLabel: L("AIIMG.SceneMap.TierAuto"), maxEdge: outputOptsFromConfig(getConfig(sceneTypeKey("totm"))).maxEdge });
 const tierOptionsHtml = (list) => (list ?? []).map((o) => `<option value="${esc(o.id)}"${o.selected ? " selected" : ""}>${esc(o.label)}</option>`).join("");
-const priceLine = (e) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage) }) : "");
+export const priceLine = (e) => (e ? F("AIIMG.SceneMap.GenPrice", { provider: esc(e.providerLabel), model: esc(e.modelLabel), w: e.width, h: e.height, price: fmtUsd(e.perImage) }) : "");
 
 /**
  * The dialog: view (flat map / perspective map with its lean and centre / theatre of the mind), name, description, style, shape
  * (the model's aspects), squares across (a map only), model, thinking, Now / Batch; the price. -> the answers or null.
+ * `theatre` = the scene the picture is for: locked to theatre of the mind, filled from that scene, with "the map as a guide".
  */
-async function ask() {
+async function ask({ theatre = null } = {}) {
   const { DialogV2 } = foundry.applications.api;
-  const c0 = SCENE_VIEWS[0], m0 = viewChoice(c0).mode;
+  const c0 = theatre ? "totm" : SCENE_VIEWS[0], m0 = viewChoice(c0).mode;
   const p0 = normalizeView({});
-  const last = game.user?.flags?.[MODULE_ID]?.[LAST_STYLE_FLAG] ?? "";
+  const own = theatre?.flags?.[MODULE_ID] ?? {};
+  const last = (theatre && styleOf(own[STYLE_FLAG]) ? own[STYLE_FLAG] : "") || (game.user?.flags?.[MODULE_ID]?.[LAST_STYLE_FLAG] ?? "");
+  const name0 = theatre ? pictureName(theatre, theatre.name) : nameDefault(m0);
+  const description0 = theatre ? String(own[SCENE_DESCRIPTION_FLAG] ?? "") : "";
+  const guide = !!theatre && hasPicture(theatre);
+  const shape0 = theatre ? "16:9" : MODE_SHAPE[m0];
   const styleOpts = () => styleOptionsHtml(styleList(savedStyles(), localizeOr), styleOf(last), L("AIIMG.Sketch.StyleNone"));
   // the window's own inputs -> estimateScene's options (the first price: the defaults)
   // (runIn's `mode` is the run mode: it goes as `run`, the scene mode stays `mode`)
   const optsIn = (f) => {
-    if (!f) return { ...viewChoice(c0), shape: MODE_SHAPE[m0], squares: SQUARES_DEFAULT, description: "", style: styleOf(last) };
+    if (!f) return { ...viewChoice(c0), shape: shape0, squares: SQUARES_DEFAULT, description: description0, style: styleOf(last), reference: guide };
     const r = runIn(f);
     return { ...viewChoice(f.view?.value, perspIn(f)), shape: f.shape?.value, squares: Number(f.squares?.value), description: String(f.description?.value ?? "").trim(),
-      style: styleOf(f.style?.value), ...modelOf(r), run: r.mode, ...(f.tier?.value ? { tier: f.tier.value } : {}) };
+      style: styleOf(f.style?.value), ...modelOf(r), run: r.mode, reference: !!f.reference?.checked, ...(f.tier?.value ? { tier: f.tier.value } : {}) };
   };
   const est = (o) => { try { return estimateScene(o); } catch (e) { console.warn(`${MODULE_ID} | scene estimate`, e); return null; } };
   const e0 = est(optsIn(null));
@@ -127,14 +138,15 @@ async function ask() {
   const tiers0 = tierChoices(choice0, SIZE_AUTO);
   const keyWarn = (e) => (e && !e.hasKey ? F("AIIMG.SceneMap.GenNoKey", { provider: esc(e.providerLabel) }) : "");
   const content = `
-    <div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenMode"))}${hintTip(L(`AIIMG.SceneMap.ViewHint.${c0}`), "aiimg-scene-mode-hint")}</label><div class="form-fields"><select name="view">${SCENE_VIEWS.map((k) => `<option value="${k}"${k === c0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.View.${k}`))}</option>`).join("")}</select></div></div>
+    <div class="form-group"${theatre ? " hidden" : ""}><label>${esc(L("AIIMG.SceneMap.GenMode"))}${hintTip(L(`AIIMG.SceneMap.ViewHint.${c0}`), "aiimg-scene-mode-hint")}</label><div class="form-fields"><select name="view">${SCENE_VIEWS.map((k) => `<option value="${k}"${k === c0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.View.${k}`))}</option>`).join("")}</select></div></div>
     ${perspRowsHtml(p0, "aiimg-scene-persp")}
-    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenName"))}</label><div class="form-fields"><input type="text" name="name" value="${esc(nameDefault(m0))}"></div></div>
+    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenName"))}</label><div class="form-fields"><input type="text" name="name" value="${esc(name0)}"></div></div>
     <div class="form-group aiimg-wide"><label>${esc(L("AIIMG.Sketch.Style"))}${hintTip(L("AIIMG.SceneMap.GenStyleHint"))}</label><div class="form-fields"><select name="style">${styleOpts()}</select><button type="button" data-aiimg-edit-styles data-tooltip="${esc(L("AIIMG.Sketch.StylesEdit"))}" aria-label="${esc(L("AIIMG.Sketch.StylesEdit"))}" style="flex:0 0 2.2em"><i class="fa-solid fa-palette" inert></i></button></div></div></div>
-    <div class="form-group stacked"><label>${esc(L("AIIMG.SceneMap.GenDescription"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.SceneMap.GenDescriptionHint"))}"></textarea></div>
-    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenShape"))}</label><div class="form-fields"><select name="shape">${shapeOptionsHtml(shapes0, fitShape(MODE_SHAPE[m0], shapes0))}</select></div></div>
+    <div class="form-group stacked"><label>${esc(L("AIIMG.SceneMap.GenDescription"))}</label><textarea name="description" rows="3" placeholder="${esc(L("AIIMG.SceneMap.GenDescriptionHint"))}">${esc(description0)}</textarea></div>
+    ${guide ? `<div class="form-group"><label>${esc(L("AIIMG.Theatre.MapGuide"))}${hintTip(L("AIIMG.Theatre.MapGuideHint"))}</label><div class="form-fields"><input type="checkbox" name="reference" checked></div></div>` : ""}
+    <div class="aiimg-pair"><div class="form-group"><label>${esc(L("AIIMG.SceneMap.GenShape"))}</label><div class="form-fields"><select name="shape">${shapeOptionsHtml(shapes0, fitShape(shape0, shapes0))}</select></div></div>
     <div class="form-group aiimg-scene-tier"${m0 === "totm" && tiers0 ? "" : " hidden"}><label>${esc(L("AIIMG.Depth.GenSize"))}${hintTip(L("AIIMG.SceneMap.TierHint"))}</label><div class="form-fields"><select name="tier">${tierOptionsHtml(tiers0)}</select></div></div>
-    <div class="form-group aiimg-scene-squares"><label>${esc(L("AIIMG.SceneMap.GenSquares"))}${hintTip(L("AIIMG.SceneMap.GenSquaresHint"))}</label><div class="form-fields"><input type="number" name="squares" min="${SQUARES_RANGE[0]}" max="${SQUARES_RANGE[1]}" step="1" value="${SQUARES_DEFAULT}"></div></div></div>
+    <div class="form-group aiimg-scene-squares"${m0 === "totm" ? " hidden" : ""}><label>${esc(L("AIIMG.SceneMap.GenSquares"))}${hintTip(L("AIIMG.SceneMap.GenSquaresHint"))}</label><div class="form-fields"><input type="number" name="squares" min="${SQUARES_RANGE[0]}" max="${SQUARES_RANGE[1]}" step="1" value="${SQUARES_DEFAULT}"></div></div></div>
     ${runChoiceRows({ cls: "aiimg-scene", choice: choice0, thinking: e0?.thinkingLevel || typeOf(m0).thinkingLevel })}
     <p class="hint aiimg-scene-size">${sizeText(e0)}</p>
     <p class="hint aiimg-scene-price">${priceLine(e0)}</p>
@@ -142,14 +154,15 @@ async function ask() {
     <p class="hint"><a data-aiimg-open-type><i class="fa-solid fa-sliders" inert></i> <span class="aiimg-scene-settings">${esc(settingsText(m0))}</span></a></p>`;
   return DialogV2.prompt({
     // 2026-12-09 compact (the perspective view did not fit a 1080p window): pairs of rows, hints as (?) tooltips (hintTip)
-    window: { title: L("AIIMG.SceneMap.Generate"), icon: "fa-solid fa-map" }, classes: ["aiimg-compact"], position: { width: 500 }, content, rejectClose: false,
+    window: theatre ? { title: F("AIIMG.Theatre.NewTitle", { name: theatre.name }), icon: "fa-solid fa-masks-theater" } : { title: L("AIIMG.SceneMap.Generate"), icon: "fa-solid fa-map" }, classes: ["aiimg-compact"], position: { width: 500 }, content, rejectClose: false,
     ok: { label: L("AIIMG.SceneMap.GenRun"), icon: "fa-solid fa-wand-magic-sparkles", callback: (ev, b) => {
       const f = b.form.elements;
       const { mode, view } = viewChoice(f.view.value, perspIn(f));
       const r = runIn(f);
       return {
         mode, ...(view ? { view } : {}), name: f.name.value.trim() || nameDefault(mode), description: f.description.value.trim(), shape: f.shape.value, squares: Number(f.squares.value),
-        style: f.style?.value ?? "", ...modelOf(r), run: r.mode, ...(mode === "totm" && f.tier?.value ? { tier: f.tier.value } : {})
+        style: f.style?.value ?? "", ...modelOf(r), run: r.mode, ...(mode === "totm" && f.tier?.value ? { tier: f.tier.value } : {}),
+        ...(theatre ? { sceneUuid: theatre.uuid, reference: !!f.reference?.checked } : {})
       };
     } },
     render: (ev, dlg) => {
@@ -190,6 +203,7 @@ async function ask() {
       refresh();
       // every input that changes the prompt or the size reprices: the GM's words (as typed), the style, shape, squares, the view
       f.description?.addEventListener("input", refresh);
+      f.reference?.addEventListener("change", refresh);
       for (const k of ["shape", "squares", "thinking", "strength", "cx", "cy"]) f[k]?.addEventListener("change", refresh);
       f.squares?.addEventListener("input", refresh);
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", refresh));
@@ -242,9 +256,9 @@ async function ask() {
  * Create the scene from a saved picture, then its thumbnail and depth. `paintView` = a map's view (sceneData), `view` = show it
  * (Now; a batch result arriving later never moves the GM's view). @returns {Promise<Scene|null>}
  */
-export async function createGeneratedScene({ src, name, squares, mode, style = "", paintView = null, jobId = "", view = true }) {
+export async function createGeneratedScene({ src, name, squares, mode, style = "", paintView = null, jobId = "", view = true, description = "" }) {
   const { w, h } = await pictureSize(src);
-  const data = sceneData({ name, src, w, h, squares, mode, style, view: paintView });
+  const data = sceneData({ name, src, w, h, squares, mode, style, view: paintView, description });
   if (jobId) data.flags[MODULE_ID][JOB_FLAG] = jobId;
   const scene = await getDocumentClass("Scene").create(data);
   if (!scene) return null;
@@ -254,6 +268,23 @@ export async function createGeneratedScene({ src, name, squares, mode, style = "
   try { const t = await scene.createThumbnail(); if (t?.thumb) await scene.update({ thumb: t.thumb }); } catch (e) { console.warn(`${MODULE_ID} | scene thumbnail`, e); }
   import("./scene-map.mjs").then((m) => m.ensureMapDepth({ scene })).catch(() => {});
   return scene;
+}
+
+/** The generated picture as a theatre picture of `scene` (+ its depth), the GM told. @returns {Promise<Level|null>} */
+async function addGenerated(scene, { src, name, jobId }) {
+  const level = await addTheatrePicture(scene, { src, name, job: jobId });
+  if (!level) return null;
+  ui.notifications.info(F("AIIMG.Theatre.Added", { name: esc(level.name), scene: esc(scene.name) }));
+  pictureDepth(scene, level);
+  return level;
+}
+
+/** "+ Nowy obraz" of a scene's "Teatr" list: the window locked to theatre of the mind, then the run. */
+export async function generateTheatre(scene) {
+  if (!game.user?.isGM || !scene) return null;
+  const a = await ask({ theatre: scene });
+  if (!a) return null;
+  return runSceneGen(a);
 }
 
 /** "Generuj scenę": ask, then run. @returns {Promise<Scene|{mode:"batch", batch:object}|null>} */
@@ -266,20 +297,28 @@ export async function generateScene() {
 
 /**
  * One run from the window's answers (`a`: mode, view (a map's paint view; none = flat), name, description, shape, squares, style
- * id, provider / model / thinkingLevel, run "fast" | "batch"). Now: the picker, then the scene. Batch: sent; the scene is created
+ * id, provider / model / thinkingLevel, run "fast" | "batch"; sceneUuid = a theatre picture of that scene, reference = its map
+ * goes along). Now: the picker, then the scene (or the scene's new level). Batch: sent; the scene is created
  * when the result arrives, saved at the size the window showed (the record keeps the type's limit at sending).
  */
 export async function runSceneGen(a) {
   if (!game.user?.isGM) return null;
   const api = game.modules.get(MODULE_ID)?.api;
   if (!a.description) { ui.notifications.warn(L("AIIMG.SceneMap.GenNeedDescription")); return null; }
-  const mode = normalizeSceneMode(a.mode);
+  const target = a.sceneUuid ? await fromUuid(a.sceneUuid).catch(() => null) : null;
+  if (a.sceneUuid && !target) return null;
+  const mode = target ? "totm" : normalizeSceneMode(a.mode);
+  const reference = target && a.reference && hasPicture(target) ? mapLevelOf(target).background.src : "";
+  const refs = reference ? { refs: [reference] } : {};
+  // the job's record (and a held Now picture) names the target scene only: the GM's words stay out of records players can read
+  const extra = target ? { sceneUuid: target.uuid } : {};
+  const title = target ? F("AIIMG.Theatre.NewTitle", { name: target.name }) : L("AIIMG.SceneMap.Generate");
   const paintView = mode === "map" ? normalizeView(a.view ?? {}) : null;
   const style = styleOf(a.style);
   const styleId = style?.id ?? "";
   const batch = a.run === "batch";
   let e;
-  try { e = estimateScene({ ...a, mode, view: paintView, style, run: a.run }); }
+  try { e = estimateScene({ ...a, mode, view: paintView, style, run: a.run, reference: !!reference }); }
   catch (err) { ui.notifications.error(F("AIIMG.SceneMap.GenFailed", { error: esc(err?.message ?? err) })); return null; }
   if (!e.hasKey && !sceneGenTestHooks.generate && !sceneGenTestHooks.submit) { ui.notifications.warn(F("AIIMG.SceneMap.GenNoKey", { provider: e.providerLabel })); return null; }
   if (batch && !e.canBatch) { ui.notifications.warn(F(batchOffKey(e.noBatchReason, "list"), { model: esc(e.modelLabel), provider: esc(e.providerLabel) })); return null; }
@@ -291,14 +330,14 @@ export async function runSceneGen(a) {
   if (batch) {
     const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
     // the saved size as the window showed it: the type's limit at sending (maxEdge) is what the result is saved with
-    const payload = { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId, ...(paintView ? { view: paintView } : {}),
+    const payload = { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId, ...(paintView ? { view: paintView } : {}), ...extra,
       maxEdge: e.maxEdge, saved: { width: e.saved.width, height: e.saved.height, pxPerSquare: e.saved.pxPerSquare } };
     const submit = sceneGenTestHooks.submit ?? api.submitImageBatch;
     let rec;
     try {
       rec = await submit({
         typeKey: e.typeKey, apply: SCENE_GEN_APPLY_ID, caller: MODULE_ID, ...modelOf(a), ...(imageSize ? { imageSize } : {}), ...tpl,
-        items: [{ id: `${jobId}-0`, description, name: a.name, ...size, saveTo: { dir: typeDir(e.typeKey), name: `${slugWith(a.name, "-raw", "scene")}-${jobId}` }, payload }]
+        items: [{ id: `${jobId}-0`, description, name: a.name, ...size, ...refs, saveTo: { dir: typeDir(e.typeKey), name: `${slugWith(a.name, "-raw", "scene")}-${jobId}` }, payload }]
       });
     } catch (err) {
       console.error(`${MODULE_ID} | generate scene (batch)`, err);
@@ -312,15 +351,15 @@ export async function runSceneGen(a) {
   const jobId = (globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18)).replace(/[^A-Za-z0-9]/g, "").slice(0, 16);
   const resume = {
     apply: SCENE_GEN_APPLY_ID,
-    payload: { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId, ...(paintView ? { view: paintView } : {}), maxEdge: e.maxEdge },
+    payload: { jobId, mode, name: a.name, squares: Number(a.squares) || SQUARES_DEFAULT, styleId, ...(paintView ? { view: paintView } : {}), ...extra, maxEdge: e.maxEdge },
     saveTo: { dir: typeDir(e.typeKey), name: `${slugWith(a.name, "-raw", "scene")}-${jobId}` }
   };
   let res;
   try {
     const gen = sceneGenTestHooks.generate ?? api.generateImage;
     res = await gen({
-      typeKey: e.typeKey, description, name: a.name, count: 1, pick: true, ...size, ...(imageSize ? { imageSize } : {}), ...modelOf(a), ...tpl,
-      caller: MODULE_ID, title: L("AIIMG.SceneMap.Generate"), resume
+      typeKey: e.typeKey, description, name: a.name, count: 1, pick: true, ...size, ...refs, ...(imageSize ? { imageSize } : {}), ...modelOf(a), ...tpl,
+      caller: MODULE_ID, title, resume
     });
   } catch (err) {
     if (!err?.cancelled) { console.error(`${MODULE_ID} | generate scene`, err); ui.notifications.error(F("AIIMG.SceneMap.GenFailed", { error: esc(err?.message ?? err) })); }
@@ -328,7 +367,10 @@ export async function runSceneGen(a) {
   }
   if (!res?.path) return null;
   let scene = null;
-  try { scene = await createGeneratedScene({ src: res.path, name: a.name, squares: a.squares, mode, style: styleId, paintView, jobId }); }
+  try {
+    scene = target ? (await addGenerated(target, { src: res.path, name: a.name, jobId })) && target
+      : await createGeneratedScene({ src: res.path, name: a.name, squares: a.squares, mode, style: styleId, paintView, jobId, description: String(a.description).slice(0, 2000) });
+  }
   catch (err) {
     console.error(`${MODULE_ID} | generate scene: creating the scene`, err);
     ui.notifications.error(F("AIIMG.SceneMap.GenFailed", { error: esc(err?.message ?? err) }));
@@ -364,7 +406,9 @@ const applying = new Map();   // job id -> the apply running on this page
 
 async function applyJob({ path, payload } = {}) {
   const p = payload ?? {};
-  const done = sceneOfJob(p.jobId);
+  const target = p.sceneUuid ? await fromUuid(p.sceneUuid).catch(() => null) : null;
+  if (p.sceneUuid && !target) throw Object.assign(new Error(`Scene ${p.sceneUuid} not found.`), { permanent: true });
+  const done = target ? levelOfJob(target, p.jobId) && target : sceneOfJob(p.jobId);
   if (done) return { scene: done };
   const mode = normalizeSceneMode(p.mode);
   const typeKey = sceneTypeKey(mode);
@@ -377,7 +421,8 @@ async function applyJob({ path, payload } = {}) {
   // a raw emptied after an earlier apply ("Keep the raw model file" off, the scene deleted since): never a scene from a 1x1 picture
   if (!keepRawFiles() && isTombBlob(blob)) throw Object.assign(new Error(`The raw picture ${path} was emptied after use.`), { permanent: true, code: "rawEmptied" });
   const { path: src, stats: saved } = await saveImageBlobEx(blob, { dir: typeDir(typeKey), name: slugWith(name, "-map", "scene"), optimize });
-  const scene = await createGeneratedScene({ src, name, squares: p.squares, mode, style: p.styleId ?? "", paintView: mode === "map" ? p.view ?? null : null, jobId: p.jobId, view: false });
+  const scene = target ? (await addGenerated(target, { src, name, jobId: p.jobId })) && target
+    : await createGeneratedScene({ src, name, squares: p.squares, mode, style: p.styleId ?? "", paintView: mode === "map" ? p.view ?? null : null, jobId: p.jobId, view: false });
   // the scene's map is saved: the raw the batch saved first is emptied when the GM keeps no raw files (a pick candidate stays)
   if (scene) await dropUsedRaw(path);
   // 2026-12-09: the map's own save (bytes / via) for the batch log row (apply.mjs handlerSaveStats; the raw save's size kept apart)
@@ -387,6 +432,12 @@ async function applyJob({ path, payload } = {}) {
 
 /** The batches window's "open" of a job: its scene when made, else the generator window. */
 export async function openGenerated(payload) {
+  if (payload?.sceneUuid) {
+    const target = await fromUuid(payload.sceneUuid).catch(() => null);
+    if (!target) return null;
+    const level = levelOfJob(target, payload.jobId);
+    return level ? target.view({ level: level.id }) : generateTheatre(target);
+  }
   const scene = sceneOfJob(payload?.jobId);
   if (scene) return scene.view();
   return generateScene();

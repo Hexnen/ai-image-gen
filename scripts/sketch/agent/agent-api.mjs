@@ -19,6 +19,7 @@ import { t as tHarness } from "../../build/harness-lang.mjs";
 import { dryWiring } from "../../build/dry-transport.mjs";
 import { layoutOf, renderSchematic, sketchState } from "../sketch-flow.mjs";
 import { sceneFrame, SKETCH_FLAG, VIEW_FLAG } from "../sketch-layout.mjs";
+import { mapLevelOf } from "../../scene/scene-mode.mjs";
 import { withStored } from "./stored.mjs";
 import { createSketchPack } from "./pack.mjs";
 import { createJournal } from "./journal.mjs";
@@ -87,7 +88,7 @@ export function sceneAdapter(scene) {
 }
 
 function liveAdapter(scene) {
-  const levelId = async () => (await U()).targetFor(scene).levelId;
+  const levelId = async () => (await U()).targetFor(scene, { levelId: mapLevelOf(scene)?.id }).levelId;
   const withLevel = async (data) => {
     const lv = await levelId();
     return lv && (scene.levels?.size ?? 0) > 1 ? data.map((d) => (d.levels ? d : { ...d, levels: [lv] })) : data;
@@ -113,7 +114,7 @@ function liveAdapter(scene) {
     },
     resize: async (w, h) => {
       const Uf = await U();
-      if (Uf.sourceOf(Uf.targetFor(scene))) return { ok: false, reason: "the scene has a map picture; ask the GM to change its size in the scene settings" };
+      if (Uf.sourceOf(Uf.targetFor(scene, { levelId: mapLevelOf(scene)?.id }))) return { ok: false, reason: "the scene has a map picture; ask the GM to change its size in the scene settings" };
       const size = sceneFrame(scene).grid.size;
       await scene.update({ width: w * size, height: h * size });
       return { ok: true };

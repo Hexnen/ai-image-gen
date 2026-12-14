@@ -10,6 +10,8 @@ export const PROVIDER_IDS = ["openai", "gemini", "openrouter"];
 export const SKETCH_APPLY_ID = `${MODULE_ID}.sketch`;
 /** Batch results of "Generuj scenę" (registerBatchApply id: scene-gen-entry.mjs registers, scene-gen.mjs sends). */
 export const SCENE_GEN_APPLY_ID = `${MODULE_ID}.scene-gen`;
+/** A scene's splash picture, batch or recovered (splash/splash.mjs). */
+export const SPLASH_APPLY_ID = `${MODULE_ID}.splash`;
 /** Paid "Now" pictures waiting on disk (batch/now-hold.mjs): the handlers that accept one later. */
 export const NOW_APPLY_ID = `${MODULE_ID}.now-by-hand`;
 export const CUTOUT_APPLY_ID = `${MODULE_ID}.cutout`;

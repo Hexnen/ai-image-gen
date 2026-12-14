@@ -29,6 +29,9 @@ import { installTileLayer } from "./tile/tile-layer.mjs";
 import { UPSCALE_TYPE_KEY, UPSCALE_APPLY_ID, MAP_UPSCALE_PROMPT, MAP_UPSCALE_OPTS, MAP_GENERATE_PROMPT, MAP_DEPTH_DEFAULTS, TOTM_TYPE_KEY, SCENE_GENERATE_PROMPT, SCENE_UPSCALE_PROMPT, LEGACY_MAP_GENERATE_PROMPTS, LEGACY_SCENE_GENERATE_PROMPTS } from "./upscale/upscale-core.mjs";
 import { registerSceneButtons } from "./scene/scene-buttons.mjs";
 import { registerSceneDrop } from "./scene/scene-drop.mjs";
+import { registerSceneTiles } from "./scene/scene-tile.mjs";
+import { registerTheatre } from "./scene/theatre.mjs";
+import { registerSplashEntry, registerSplashJobs } from "./splash/splash.mjs";
 import { registerSketch } from "./sketch/sketch-entry.mjs";
 import { registerSceneGen } from "./scene/scene-gen-entry.mjs";
 import { registerNowPicks } from "./batch/now-entry.mjs";
@@ -76,6 +79,9 @@ Hooks.once("init", () => {
   installTileLayer();  // W10: AI Tile mesh under the scene's map overlays (darkness/zones/wet ground apply to it)
   registerSceneButtons();   // 2026-12-04: Scenes tab footer (GM): generate scene, upscale, depth, AI Tile (scene/scene-buttons.mjs)
   registerSceneDrop();      // 2026-12-09: a picture dropped on the Scenes tab -> a new scene (scene/scene-drop.mjs)
+  registerSceneTiles();     // 2026-12-14: Scenes tab tiles (GM): click = view, Activate, cog, inline map variants (scene/scene-tile.mjs)
+  registerTheatre();        // 2026-12-14: a scene's theatre pictures (its "totm" levels), every client (scene/theatre.mjs)
+  registerSplashEntry();    // 2026-12-14: a scene's splash picture shown on entry, through Sketch Reveal, every client (splash/splash.mjs)
   registerFlatten();        // 2026-12-08: flattened tiles hidden on every client + api.flatten (flatten/flatten-entry.mjs)
   registerMapHistory();     // 2026-12-08: the map's version history + AI tile history, recorded on the GM page (maphistory/)
 });
@@ -232,6 +238,7 @@ Hooks.once("ready", async () => {
   }
   registerSketch(api);   // 2026-12-08 "Map from sketch": its image type + api.sketch (GM; sketch/sketch-entry.mjs)
   registerSceneGen();      // 2026-12-09 "Generuj scenę" through the Batch API: its batch handler (GM; scene/scene-gen-entry.mjs)
+  registerSplashJobs();    // 2026-12-14 splash pictures: image type + batch handler (GM; splash/splash.mjs)
   registerNowPicks();      // paid "Now" pictures that waited on disk: what "Use" does for them (GM; batch/now-entry.mjs)
   registerVariants(api);   // 2026-12-08 map variants: one image type per variant + api.variants (GM; variant/variant-entry.mjs)
   attachHistoryApi(api);   // 2026-12-08 map history: api.history (jump, sketch versions, AI tiles; GM; maphistory/map-history-entry.mjs)

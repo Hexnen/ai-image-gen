@@ -62,9 +62,9 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
   const dims = scene.dimensions ?? {};
   const src = readSize(await pictureSize(map.src, { width: dims.sceneWidth || scene.width || 4096, height: dims.sceneHeight || scene.height || 4096 }), SM.MAP_DEPTH_MAX_SIDE);
   const target = await normalsTarget({ path: map.src }).catch((e) => { console.warn(`${MODULE_ID} | normals target`, e); return { ok: false, why: "noMap" }; });
-  const typeDepth = SM.sceneRunDepth(scene);
+  const typeDepth = SM.sceneRunDepth(scene, { levelId: map.levelId });
   const place0 = scenePlaceOf(scene);
-  let view = SM.viewOf(sceneModeOf(scene), place0);
+  let view = SM.viewOf(sceneModeOf(scene, map.levelId), place0);
   const placeHtml = SCENE_PLACES.map((p) => `<option value="${p}"${p === place0 ? " selected" : ""}>${esc(L(`AIIMG.SceneMap.Place.${p || "any"}`))}</option>`).join("");
   const prices = estimateSettings();
   const typeCfg = (() => { try { return genDepthConfig({ ...typeDepth, engine: "generative" }, src); } catch { return null; } })();
@@ -73,7 +73,7 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
   const opt = (list) => list.map((o) => `<option value="${esc(o.id)}"${o.selected ? " selected" : ""}>${esc(o.label)}</option>`).join("");
   const engineHtml = ENGINES.map((id) => `<option value="${id}"${id === typeDepth.engine ? " selected" : ""}>${esc(L(`AIIMG.Depth.Engine.${id}`))}</option>`).join("");
   const think0 = RC.thinkingFor(choice0, typeDepth.gen.thinkingLevel);
-  const typeLabel = L(sceneModeOf(scene) === "totm" ? "AIIMG.Upscale.TypeLabelTotm" : "AIIMG.Upscale.TypeLabel");
+  const typeLabel = L(sceneModeOf(scene, map.levelId) === "totm" ? "AIIMG.Upscale.TypeLabelTotm" : "AIIMG.Upscale.TypeLabel");
   // the normals' own model (used when they are not drawn in the depth's run)
   const n0 = normalsDepthOf(typeDepth).gen;
   const nModelHtml = opt(normalsModels().map((m) => ({ id: `${m.provider}|${m.id}`, label: m.label, selected: m.id === n0.model })));
@@ -117,8 +117,8 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
   const values = (f) => ({ engine: f.engine?.value, model: f.model?.value, quality: f.quality?.value, size: f.size?.value, thinking: f.thinking?.value, run: f.run?.value });
   const normalsGenOf = (f) => ({ model: parseModelChoice(f.nmodel?.value).model, imageSize: f.nsize?.value, thinkingLevel: f.nthinking?.value });
   const choiceOf = (f) => ({ ...runChoiceOf(values(f)), place: normalizeScenePlace(f.place?.value), depthOn: !!f.doDepth?.checked, normalsOn: !!f.doNormals?.checked, normalsGen: normalsGenOf(f), align: !!f.align?.checked });
-  const depthOf = (c) => SM.sceneRunDepth(scene, { engine: c.engine, gen: c.gen });
-  const planOf = (c, mode) => planPasses({ depth: depthOf(c), src, mode, view: SM.viewOf(sceneModeOf(scene), c.place), depthOn: c.depthOn, normalsOn: c.normalsOn, normalsGen: c.normalsGen, normalsSrc: normalsSource(src, target, c.depthOn), prices });
+  const depthOf = (c) => SM.sceneRunDepth(scene, { engine: c.engine, gen: c.gen, levelId: map.levelId });
+  const planOf = (c, mode) => planPasses({ depth: depthOf(c), src, mode, view: SM.viewOf(sceneModeOf(scene, map.levelId), c.place), depthOn: c.depthOn, normalsOn: c.normalsOn, normalsGen: c.normalsGen, normalsSrc: normalsSource(src, target, c.depthOn), prices });
   const { DialogV2 } = foundry.applications.api;
   // Cancel / X = nothing runs: the Cancel button answers its action "cancel" (DialogV2 fallback), so only the Run object counts
   const picked = dialogObject(await DialogV2.wait({
@@ -173,7 +173,7 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
         f.nthinking.innerHTML = RC.thinkingHtml(RC.thinkingFor(nm, f.nthinking?.value || n0.thinkingLevel));
       };
       const refresh = () => {
-        view = SM.viewOf(sceneModeOf(scene), f.place?.value);
+        view = SM.viewOf(sceneModeOf(scene, map.levelId), f.place?.value);
         if (!ownNormals) f.doNormals.checked = normalsByDefault(depthOf(runChoiceOf(values(f))), src);
         const c = choiceOf(f);
         const gen = c.engine === "generative";
@@ -218,12 +218,12 @@ export async function chooseAndRunSceneDepth(scene, { levelId = "" } = {}) {
       f.doNormals?.addEventListener("change", () => { ownNormals = true; safe(); });
       for (const k of ["place", "quality", "size", "thinking", "nsize", "nthinking"]) f[k]?.addEventListener("change", safe);
       el.querySelectorAll('input[name="run"]').forEach((r) => r.addEventListener("change", safe));
-      el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(scene), tab: "depth" })));
+      el.querySelector("[data-aiimg-open-type]")?.addEventListener("click", () => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(scene, map.levelId), tab: "depth" })));
     }
   }).catch(() => null));
   if (!picked || (!picked.depthOn && !picked.normalsOn)) return null;
   // kept on the scene: the run below (and every later one) reads it from there
-  view = SM.viewOf(sceneModeOf(scene), picked.place);
+  view = SM.viewOf(sceneModeOf(scene, map.levelId), picked.place);
   if (picked.depthOn && picked.engine === "generative" && picked.place !== place0) await scene.setFlag(MODULE_ID, SCENE_PLACE_FLAG, picked.place);
   const plan = planOf(picked, picked.mode);
   // the depth run draws the normals too only when they are "together"; otherwise they are a run of their own, after it

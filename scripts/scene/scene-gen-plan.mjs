@@ -34,6 +34,11 @@ const GRIDLESS = 0;
 /** The shape a mode starts with (a scene picture is wide, like a film frame). */
 export const MODE_SHAPE = Object.freeze({ map: "1:1", totm: "3:2" });
 
+/** Scene flag: the GM's words a scene was generated from (a later theatre picture of it starts with them). */
+export const SCENE_DESCRIPTION_FLAG = "sceneDescription";
+/** A theatre picture of a scene that sends the scene's map along (2026-12-14, "Mapa jako wzór"): what the model does with it. */
+export const MAP_REFERENCE_SENTENCE = "One of the attached pictures is a top-down map of this same place: take from it what the place holds, its layout and materials, and paint that place as a person standing in it sees it, at eye level. Do not copy the top-down view, the grid or the framing of the map.";
+
 /** The window's views: two battle maps (with the grid) and theatre of the mind. "flat" first = the default. */
 export const SCENE_VIEWS = Object.freeze(["flat", "perspective", "totm"]);
 /** A view choice -> the scene mode ("map" | "totm") and the map's paint view (normalizeView; null for theatre of the mind). */
@@ -131,7 +136,7 @@ export function gridSizeFor(w, squares) {
  * is not set here: every new scene takes the world's default (pipeline/entry.mjs registerSceneDefault), a theatre scene too, as
  * that flag only moves the depth of TOKENS placed on it (Map Parallax never reads it).
  */
-export function sceneData({ name, src, w, h, squares, mode = "map", style = "", view = null }) {
+export function sceneData({ name, src, w, h, squares, mode = "map", style = "", view = null, description = "" }) {
   const m = normalizeSceneMode(mode);
   let width = w, height = h, grid;
   if (m === "totm") grid = { type: GRIDLESS };
@@ -143,6 +148,7 @@ export function sceneData({ name, src, w, h, squares, mode = "map", style = "", 
   }
   const flags = sceneModeFlags(m);
   if (style) flags[MODULE_ID][STYLE_FLAG] = String(style);
+  if (description) flags[MODULE_ID][SCENE_DESCRIPTION_FLAG] = String(description);
   // a map: its view where the sketch keeps it (Map Parallax, a later sketch painting); none given = flat
   if (m === "map") flags[MODULE_ID][VIEW_FLAG] = normalizeView(view ?? {});
   return { name, width, height, grid, ...(m === "totm" ? { padding: TOTM_PADDING } : {}), levels: [{ name, background: { src } }], flags };
@@ -194,7 +200,7 @@ export function sceneViewText(view) {
  * MAP_LOOK / SCENE_LOOK are left out, as the style alone decides the look; a central-perspective map gets sceneViewText in
  * place of the flat camera sentence MAP_VIEW_FLAT, or after the description when an own template has none).
  */
-export function scenePrompt({ template = "", description = "", style = null, mode = "map", view = null } = {}) {
+export function scenePrompt({ template = "", description = "", style = null, mode = "map", view = null, reference = false } = {}) {
   const m = normalizeSceneMode(mode);
   let d = sceneDescription(description, style, m);
   let t = String(template ?? "");
@@ -204,5 +210,6 @@ export function scenePrompt({ template = "", description = "", style = null, mod
     if (t.includes(MAP_VIEW_FLAT)) t = t.replace(MAP_VIEW_FLAT, pv);
     else d = d ? `${d}. ${pv.replace(/[.\s]+$/, "")}` : pv.replace(/[.\s]+$/, "");
   }
+  if (reference && m === "totm") t = `${t.trim()} ${MAP_REFERENCE_SENTENCE}`;
   return { description: d, ...(t !== String(template ?? "") ? { promptTemplate: t } : {}) };
 }

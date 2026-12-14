@@ -84,7 +84,7 @@ await test("scene generation uses the mode's type for price, key, settings and t
   // (2026-12-09: the type is picked once, in estimateScene, and the run uses the estimate's typeKey; dev/test-scene-gen.mjs drives it)
   assert.match(s, /const mode = normalizeSceneMode\(o\.mode\);\s*const typeKey = sceneTypeKey\(mode\);/);
   assert.match(s, /typeKey: e\.typeKey, description, name: a\.name/);
-  assert.match(s, /sceneData\(\{ name, src, w, h, squares, mode, style, view: paintView \}\)/);
+  assert.match(s, /sceneData\(\{ name, src, w, h, squares, mode, style, view: paintView, description \}\)/);
 });
 
 await test("depth: the floor is levelled only on a map; the scene's type gives the settings; the hook says the mode (scene-map.mjs)", () => {
@@ -93,7 +93,7 @@ await test("depth: the floor is levelled only on a map; the scene's type gives t
   assert.equal(M.levelsFloor(undefined), true);
   const s = src("scripts/scene/scene-map.mjs");
   assert.match(s, /typeKey: sceneTypeKey\(mode\)[^\n]*level: levelsFloor\(mode\)/);
-  assert.match(s, /depthOnFor\(getConfig\(sceneTypeKey\(scene\)\)\)/);
+  assert.match(s, /depthOnFor\(getConfig\(sceneTypeKey\(scene, map\.levelId\)\)\)/);
   assert.match(s, /Hooks\.callAll\(SCENE_DEPTH_HOOK, \{[^}]*why, mode \}\)/);
   assert.ok(!s.includes("UPSCALE_TYPE_KEY,"), "no fixed map type in the depth run");
 });
@@ -102,7 +102,7 @@ await test("upscale: a scene's target type follows its mode (upscale-flow target
   const E = await import("../scripts/upscale/upscale-entry.mjs");
   assert.equal(E.upscaleTypeKey(flagged("totm")), U.TOTM_TYPE_KEY);
   assert.equal(E.upscaleTypeKey({ documentName: "Scene", flags: {} }), U.UPSCALE_TYPE_KEY);
-  assert.match(src("scripts/upscale/upscale-flow.mjs"), /typeKey: sceneTypeKey\(doc\), kind: "scene"/);
+  assert.match(src("scripts/upscale/upscale-flow.mjs"), /typeKey: sceneTypeKey\(doc, level\?\.id\), kind: "scene"/);
 });
 
 await test("AI Tile: the map prompt is word for word the previous default; theatre of the mind has no battle map and no grid scale", () => {
@@ -124,7 +124,7 @@ await test("AI Tile: the map prompt is word for word the previous default; theat
   assert.equal(T.tilePromptTemplate(prev), T.DEFAULT_TILE_PROMPT);
   assert.equal(T.renderTilePrompt("Edit {view}: {description} ({scale})", { description: "x", grid: 50, distance: 5, units: "ft", mode: "totm" }), `Edit ${T.TILE_VIEWS.totm}: x`);
   assert.equal(T.renderTilePrompt("Edit {view}: {description} ({scale})", { description: "x", grid: 50, distance: 5, units: "ft" }), "Edit a top-down battle map: x (one grid square is about 50 px, which is 5 ft)");
-  assert.match(src("scripts/tile/tile-flow.mjs"), /mode: sceneModeOf\(scene\)/);
+  assert.match(src("scripts/tile/tile-flow.mjs"), /mode: sceneModeOf\(scene, job\.levelId\)/);
 });
 
 await test("lang: every new key in English and Polish; the settings / depth hints name the type", () => {

@@ -60,7 +60,7 @@ export function targetFor(doc, { field, levelId } = {}) {
   const dn = doc?.documentName;
   if (dn === "Scene") {
     const level = (levelId && doc.levels?.get?.(levelId)) || sceneLevel(doc);
-    return { doc, field: FIELD_BACKGROUND, levelId: level?.id ?? "", level, typeKey: sceneTypeKey(doc), kind: "scene", flag: UPSCALE_FLAG, name: doc.name };
+    return { doc, field: FIELD_BACKGROUND, levelId: level?.id ?? "", level, typeKey: sceneTypeKey(doc, level?.id), kind: "scene", flag: UPSCALE_FLAG, name: doc.name };
   }
   if (dn === "Token") {
     const key = doc.actor ? tokenKeyOf(resolveTypeKey(doc.actor)) ?? resolveTypeKey(doc.actor) : null;

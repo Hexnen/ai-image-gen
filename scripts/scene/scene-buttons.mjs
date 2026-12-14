@@ -7,14 +7,15 @@
 // own message AIIMG.Tile.ErrScene). Footer buttons of Foundry and of other modules are left as they are (ours go in their
 // own row, added again after every render of the footer).
 import { MODULE_ID } from "../constants.mjs";
-import { SCENE_MODES, SCENE_MODE_FLAG, SCENE_PLACES, SCENE_PLACE_FLAG, sceneModeOf, scenePlaceOf } from "./scene-mode.mjs";
+import { SCENE_MODES, SCENE_MODE_FLAG, SCENE_PLACES, SCENE_PLACE_FLAG, sceneModeOf, scenePlaceOf, mapLevelOf } from "./scene-mode.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
 
 const ROW = "aiimg-scene-tools";
 
-/** The level map of a scene used for the list (the viewed level of the viewed scene, else the first level's). */
-const mapOf = (s) => ((globalThis.canvas?.scene === s ? globalThis.canvas?.level : null) ?? s.firstLevel)?.background?.src ?? "";
-const pictureOf = (s) => { const p = mapOf(s); return !!p && !/\.(webm|mp4|m4v|ogv|ogg|mov|svg)(\?|$)/i.test(p); };
+/** The level map of a scene used for the list (never a theatre picture: scene-mode mapLevelOf). */
+const mapOf = (s) => mapLevelOf(s)?.background?.src ?? "";
+/** A still map picture on that level (a video or an SVG is none). */
+export const pictureOf = (s) => { const p = mapOf(s); return !!p && !/\.(webm|mp4|m4v|ogv|ogg|mov|svg)(\?|$)/i.test(p); };
 
 /** Ask which scene (scenes with a map picture; the viewed one, else the active one, preselected). -> Scene | null */
 export async function pickScene(title) {
@@ -43,7 +44,7 @@ export async function sceneDepthWithProgress(scene, { levelId = "", engine = "",
   const dlg = new DialogV2({
     window: { title: F("AIIMG.SceneMap.DepthTitle", { name: scene.name }), icon: "fa-solid fa-mountain" }, position: { width: 420 },
     content: `<p class="aiimg-sd-status">${esc(L("AIIMG.DepthRun.S.read"))}</p><progress class="aiimg-sd-bar" max="1" style="width:100%"></progress>
-      <p class="hint">${esc(F("AIIMG.SceneMap.DepthHint", { type: L(sceneModeOf(scene) === "totm" ? "AIIMG.Upscale.TypeLabelTotm" : "AIIMG.Upscale.TypeLabel") }))}</p>`,
+      <p class="hint">${esc(F("AIIMG.SceneMap.DepthHint", { type: L(sceneModeOf(scene, levelId || (globalThis.canvas?.scene === scene ? globalThis.canvas?.level?.id : "")) === "totm" ? "AIIMG.Upscale.TypeLabelTotm" : "AIIMG.Upscale.TypeLabel") }))}</p>`,
     buttons: [{ action: "cancel", label: L("AIIMG.SceneMap.Cancel"), icon: "fa-solid fa-xmark", default: true }],
     submit: () => { if (!finished) ctl.abort(); }
   });

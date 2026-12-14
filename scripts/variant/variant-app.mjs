@@ -46,7 +46,11 @@ export class VariantApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (!s) { ui.notifications.warn(L("AIIMG.Upscale.ErrScene")); return null; }
     const id = `${MODULE_ID}-variants-${s.id}`;
     const existing = foundry.applications.instances.get(id);
-    if (existing) { existing.render({ force: true }); existing.bringToFront?.(); return existing; }
+    if (existing) {
+      // 2026-12-14: another level asked for (a theatre picture's "+ wariant"): the open window turns to it
+      if (levelId && existing.levelId && existing.levelId !== levelId) existing.showLevel(levelId);
+      existing.render({ force: true }); existing.bringToFront?.(); return existing;
+    }
     const app = new VariantApp({ scene: s, levelId, id });
     app.render({ force: true });
     return app;
@@ -72,6 +76,14 @@ export class VariantApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   get title() { return F("AIIMG.Variant.TitleOf", { name: this.scene?.name ?? "" }); }
+
+  /** Another level of the same scene (not while something runs). */
+  showLevel(levelId) {
+    if (this.busy) return;
+    this.levelId = levelId;
+    this.prep = null; this.list = null;
+    this.#prepare();
+  }
 
   #hooks = scope();
   #seq = 0;
@@ -123,7 +135,7 @@ export class VariantApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const list = this.list;
     const entries = (list?.entries ?? []).map((e) => ({
       ...e, file: fileName(e.path), on: e.path === list.current,
-      name: e.id === "base" ? L("AIIMG.Variant.Original") : e.preset === "original" ? L("AIIMG.Variant.Earlier") : L(`AIIMG.Variant.Preset.${e.preset}`),
+      name: L(V.entryNameKey(e)),
       note: e.label || "", cost: e.cost ? money(e.cost) : "", removable: e.id !== "base",
       // a flattened map's baked tiles do not match the level's flattening (flatten-core "the chain"): it cannot be shown now
       blocked: e.blocked ? L(`AIIMG.Variant.Blocked.${e.blocked}`) : ""

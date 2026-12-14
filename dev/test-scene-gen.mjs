@@ -371,7 +371,7 @@ await test("Now: the picker call gets the type, the styled words, the wanted siz
     // the run's job id (2026-12-14): a picture that waited on disk and is accepted again never makes a second scene
     const { sceneGenJob, ...flags } = sc.flags[MODULE_ID];
     assert.ok(sceneGenJob);
-    assert.deepEqual(flags, { sceneMode: "map", [STYLE_FLAG]: "painted", sketchView: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } });
+    assert.deepEqual(flags, { sceneMode: "map", sceneDescription: "a ruined chapel", [STYLE_FLAG]: "painted", sketchView: { mode: "flat", strength: 0.1, cx: 0.5, cy: 0.5 } });
     // a style: the template's look words left out (the style alone decides the look), the camera kept
     assert.ok(c.promptTemplate && !c.promptTemplate.includes(U.MAP_LOOK) && c.promptTemplate.includes(U.MAP_VIEW_FLAT), c.promptTemplate);
     assert.equal(viewed, v0 + 1, "Now shows the new scene");

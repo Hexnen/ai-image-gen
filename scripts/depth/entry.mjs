@@ -129,12 +129,12 @@ export function registerDepth() {
         choose: (scene, o = {}) => import("../scene/scene-depth-run.mjs").then((m) => m.chooseAndRunSceneDepth(scene, o)),
         submitBatch: (o) => submitSceneDepthBatch(o),
         relink: (from, to) => relinkDepth(from, to),
-        mode: (scene) => sceneModeOf(scene),
-        typeOf: (scene) => sceneTypeKey(scene),
-        settings: (scene = null) => getConfig(sceneTypeKey(scene)).depth,
+        mode: (scene, levelId = "") => sceneModeOf(scene, levelId),
+        typeOf: (scene, levelId = "") => sceneTypeKey(scene, levelId),
+        settings: (scene = null, levelId = "") => getConfig(sceneTypeKey(scene, levelId)).depth,
         /** The status line of a run's onStatus(code, data) in ai-gen's own words ("" for a code without text). */
         statusText: (code, data) => depthStatusText(code, data),
-        openSettings: (scene = null) => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(scene), tab: "depth" }))
+        openSettings: (scene = null, levelId = "") => import("../config-app.mjs").then((m) => m.ImageConfigApp.open({ typeKey: sceneTypeKey(scene, levelId), tab: "depth" }))
       },
       probeWebGPU: () => import("./engine.mjs").then((m) => m.probeWebGPU()),
       release: () => import("./engine.mjs").then((m) => m.releaseAll())

@@ -206,6 +206,9 @@ export function withoutVariant(rec, id) {
   return { ...rec, items: (rec.items ?? []).filter((i) => i.id !== id) };
 }
 
+/** The lang key of an entry's name (the window and the Scenes tab list). */
+export const entryNameKey = (e) => (e.id === "base" ? "AIIMG.Variant.Original" : e.preset === "original" ? "AIIMG.Variant.Earlier" : `AIIMG.Variant.Preset.${e.preset}`);
+
 /** The record's entries in the window's order: the base first, then the variants (newest last). */
 export function entriesOf(rec) {
   if (!rec?.base) return [];

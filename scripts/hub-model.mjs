@@ -15,6 +15,7 @@ export const EXTRA_LIMITS = Object.freeze(["daily", "perRequest", "batchSize"]);
 export function hubGroupOf(key) {
   const k = String(key ?? "");
   if (k.startsWith("limit.")) return null;
+  if (k.startsWith("splash")) return "splash";
   if (k.startsWith("enhance.")) return "enhance";
   if (k.startsWith("build.")) return "build";
   if (/^portrait(Parallax|Fx)/.test(k)) return "portrait";
@@ -22,7 +23,7 @@ export function hubGroupOf(key) {
   if (k.startsWith("est.")) return "estimates";
   return "files"; // optimizeImages, tileFadeSeconds, anything new
 }
-export const HUB_GROUPS = Object.freeze(["files", "portrait", "token", "enhance", "build", "estimates"]);
+export const HUB_GROUPS = Object.freeze(["splash", "files", "portrait", "token", "enhance", "build", "estimates"]);
 
 /** Moved setting keys sorted into groups (group order HUB_GROUPS, keys in registration order). */
 export function groupHubSettings(keys = []) {

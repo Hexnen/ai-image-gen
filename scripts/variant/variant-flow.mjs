@@ -45,7 +45,7 @@ export async function variantTarget(scene, { levelId = "", preset = "" } = {}) {
   const lid = levelId || job?.levelId || "";
   const p = V.VARIANT_PRESETS.includes(preset) ? preset : job?.variant?.preset || "night";
   const t = Uf.targetFor(scene, { levelId: lid });
-  const mode = sceneModeOf(scene);
+  const mode = sceneModeOf(scene, t.levelId);
   return {
     ...t, flag: V.VARIANT_JOB_FLAG, typeKey: V.variantTypeKey(p), preset: p, mode,
     request: (typeKey, up, over) => variantRequest(typeKey, over, mode, { requestConfig: Uf.requestConfig })

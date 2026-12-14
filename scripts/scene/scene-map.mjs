@@ -52,7 +52,7 @@ export async function sceneMapOf(scene, levelId = "") {
 }
 
 /** The depth settings of the scene's type (its Depth tab; no scene = the Scene map type's). */
-export const mapDepthSettings = (scene = null) => getConfig(sceneTypeKey(scene)).depth ?? {};
+export const mapDepthSettings = (scene = null, levelId = "") => getConfig(sceneTypeKey(scene, levelId)).depth ?? {};
 
 /**
  * The scene map's depth by the Scene map type's settings. GM only. `noDownload`: an automatic run never downloads (code
@@ -68,7 +68,7 @@ export async function sceneDepth({ scene, levelId = "", engine = "", gen = null,
   if (src) map.src = src;
   if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
   const { runDepthAsked } = await import("../depth/entry.mjs");
-  const mode = sceneModeOf(scene);
+  const mode = sceneModeOf(scene, map.levelId);
   // `level` (2026-12-06, "map 3d"): a map drawn from an oblique camera reads as a ground plane running away from it; its
   // sloping floor is taken away, so the saved map holds heights over the ground (what Map Parallax shows). Only on a map:
   // a theatre-of-the-mind picture keeps its real perspective depth (levelsFloor)
@@ -87,8 +87,8 @@ export const viewOf = (mode, place = "") => [levelsFloor(mode) ? "top" : "", nor
  * 2026-12-09: the depth settings of one scene-map run: the scene type's, with the GM's choice (`engine`, `gen`), never a mask.
  * Normalised (a model the provider lacks falls back, "auto" stays for genDepthConfig).
  */
-export function sceneRunDepth(scene, { engine = "", gen = null } = {}) {
-  return normalizeDepth(withRunChoice(getConfig(sceneTypeKey(scene)).depth ?? {}, { engine, gen, mask: false }), { webgpu: !!globalThis.navigator?.gpu });
+export function sceneRunDepth(scene, { engine = "", gen = null, levelId = "" } = {}) {
+  return normalizeDepth(withRunChoice(getConfig(sceneTypeKey(scene, levelId)).depth ?? {}, { engine, gen, mask: false }), { webgpu: !!globalThis.navigator?.gpu });
 }
 
 /**
@@ -105,11 +105,11 @@ export async function submitSceneDepthBatch({ scene, levelId = "", gen = null, r
   const [{ submitGenerativeDepthBatch }, { depthPathsFor }, { DEPTH_CANDIDATE_DIR }] = await Promise.all([
     import("../depth/gen-batch.mjs"), import("../depth/post.mjs"), import("../depth/candidates.mjs")
   ]);
-  const depth = sceneRunDepth(scene, { engine: "generative", gen });
+  const depth = sceneRunDepth(scene, { engine: "generative", gen, levelId: map.levelId });
   run ||= Date.now().toString(36);
   return submitGenerativeDepthBatch({
-    depth, apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene), caller: "sceneDepth", maxSide: MAP_DEPTH_MAX_SIDE,
-    view: viewOf(sceneModeOf(scene), scenePlaceOf(scene)), normals: true,
+    depth, apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene, map.levelId), caller: "sceneDepth", maxSide: MAP_DEPTH_MAX_SIDE,
+    view: viewOf(sceneModeOf(scene, map.levelId), scenePlaceOf(scene)), normals: true,
     items: [{
       id: `sd-${run}`, path: map.src, name: scene.name ?? "",
       saveTo: { dir: DEPTH_CANDIDATE_DIR, name: `${depthPathsFor(depthIndex.keyOf(map.src)).stem}.${run}` },
@@ -132,9 +132,9 @@ export async function submitSceneNormalsBatch({ scene, levelId = "", gen = null,
   ]);
   run ||= Date.now().toString(36);
   return submitGenerativeDepthBatch({
-    depth: normalsDepthOf(sceneRunDepth(scene), gen), apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene), caller: "sceneDepth",
+    depth: normalsDepthOf(sceneRunDepth(scene, { levelId: map.levelId }), gen), apply: SCENE_DEPTH_APPLY_ID, typeKey: sceneTypeKey(scene, map.levelId), caller: "sceneDepth",
     // no bigger than the map they are for
-    maxSide: maxSide > 0 ? Math.min(maxSide, MAP_DEPTH_MAX_SIDE) : MAP_DEPTH_MAX_SIDE, view: viewOf(sceneModeOf(scene), scenePlaceOf(scene)), normalsOnly: true,
+    maxSide: maxSide > 0 ? Math.min(maxSide, MAP_DEPTH_MAX_SIDE) : MAP_DEPTH_MAX_SIDE, view: viewOf(sceneModeOf(scene, map.levelId), scenePlaceOf(scene)), normalsOnly: true,
     items: [{
       id: `sd-${run}`, path: map.src, name: scene.name ?? "",
       saveTo: { dir: DEPTH_CANDIDATE_DIR, name: `${depthPathsFor(depthIndex.keyOf(map.src)).stem}.${run}` },
@@ -153,8 +153,8 @@ export async function sceneNormals({ scene, levelId = "", gen = null, signal = n
   if (!isMapPicture(map.src)) throw Object.assign(new Error("This scene has no map picture."), { code: "noMap" });
   const [{ runNormals }, { normalsDepthOf }] = await Promise.all([import("../depth/run.mjs"), import("../depth/generative.mjs")]);
   const r = await runNormals({
-    path: map.src, depth: normalsDepthOf(sceneRunDepth(scene), gen), typeKey: sceneTypeKey(scene), signal,
-    maxSide: MAP_DEPTH_MAX_SIDE, view: viewOf(sceneModeOf(scene), scenePlaceOf(scene)),
+    path: map.src, depth: normalsDepthOf(sceneRunDepth(scene, { levelId: map.levelId }), gen), typeKey: sceneTypeKey(scene, map.levelId), signal,
+    maxSide: MAP_DEPTH_MAX_SIDE, view: viewOf(sceneModeOf(scene, map.levelId), scenePlaceOf(scene)),
     ui: {
       ...(typeof onStatus === "function" ? { status: onStatus } : {}),
       confirmPaid: (est) => import("../depth/depth-app.mjs").then((m) => m.confirmPaid(est))
@@ -275,8 +275,9 @@ function collectReplaced(data) {
  * @returns {Promise<{made:boolean, error?:Error}>}
  */
 export async function ensureMapDepth({ scene, levelId = "" } = {}) {
-  if (!game.user?.isGM || !scene || !depthOnFor(getConfig(sceneTypeKey(scene)))) return { made: false };
+  if (!game.user?.isGM || !scene) return { made: false };
   const map = await sceneMapOf(scene, levelId);
+  if (!depthOnFor(getConfig(sceneTypeKey(scene, map.levelId)))) return { made: false };
   if (!isMapPicture(map.src)) return { made: false };
   const own = await depthIndex.lookup(map.src).catch(() => null);
   if (own?.depth) return { made: false };

@@ -9,7 +9,7 @@ export function registerSceneGen() {
   const flow = () => import("./scene-gen.mjs");
   try {
     registerBatchApply(SCENE_GEN_APPLY_ID, (a) => flow().then((m) => m.applySceneGenBatchItem(a)), {
-      describe: (item) => ({ name: item?.meta?.payload?.name ?? item?.meta?.name ?? "?", kind: game.i18n.localize("AIIMG.SceneMap.Generate") }),
+      describe: (item) => ({ name: item?.meta?.payload?.name ?? item?.meta?.name ?? "?", kind: game.i18n.localize(item?.meta?.payload?.sceneUuid ? "AIIMG.Theatre.Kind" : "AIIMG.SceneMap.Generate") }),
       open: ({ item }) => flow().then((m) => m.openGenerated(item?.meta?.payload)),
       openLabel: game.i18n.localize("AIIMG.SceneMap.GenOpen")
     });

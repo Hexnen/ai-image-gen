@@ -84,7 +84,7 @@ export async function prepareJob({ scene = canvas.scene, points, opts = tileOpti
   const bg = sceneLevel(scene)?.background?.color;
   const job = {
     id: foundry.utils.randomID(),
-    sceneId: scene.id, sceneUuid: scene.uuid, sceneName: scene.name,
+    sceneId: scene.id, sceneUuid: scene.uuid, sceneName: scene.name, levelId: sceneLevel(scene)?.id ?? "",
     points: points.map((p) => ({ x: p.x, y: p.y })),
     opts: o, mode, plan, cfg, tileRect,
     bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
@@ -149,7 +149,7 @@ export function buildJobPrompt(job, description) {
     guide: job.guide ? GUIDE_PROMPT : "",
     mask: job.mask ? MASK_PROMPT : "",
     // 2026-12-08: a theatre-of-the-mind scene is no battle map and has no grid scale ({view}, {scale}: tile-core.mjs)
-    mode: sceneModeOf(scene)
+    mode: sceneModeOf(scene, job.levelId)
   });
 }
 
