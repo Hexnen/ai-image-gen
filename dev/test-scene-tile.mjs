@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tileState, variantRows } from "../scripts/scene/scene-tile-core.mjs";
+import { arrowTarget } from "../scripts/scene/tile-list.mjs";
+import { placePreview } from "../scripts/readiness/hover-preview.mjs";
 import { entryNameKey, VARIANTS_FLAG } from "../scripts/variant/variant-core.mjs";
 import { HISTORY_FLAG } from "../scripts/maphistory/map-history-entry.mjs";
 import { MODULE_ID } from "../scripts/constants.mjs";
@@ -53,6 +55,33 @@ test("rows: no record, no rows", () => {
   assert.deepEqual(variantRows(scene(), null), []);
 });
 
+// three thumbnails in a row, a group of two under the first row, the second row, then two add buttons side by side
+const box = (left, top, w = 80, h = 70) => ({ left, top, right: left + w, bottom: top + h });
+const rects = [box(0, 0), box(85, 0), box(170, 0), box(4, 76), box(89, 76), box(0, 152), box(0, 228, 126, 24), box(130, 228, 126, 24)];
+const RIGHT = [1, 0], LEFT = [-1, 0], DOWN = [0, 1], UP = [0, -1];
+test("arrows: left / right in reading order, up / down to the nearest column of the next row, still at the edges", () => {
+  assert.equal(arrowTarget(rects, 0, RIGHT), 1);
+  assert.equal(arrowTarget(rects, 2, RIGHT), 3);
+  assert.equal(arrowTarget(rects, 3, LEFT), 2);
+  assert.equal(arrowTarget(rects, 0, LEFT), 0);
+  assert.equal(arrowTarget(rects, 7, RIGHT), 7);
+  assert.equal(arrowTarget(rects, 1, DOWN), 4);
+  assert.equal(arrowTarget(rects, 2, DOWN), 4);
+  assert.equal(arrowTarget(rects, 5, UP), 3);
+  assert.equal(arrowTarget(rects, 5, DOWN), 6);
+  assert.equal(arrowTarget(rects, 7, UP), 5);
+  assert.equal(arrowTarget(rects, 1, UP), 1);
+  assert.equal(arrowTarget(rects, 6, DOWN), 6);
+});
+test("the large preview: beside the sidebar, on screen for a thumbnail at its top or bottom", () => {
+  const view = { w: 1600, h: 900 };
+  for (const top of [-20, 300, 880]) {
+    const p = placePreview({ left: 1280, right: 1600, top, bottom: top + 50 }, { w: 2048, h: 1152 }, view, { max: 680, chrome: 48 });
+    assert.ok(p.x + p.w + 12 <= 1280 && p.x >= 0 && p.y >= 0 && p.y + p.h + 48 <= view.h, JSON.stringify(p));
+    assert.equal(p.w, 680);
+  }
+});
+
 const read = (p) => fs.readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 test("wiring: registered at init; the click views; the cog runs core's click", () => {
   assert.match(read("scripts/module.mjs"), /registerSceneTiles\(\);/);
@@ -61,6 +90,13 @@ test("wiring: registered at init; the click views; the cog runs core's click", (
   assert.match(src, /coreClick\.call\(app, ev, b\)/);
   assert.match(src, /switchVariant\(scene, \{ levelId, id \}\)/);
   assert.match(read("scripts/variant/variant-app.mjs"), /V\.entryNameKey\(e\)/);
+});
+test("wiring: one drawing for the three lists, the preview on hover and keyboard focus", () => {
+  const src = read("scripts/scene/scene-tile.mjs");
+  assert.equal(src.match(/drawList\(/g).length, 1);
+  assert.match(src, /createHoverPreview\(root, \{ selector: "\.aiimg-tile-thumb", around: besideSidebar, focus: true/);
+  assert.match(src, /items: \[map, \.\.\.pictures\]/);
+  for (const lang of ["en", "pl"]) assert.ok(JSON.parse(read(`lang/${lang}.json`))["AIIMG.Theatre.Variants"], lang);
 });
 test("lang: every SceneTile key in EN and PL", () => {
   const src = read("scripts/scene/scene-tile.mjs");

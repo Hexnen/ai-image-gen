@@ -2666,6 +2666,7 @@
   "AIIMG.Theatre.ShowMap": "Back to the map",
   "AIIMG.Theatre.None": "No theatre pictures of this scene yet.",
   "AIIMG.Theatre.NewVariant": "Variant",
+  "AIIMG.Theatre.Variants": "Variants of {name}: {n}",
   "AIIMG.Theatre.NewPicture": "New picture…",
   "AIIMG.Theatre.FromFile": "From file…",
   "AIIMG.Theatre.NewTitle": "New theatre picture: {name}",

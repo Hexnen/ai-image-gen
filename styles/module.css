@@ -986,7 +986,7 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 
 /*
  * 2026-12-14: the map tiles of the Scenes tab (scene/scene-tile.mjs): Activate top left, the cog top right, Variants bottom
- * left, the variant list under the tile inside the same entry. The controls carry their own dark backing, so they read on a
+ * left, the open list (a grid of thumbnails) under the tile inside the same entry. The controls carry their own dark backing, so they read on a
  * white snow map as on a night one.
  */
 .scenes-sidebar .scene.aiimg-scene-tile {
@@ -1039,20 +1039,10 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
 .scenes-sidebar .aiimg-scene-tile > .aiimg-tile-active { border-color: var(--color-warm-2, #ff6400); color: var(--color-warm-1, #ffb27a); }
 .scenes-sidebar .aiimg-scene-tile > .aiimg-tile-config { top: 4px; right: 4px; width: 24px; padding: 0; }
 .scenes-sidebar .aiimg-scene-tile > .aiimg-tile-toggle.aiimg-tile-splash-toggle { top: 4px; right: 32px; }
-.scenes-sidebar .aiimg-tile-line { display: flex; align-items: center; gap: 2px; }
-.scenes-sidebar .aiimg-tile-line > .aiimg-tile-row { flex: 1 1 auto; min-width: 0; }
-.scenes-sidebar .aiimg-tile-line > .aiimg-tile-row > img { flex-basis: 64px; width: 64px; height: 36px; }
-.scenes-sidebar .aiimg-tile-line > .aiimg-tile-tool { flex: 0 0 24px; width: 24px; height: 24px; min-height: 0; margin: 0; padding: 0; color: var(--color-light-4, #b5b3a4); background: transparent; border: 1px solid transparent; }
-.scenes-sidebar .aiimg-tile-line > .aiimg-tile-tool:is(:hover, :focus-visible) { color: #fff; border-color: var(--color-warm-2, #ff6400); }
-.scenes-sidebar .aiimg-tile-line > .aiimg-tile-tool > i { margin: 0; }
 /* the list buttons sit on the picture's bottom edge, one per corner: Variants left, Teatr right */
 .scenes-sidebar .aiimg-scene-tile > .aiimg-tile-toggle { top: calc(var(--sidebar-scene-height) - 27px); }
 .scenes-sidebar .aiimg-scene-tile > .aiimg-tile-variants-toggle { left: 4px; }
 .scenes-sidebar .aiimg-scene-tile > .aiimg-tile-theatre-toggle { right: 4px; }
-.scenes-sidebar .aiimg-tile-list > .aiimg-tile-row.indent { padding-left: 20px; }
-.scenes-sidebar .aiimg-tile-list > .aiimg-tile-row.indent > img { flex-basis: 56px; width: 56px; height: 32px; }
-.scenes-sidebar .aiimg-tile-list > .aiimg-tile-row.current { background: rgb(255 255 255 / 5%); border-color: rgb(255 255 255 / 14%); }
-.scenes-sidebar .aiimg-tile-list > .aiimg-tile-new.indent { align-self: flex-start; width: auto; margin-left: 20px; padding: 2px 8px; font-size: var(--font-size-12, 12px); }
 .aiimg-tile-count { font-weight: bold; color: var(--color-warm-1, #ffb27a); }
 
 .scenes-sidebar .aiimg-tile-list {
@@ -1067,29 +1057,91 @@ small.aiimg-error, .aiimg-error small { font-size: var(--font-size-12, 12px); }
   cursor: default;
 }
 .scenes-sidebar .aiimg-tile-none { margin: 2px 0; font-size: var(--font-size-12, 12px); color: var(--color-light-4, #b5b3a4); }
-.scenes-sidebar :is(.aiimg-tile-list, .aiimg-tile-line) > .aiimg-tile-row {
+/* the grid (tile-list.mjs): three thumbnails in a row, scrolling by itself; "dense" lets the pictures after an open variant group
+ * fill their row, so the group stands under the row of its picture */
+.scenes-sidebar :is(.aiimg-tile-grid, .aiimg-tile-sub) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-flow: row dense; align-content: start; align-items: start; gap: 6px 5px; }
+.scenes-sidebar .aiimg-tile-grid { max-height: min(340px, 42vh); overflow: hidden auto; padding: 2px; scrollbar-width: thin; }
+.scenes-sidebar .aiimg-tile-sub { grid-column: 1 / -1; padding: 4px; background: rgb(255 255 255 / 6%); border-radius: 4px; }
+.scenes-sidebar .aiimg-tile-sub[hidden] { display: none; }
+.scenes-sidebar .aiimg-tile-cell { position: relative; display: flex; align-self: stretch; min-width: 0; }
+.scenes-sidebar .aiimg-tile-cell > button.aiimg-tile-thumb {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   justify-content: flex-start;
-  gap: 8px;
+  gap: 1px;
   width: 100%;
   height: auto;
   min-height: 0;
   margin: 0;
-  padding: 2px 6px 2px 2px;
-  text-align: left;
+  padding: 2px;
   line-height: 1.2;
-  font-size: var(--font-size-13, 13px);
+  font-size: var(--font-size-12, 12px);
+  text-align: center;
   color: var(--color-light-2, #e7e5d9);
   background: transparent;
   border: 1px solid transparent;
   border-radius: 4px;
 }
-.scenes-sidebar :is(.aiimg-tile-list, .aiimg-tile-line) > .aiimg-tile-row:is(:hover, :focus-visible) { background: rgb(255 255 255 / 10%); border-color: var(--color-warm-2, #ff6400); }
-.scenes-sidebar :is(.aiimg-tile-list, .aiimg-tile-line) > .aiimg-tile-row.on { border-color: rgb(255 255 255 / 28%); background: rgb(255 255 255 / 8%); }
-.scenes-sidebar .aiimg-tile-row[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
-.scenes-sidebar .aiimg-tile-row > img { flex: 0 0 72px; width: 72px; height: 42px; object-fit: cover; border-radius: 3px; }
-.scenes-sidebar .aiimg-tile-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scenes-sidebar .aiimg-tile-row-name small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: var(--font-size-11, 11px); opacity: 0.65; }
-.scenes-sidebar .aiimg-tile-row-state { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; font-size: var(--font-size-11, 11px); color: var(--color-warm-1, #ffb27a); }
-.scenes-sidebar .aiimg-tile-list > .aiimg-tile-new { justify-content: center; padding: 4px 6px; border: 1px dashed rgb(255 255 255 / 25%); }
+.scenes-sidebar .aiimg-tile-cell > button.aiimg-tile-thumb:is(:hover, :focus-visible) { background: rgb(255 255 255 / 10%); border-color: var(--color-warm-2, #ff6400); }
+.scenes-sidebar .aiimg-tile-cell > button.aiimg-tile-thumb:focus-visible { outline: 2px solid var(--color-warm-2, #ff6400); outline-offset: -2px; }
+.scenes-sidebar .aiimg-tile-cell.current > button.aiimg-tile-thumb { border-color: rgb(255 255 255 / 30%); }
+.scenes-sidebar .aiimg-tile-cell.on > button.aiimg-tile-thumb { border-color: var(--color-warm-1, #ffb27a); background: rgb(255 122 40 / 16%); }
+.scenes-sidebar .aiimg-tile-cell > button.aiimg-tile-thumb[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+.scenes-sidebar .aiimg-tile-pic { position: relative; display: block; flex: 0 0 auto; width: 100%; aspect-ratio: 16 / 9; border-radius: 3px; overflow: hidden; background: rgb(0 0 0 / 45%); }
+.scenes-sidebar .aiimg-tile-pic > img { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; object-fit: cover; }
+.scenes-sidebar .aiimg-tile-pic > i { position: absolute; left: 3px; bottom: 3px; margin: 0; padding: 2px 3px; font-size: 10px; background: rgb(11 10 19 / 82%); border-radius: 3px; }
+.scenes-sidebar .aiimg-tile-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; }
+.scenes-sidebar .aiimg-tile-thumb > small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--font-size-11, 11px); opacity: 0.65; }
+.scenes-sidebar .aiimg-tile-thumb > small.aiimg-tile-state { opacity: 1; color: var(--color-warm-1, #ffb27a); }
+.scenes-sidebar .aiimg-tile-state > i { margin: 0; font-size: 0.9em; }
+/* the small buttons lie over the picture (the same 16:9 box, 3px in from the cell's edge); the frame takes no pointer */
+.scenes-sidebar .aiimg-tile-over { position: absolute; top: 3px; left: 3px; right: 3px; aspect-ratio: 16 / 9; pointer-events: none; }
+/* a picture's own buttons come with the pointer or the focus on it: at rest the small picture stays whole */
+.scenes-sidebar .aiimg-tile-tools { position: absolute; top: 2px; right: 2px; display: flex; gap: 2px; opacity: 0; }
+.scenes-sidebar .aiimg-tile-cell:is(:hover, :focus-within) .aiimg-tile-tools { opacity: 1; }
+.scenes-sidebar .aiimg-tile-over button:is(.aiimg-tile-tool, .aiimg-tile-more) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  font-size: var(--font-size-11, 11px);
+  line-height: 1;
+  color: var(--color-light-2, #e7e5d9);
+  background: rgb(11 10 19 / 82%);
+  border: 1px solid rgb(255 255 255 / 30%);
+  border-radius: 4px;
+  pointer-events: auto;
+}
+.scenes-sidebar .aiimg-tile-over button.aiimg-tile-more { position: absolute; right: 2px; bottom: 2px; width: auto; padding: 0 5px; }
+.scenes-sidebar .aiimg-tile-over button > :is(i, b) { margin: 0; }
+.scenes-sidebar .aiimg-tile-over button.aiimg-tile-more > b { color: var(--color-warm-1, #ffb27a); }
+.scenes-sidebar .aiimg-tile-over button:is(.aiimg-tile-tool, .aiimg-tile-more):is(:hover, :focus-visible) { color: #fff; background: rgb(11 10 19 / 96%); border-color: var(--color-warm-2, #ff6400); }
+.scenes-sidebar .aiimg-tile-over button:focus-visible { outline: 2px solid var(--color-warm-2, #ff6400); outline-offset: 0; }
+.scenes-sidebar .aiimg-tile-adds { display: flex; flex-wrap: wrap; gap: 4px; }
+.scenes-sidebar .aiimg-tile-adds > button.aiimg-tile-new {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 0;
+  width: auto;
+  height: auto;
+  min-height: 24px;
+  margin: 0;
+  padding: 2px 6px;
+  font-size: var(--font-size-12, 12px);
+  line-height: 1.2;
+  color: var(--color-light-2, #e7e5d9);
+  background: transparent;
+  border: 1px dashed rgb(255 255 255 / 25%);
+  border-radius: 4px;
+}
+.scenes-sidebar .aiimg-tile-adds > button.aiimg-tile-new > i { margin: 0; }
+.scenes-sidebar .aiimg-tile-adds > button.aiimg-tile-new:is(:hover, :focus-visible) { background: rgb(255 255 255 / 10%); border-color: var(--color-warm-2, #ff6400); }

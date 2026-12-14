@@ -81,7 +81,9 @@ export function viewLevelFor(scene, { gm = false, lastViewed = "" } = {}) {
 
 /**
  * The "Teatr" list: the map's row, then each theatre picture with its variants (only when it has any beside the original).
- * `thumb` = the small picture the map history made of the file, else the file; a picture's `on` = the table sees it.
+ * The original is left out while the picture shows it (the picture's own thumbnail is that entry); `count` = the variants
+ * without it. `path` = the file, `thumb` = the small picture the map history made of it, else the file; a picture's `on` =
+ * the table sees it.
  */
 export function theatreRows(scene) {
   const shown = levelIdOf(shownLevelOf(scene));
@@ -89,13 +91,14 @@ export function theatreRows(scene) {
   const thumbOf = (lid, path) => historyEntry(historyOf(scene, lid), path)?.thumb || path;
   const mapSrc = map?.background?.src ?? "";
   return {
-    map: { levelId: levelIdOf(map), thumb: thumbOf(levelIdOf(map), mapSrc), on: !shown },
+    map: { levelId: levelIdOf(map), path: mapSrc, thumb: thumbOf(levelIdOf(map), mapSrc), on: !shown },
     pictures: theatreLevelsOf(scene).map((l) => {
       const id = levelIdOf(l), current = l.background?.src ?? "";
       const entries = entriesOf(recordOf(scene, id));
       return {
-        levelId: id, name: l.name, thumb: thumbOf(id, current), on: shown === id,
-        variants: entries.length < 2 ? [] : entries.map((e) => ({
+        levelId: id, name: l.name, path: current, thumb: thumbOf(id, current), on: shown === id,
+        count: entries.length < 2 ? 0 : entries.filter((e) => e.id !== "base").length,
+        variants: entries.length < 2 ? [] : entries.filter((e) => !(e.id === "base" && e.path === current)).map((e) => ({
           id: e.id, path: e.path, nameKey: entryNameKey(e), note: e.label || "", thumb: thumbOf(id, e.path),
           current: e.path === current, on: shown === id && e.path === current
         }))

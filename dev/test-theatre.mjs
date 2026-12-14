@@ -76,9 +76,16 @@ test("the Teatr list: the map, each picture, variants only when there are some",
   const s = scene([map, pic, pic2], { flags: { show: "pic", [VARIANTS_FLAG]: { pic: { v: 1, base: "w/pic.webp", items: [{ id: "n", preset: "night", path: "w/night.webp" }] } } } });
   const r = T.theatreRows(s);
   assert.deepEqual([r.map.levelId, r.map.on], ["map", false]);
-  assert.deepEqual(r.pictures.map((p) => [p.levelId, p.name, p.on, p.variants.length]), [["pic", "Bunker", true, 2], ["pic2", "Corridor", false, 0]]);
-  assert.deepEqual(r.pictures[0].variants.map((v) => [v.id, v.on]), [["base", true], ["n", false]]);
+  assert.deepEqual(r.pictures.map((p) => [p.levelId, p.name, p.on, p.count, p.variants.length]), [["pic", "Bunker", true, 1, 1], ["pic2", "Corridor", false, 0, 0]]);
+  assert.deepEqual(r.pictures[0].variants.map((v) => [v.id, v.on]), [["n", false]], "the original is the picture's own thumbnail");
+  assert.deepEqual([r.pictures[0].path, r.pictures[1].path, r.map.path], ["w/pic.webp", pic2.background.src, map.background.src], "the files, for the large preview");
   assert.equal(T.theatreRows(scene([map])).map.on, true);
+});
+test("the Teatr list: a picture that shows a variant lists the original again, the count stays", () => {
+  const night = level("pic", 100, { totm: true, name: "Bunker", src: "w/night.webp" });
+  const s = scene([map, night], { flags: { [VARIANTS_FLAG]: { pic: { v: 1, base: "w/pic.webp", items: [{ id: "n", preset: "night", path: "w/night.webp" }] } } } });
+  const p = T.theatreRows(s).pictures[0];
+  assert.deepEqual([p.count, p.variants.map((v) => [v.id, v.current])], [1, [["base", false], ["n", true]]]);
 });
 test("join: the source's map picture and its own pictures, records under the new level ids, parallax entries not overwritten", () => {
   const source = scene([level("s", 0), level("sp", 5, { totm: true })], { flags: { [VARIANTS_FLAG]: { s: { v: 1 } }, [HISTORY_FLAG]: { s: { items: [] } } } });
