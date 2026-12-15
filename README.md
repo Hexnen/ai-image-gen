@@ -72,10 +72,10 @@ GM only. The module adds its own group to the scene controls and a row of button
 Dropping a picture on the Scenes tab creates a scene from it.
 
 ![Map from sketch with the schematic sent to the painter, and the AI Tile window](docs/images/sketch-tile.webp)
-<sub>Left: Map from sketch, here in central perspective; the schematic is exactly what the model receives. Right: AI Tile, with the red frame marking the area to change.</sub>
+<sub>Left: Map from sketch for a tavern at a crossroads, in central perspective; the schematic is exactly what the model receives. Right: AI Tile on the painted tavern, with the red frame marking the part of the courtyard to change.</sub>
 
 ![The Map variants and Upscale windows](docs/images/variants-upscale.webp)
-<sub>Variants and Upscale: both show the request size, the number of tiles and the estimated price before you start.</sub>
+<sub>Variants and Upscale for a theatre-of-the-mind picture of a bunker: both show the request size, the number of tiles and the estimated price before you start.</sub>
 
 ## Tracking work and money
 
