@@ -48,7 +48,7 @@ export class VariantApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const existing = foundry.applications.instances.get(id);
     if (existing) {
       // 2026-12-14: another level asked for (a theatre picture's "+ wariant"): the open window turns to it
-      if (levelId && existing.levelId && existing.levelId !== levelId) existing.showLevel(levelId);
+      if (levelId && existing.levelId !== levelId) existing.showLevel(levelId);
       existing.render({ force: true }); existing.bringToFront?.(); return existing;
     }
     const app = new VariantApp({ scene: s, levelId, id });
