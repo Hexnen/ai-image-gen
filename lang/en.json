@@ -536,6 +536,7 @@
   "AIIMG.Test.Discarded": "The window was closed or the type changed before the test finished; {n} paid image(s) were discarded.",
   "AIIMG.Pick.BusyClose": "Wait for the generation to finish before closing (or the new images would be lost).",
   "AIIMG.Gen.Unsaved": "Save this document first: a generated image needs a saved document to be applied to.",
+  "AIIMG.BatchNoHandler": "A batch result for \"{id}\" waits: this browser page has no handler for it (its module is off here, or the page was not reloaded after an update). Reload this page or enable the module; nothing was marked failed.",
   "AIIMG.BatchNoKey": "A batch is waiting for results, but this browser has no {provider} API key, so results are not collected here. Add the key in Moinens AI Gen: settings → Start.",
   "AIIMG.Settings.Limit.daily.HintV2": "USD per day (from midnight). Entering 0 TURNS THIS LIMIT OFF, so nothing is blocked. To stop spending, enter a small amount such as 0.01.",
   "AIIMG.Settings.Limit.monthly.HintV2": "USD per calendar month. Entering 0 TURNS THIS LIMIT OFF, so nothing is blocked. To stop spending, enter a small amount such as 0.01.",

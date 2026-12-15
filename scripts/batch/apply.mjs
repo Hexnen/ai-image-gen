@@ -121,7 +121,9 @@ async function applyExternal(item, blob, rec, savedPath, info) {
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };
     const handler = batchApplyHandler(item.meta.apply);
-    if (!handler) throw new Error(`No handler "${item.meta.apply}" is registered (is its module active?); the image is saved at ${path}.`);
+    // bughunt6: no handler on THIS page (its module is off here, or a tab older than the code that sends such items) is not a
+    // failed save: `noHandler` tells ingest to leave the item waiting (no attempt counted) for a page that has the handler
+    if (!handler) return { ok: false, noHandler: true, error: `No handler "${item.meta.apply}" is registered (is its module active?); the image is saved at ${path}.`, path, stats };
     if (info?.gate && !(await info.gate(path))) return { ok: false, lost: true, path, stats };
     called = true;
     const out = await handler(externalArgs(item, rec, path, info?.cost));

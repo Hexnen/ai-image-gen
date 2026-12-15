@@ -88,7 +88,7 @@ const { registerBatchApply } = await import("../scripts/batch/external.mjs");
 const { MODULE_ID } = await import("../scripts/constants.mjs");
 globalThis.MoinenSync.io = testIO;
 for (const R of [RA, RB]) { R.tuning.verifyMs = 5; R.tuning.refreshMs = 300; }
-IA.ingestTuning.retryDelaysMs = [0, 0]; IB.ingestTuning.retryDelaysMs = [0, 0];
+IA.ingestTuning.retryDelaysMs = [0, 0]; IB.ingestTuning.retryDelaysMs = [0, 0]; IA.ingestTuning.noHandlerWaitMs = 0; IB.ingestTuning.noHandlerWaitMs = 0;
 (await import("../scripts/sync/doc-write.mjs")).writeTuning.ms = 400;   // a crashed page's hung write gives up quickly (the test goes on)
 
 const applies = [];
@@ -198,6 +198,30 @@ await test("an apply intent of THIS page whose confirmation never came (no side 
   await ingest(IA, id);
   assert.deepEqual(perItem(id), { i1: 1 });
   assert.ok(Math.abs(spent() - 0.01) < 1e-9, `booked ${spent()}`);
+});
+
+await test("bughunt6: a page without the item's handler (module off / stale tab) burns no attempt: the item waits, a page with it applies it", async () => {
+  const id = "E5";
+  await fresh(id, 1);
+  await RA.patchBatch(id, { items: [{ id: "i1", meta: { apply: "test.late", name: "late", saveTo: { dir: "ai-image-gen/_t", name: `${id}-i1.png` } } }] });
+  const run = () => IA.withLease(id, async (cur) => {
+    const st = await IA.ingestRows(cur, rowsOf(cur));
+    if (st.lost) return;
+    await IA.failMissing(cur, st);
+    if (!st.lost && !st.incomplete) await IA.finishBatch(cur, st);
+  });
+  for (let k = 0; k < 5; k++) await run();   // before: the 3rd check settled it failed ("gave up after 3 attempts")
+  const rec = onServer(id);
+  assert.equal(rec.status, "pending", `still waiting (${rec.status}: ${JSON.stringify(rec.failed ?? rec.ingest?.failed)})`);
+  assert.ok(!(rec.ingest?.ids ?? []).includes("i1"), "not settled");
+  assert.ok(!rec.ingest?.attempts?.i1, `no attempt counted (${JSON.stringify(rec.ingest?.attempts)})`);
+  const got = [];
+  const off = registerBatchApply("test.late", async (a) => { got.push(a.item.id); });
+  await run();
+  off();
+  assert.deepEqual(got, ["i1"], "applied once the handler is there");
+  assert.equal(onServer(id).status, "done");
+  assert.deepEqual(onServer(id).failed ?? [], []);
 });
 
 await test("keyed item cost: booked twice (two pages, a repeat) = once; getUsage counts it once", async () => {

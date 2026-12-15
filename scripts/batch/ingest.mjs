@@ -36,7 +36,7 @@ export const MAX_ATTEMPTS = 3;
  * próby mogły paść w 30 s (ręczne „Sprawdź teraz", przeładowania) i opłacony obraz był oznaczany jako stracony.
  * Testy ustawiają [0, 0].
  */
-export const ingestTuning = { retryDelaysMs: [60_000, 180_000] };
+export const ingestTuning = { retryDelaysMs: [60_000, 180_000], noHandlerWaitMs: 60_000 };
 
 /** Stan ingestu odtworzony z markera zapisanego w rekordzie (wznowienie po restarcie). */
 export function stateOf(rec) {
@@ -180,6 +180,7 @@ async function handleRow(rec, st, item, row) {
     return false;
   }
   if (st.applying?.id === id) st.applying = null;   // the side effect failed: no intent stays behind (the item is retried)
+  if (r.noHandler) return waitForHandler(rec, st, item, r);
   if (r.ok) return settle(rec, st, id, { ok: true, path: r.path, result: r.result, candidate: r.candidate, parked: !!r.parked, cost: row.cost ?? 0, tokens: row.tokens, stats: r.stats });
   if (r.path) {
     st.saved[id] = r.path;
@@ -201,6 +202,34 @@ async function handleRow(rec, st, item, row) {
   }
   st.nextTry[id] = Date.now() + (ingestTuning.retryDelaysMs[n - 1] ?? 0);
   st.incomplete = true;   // obraz zostaje u dostawcy; ponowimy przy następnym sprawdzeniu
+  return persist(rec, st);
+}
+
+/*
+ * bughunt6: an item for a module whose handler THIS page does not have (the module is off here, its init failed here, or a tab
+ * that was not reloaded after an update that added the kind of item: a splash, a theatre picture) is not a failed save. Before,
+ * it counted as one: three checks on that page marked the paid item failed ("gave up after 3 attempts") though a reloaded page
+ * would have applied it. Now it waits: no attempt is counted, the file the page saved is kept for reuse, the next look is after
+ * `noHandlerWaitMs`, the GM is told once per handler id on this page. A page (or another GM) with the handler applies it; nobody
+ * ever: the record's max age ends it as before.
+ */
+const toldNoHandler = new Set();
+function waitForHandler(rec, st, item, r) {
+  const id = item.id;
+  if (r.path) {
+    st.saved[id] = r.path;
+    if (r.stats) st.savedStats[id] = { bytesBefore: r.stats.bytesBefore ?? null, bytesAfter: r.stats.bytesAfter ?? null, via: r.stats.via ?? null };
+  }
+  appliedHere.delete(applyKey(rec, id));
+  st.nextTry[id] = Date.now() + (Number(ingestTuning.noHandlerWaitMs) || 0);
+  st.incomplete = true;
+  const apply = String(item.meta?.apply ?? "");
+  console.warn(`moinens-ai-gen | batch ${rec.id}: item ${id} waits: no handler "${apply}" on this page (module off here, or a tab not reloaded since an update); nothing counted as failed`);
+  if (!toldNoHandler.has(apply)) {
+    toldNoHandler.add(apply);
+    try { globalThis.ui?.notifications?.warn(globalThis.game?.i18n?.format?.("AIIMG.BatchNoHandler", { id: apply }) ?? apply, { permanent: true }); }
+    catch { /* UI not ready */ }
+  }
   return persist(rec, st);
 }
 

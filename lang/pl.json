@@ -536,6 +536,7 @@
   "AIIMG.Test.Discarded": "Okno zamknięto lub zmieniono typ przed końcem próby; odrzucone opłacone obrazy: {n}.",
   "AIIMG.Pick.BusyClose": "Poczekaj na koniec generacji przed zamknięciem (inaczej nowe obrazy przepadną).",
   "AIIMG.Gen.Unsaved": "Najpierw zapisz ten dokument: wygenerowany obraz potrzebuje zapisanego dokumentu.",
+  "AIIMG.BatchNoHandler": "Wynik partii dla \"{id}\" czeka: ta strona przeglądarki nie ma jego obsługi (moduł jest tu wyłączony albo strony nie przeładowano po aktualizacji). Przeładuj stronę lub włącz moduł; nic nie oznaczono jako nieudane.",
   "AIIMG.BatchNoKey": "Partia czeka na wyniki, ale ta przeglądarka nie ma klucza API {provider}, więc wyniki nie są tu pobierane. Dodaj klucz w Moinens AI Gen: ustawienia → Start.",
   "AIIMG.Settings.Limit.daily.HintV2": "USD na dobę (od północy). Wpisanie 0 WYŁĄCZA ten limit, czyli niczego nie blokuje. Żeby wstrzymać wydatki, wpisz małą kwotę, np. 0.01.",
   "AIIMG.Settings.Limit.monthly.HintV2": "USD na miesiąc kalendarzowy. Wpisanie 0 WYŁĄCZA ten limit, czyli niczego nie blokuje. Żeby wstrzymać wydatki, wpisz małą kwotę, np. 0.01.",
