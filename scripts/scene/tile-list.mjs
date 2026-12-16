@@ -35,10 +35,11 @@ export function arrowTarget(rects, from, [dx, dy]) {
  * An item: {id, path (the file, for the large preview), thumb, name, note, on, onText, current (the level's picture, not on
  * show), again (a click on the one that is on acts too), blocked (text), tip, onTip (of the one that is on), pick,
  * tools: [{id, icon, label, run}], variants: {label, count, items} (the group opened by the count)}.
+ * `menu` (optional): the right click on an item, [{label, icon, visible(id), run(id)}].
  * `ctx` = {prefix (the controls' roles), control (scene-tile's button maker), expanded (Set of open groups, kept by the
  * caller), groupKey(id), scroll: {get(), set(top)}}.
  */
-export function drawList(box, { none, items, adds }, ctx) {
+export function drawList(box, { none, items, adds, menu }, ctx) {
   const { prefix, control, scroll } = ctx;
   const el = (cls, parent) => {
     const d = document.createElement("div");
@@ -68,6 +69,7 @@ export function drawList(box, { none, items, adds }, ctx) {
     if (item.on) thumb.setAttribute("aria-current", "true");
     if (item.blocked) thumb.setAttribute("aria-disabled", "true");
     wrap.append(thumb);
+    wrap.dataset.item = item.id;
     if (!item.tools?.length && !item.variants?.items.length) return;
     // over the picture: the frame takes no pointer, only the buttons on it
     const over = el("aiimg-tile-over", wrap);
@@ -130,4 +132,10 @@ export function drawList(box, { none, items, adds }, ctx) {
     if (to !== ev.target) to.focus();
   });
   if (grid) grid.scrollTop = scroll.get();
+  // a menu of the pictures' own (deeper than the sidebar's, so core's menu of the entry stays away)
+  if (menu?.length) new foundry.applications.ux.ContextMenu.implementation(box, ".aiimg-tile-cell", menu.map((e) => ({
+    label: e.label, icon: `<i class="${e.icon}"></i>`,
+    ...(e.visible ? { visible: (cell) => e.visible(cell.dataset.item) } : {}),
+    onClick: (ev, cell) => e.run(cell.dataset.item)
+  })), { jQuery: false, fixed: true });
 }

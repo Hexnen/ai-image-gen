@@ -228,7 +228,15 @@ const SPLASH = {
           { id: "remove", icon: "fa-solid fa-trash", label: L("AIIMG.Splash.Remove"), run: () => flow().then((m) => m.removeSplash(scene, i.id)) }
         ]
       })),
-      adds: [{ id: "new", label: L("AIIMG.Splash.New"), run: () => flow().then((m) => m.newSplash(scene)) }]
+      adds: [{ id: "new", label: L("AIIMG.Splash.New"), run: () => flow().then((m) => m.newSplash(scene)) }],
+      // the right click on a picture is the picture's menu, not the scene's
+      menu: [
+        { label: "AIIMG.Splash.Edit", icon: "fa-solid fa-pen-to-square", visible: () => !!game.modules.get("sketch-reveal")?.active, run: (id) => flow().then((m) => m.editSplash(scene, id)) },
+        { label: "AIIMG.Splash.Preview", icon: "fa-solid fa-magnifying-glass", run: (id) => flow().then((m) => m.previewSplash(scene, id)) },
+        { label: "AIIMG.Splash.Choose", icon: "fa-solid fa-eye", visible: (id) => splashRecord(scene).current !== id, run: (id) => flow().then((m) => m.chooseSplash(scene, id)) },
+        { label: "AIIMG.Splash.TurnOffMenu", icon: "fa-solid fa-eye-slash", visible: (id) => splashRecord(scene).current === id, run: (id) => flow().then((m) => m.chooseSplash(scene, id)) },
+        { label: "AIIMG.Splash.Remove", icon: "fa-solid fa-trash", run: (id) => flow().then((m) => m.removeSplash(scene, id)) }
+      ]
     };
   }
 };

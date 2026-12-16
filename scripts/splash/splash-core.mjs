@@ -63,16 +63,25 @@ export const withoutSplash = (record, id) => ({ items: record.items.filter((i) =
 
 /* ---------- on entry ---------- */
 
-/** How the reveal plays (appearance settings come later): a short pencil pass, then the paint. */
+/** How the reveal plays until the GM changes it on the picture: a short pencil pass, then the paint. */
 export const SPLASH_REVEAL = Object.freeze({ effectId: "speedpaint", intro: { enabled: true, seconds: 2.5, colorAt: 75 }, holdSec: 1.5, fadeSec: 1.2 });
 /** Paper for a picture without a sketch (the sketch could not be made): a white pixel. */
 export const BLANK_SKETCH = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
+
+/** A picture's own reveal settings (the editor's), else the module's default. */
+export const splashConfig = (item) => item?.config ?? SPLASH_REVEAL;
+/** The record with `id`'s reveal settings replaced, or null when the picture is not on the list any more. */
+export function withSplashConfig(record, id, config) {
+  if (!record.items.some((i) => i.id === id)) return null;
+  return { ...record, items: record.items.map((i) => (i.id === id ? { ...i, config } : i)) };
+}
 
 /** What Sketch Reveal plays on entry into `scene`, or null. */
 export function entryReveal(scene) {
   const item = currentSplash(splashRecord(scene));
   if (!item) return null;
-  const config = item.sketch ? SPLASH_REVEAL : { ...SPLASH_REVEAL, intro: { ...SPLASH_REVEAL.intro, enabled: false } };
+  const own = splashConfig(item);
+  const config = item.sketch ? own : { ...own, intro: { ...own.intro, enabled: false } };
   return { sketchUrl: item.sketch || BLANK_SKETCH, paintedUrl: item.path, config, name: scene.name ?? "", trigger: "activate" };
 }
 

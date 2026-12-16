@@ -99,6 +99,26 @@ export function previewSplash(scene, id) {
   if (item) new foundry.applications.apps.ImagePopout({ src: item.path, window: { title: F("AIIMG.Splash.TitleOf", { name: scene.name }) } }).render({ force: true });
 }
 
+/** Sketch Reveal can open its editor on a picture's settings (api.editConfig, 0.2.16). */
+export const canEditSplash = () => !!game.modules.get("sketch-reveal")?.active && !!game.modules.get("sketch-reveal").api?.editConfig;
+
+/** Sketch Reveal's editor (effect, its options, pencil pass, paper, camera, title, ending) on one picture of the list. */
+export async function editSplash(scene, id) {
+  if (!game.user?.isGM) return null;
+  const item = S.splashRecord(scene).items.find((i) => i.id === id);
+  if (!item) return null;
+  if (!canEditSplash()) { ui.notifications.warn(L("AIIMG.Splash.Entry.old")); return null; }
+  return game.modules.get("sketch-reveal").api.editConfig({
+    title: F("AIIMG.Splash.EditTitle", { name: scene.name }), note: L("AIIMG.Splash.EditNote"), name: scene.name,
+    config: S.splashConfig(item), sketch: item.sketch || S.BLANK_SKETCH, painted: item.path,
+    onSave: async (config) => {
+      const next = S.withSplashConfig(S.splashRecord(scene), id, config);   // read again: the window was open a while
+      if (!next) return ui.notifications.warn(L("AIIMG.Splash.Gone"));
+      await write(scene, next);
+    }
+  });
+}
+
 /* ---------- generation ---------- */
 
 /** Price and call arguments of one run (no call). `o` = the window's answers. */

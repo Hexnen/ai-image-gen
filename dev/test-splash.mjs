@@ -57,6 +57,19 @@ test("record: removing the chosen one picks no other; removing another keeps the
   assert.equal(S.withoutSplash(r, "b").current, "a");
 });
 
+test("own reveal settings: the picture's replace the default; without a sketch the pencil pass stays off", () => {
+  const config = { effectId: "watercolor", intro: { enabled: true, seconds: 6, colorAt: 80 } };
+  const rec = { items: [{ id: "a", path: "a.webp", sketch: "a-s.webp" }, { id: "b", path: "b.webp", sketch: "" }], current: "a" };
+  const scene = (r) => ({ name: "S", flags: { [MODULE_ID]: { splash: r } } });
+  const next = S.withSplashConfig(rec, "a", config);
+  assert.equal(next.current, "a");
+  assert.deepEqual(S.entryReveal(scene(next)).config, config);
+  assert.equal(next.items[1].config, undefined);
+  assert.equal(S.entryReveal(scene(rec)).config, S.SPLASH_REVEAL);
+  assert.equal(S.entryReveal(scene({ ...S.withSplashConfig(rec, "b", config), current: "b" })).config.intro.enabled, false);
+  assert.equal(S.withSplashConfig(rec, "gone", config), null);
+});
+
 test("on entry: the chosen picture as an 'activate' transition; nothing chosen = nothing", () => {
   assert.equal(S.entryReveal(scene()), null);
   assert.equal(S.entryReveal(scene({ items: [item("a")], current: "" })), null);
