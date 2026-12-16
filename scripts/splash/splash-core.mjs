@@ -65,7 +65,7 @@ export const withoutSplash = (record, id) => ({ items: record.items.filter((i) =
 
 /** How the reveal plays until the GM changes it on the picture: the paint from second 0, the pencil drawing over it just as long (6 s), and the scene's name as the caption. */
 export const SPLASH_REVEAL = Object.freeze({ effectId: "spread", intro: { enabled: true, seconds: 6, colorAt: 0 },
-  title: { enabled: true, fromScene: true, subtitle: "" }, holdSec: 1.5, fadeSec: 0.2 });
+  title: { enabled: true, fromScene: true, subtitle: "" }, holdSec: 1.5, fadeSec: 0.5 });
 /** Paper for a picture without a sketch (the sketch could not be made): a white pixel. */
 export const BLANK_SKETCH = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
 
