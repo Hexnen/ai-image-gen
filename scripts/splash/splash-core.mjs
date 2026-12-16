@@ -64,7 +64,7 @@ export const withoutSplash = (record, id) => ({ items: record.items.filter((i) =
 /* ---------- on entry ---------- */
 
 /** How the reveal plays until the GM changes it on the picture: a short pencil pass, then the paint. */
-export const SPLASH_REVEAL = Object.freeze({ effectId: "speedpaint", intro: { enabled: true, seconds: 2.5, colorAt: 75 }, holdSec: 1.5, fadeSec: 1.2 });
+export const SPLASH_REVEAL = Object.freeze({ effectId: "spread", intro: { enabled: true, seconds: 2.5, colorAt: 75 }, holdSec: 1.5, fadeSec: 1.2 });
 /** Paper for a picture without a sketch (the sketch could not be made): a white pixel. */
 export const BLANK_SKETCH = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
 
