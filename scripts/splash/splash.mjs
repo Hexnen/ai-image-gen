@@ -109,7 +109,7 @@ export async function editSplash(scene, id) {
   if (!item) return null;
   if (!canEditSplash()) { ui.notifications.warn(L("AIIMG.Splash.Entry.old")); return null; }
   return game.modules.get("sketch-reveal").api.editConfig({
-    title: F("AIIMG.Splash.EditTitle", { name: scene.name }), note: L("AIIMG.Splash.EditNote"), name: scene.name,
+    title: F("AIIMG.Splash.EditTitle", { name: scene.name }), note: L("AIIMG.Splash.EditNote"), name: scene.name, scene,
     config: S.splashConfig(item), sketch: item.sketch || S.BLANK_SKETCH, painted: item.path,
     onSave: async (config) => {
       const next = S.withSplashConfig(S.splashRecord(scene), id, config);   // read again: the window was open a while
