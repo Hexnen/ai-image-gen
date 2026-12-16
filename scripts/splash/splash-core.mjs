@@ -65,7 +65,7 @@ export const withoutSplash = (record, id) => ({ items: record.items.filter((i) =
 
 /** How the reveal plays until the GM changes it on the picture: the paint from second 0, the pencil drawing over it just as long (6 s), and the scene's name as the caption. */
 export const SPLASH_REVEAL = Object.freeze({ effectId: "spread", intro: { enabled: true, seconds: 6, colorAt: 0 },
-  title: { enabled: true, fromScene: true, subtitle: "" }, holdSec: 1.5, fadeSec: 1.2 });
+  title: { enabled: true, fromScene: true, subtitle: "" }, holdSec: 1.5, fadeSec: 0.2 });
 /** Paper for a picture without a sketch (the sketch could not be made): a white pixel. */
 export const BLANK_SKETCH = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==";
 
@@ -77,14 +77,15 @@ export function withSplashConfig(record, id, config) {
   return { ...record, items: record.items.map((i) => (i.id === id ? { ...i, config } : i)) };
 }
 
-/** What Sketch Reveal plays on entry into `scene`, or null. */
-export function entryReveal(scene) {
-  const item = currentSplash(splashRecord(scene));
+/** What Sketch Reveal plays for `item`, a picture of `scene`'s list, or null. */
+export function itemReveal(scene, item) {
   if (!item) return null;
   const own = splashConfig(item);
   const config = item.sketch ? own : { ...own, intro: { ...own.intro, enabled: false } };
   return { sketchUrl: item.sketch || BLANK_SKETCH, paintedUrl: item.path, config, name: scene.name ?? "", trigger: "activate" };
 }
+/** What Sketch Reveal plays on entry into `scene`, or null. */
+export const entryReveal = (scene) => itemReveal(scene, currentSplash(splashRecord(scene)));
 
 /**
  * Will the splash show on entry into `scene`? "no-module" (Sketch Reveal is not active), "old" (it has no hook to take the

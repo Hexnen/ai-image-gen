@@ -29,6 +29,11 @@ const fail = (e) => { console.error(`${MODULE_ID} | splash`, e); ui.notification
 /** init, every client: Sketch Reveal asks what plays on entry into a scene without its own setting. */
 export function registerSplashEntry() {
   Hooks.on("sketchReveal.resolveScene", (scene, out) => { out.reveal ??= S.entryReveal(scene); });
+  // "show to all": every client finds the picture itself, from the reference the GM's page sent
+  Hooks.on("sketchReveal.resolveSplash", (ref, out) => {
+    const scene = game.scenes.get(ref?.sceneId), reveal = scene && revealOf(scene, ref.splashId);
+    if (reveal) out.reveal ??= reveal;
+  });
 }
 
 /** ready (GM): the image type (model, prompt, size: the types window) and the handler of batch / recovered pictures. */
@@ -117,6 +122,28 @@ export async function editSplash(scene, id) {
       await write(scene, next);
     }
   });
+}
+
+/** Sketch Reveal can play a picture of ours, here or for everyone (api.playSplash / showRefToAll, 0.2.16). */
+export const canPlaySplash = () => !!game.modules.get("sketch-reveal")?.active && !!game.modules.get("sketch-reveal").api?.showRefToAll;
+
+function revealOf(scene, id) {
+  const reveal = S.itemReveal(scene, S.splashRecord(scene).items.find((i) => i.id === id));
+  return reveal && { ...reveal, scene };
+}
+
+/** The reveal as it will look, on the GM's screen alone. */
+export function testSplash(scene, id) {
+  if (!game.user?.isGM) return null;
+  if (!canPlaySplash()) { ui.notifications.warn(L("AIIMG.Splash.Entry.old")); return null; }
+  return game.modules.get("sketch-reveal").api.playSplash(revealOf(scene, id));
+}
+
+/** The reveal on every screen, started together; the scene's choice for entry stays as it was. */
+export function showSplash(scene, id) {
+  if (!game.user?.isGM) return null;
+  if (!canPlaySplash()) { ui.notifications.warn(L("AIIMG.Splash.Entry.old")); return null; }
+  return game.modules.get("sketch-reveal").api.showRefToAll({ sceneId: scene.id, splashId: id });
 }
 
 /* ---------- generation ---------- */

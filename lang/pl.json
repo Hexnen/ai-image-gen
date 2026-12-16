@@ -2902,6 +2902,8 @@
   "AIIMG.Splash.EditTitle": "Splash: {name}",
   "AIIMG.Splash.EditNote": "Jak ten obraz pojawia się przy wejściu na scenę.",
   "AIIMG.Splash.Gone": "Tego obrazu nie ma już na liście sceny.",
+  "AIIMG.Splash.Test": "Test dla MG",
+  "AIIMG.Splash.ShowAll": "Puść dla wszystkich",
   "AIIMG.Splash.Preview": "Podgląd",
   "AIIMG.Splash.Remove": "Usuń z listy",
   "AIIMG.Splash.RemoveHint": "Obraz zniknie z listy tej sceny. Plik zostaje na dysku.",

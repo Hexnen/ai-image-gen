@@ -2902,6 +2902,8 @@
   "AIIMG.Splash.EditTitle": "Splash: {name}",
   "AIIMG.Splash.EditNote": "How this picture appears on entering the scene.",
   "AIIMG.Splash.Gone": "That picture is not on the scene's list any more.",
+  "AIIMG.Splash.Test": "Test (GM only)",
+  "AIIMG.Splash.ShowAll": "Play for everyone",
   "AIIMG.Splash.Preview": "Preview",
   "AIIMG.Splash.Remove": "Remove from the list",
   "AIIMG.Splash.RemoveHint": "The picture leaves this scene's list. Its file stays on disk.",

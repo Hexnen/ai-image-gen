@@ -232,7 +232,8 @@ const SPLASH = {
       // the right click on a picture is the picture's menu, not the scene's
       menu: [
         { label: "AIIMG.Splash.Edit", icon: "fa-solid fa-pen-to-square", visible: () => !!game.modules.get("sketch-reveal")?.active, run: (id) => flow().then((m) => m.editSplash(scene, id)) },
-        { label: "AIIMG.Splash.Preview", icon: "fa-solid fa-magnifying-glass", run: (id) => flow().then((m) => m.previewSplash(scene, id)) },
+        { label: "AIIMG.Splash.Test", icon: "fa-solid fa-play", visible: () => !!game.modules.get("sketch-reveal")?.active, run: (id) => flow().then((m) => m.testSplash(scene, id)) },
+        { label: "AIIMG.Splash.ShowAll", icon: "fa-solid fa-users", visible: () => !!game.modules.get("sketch-reveal")?.active, run: (id) => flow().then((m) => m.showSplash(scene, id)) },
         { label: "AIIMG.Splash.Choose", icon: "fa-solid fa-eye", visible: (id) => splashRecord(scene).current !== id, run: (id) => flow().then((m) => m.chooseSplash(scene, id)) },
         { label: "AIIMG.Splash.TurnOffMenu", icon: "fa-solid fa-eye-slash", visible: (id) => splashRecord(scene).current === id, run: (id) => flow().then((m) => m.chooseSplash(scene, id)) },
         { label: "AIIMG.Splash.Remove", icon: "fa-solid fa-trash", run: (id) => flow().then((m) => m.removeSplash(scene, id)) }
