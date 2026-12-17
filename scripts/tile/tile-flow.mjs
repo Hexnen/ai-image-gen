@@ -25,6 +25,7 @@ import { captureRegion, outlinedImage, processResult, canvasToBlob, canvasFromRG
 
 import { TILE_FLAG } from "./tile-fade.mjs";
 import { sceneModeOf } from "../scene/scene-mode.mjs";
+import { levelsForNew } from "../scene/theatre-core.mjs";
 export { TILE_FLAG };
 /**
  * Test seam (dev/live checks only): `execute` replaces executeGeneration with the same arguments and result shape, so a
@@ -262,9 +263,11 @@ export function tileSaveOpts(cfg) {
 
 /**
  * Wklej Tile na scenie (idempotentnie po `flags.<mod>.aiTile.key`: ponowienie batcha nie tworzy duplikatu).
+ * `levelId` = the level it was made on: on a scene with theatre pictures the tile goes there, whatever level the GM looks at
+ * when it is pasted (unknown = the map).
  * @returns {Promise<TileDocument>}
  */
-export async function createTile(scene, tileRect, path, info = {}) {
+export async function createTile(scene, tileRect, path, info = {}, levelId = "") {
   if (!scene) throw new Error(game.i18n.localize("AIIMG.Tile.ErrSceneGone"));
   if (info.key) {
     const dup = scene.tiles.find((t) => t.getFlag?.(MODULE_ID, TILE_FLAG)?.key === info.key);
@@ -275,6 +278,8 @@ export async function createTile(scene, tileRect, path, info = {}) {
     existing: scene.tiles.contents.map((t) => ({ elevation: t.elevation, sort: t.sort })),
     flags: { [MODULE_ID]: { [TILE_FLAG]: { ...info, createdAt: Date.now() } } }
   });
+  const levels = levelsForNew(scene, scene.levels?.get?.(levelId) ?? null);
+  if (levels.length) data.levels = levels;
   const [doc] = await scene.createEmbeddedDocuments("Tile", [data]);
   return doc;
 }
@@ -287,14 +292,14 @@ export async function acceptVariant(job, cand) {
   if (cand.logId) await updateCall(cand.logId, { ...statsPatch(stats), resultPath: path }).catch(() => {});
   const tile = await createTile(scene, cand.rect ?? job.tileRect, path, {
     key: `${job.id}-${cand.index}`, prompt: String(job.description ?? "").slice(0, 500), provider: job.cfg.provider, model: job.cfg.model
-  });
+  }, job.levelId);
   return { path, tile };
 }
 
 // ---------- Batch ----------
 
 /** What a record keeps to cut and paste a result later (a batch, or a "Now" picture that waited on disk). */
-const tileGeometry = (job) => packGeometry({ sceneId: job.sceneId, bbox: job.tileRect, region: job.plan.region, ratio: job.plan.ratio, points: job.points, feather: job.geom.feather, mask: packMask(job.mask, job.tileRect) });
+const tileGeometry = (job) => packGeometry({ sceneId: job.sceneId, bbox: job.tileRect, region: job.plan.region, ratio: job.plan.ratio, points: job.points, levelId: job.levelId, feather: job.geom.feather, mask: packMask(job.mask, job.tileRect) });
 
 /**
  * Wyślij zadanie jako batch (jak Batch w oknie generacji): ten sam jeden obraz z obrysem, bez zmniejszania. Maska odręczna
@@ -320,7 +325,7 @@ export async function submitTileBatch(job, { count = 1 } = {}) {
 /** Geometria z rekordu batcha -> to, czego potrzebuje processResult / createTile. */
 export function geomFromMeta(tile) {
   const g = unpackGeometry(tile);
-  return { points: g.points, region: g.region, tileRect: g.bbox, ratio: g.ratio, feather: g.feather, sceneId: g.sceneId, mask: unpackMask(g.mask, g.bbox) };
+  return { points: g.points, region: g.region, tileRect: g.bbox, ratio: g.ratio, feather: g.feather, sceneId: g.sceneId, levelId: g.levelId ?? "", mask: unpackMask(g.mask, g.bbox) };
 }
 
 /**
@@ -341,7 +346,7 @@ export async function applyTileBatchItem(item, blob, rec, savedPath, { candidate
     }
     if (rec?.pick) return { ok: true, path, candidate: true, stats };
     if (gate && !(await gate(path))) return { ok: false, lost: true, path, stats };   // D160: batch apply intent (ingest.mjs)
-    await createTile(scene, geom.tileRect, path, { key: `${rec?.id}-${item.id}`, batchId: rec?.id, prompt: itemDescription(rec?.id, item).slice(0, 500), provider: rec?.provider, model: rec?.model });
+    await createTile(scene, geom.tileRect, path, { key: `${rec?.id}-${item.id}`, batchId: rec?.id, prompt: itemDescription(rec?.id, item).slice(0, 500), provider: rec?.provider, model: rec?.model }, geom.levelId);
   } catch (e) {
     return { ok: false, error: String(e?.message ?? e), path, ...(e?.reason ? { reason: e.reason } : {}) };
   }

@@ -708,11 +708,11 @@ export const gridInEdit = (gridSize, edit, region) => num(gridSize, 100) * (edit
 
 /** Dane geometrii zapisywane w batchu (małe: punkty względem bbox, zaokrąglone do 0,1 px). */
 /** `mask` = already packed freehand mask (tile-mask.mjs packMask; relative to bbox) or null: the batch applies the same mask. */
-export function packGeometry({ sceneId, bbox, region, ratio, points, feather, mask = null }) {
+export function packGeometry({ sceneId, bbox, region, ratio, points, feather, mask = null, levelId = "" }) {
   return {
     sceneId, bbox, region, ratio: Math.round(ratio * 1e6) / 1e6, feather: num(feather, 0),
     points: points.map((p) => [Math.round((p.x - bbox.x) * 10) / 10, Math.round((p.y - bbox.y) * 10) / 10]),
-    ...(mask ? { mask } : {})
+    ...(mask ? { mask } : {}), ...(levelId ? { levelId } : {})
   };
 }
 

@@ -620,7 +620,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
           console.warn(`${MODULE_ID} | AI Tile: copying the chosen variant out of the candidates folder failed`, e);
           ui.notifications.warn(F("AIIMG.Pick.KeepFailed", { folder: candidateDir(rec.id) }));
         }
-        tile = await createTile(scene, geom.tileRect, path, { key: `${rec.id}-pick`, batchId: rec.id, prompt: itemDescription(rec.id, rec.items?.[0]).slice(0, 500), provider: rec.provider, model: rec.model });
+        tile = await createTile(scene, geom.tileRect, path, { key: `${rec.id}-pick`, batchId: rec.id, prompt: itemDescription(rec.id, rec.items?.[0]).slice(0, 500), provider: rec.provider, model: rec.model }, geom.levelId);
         await finishPickRecord(rec.id, { candidates: undefined, pickClaim: undefined, status: "done", picked: path });
         ui.notifications.info(F("AIIMG.Tile.PastedHidden", { id: tile?.id ?? "" }));
       }
