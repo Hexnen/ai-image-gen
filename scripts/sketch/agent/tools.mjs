@@ -287,6 +287,17 @@ function elementByRef(m, ref) {
   return null;
 }
 
+/** A polygon's corners after an edit: a new x / y moves and w / h resize its bounding box; the closing repeat is dropped. */
+function editedPolygon(points, ed, dx, dy) {
+  const pts = [...points];
+  while (pts.length > 3 && dist(pts[0], pts.at(-1)) <= 1e-6) pts.pop();
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), w0 = Math.max(...xs) - x0, h0 = Math.max(...ys) - y0;
+  const x = (isNum(ed.x) ? ed.x : x0) + dx, y = (isNum(ed.y) ? ed.y : y0) + dy;
+  const kx = isNum(ed.w) && ed.w > 0 && w0 > 0 ? ed.w / w0 : 1, ky = isNum(ed.h) && ed.h > 0 && h0 > 0 ? ed.h / h0 : 1;
+  return pts.map((p) => [x + (p[0] - x0) * kx, y + (p[1] - y0) * ky]);
+}
+
 /**
  * The check after a change, as a short tail: totals (and what they were before), the problems touching the given refs, and
  * the first TAIL_OTHERS of the rest (errors first) with their text, so the model needs no check_sketch call to read them.
@@ -657,7 +668,7 @@ const TOOLS = {
         push("AmbientLight", { _id: e.id, ...L });
       } else if (type === "room") {
         const label = lbl(ed.label) || e.label;
-        if (e.shape === "polygon") push("Drawing", { _id: e.id, ...roomData({ label, shape: "polygon", points: e.points.map((p) => px(p[0] + dx, p[1] + dy)), open: e.open }) });
+        if (e.shape === "polygon") push("Drawing", { _id: e.id, ...roomData({ label, shape: "polygon", points: editedPolygon(e.points, ed, dx, dy).map((p) => px(...p)), open: e.open }) });
         else {
           const x = (isNum(ed.x) ? ed.x : e.x) + dx, y = (isNum(ed.y) ? ed.y : e.y) + dy;
           const w = isNum(ed.w) && ed.w > 0 ? ed.w : e.w, h = isNum(ed.h) && ed.h > 0 ? ed.h : e.h;
@@ -668,7 +679,7 @@ const TOOLS = {
         const label = lbl(ed.label) || e.label, layer = OBJECT_LAYERS.includes(ed.layer) ? ed.layer : e.layer, block = BLOCKS.includes(ed.block) ? ed.block : e.block;
         const rotation = isNum(ed.rotation) ? ed.rotation : e.rotation;
         if (e.shape === "polygon") {
-          const pts = e.points.map((p) => [p[0] + dx, p[1] + dy]);
+          const pts = editedPolygon(e.points, ed, dx, dy);
           const d = placeholderData({ label, shape: "polygon", points: pts.map((p) => px(...p)), rotation, layer, block, height: e.height, elevation: e.elevation, slope: e.slope, ramp: e.ramp });
           if (e.cls !== "Tile") push("Drawing", { _id: e.id, ...d });
         } else {

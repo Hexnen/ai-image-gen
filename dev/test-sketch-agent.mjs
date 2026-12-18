@@ -392,4 +392,15 @@ await test("harness loop: a scripted model builds an inn with real tool calls; t
   assert.equal(m2.walls.length + m2.objects.length + m2.lights.length + m2.rooms.length, 0);
 });
 
+await test("edit_elements: a polygon takes a new x / y and w / h (not only dx / dy), and its corners do not pile up", async () => {
+  const { adapter } = fakeScene();
+  await run(adapter, "add_objects", { objects: [{ label: "pond rock", shape: "polygon", points: [[2, 2], [5, 2], [4, 4]] }] });
+  const ref = (await sq(adapter)).objects[0].ref;
+  const before = (await sq(adapter)).objects[0].points.length;
+  await run(adapter, "edit_elements", { edits: [{ ref, x: 10, y: 8, w: 6 }] });
+  const o = (await sq(adapter)).objects[0];
+  assert.deepEqual([o.x, o.y, o.w, o.h], [10, 8, 6, 2]);
+  assert.equal(o.points.length, before);
+});
+
 console.log(`${passed} sketch agent tests passed`);
