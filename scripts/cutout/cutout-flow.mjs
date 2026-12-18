@@ -23,6 +23,7 @@ import { runwareTask, fitForSend } from "../runware/runware-client.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
 import { logFreeRun, freeStatusOf } from "../call-log.mjs";
 import { updateCall } from "../call-log.mjs";
+import { routeUrl } from "../route.mjs";
 
 /** Cutout methods that run in this browser for free (ToonOut; the key-colour / alpha cut of keycut-flow.mjs). */
 export const FREE_CUTOUT_METHODS = ["toonout", "chroma", "alpha"];
@@ -106,7 +107,7 @@ export async function bitmapOf(img) {
 export async function loadPicture(path) {
   const img = new Image();
   img.crossOrigin = "anonymous";
-  img.src = foundry.utils.getRoute(path);
+  img.src = routeUrl(path);
   await img.decode();
   return img;
 }
@@ -221,7 +222,7 @@ export async function applyCutoutPick({ path, payload } = {}) {
   if (!doc) throw Object.assign(new Error(`Document not found: ${p.uuid}`), { permanent: true });
   const img = await loadPicture(p.src);
   const w = img.naturalWidth, h = img.naturalHeight;
-  const res = await fetch(foundry.utils.getRoute(path), { cache: "no-store" });
+  const res = await fetch(routeUrl(path), { cache: "no-store" });
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
   const got = await onFrame(await res.blob(), w, h);
   const A = alphaOf(got, w * h);

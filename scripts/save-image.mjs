@@ -2,6 +2,7 @@
 import { DATA_ROOT, MODULE_ID } from "./constants.mjs";
 import { optimizeForSave, optimizeEnabled, REF_OUTPUT, fmtBytes, isCanvasSource, canvasToBlob } from "./optimize.mjs";
 import { TOMB_MAX_BYTES } from "./upscale/upscale-core.mjs";
+import { routeUrl } from "./route.mjs";
 
 const FP = () => foundry.applications.apps.FilePicker.implementation;
 
@@ -243,7 +244,7 @@ export async function tombBlob(ext) {
 /** Rozmiar pliku z Data w bajtach (HEAD, bez pobierania), albo null, gdy serwer go nie podał. */
 export async function fileBytes(path) {
   try {
-    const res = await fetch(foundry.utils.getRoute(String(path).replace(/^\/+/, "")), { method: "HEAD", cache: "no-store" });
+    const res = await fetch(routeUrl(path), { method: "HEAD", cache: "no-store" });
     if (!res.ok) return null;
     const n = Number(res.headers.get("content-length"));
     return Number.isFinite(n) && res.headers.has("content-length") ? n : null;

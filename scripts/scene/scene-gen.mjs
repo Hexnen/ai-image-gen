@@ -38,6 +38,7 @@ import { normalizeView } from "../sketch/sketch-layout.mjs";
 import { perspRowsHtml, perspIn } from "../sketch/sketch-view-ui.mjs";
 import { pickStyle, styleList, STYLE_FLAG } from "../sketch/sketch-styles.mjs";
 import { openStyleEditor, styleOptionsHtml, savedStyles } from "../sketch/sketch-styles-app.mjs";
+import { routeUrl } from "../route.mjs";
 
 export { SCENE_SHAPES, SCENE_VIEWS, SQUARES_RANGE, SQUARES_DEFAULT, MODE_SHAPE, gridSizeFor, sceneData } from "./scene-gen-plan.mjs";
 
@@ -83,7 +84,7 @@ export function estimateScene(o = {}) {
 async function pictureSize(src) {
   if (sceneGenTestHooks.size) return sceneGenTestHooks.size(src);
   const img = new Image();
-  img.src = foundry.utils.getRoute(src);
+  img.src = routeUrl(src);
   await img.decode();
   return { w: img.naturalWidth, h: img.naturalHeight };
 }

@@ -24,6 +24,7 @@
 import { MODULE_ID } from "../constants.mjs";
 import { depthPathsFor, parseRunFile } from "./post.mjs";
 import { serial, timedWrite } from "../sync/doc-write.mjs";
+import { routeUrl } from "../route.mjs";
 
 export const INDEX_SETTING = "depthIndex";
 export const INDEX_VERSION = 1;
@@ -496,7 +497,7 @@ async function listDataDir(dir) {
 
 /** An old-form sidecar (only asked for when the directory listing shows it: no 404). */
 async function readDataJson(path) {
-  const res = await fetch(foundry.utils.getRoute(encodeDataPath(path)), { cache: "no-cache" });
+  const res = await fetch(routeUrl(encodeDataPath(path)), { cache: "no-cache" });
   if (!res.ok) return null;
   return res.json();
 }

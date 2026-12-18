@@ -21,6 +21,7 @@ import { liveWallet } from "../ui-kit/live.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { fmtUsd as money } from "../image-cost.mjs";
 import { scope } from "../sync/scope.mjs";
+import { routeUrl } from "../route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 
@@ -499,7 +500,7 @@ export class TileReviewApp extends HandlebarsApplicationMixin(ApplicationV2) {
   #add(list) {
     for (const c of list) {
       const uid = `t${++this.next}`;
-      const src = c.tile ? c.tile.toDataURL("image/png") : foundry.utils.getRoute(c.path);
+      const src = c.tile ? c.tile.toDataURL("image/png") : routeUrl(c.path);
       this.cands.push({ ...c, uid, n: this.next, src });
     }
   }

@@ -8,6 +8,7 @@ import { getConfig } from "../config-store.mjs";
 import { ensureBgPartial, editorContext, readEditor, mountBgEditor } from "./background-editor.mjs";
 import { figureForDoc, recordsOf, backgroundSettings } from "./background-flow.mjs";
 import { loc as L } from "../ui-kit/util.mjs";
+import { routeUrl } from "../route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -53,7 +54,7 @@ export class BackgroundApp extends HandlebarsApplicationMixin(ApplicationV2) {
     await ensureBgPartial();
     let w = 1024, h = 1536;
     try {
-      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = foundry.utils.getRoute(this.figure.cutout); });
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = routeUrl(this.figure.cutout); });
       w = img.naturalWidth || w; h = img.naturalHeight || h;
     } catch { const c = getConfig(this.typeKey); w = c.width ?? w; h = c.height ?? h; }
     const type = backgroundSettings(this.typeKey);

@@ -18,6 +18,7 @@ import {
 import { runwareModels } from "../runware/runware-core.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { fmtUsd as money } from "../image-cost.mjs";
+import { routeUrl } from "../route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 const fileName = (p) => { const s = String(p ?? "").split("/").pop() ?? ""; try { return decodeURIComponent(s); } catch { return s; } };
@@ -72,7 +73,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (doc?.img) {
       const im = new Image();
       im.onload = () => { this.size = { w: im.naturalWidth, h: im.naturalHeight }; if (this.s.method !== "toonout") rerender(this); };
-      im.src = foundry.utils.getRoute(doc.img);
+      im.src = routeUrl(doc.img);
     }
   }
 
@@ -94,7 +95,7 @@ export class CutoutApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const noToonout = !paid && this.toonout ? L(`AIIMG.Cutout.Problem.${this.toonout}`) : "";
     const noKey = isOpenai ? !hasOpenaiKey() : isRunware && !hasRunwareKey();
     return {
-      src: this.doc?.img ? foundry.utils.getRoute(this.doc.img) : "",
+      src: this.doc?.img ? routeUrl(this.doc.img) : "",
       srcName: fileName(this.doc?.img),
       preview: this.preview,
       busy: !!this.busy, running: this.busy === "run",

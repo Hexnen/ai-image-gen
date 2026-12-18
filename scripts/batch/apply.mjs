@@ -9,6 +9,7 @@ import { DATA_ROOT } from "../constants.mjs";
 import { batchApplyHandler } from "./external.mjs";
 import { itemSecret } from "./secrets.mjs";
 import { inFolder } from "../history-core.mjs";
+import { routeUrl } from "../route.mjs";
 
 /** Katalog kandydatów batcha z wieloma wersjami (Foundry nie pozwala modułowi kasować plików). */
 export const candidateDir = (batchId) => `${DATA_ROOT}/_candidates/${batchId}`;
@@ -20,7 +21,7 @@ export const candidateDir = (batchId) => `${DATA_ROOT}/_candidates/${batchId}`;
  * @returns {Promise<string>} the new path
  */
 export async function keepPicked(path, { system, docType, name, dir, optimize } = {}) {
-  const url = globalThis.foundry?.utils?.getRoute ? foundry.utils.getRoute(path) : path;
+  const url = routeUrl(path);
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${path}`);
   const blob = await res.blob();

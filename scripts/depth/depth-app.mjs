@@ -14,6 +14,7 @@ import { fitHeight } from "../fit-window.mjs";
 const engineOf = (e) => (ENGINES.includes(e) ? e : "browser");
 import { escapeHTML as esc, fmt as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { fmtUsd as usd } from "../image-cost.mjs";
+import { routeUrl } from "../route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const ms = (v) => (v == null ? "" : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
@@ -180,7 +181,7 @@ export class DepthApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // compare: the browser's map against a paid one (whichever paid engine this window ran last)
     const paidKey = this.engine === "browser" ? (this.results.runware ? "runware" : "generative") : this.engine;
     const other = this.results[this.engine === "browser" ? paidKey : "browser"];
-    const src = this.path ? foundry.utils.getRoute(this.path) : "";
+    const src = this.path ? routeUrl(this.path) : "";
     const views = r ? [
       { id: "before", label: L("AIIMG.DepthRun.Before"), active: this.view === "before" },
       { id: "after", label: L("AIIMG.DepthRun.After"), active: this.view === "after" },

@@ -16,6 +16,7 @@ import { moneyDecimals } from "./gen-rules.mjs";
 import { limitStatus, limitMessage, openLimitSettings } from "./limits.mjs";
 import { fmtSafe as t } from "./ui-kit/util.mjs";
 import { scope } from "./sync/scope.mjs";
+import { routeUrl } from "./route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 /** p2fix R-11: "1 version" / "3 wersje" / "5 wersji": the key's .one/.few/.many/.other form for n in the client language. */
@@ -131,7 +132,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.#closed) return void releaseHeld(list);
     for (const c of list) {
       const index = ++this.#nextIndex;
-      const src = c.blob ? URL.createObjectURL(c.blob) : foundry.utils.getRoute(c.path);
+      const src = c.blob ? URL.createObjectURL(c.blob) : routeUrl(c.path);
       this.cands.push({ ...c, index, uid: `c${index}`, src });
     }
   }
@@ -149,7 +150,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   /** F30: the image(s) the choice would replace, one card per slot (portrait / token), not selectable. */
   #currentCards() {
-    if (this.#ctx) return this.#ctx.pictures.map((c) => ({ ...c, src: foundry.utils.getRoute(c.path) }));
+    if (this.#ctx) return this.#ctx.pictures.map((c) => ({ ...c, src: routeUrl(c.path) }));
     const docs = new Map();
     const valueOf = (tg) => {
       const d = docs.get(tg.uuid) ?? foundry.utils.fromUuidSync?.(tg.uuid) ?? null;
@@ -157,7 +158,7 @@ export class PickApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return d ? fieldValue(d, tg.field) : "";
     };
     return currentCards(this.targets, valueOf).map((c) => ({
-      ...c, src: c.path ? foundry.utils.getRoute(c.path) : "", label: t(`AIIMG.Pick.Current.${c.slot}`)
+      ...c, src: c.path ? routeUrl(c.path) : "", label: t(`AIIMG.Pick.Current.${c.slot}`)
     }));
   }
 

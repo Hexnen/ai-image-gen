@@ -40,6 +40,7 @@ import { escapeHTML as esc, fmt as F, loc as L, rerender } from "./ui-kit/util.m
 import { depthContext, fmtSlider, ALL_QUALITIES, ALL_IMAGE_SIZES } from "./config-depth.mjs";
 import { MAX_TEST_VERSIONS, testContext, updateTestPreview } from "./config-test-panel.mjs";
 import { copyFrom, applyGroup, starter } from "./config-copy.mjs";
+import { routeUrl } from "./route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
 const MAX_RUNS = 10;
@@ -467,7 +468,7 @@ export class ImageConfigApp extends HandlebarsApplicationMixin(ApplicationV2) {
     try { est = estimateInfo(sheet, n, "sync").limit; } catch { /* unknown model */ }
     return {
       ...cr,
-      templateSrc: cr.template ? foundry.utils.getRoute?.(cr.template) ?? cr.template : "",
+      templateSrc: cr.template ? routeUrl(cr.template) : "",
       aspects: Object.keys(ASPECTS).map((id) => ({ id, label: `${L(`AIIMG.CharRef.Aspect.${id}`)} · ${ASPECTS[id].width}×${ASPECTS[id].height}`, selected: id === cr.aspect })),
       sendSizes: Object.keys(SEND_SIZES).map((id) => ({ id, label: game.i18n.format(`AIIMG.CharRef.Send.${id}`, { px: SEND_SIZES[id] }), selected: id === cr.sendSize })),
       styleCount: cfg.refs?.length ?? 0,

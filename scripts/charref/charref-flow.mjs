@@ -19,6 +19,7 @@ import {
   CHARREF_FLAG, normalizeState, sheetSize, planImages, roleCounts, charRefPrompt, runBlocker, addVersion, charRefDir,
   MAX_EXTERNAL
 } from "./charref-core.mjs";
+import { routeUrl } from "../route.mjs";
 
 /** The actor's character-reference state (flag, normalised). */
 export const charRefState = (actor) => normalizeState(actor?.getFlag?.(MODULE_ID, CHARREF_FLAG) ?? actor?.flags?.[MODULE_ID]?.[CHARREF_FLAG]);
@@ -152,7 +153,7 @@ async function keepSheet(actor, blob, { cfg, cost, model, logId }) {
 export async function applyCharRefPick({ path, payload, cost } = {}) {
   const actor = await fromUuid(payload?.actorUuid);
   if (!actor) throw Object.assign(new Error(`Document not found: ${payload?.actorUuid}`), { permanent: true });
-  const res = await fetch(foundry.utils.getRoute(path), { cache: "no-store" });
+  const res = await fetch(routeUrl(path), { cache: "no-store" });
   if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
   const made = await keepSheet(actor, await res.blob(), { cfg: sheetConfig(charRefTypeKey(actor)).cfg, cost, model: payload.model });
   await dropUsedRaw(path);   // "Keep the raw model file" off

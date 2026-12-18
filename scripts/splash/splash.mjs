@@ -16,6 +16,7 @@ import { outputOptsFromConfig } from "../optimize.mjs";
 import { saveImageBlobEx, slugWith, typeDirFor, dropUsedRaw, isTombBlob, keepRawFiles } from "../save-image.mjs";
 import { batchOffKey } from "../model-choice.mjs";
 import { esc, fmtSafe as F, loc as L } from "../ui-kit/util.mjs";
+import { routeUrl } from "../route.mjs";
 
 /** Tests / live checks, never a paid call: replace api.generateImage / api.submitImageBatch / the sketch maker. */
 export const splashTestHooks = { generate: null, submit: null, sketch: null };
@@ -61,7 +62,7 @@ const write = (scene, record) => scene.update({ [`flags.${MODULE_ID}.${S.SPLASH_
 async function makeSketch(path, name) {
   try {
     if (splashTestHooks.sketch) return await splashTestHooks.sketch(path, name);
-    const res = await fetch(foundry.utils.getRoute(path.replace(/^\/+/, "")));
+    const res = await fetch(routeUrl(path));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const bmp = await createImageBitmap(await res.blob());
     const k = Math.min(1, SKETCH_EDGE / Math.max(bmp.width, bmp.height));

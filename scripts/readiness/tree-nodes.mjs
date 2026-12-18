@@ -22,6 +22,7 @@ import { planCell, holdText } from "./plan-engine.mjs";
 import { realImage } from "./aigen-status.mjs";
 import { descriptionOf } from "./descriptions.mjs";
 import { buildTree, sheetState, upscaleState, cutoutState, currentCutout, backgroundState, bustState, extraOff, gapSummary } from "./tree-core.mjs";
+import { routeUrl } from "../route.mjs";
 
 const ICONS = { description: "fa-solid fa-align-left", sheet: "fa-solid fa-id-card", upscale: "fa-solid fa-up-right-and-down-left-from-center", cutout: "fa-solid fa-scissors", background: "fa-solid fa-image", bust: "fa-solid fa-user-large" };
 export const nodeLabel = (key) => L(`AIIMG.Tree.Node.${key}`);
@@ -30,7 +31,7 @@ const imageSize = (src) => new Promise((res) => {
   const i = new Image();
   i.onload = () => res({ w: i.naturalWidth || 1024, h: i.naturalHeight || 1024 });
   i.onerror = () => res({ w: 1024, h: 1024 });
-  i.src = foundry.utils.getRoute(src);
+  i.src = routeUrl(src);
 });
 
 const safe = async (fn, fallback) => { try { return await fn(); } catch (e) { console.warn(`${MODULE_ID} | tree`, e); return fallback; } };

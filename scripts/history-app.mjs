@@ -6,6 +6,7 @@ import { historyOf, fieldValue, restoreVersion } from "./history.mjs";
 import { safeMessage } from "./redact.mjs";
 import { fmtSafe as t } from "./ui-kit/util.mjs";
 import { scope } from "./sync/scope.mjs";
+import { routeUrl } from "./route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
@@ -66,7 +67,7 @@ export class HistoryApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _prepareContext() {
     const when = (at) => (at ? new Date(at).toLocaleString(game.i18n?.lang || undefined) : "");
-    const src = (p) => (p ? foundry.utils.getRoute?.(p) ?? p : "");
+    const src = (p) => (p ? routeUrl(p) : "");
     const slots = this.#slots().map((s) => {
       const list = historyOf(s.doc, s.slot);
       return {

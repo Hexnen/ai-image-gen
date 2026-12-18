@@ -23,6 +23,7 @@ import { normalizeSceneMode, sceneTypeKey } from "./scene-mode.mjs";
 import { SQUARES_RANGE, SQUARES_DEFAULT, MAP_PX_PER_SQUARE, gridSizeFor, sceneData } from "./scene-gen-plan.mjs";
 import { slugWith, sniffMime, typeDirFor } from "../save-image.mjs";
 import { imageSize } from "../img/png.mjs";
+import { routeUrl } from "../route.mjs";
 
 /** World setting: create at once with the defaults, no window. */
 export const SKIP_SETTING = "sceneDropSkipDialog";
@@ -175,7 +176,7 @@ async function fileSize(file) {
 /** Width / height of a Data picture (the browser's decoder). */
 async function pathSize(src) {
   const img = new Image();
-  img.src = foundry.utils.getRoute(src);
+  img.src = routeUrl(src);
   await img.decode();
   return { w: img.naturalWidth, h: img.naturalHeight };
 }

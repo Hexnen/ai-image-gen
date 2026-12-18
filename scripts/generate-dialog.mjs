@@ -41,6 +41,7 @@ import { genPrep } from "./keycut/keycut-core.mjs";
 import { currentImageProblem } from "./current-ref.mjs";
 import { escapeHTML as esc, fmt as F, loc as L, rerender } from "./ui-kit/util.mjs";
 import { watchSettings } from "./sync/settings.mjs";
+import { routeUrl } from "./route.mjs";
 
 // C7 (2026-11-30): describeError lives in describe-error.mjs; re-exported here (old import path)
 export { describeError };
@@ -559,7 +560,7 @@ export class GenerateDialog extends HandlebarsApplicationMixin(ApplicationV2) {
     const path = this.#sheet();
     if (!path) return null;
     const from = game.i18n.localize("AIIMG.Gen.Sheet.From");
-    return { src: foundry.utils.getRoute?.(path) ?? path, checked: this.useSheet, disabled: !!this.busy, note: measured?.text ? `${from} · ${measured.text}` : from };
+    return { src: routeUrl(path), checked: this.useSheet, disabled: !!this.busy, note: measured?.text ? `${from} · ${measured.text}` : from };
   }
 
   /** "Więcej opcji" model list: every provider's models, the run's one selected; a provider without a key says so. */

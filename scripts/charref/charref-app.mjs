@@ -9,9 +9,10 @@ import { charRefState, saveCharRefState, describeRun, runCharRef, uploadInput } 
 import { addInputs, removeInput, toggleInput, useVersion, removeVersion, MAX_EXTERNAL, MAX_NOTES } from "./charref-core.mjs";
 import { fmtSafe as F, loc as L, rerender } from "../ui-kit/util.mjs";
 import { scope } from "../sync/scope.mjs";
+import { routeUrl } from "../route.mjs";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-const route = (p) => (p ? foundry.utils.getRoute?.(p) ?? p : "");
+const route = (p) => (p ? routeUrl(p) : "");
 const PREFS_KEY = `${MODULE_ID}.charRefPrefs`;
 const prefs = () => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } };
 const savePref = (p) => { try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...prefs(), ...p })); } catch { /* no storage */ } };
